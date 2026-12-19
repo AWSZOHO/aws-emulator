@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cleanrooms-awsbastioncontrolplaneservicelambda.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cleanrooms#ListTagsForResourceInput")]
+// `resourceArn` carries `skip_validation` because the `@length` maximum `CleanroomsArn`
+// declares is shorter than the ARNs this API itself mints for a membership-scoped child
+// resource — each such child's own ARN shape is bounded at 200
+// (`smithy_query(query="shape",shape="AnalysisTemplateArn")`) — so the boundary walk would
+// refuse a tag read of a resource the service holds. The member's expression states the
+// requirement that IS held, and `crate::state::resource_arn_form_refusal` applies it inside
+// the handler, because the walk judges a member by all of its constraint traits or by none.
+// Every other member of this shape is still validated at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cleanrooms#ListTagsForResourceInput",
+    skip_validation = ["resourceArn"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListTagsForResourceInput {
     pub resource_arn: String,

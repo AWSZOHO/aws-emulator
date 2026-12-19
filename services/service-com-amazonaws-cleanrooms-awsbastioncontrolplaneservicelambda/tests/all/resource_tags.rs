@@ -13,8 +13,11 @@
 //!   carry removes nothing. Tagging one resource never changes another's tags, and a
 //!   read never changes what a later read sees;
 //! * the rule holds for EVERY kind of resource addressable by a `resourceArn`, not for
-//!   one kind: the rows below cover each kind this service persists an ARN for whose ARN
-//!   fits `CleanroomsArn`'s published 100-character bound;
+//!   one kind: the rows below cover each kind this service persists an ARN for — the
+//!   membership-scoped children, whose ARNs run past the `@length` maximum
+//!   `CleanroomsArn` declares, included, since that maximum is not a requirement the
+//!   service holds a caller to (see
+//!   [`every_tagging_operation_serves_a_membership_scoped_child_arn_past_the_declared_maximum`]);
 //! * an ARN no resource is stored under is refused 404 on all three operations under the
 //!   tagging plane's OWN error code — `NotFoundException`, not the
 //!   `ResourceNotFoundException` the CRUD operations answer — with the plane's fixed
@@ -48,8 +51,13 @@ const TAG_VALUE_MIN: usize = 0;
 const TAG_VALUE_MAX: usize = 256;
 const TAG_MAP_MAX: usize = 200;
 
-/// The published maximum length of `CleanroomsArn`, the shape every tagging operation's
+/// The `@length` maximum `CleanroomsArn` declares — the shape every tagging operation's
 /// `resourceArn` targets (model shape `CleanroomsArn`, len ..100).
+///
+/// Not a bound a request is held to: the ARN of a membership-scoped child resource is
+/// longer than this, and the model bounds each child's OWN ARN shape at 200
+/// (`AnalysisTemplateArn`, len 0..200), so what the tagging operations refuse is a
+/// malformed ARN rather than a long one.
 const MAX_CLEANROOMS_ARN_LEN: usize = 100;
 
 /// The message the tagging plane reports for an ARN that resolves to no resource. Fixed
@@ -177,12 +185,12 @@ struct Taggable {
 }
 
 /// One resource of every kind this service persists an ARN for whose ARN fits
-/// `CleanroomsArn`'s 100-character bound, each with its own tags and its own write
+/// `CleanroomsArn`'s 100-character maximum, each with its own tags and its own write
 /// program.
 ///
-/// A sub-resource ARN (an analysis template's, say) is longer than that bound, so it
-/// cannot be sent as a `resourceArn` at all — see
-/// [`a_resource_arn_past_the_published_bound_is_refused_before_the_handler`].
+/// The membership-scoped children, whose ARNs run past that maximum, are driven through
+/// the same three operations by
+/// [`every_tagging_operation_serves_a_membership_scoped_child_arn_past_the_declared_maximum`].
 async fn taggable_resources(emulator: &Emulator) -> Vec<Taggable> {
     let mut resources = Vec::new();
 
@@ -687,16 +695,25 @@ async fn an_arn_naming_no_kind_of_clean_rooms_resource_is_a_validation_error() {
     }
 }
 
-#[tokio::test]
-async fn a_resource_arn_past_the_published_bound_is_refused_before_the_handler() {
-    let emulator = Emulator::new();
+/// One membership-scoped child resource: how a failure message names it, the ARN the
+/// tagging operations address it by, the keyword its own ARN carries, the resource type a
+/// refusal about that kind reports, and the tags its create persisted.
+struct MembershipChild {
+    kind: &'static str,
+    arn: String,
+    keyword: &'static str,
+    resource_type: &'static str,
+    created_with: Value,
+}
 
-    // An analysis template's own ARN (`AnalysisTemplateArn`, len ..200) is longer than
-    // `CleanroomsArn`'s 100-character bound, which is the shape every tagging
-    // operation's `resourceArn` targets, so the boundary refuses it as a bad request
-    // before any handler runs.
+/// A membership and one child resource of every kind this service mints a
+/// membership-scoped ARN for in a single create.
+///
+/// Each of these ARNs (`:membership/<uuid>/<keyword>/<uuid>`) is longer than
+/// `CleanroomsArn`'s declared maximum, which is what makes them the rows this rule is about.
+async fn membership_scoped_children(emulator: &Emulator) -> Vec<MembershipChild> {
     let (status, created) = emulator
-        .create_collaboration(minimal_collaboration("arn-bound-collaboration"))
+        .create_collaboration(minimal_collaboration("child-arn-collaboration"))
         .await;
     assert_eq!(
         status, 200,
@@ -720,15 +737,17 @@ async fn a_resource_arn_past_the_published_bound_is_refused_before_the_handler()
         .as_str()
         .unwrap_or_else(|| panic!("setup: no membership.id in {joined}"))
         .to_string();
+
+    // An analysis template of that membership, created WITH tags.
     let (status, template) = emulator
         .call(
             "POST",
             &format!("/memberships/{membership_id}/analysistemplates"),
             Some(json!({
-                "name": "bounded",
+                "name": "child-template",
                 "format": "SQL",
                 "source": { "text": "SELECT id FROM sales" },
-                "tags": { "env": "test" },
+                "tags": { "env": "test", "owner": "fixer" },
             })),
         )
         .await;
@@ -736,25 +755,197 @@ async fn a_resource_arn_past_the_published_bound_is_refused_before_the_handler()
         status, 200,
         "setup: expected CreateAnalysisTemplate 200, got {status} with {template}"
     );
-    let arn = template["analysisTemplate"]["arn"]
+
+    // A configured table association of that membership, created WITHOUT tags: an
+    // untagged child lists the empty map.
+    let (status, table) = emulator
+        .create_configured_table(create_body(
+            "child-arn-table",
+            ALL_TABLE_REFERENCE_TYPES[0],
+            ALL_ANALYSIS_METHODS[0],
+            None,
+            1,
+        ))
+        .await;
+    assert_eq!(
+        status, 200,
+        "setup: expected CreateConfiguredTable 200, got {status} with {table}"
+    );
+    let table_id = table["configuredTable"]["id"]
         .as_str()
-        .unwrap_or_else(|| panic!("setup: no analysisTemplate.arn in {template}"))
+        .unwrap_or_else(|| panic!("setup: no configuredTable.id in {table}"))
         .to_string();
-    assert!(
-        arn.len() > MAX_CLEANROOMS_ARN_LEN,
-        "an analysis template ARN is longer than CleanroomsArn's {MAX_CLEANROOMS_ARN_LEN}-character bound; got {} for {arn:?}",
-        arn.len()
+    let (status, association) = emulator
+        .call(
+            "POST",
+            &format!("/memberships/{membership_id}/configuredTableAssociations"),
+            Some(json!({
+                "name": "child-association",
+                "configuredTableIdentifier": table_id,
+                "roleArn": format!("arn:aws:iam::{}:role/clean-rooms-table-role", account_id()),
+            })),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "setup: expected CreateConfiguredTableAssociation 200, got {status} with {association}"
     );
 
-    let (status, body) = emulator.list_tags(&arn).await;
-    assert_eq!(
-        status, 400,
-        "a resourceArn past CleanroomsArn's bound must be refused with 400, got {status} with {body}"
-    );
-    assert!(
-        body.get("tags").is_none(),
-        "a refused ListTagsForResource must report no tags, got {body}"
-    );
+    vec![
+        MembershipChild {
+            kind: "analysis template",
+            arn: template["analysisTemplate"]["arn"]
+                .as_str()
+                .unwrap_or_else(|| panic!("setup: no analysisTemplate.arn in {template}"))
+                .to_string(),
+            keyword: "analysistemplate",
+            resource_type: "ANALYSIS_TEMPLATE",
+            created_with: json!({ "env": "test", "owner": "fixer" }),
+        },
+        MembershipChild {
+            kind: "configured table association",
+            arn: association["configuredTableAssociation"]["arn"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("setup: no configuredTableAssociation.arn in {association}")
+                })
+                .to_string(),
+            keyword: "configuredtableassociation",
+            resource_type: "CONFIGURED_TABLE_ASSOCIATION",
+            created_with: json!({}),
+        },
+    ]
+}
+
+/// RULE: a tagging operation is refused for the FORM of its `resourceArn` and for nothing
+/// about its size — a well-formed ARN the service holds a resource under is served however
+/// long it is, and one it holds nothing under is the tagging plane's 404.
+///
+/// The rows are the membership-scoped children, whose own ARNs run past the `@length`
+/// maximum the tagging member's shape declares: each is driven through all three operations,
+/// then the same ARN form with ids nothing was created under, and a value the member's
+/// expression does not admit at all.
+#[tokio::test]
+async fn every_tagging_operation_serves_a_membership_scoped_child_arn_past_the_declared_maximum() {
+    let emulator = Emulator::new();
+    let children = membership_scoped_children(&emulator).await;
+
+    for child in &children {
+        let case = child.kind;
+        assert!(
+            child.arn.len() > MAX_CLEANROOMS_ARN_LEN,
+            "case {case:?}: the row must run past CleanroomsArn's declared maximum of \
+             {MAX_CLEANROOMS_ARN_LEN}, got {} for {:?}",
+            child.arn.len(),
+            child.arn
+        );
+
+        // The create's tags are readable: the whole point of the rule.
+        let listed = listed_tags(&emulator, case, &child.arn).await;
+        assert_eq!(
+            listed,
+            as_map(&child.created_with),
+            "case {case:?}: expected the tags the create persisted, got {listed:?}"
+        );
+
+        // A write through the same ARN, then the read again: one fresh key, and for a
+        // child created with tags one key whose value is replaced.
+        let added = json!({ "env": "staging", "stage": "beta" });
+        let (status, body) = emulator.tag_resource(&child.arn, added.clone()).await;
+        assert_eq!(
+            status, TAG_MUTATION_SUCCESS_STATUS,
+            "case {case:?}: expected TagResource {TAG_MUTATION_SUCCESS_STATUS}, got {status} with {body}"
+        );
+        let mut expected = as_map(&child.created_with);
+        expected.extend(as_map(&added));
+        let listed = listed_tags(&emulator, case, &child.arn).await;
+        assert_eq!(
+            listed, expected,
+            "case {case:?}: expected {expected:?} after TagResource, got {listed:?}"
+        );
+
+        // And a removal through the same ARN, naming one key the child carries and one it
+        // does not.
+        let (status, body) = emulator
+            .untag_resource(&child.arn, &["stage".to_string(), "never-set".to_string()])
+            .await;
+        assert_eq!(
+            status, TAG_MUTATION_SUCCESS_STATUS,
+            "case {case:?}: expected UntagResource {TAG_MUTATION_SUCCESS_STATUS}, got {status} with {body}"
+        );
+        expected.remove("stage");
+        let listed = listed_tags(&emulator, case, &child.arn).await;
+        assert_eq!(
+            listed, expected,
+            "case {case:?}: expected {expected:?} after UntagResource, got {listed:?}"
+        );
+
+        // The SAME ARN form, under ids nothing was created with, holds no resource: that is
+        // the tagging plane's 404, not a refusal about the ARN's length.
+        let unheld = format!(
+            "arn:aws:cleanrooms:{REGION}:{}:membership/{}/{}/{}",
+            account_id(),
+            NEVER_MINTED_IDS[0],
+            child.keyword,
+            NEVER_MINTED_IDS[1],
+        );
+        let (status, body) = emulator.list_tags(&unheld).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: an unheld child ARN expected 404, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            TAGGING_NOT_FOUND_CODE,
+            "case {case:?}: expected {TAGGING_NOT_FOUND_CODE}, got {body}"
+        );
+        assert_eq!(
+            body["resourceType"].as_str(),
+            Some(child.resource_type),
+            "case {case:?}: expected resourceType {:?}, got {body}",
+            child.resource_type
+        );
+    }
+
+    // A value the member's declared expression does not admit is still a 400
+    // `ValidationException` naming the member — whatever its length.
+    let held = &children[0].arn;
+    let malformed = [
+        ("another vendor's ARN", held.replacen("cleanrooms", "s3", 1)),
+        (
+            "an account id that is not twelve digits",
+            held.replacen(account_id(), "12345", 1),
+        ),
+        ("not an ARN at all", held.replacen("arn:aws:", "", 1)),
+    ];
+    for (case, value) in malformed {
+        let (status, listed) = emulator.list_tags(&value).await;
+        let (status_tag, tagged) = emulator.tag_resource(&value, json!({ "env": "x" })).await;
+        let (status_untag, untagged) = emulator
+            .untag_resource(&value, &["env".to_string()])
+            .await;
+        for (operation, status, body) in [
+            ("ListTagsForResource", status, &listed),
+            ("TagResource", status_tag, &tagged),
+            ("UntagResource", status_untag, &untagged),
+        ] {
+            let case = format!("{operation} on {case}");
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400 for {value:?}, got {status} with {body}"
+            );
+            assert_eq!(
+                error_code(body),
+                "ValidationException",
+                "case {case:?}: expected ValidationException, got {body}"
+            );
+            assert_eq!(
+                body["fieldList"][0]["name"].as_str(),
+                Some("resourceArn"),
+                "case {case:?}: the refusal must name the member that failed, got {body}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

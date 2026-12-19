@@ -165,6 +165,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The FORM of the ARN: the requirement the member's own expression states, applied
+        // here because the member carries `skip_validation` (see
+        // `crate::state::tagging_plane_arn` for why the boundary no longer judges it) —
+        // what this API refuses is a malformed ARN, never a long one.
+        if let Some(refused) = st::resource_arn_form_refusal(&input.resource_arn) {
+            return Err(UntagResourceErrorModeled::ValidationException(refused).into());
+        }
+
         // A well-formed Clean Rooms ARN whose resource segment names no kind of resource
         // addresses nothing, so the fault is in the member's value, not in a resource
         // that is missing. The model's pattern cannot express it, so it is refused here.

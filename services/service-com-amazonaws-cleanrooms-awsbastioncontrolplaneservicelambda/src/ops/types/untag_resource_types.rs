@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cleanrooms-awsbastioncontrolplaneservicelambda.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cleanrooms#UntagResourceInput")]
+// `resourceArn` carries `skip_validation` for the reason given on `ListTagsForResourceInput`:
+// the `@length` maximum `CleanroomsArn` declares is shorter than the ARNs this API mints for
+// a membership-scoped child resource, and `crate::state::resource_arn_form_refusal` applies
+// the member's expression inside the handler. `tagKeys` is still validated at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cleanrooms#UntagResourceInput",
+    skip_validation = ["resourceArn"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UntagResourceInput {
     pub resource_arn: String,

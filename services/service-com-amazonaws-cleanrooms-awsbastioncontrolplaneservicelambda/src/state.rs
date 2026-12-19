@@ -179,6 +179,11 @@ pub use analysis_template_validations::*;
 mod privacy_budgets;
 pub use privacy_budgets::*;
 
+/// The `resourceArn` the tagging plane addresses a resource by: the requirement that member
+/// states about a value's FORM, applied where the boundary walk no longer sees it.
+mod tagging_plane_arn;
+pub use tagging_plane_arn::*;
+
 /// The in-process emulator this crate's unit tests drive their requests through: one
 /// harness, so no two of them build a router differently.
 #[cfg(test)]
