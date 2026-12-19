@@ -35,6 +35,11 @@
 //! work runs through service environments is created over a `serviceEnvironmentOrder` and a
 //! container queue over a `computeEnvironmentOrder`, and a create whose type and order
 //! disagree is refused before any queue is stored.
+//!
+//! The same split decides which `jobStateTimeLimitActions` actions a queue may carry
+//! ([`validate_job_state_time_limit_action_kinds`]): the member's own doc gives one supported
+//! action per kind of queue, so the kind the request configures is what its actions are held
+//! to.
 
 use super::*;
 
@@ -163,6 +168,132 @@ pub fn validate_job_queue_type_order(
             if !has_compute_environment_order && !has_service_environment_order {
                 return Err(COMPUTE_ENVIRONMENT_ORDER_REQUIRED.to_string());
             }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the queue a request configures dispatches its work to SERVICE environments: the
+/// `jobQueueType` it STATES decides ([`orders_service_environments`]), and a request that
+/// states none is read from the order it carries, which is what the type is derived from
+/// ([`ComAmazonawsBatchAwsbatchv20160810State::derived_job_queue_type`]).
+pub fn queue_runs_service_environments(
+    job_queue_type: Option<&str>,
+    has_service_environment_order: bool,
+) -> bool {
+    job_queue_type.map_or(has_service_environment_order, orders_service_environments)
+}
+
+/// The operations that reconfigure a STORED job queue (`smithy_query(query="operation",
+/// operation="UpdateJobQueue")`), where which actions a `jobStateTimeLimitActions` entry may
+/// name is decided by the queue the request NAMES rather than by anything the request itself
+/// states.
+const JOB_QUEUE_RECONFIGURING_OPERATIONS: [&str; 1] = ["UpdateJobQueue"];
+
+/// The member such a request names the queue on (`UpdateJobQueue$jobQueue`, `@required`).
+const JOB_QUEUE_MEMBER: &str = "jobQueue";
+
+/// Whether the job queue `body` reconfigures dispatches its work to SERVICE environments,
+/// read off the queue this service holds for the reference it names.
+///
+/// `None` for a request that reconfigures no stored queue at all — one of another operation,
+/// one naming no queue, and one naming a queue this service holds nothing for — so a refusal
+/// worded from the queue's kind states only what the queue really is.
+pub fn reconfigured_job_queue_kind<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    operation: &str,
+    body: &[u8],
+) -> Option<bool> {
+    if !JOB_QUEUE_RECONFIGURING_OPERATIONS.contains(&operation) {
+        return None;
+    }
+    let document: ::serde_json::Value = ::serde_json::from_slice(body).ok()?;
+    let reference = document.get(JOB_QUEUE_MEMBER)?.as_str()?;
+    let state = service_state(engine)?;
+    let state = state.lock();
+    let queue = state.job_queue(reference)?;
+    Some(queue_runs_service_environments(
+        queue.job_queue_type.as_deref(),
+        queue.service_environment_order.is_some(),
+    ))
+}
+
+/// The `JobStateTimeLimitActionsAction` a queue whose work runs through service environments
+/// supports, and the one a queue over compute environments supports.
+///
+/// `JobStateTimeLimitAction$action`: "For job queues connected to a `ECS`, `FARGATE` or
+/// `EKS` compute environment, the only supported value is `CANCEL`, which will cancel the
+/// job. For job queues connected to a `SAGEMAKER_TRAINING` service environment, the only
+/// supported value is `TERMINATE`, which will terminate the job." So the member's enum
+/// (`JobStateTimeLimitActionsAction`, `smithy_query(query="shape",
+/// shape="JobStateTimeLimitActionsAction")`) is the union of two single-value sets, one per
+/// kind of queue, and WHICH of them a request is held to is decided by the environments that
+/// queue dispatches to ([`queue_runs_service_environments`]).
+const SERVICE_QUEUE_TIME_LIMIT_ACTIONS: [&str; 1] = ["TERMINATE"];
+
+/// The action a queue over COMPUTE environments supports; see
+/// [`SERVICE_QUEUE_TIME_LIMIT_ACTIONS`].
+const COMPUTE_QUEUE_TIME_LIMIT_ACTIONS: [&str; 1] = ["CANCEL"];
+
+/// The `jobStateTimeLimitActions` actions a queue of this kind supports (see
+/// [`SERVICE_QUEUE_TIME_LIMIT_ACTIONS`]).
+pub fn supported_job_state_time_limit_actions(
+    runs_service_environments: bool,
+) -> &'static [&'static str] {
+    if runs_service_environments {
+        &SERVICE_QUEUE_TIME_LIMIT_ACTIONS
+    } else {
+        &COMPUTE_QUEUE_TIME_LIMIT_ACTIONS
+    }
+}
+
+/// How AWS Batch words the refusal of a `jobStateTimeLimitActions` action the queue the
+/// request configures does not support: one fixed clause and the actions that queue DOES
+/// support, bracketed.
+///
+/// Recorded behaviour of the validator that reads this member, which states the actions
+/// valid for the queue in the request rather than the member's whole enum, and echoes
+/// nothing of the value it rejected — the same sentence answers a value outside the enum and
+/// one inside it that the other kind of queue takes. The sibling rules of the same validator
+/// are worded the same way ([`invalid_job_state_detail`],
+/// [`super::job_action_wait_time_detail`]): a fixed clause, the values or the range
+/// admitted, and no envelope.
+pub fn invalid_job_action_detail(supported: &[&str]) -> String {
+    invalid_job_member_detail("action", "actions", &supported.join(", "))
+}
+
+/// How AWS Batch words the refusal of a `JobStateTimeLimitAction$state` outside the states
+/// the member declares: the same validator's sentence as [`invalid_job_action_detail`], over
+/// the states that member admits.
+///
+/// The state is the one the job must be in for the action to be taken ("The only supported
+/// value is `RUNNABLE`"), so the list is the member's own enum, which the validating walk
+/// hands over rather than this module restating it.
+pub fn invalid_job_state_detail(allowed: &[String]) -> String {
+    invalid_job_member_detail("state", "states", &allowed.join(", "))
+}
+
+/// The form the validator reading a `jobStateTimeLimitActions` entry words a refusal in:
+/// what of the job was invalid, then the values that member admits for the queue in hand.
+fn invalid_job_member_detail(noun: &str, plural: &str, values: &str) -> String {
+    format!("Invalid job {noun}. Valid job {plural}: [{values}]")
+}
+
+/// Refuse a `jobStateTimeLimitActions` list whose entries name an action the queue does not
+/// support, answering the detail of the first offending entry
+/// ([`invalid_job_action_detail`]).
+///
+/// Shared by every operation that accepts the list (`CreateJobQueue`, `UpdateJobQueue`), so
+/// one rule covers both; `runs_service_environments` is the kind of queue the list is being
+/// attached to ([`queue_runs_service_environments`]).
+pub fn validate_job_state_time_limit_action_kinds(
+    actions: &[JobStateTimeLimitAction],
+    runs_service_environments: bool,
+) -> Result<(), String> {
+    let supported = supported_job_state_time_limit_actions(runs_service_environments);
+    for action in actions {
+        if !supported.contains(&action.action.as_str()) {
+            return Err(invalid_job_action_detail(supported));
         }
     }
     Ok(())

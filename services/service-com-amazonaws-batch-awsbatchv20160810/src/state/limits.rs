@@ -61,6 +61,18 @@ pub const MAX_SERVICE_JOBS: usize = 500;
 /// and parsed. 1 MiB, which is far more than a SageMaker training request needs.
 pub const MAX_SERVICE_REQUEST_PAYLOAD_BYTES: usize = 1024 * 1024;
 
+/// How many bytes of a service job's `clientToken` this service stores for one service job.
+///
+/// AWS's own `ClientRequestToken` publishes `@length(min: 1, max: 64)` and the service-job
+/// plane is recorded accepting a token past it
+/// ([`crate::service::frontend_values`]), so what the model's constraint no longer bounds on
+/// that path is bounded here instead. An EMULATOR bound: the token is a caller-supplied string
+/// kept on the record and compared against every stored service job's, so a submit past this
+/// answers the modelled `ClientException` rather than letting one request decide how much is
+/// stored and compared. 1 KiB, far more than any idempotency key a caller mints and far more
+/// than the published maximum.
+pub const MAX_CLIENT_TOKEN_BYTES: usize = 1024;
+
 /// How many instance groups of one service job's request are weighed against a service
 /// environment's capacity ([`super::requested_capacity`]). An EMULATOR bound: the
 /// request chooses how many groups it names, so the derived demand is capped here

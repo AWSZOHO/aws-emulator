@@ -12,7 +12,9 @@
 //! STATES a `jobQueueType` must carry the order that type runs on
 //! ([`crate::state::validate_job_queue_type_order`]). A
 //! `jobStateTimeLimitActions` entry keeps the documented `maxTimeSeconds` bounds
-//! ([`crate::state::validate_job_state_time_limit_actions`]). The queue is returned in the
+//! ([`crate::state::validate_job_state_time_limit_actions`]) and names an action the kind of
+//! queue it is attached to supports
+//! ([`crate::state::validate_job_state_time_limit_action_kinds`]). The queue is returned in the
 //! non-terminal `CREATING` status, which the clock moves to `VALID`.
 //!
 //! This is the ONLY file to touch for this operation.
@@ -297,6 +299,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         if let Some(actions) = input.job_state_time_limit_actions.as_deref() {
             batch::validate_job_state_time_limit_actions(actions).map_err(|detail| {
+                CreateJobQueueError::from(CreateJobQueueErrorModeled::ClientException(
+                    batch::client_exception(detail),
+                ))
+            })?;
+            // Which actions the entries may name is decided by the environments this queue
+            // dispatches to — the member's doc gives one supported action per kind of queue
+            // ([`batch::validate_job_state_time_limit_action_kinds`]) — so the check reads
+            // the type the create states and, for a create that states none, the order it
+            // carries. Raised before anything is written, so a refused create leaves no job
+            // queue behind.
+            batch::validate_job_state_time_limit_action_kinds(
+                actions,
+                batch::queue_runs_service_environments(
+                    input.job_queue_type.as_deref(),
+                    !service_environment_order.is_empty(),
+                ),
+            )
+            .map_err(|detail| {
                 CreateJobQueueError::from(CreateJobQueueErrorModeled::ClientException(
                     batch::client_exception(detail),
                 ))

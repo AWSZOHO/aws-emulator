@@ -56,8 +56,24 @@ const HOST_PATH_MEMBER: &str = "hostPath";
 /// `RetryStrategy$evaluateOnExit` / `ServiceJobRetryStrategy$evaluateOnExit`, the list of
 /// conditions a retry strategy carries.
 const EVALUATE_ON_EXIT_MEMBER: &str = "evaluateOnExit";
-/// `EvaluateOnExit$action` / `ServiceJobEvaluateOnExit$action`.
+/// `EvaluateOnExit$action` / `ServiceJobEvaluateOnExit$action`, and
+/// `JobStateTimeLimitAction$action`.
 const ACTION_MEMBER: &str = "action";
+/// `CreateJobQueue$jobStateTimeLimitActions` / `UpdateJobQueue$jobStateTimeLimitActions`, the
+/// list whose elements are the actions Batch takes on a job held at the head of the queue.
+const JOB_STATE_TIME_LIMIT_ACTIONS_MEMBER: &str = "jobStateTimeLimitActions";
+/// `CreateJobQueue$jobQueueType`, which is how a create STATES the kind of queue it
+/// configures.
+const JOB_QUEUE_TYPE_MEMBER: &str = "jobQueueType";
+/// `CreateJobQueue$serviceEnvironmentOrder` / `UpdateJobQueue$serviceEnvironmentOrder`, the
+/// order a queue whose work runs through SERVICE environments carries.
+const SERVICE_ENVIRONMENT_ORDER_MEMBER: &str = "serviceEnvironmentOrder";
+
+/// The listing whose `jobStatus` refusal AWS states WITHOUT the frontend envelope
+/// (`smithy_query(query="operation", operation="ListServiceJobs")`): the service-job plane's
+/// own listing, recorded answering the sentence alone, where the job plane's listing of the
+/// same kind of member is recorded inside the envelope.
+const BARE_JOB_STATUS_OPERATIONS: [&str; 1] = ["ListServiceJobs"];
 /// `QuotaShareResourceSharingConfiguration$strategy`.
 const STRATEGY_MEMBER: &str = "strategy";
 /// The member a quota share carries its resource-sharing configuration on
@@ -102,6 +118,12 @@ pub struct RefusedEnumValue<'a> {
     /// The request's body exactly as it arrived, which is where a sentence that names a
     /// SIBLING member of the refused one reads that member.
     pub body: &'a [u8],
+    /// Whether the job queue the request RECONFIGURES dispatches its work to service
+    /// environments ([`super::reconfigured_job_queue_kind`]), for the sentence worded from
+    /// the kind of queue an entry is being attached to; `None` where the request
+    /// reconfigures no stored queue, which is where the request's own document says which
+    /// kind of queue it configures.
+    pub queue_runs_service_environments: Option<bool>,
     /// The dotted member path the validating walk refused the value at.
     pub path: &'a str,
     /// The value that was refused, as the walk echoes it; `None` for a `@sensitive` member,
@@ -119,6 +141,7 @@ impl<'a> RefusedEnumValue<'a> {
         Self {
             operation: None,
             body: &[],
+            queue_runs_service_environments: None,
             path,
             value,
             allowed,
@@ -135,21 +158,70 @@ impl<'a> RefusedEnumValue<'a> {
             ..self
         }
     }
+
+    /// The same refusal, on a request that reconfigures a STORED job queue of this kind (see
+    /// [`RefusedEnumValue::queue_runs_service_environments`]).
+    #[must_use]
+    pub fn on_job_queue(self, runs_service_environments: Option<bool>) -> Self {
+        Self {
+            queue_runs_service_environments: runs_service_environments,
+            ..self
+        }
+    }
 }
 
-/// The detail AWS Batch states for a value outside the closed set its member's enum
+/// How AWS Batch answers a value outside the closed set its member's enum declares: the
+/// sentence the validator of THAT member words it with, and whether that sentence arrives
+/// inside Batch's frontend envelope ([`super::client_exception_message`]).
+///
+/// The envelope is recorded per sentence, exactly as the words are: most of these refusals
+/// are wrapped by the frontend that raised them, while the validator reading a
+/// `jobStateTimeLimitActions` entry and the service-job plane's own listing are recorded
+/// answering the sentence alone.
+#[derive(Debug, Clone)]
+pub struct EnumValueRefusal {
+    /// The sentence that member's own validator states.
+    pub detail: String,
+    /// Whether Batch wraps it in the frontend envelope.
+    pub enveloped: bool,
+}
+
+/// A sentence Batch's frontend WRAPS, which is how most of these refusals are recorded.
+fn wrapped(detail: String) -> EnumValueRefusal {
+    EnumValueRefusal {
+        detail,
+        enveloped: true,
+    }
+}
+
+/// A sentence Batch states ALONE, with no frontend envelope around it.
+fn bare(detail: String) -> EnumValueRefusal {
+    EnumValueRefusal {
+        detail,
+        enveloped: false,
+    }
+}
+
+/// The refusal AWS Batch answers for a value outside the closed set its member's enum
 /// declares: the sentence that member's own validator words it with, and
-/// [`super::enum_membership_detail`] for a member no sentence is recorded for.
+/// [`super::enum_membership_detail`] inside the envelope for a member no sentence is
+/// recorded for.
+#[must_use]
+pub fn enum_value_refusal(refused: &RefusedEnumValue<'_>) -> EnumValueRefusal {
+    recorded_detail(refused)
+        .unwrap_or_else(|| wrapped(enum_membership_detail(refused.path, refused.allowed)))
+}
+
+/// The detail of [`enum_value_refusal`], for a caller that words the envelope itself.
 #[must_use]
 pub fn enum_value_detail(refused: &RefusedEnumValue<'_>) -> String {
-    recorded_detail(refused)
-        .unwrap_or_else(|| enum_membership_detail(refused.path, refused.allowed))
+    enum_value_refusal(refused).detail
 }
 
 /// The sentence recorded for the member `refused` names, or `None` for a member this service
 /// has none for — and for one whose sentence cannot be completed, because the value it
 /// echoes was withheld or the sibling member it names is not in the document.
-fn recorded_detail(refused: &RefusedEnumValue<'_>) -> Option<String> {
+fn recorded_detail(refused: &RefusedEnumValue<'_>) -> Option<EnumValueRefusal> {
     // Every sentence below either echoes the refused value or is about a member whose own
     // name identifies it; a value the walk withheld leaves nothing to echo, so such a
     // refusal keeps the sentence that states no value at all.
@@ -167,16 +239,16 @@ fn recorded_detail(refused: &RefusedEnumValue<'_>) -> Option<String> {
         // `ComputeResource$type` (`CRType`). Recorded for `CreateComputeEnvironment`: the
         // rejected type, and no valid-value list.
         (TYPE_MEMBER, Some(COMPUTE_RESOURCES_MEMBER)) => {
-            Some(format!("Invalid compute resource type {value}."))
+            Some(wrapped(format!("Invalid compute resource type {value}.")))
         }
         // `ResourceRequirement$type` (`ResourceType`). Recorded for
         // `RegisterJobDefinition`'s `containerProperties.resourceRequirements` and for its
         // `nodeProperties.nodeRangeProperties[].container.resourceRequirements` in the same
         // words, so one sentence serves the member wherever a container carries it — the
         // rejected value LEADS it.
-        (TYPE_MEMBER, Some(RESOURCE_REQUIREMENTS_MEMBER)) => {
-            Some(format!("{value} is not a supported type for resourceRequirement."))
-        }
+        (TYPE_MEMBER, Some(RESOURCE_REQUIREMENTS_MEMBER)) => Some(wrapped(format!(
+            "{value} is not a supported type for resourceRequirement."
+        ))),
         // `Device$permissions` (`DeviceCgroupPermission`). Recorded for
         // `RegisterJobDefinition`'s `containerProperties.linuxParameters.devices`: a
         // definition can expose many devices, each with several permissions, so the sentence
@@ -184,51 +256,87 @@ fn recorded_detail(refused: &RefusedEnumValue<'_>) -> Option<String> {
         // and closes with no period.
         (PERMISSIONS_MEMBER, Some(DEVICES_MEMBER)) => {
             let device = device_host_path(refused.body, &segments[..position])?;
-            Some(format!("Invalid permission: {value} for device {device}"))
+            Some(wrapped(format!(
+                "Invalid permission: {value} for device {device}"
+            )))
         }
         // `ServiceJobEvaluateOnExit$action` (`ServiceJobRetryAction`). Recorded for
         // `SubmitServiceJob`: AWS names the STRUCTURE, says "must be from", and lists the
         // declared values lower-cased and in alphabetical order — which is how the member
         // whose own doc says "the values aren't case sensitive" (`EvaluateOnExit$action`,
         // the job plane's spelling of the same structure) states the set it admits.
-        (ACTION_MEMBER, Some(EVALUATE_ON_EXIT_MEMBER)) => Some(format!(
+        (ACTION_MEMBER, Some(EVALUATE_ON_EXIT_MEMBER)) => Some(wrapped(format!(
             "EvaluateOnExit action must be from [{}].",
             lowercased_alphabetical(refused.allowed).join(", ")
-        )),
+        ))),
+        // `JobStateTimeLimitAction$action` (`JobStateTimeLimitActionsAction`). Recorded for
+        // `CreateJobQueue`: the validator reading this list states one fixed clause and the
+        // actions valid for the queue the REQUEST configures — one of the two single-value
+        // sets the member's doc gives, not the enum as a whole
+        // ([`super::supported_job_state_time_limit_actions`]) — echoes nothing of the value,
+        // and is answered BARE, as the sibling rule of the same validator is
+        // ([`super::job_action_wait_time_detail`]).
+        (ACTION_MEMBER, Some(JOB_STATE_TIME_LIMIT_ACTIONS_MEMBER)) => {
+            Some(bare(super::invalid_job_action_detail(
+                super::supported_job_state_time_limit_actions(configures_service_queue(refused)),
+            )))
+        }
+        // `JobStateTimeLimitAction$state` (`JobStateTimeLimitActionsState`). Recorded for
+        // `CreateJobQueue`: the same validator as the action above, so the same form — one
+        // fixed clause, the values the member admits, nothing echoed and no envelope.
+        (STATE_MEMBER, Some(JOB_STATE_TIME_LIMIT_ACTIONS_MEMBER)) => {
+            Some(bare(super::invalid_job_state_detail(refused.allowed)))
+        }
         // `QuotaShareResourceSharingConfiguration$strategy`
         // (`QuotaShareResourceSharingStrategy`). Recorded for `CreateQuotaShare`.
-        (STRATEGY_MEMBER, Some(RESOURCE_SHARING_CONFIGURATION_MEMBER)) => Some(
-            invalid_value_detail("strategy", "strategies", value, &bare_set(refused.allowed)),
-        ),
+        (STRATEGY_MEMBER, Some(RESOURCE_SHARING_CONFIGURATION_MEMBER)) => {
+            Some(wrapped(invalid_value_detail(
+                "strategy",
+                "strategies",
+                value,
+                &bare_set(refused.allowed),
+            )))
+        }
         // `QuotaSharePreemptionConfiguration$inSharePreemption`
         // (`QuotaShareInSharePreemptionState`). Recorded for `CreateQuotaShare`: AWS names
         // the member in camelCase, verbatim from the model, in both clauses.
-        (IN_SHARE_PREEMPTION_MEMBER, _) => Some(invalid_value_detail(
+        (IN_SHARE_PREEMPTION_MEMBER, _) => Some(wrapped(invalid_value_detail(
             "inSharePreemption state",
             "inSharePreemption states",
             value,
             &bare_set(refused.allowed),
-        )),
+        ))),
         // `CreateServiceEnvironment$serviceEnvironmentType` (`ServiceEnvironmentType`).
         // Recorded with the accepted values rendered as DOUBLE-QUOTED strings, unlike every
         // other list in this module.
-        (SERVICE_ENVIRONMENT_TYPE_MEMBER, _) => Some(invalid_value_detail(
+        (SERVICE_ENVIRONMENT_TYPE_MEMBER, _) => Some(wrapped(invalid_value_detail(
             "service environment type",
             "service environment types",
             value,
             &quoted_set(refused.allowed),
-        )),
+        ))),
         // The `jobStatus` member of a LISTING (`ListJobs`, `ListServiceJobs`): AWS echoes the
         // status it rejected and lists the statuses the member's own enum declares. Recorded
         // for `ListJobs` with a value that is no `JobStatus` in any case; the service-job
         // listing selects on the same kind of member and is worded from the set ITS member
         // declares, which the walk hands over.
-        (JOB_STATUS_MEMBER, None) => Some(invalid_value_detail(
-            "job status",
-            "statuses",
-            value,
-            &bare_set(refused.allowed),
-        )),
+        (JOB_STATUS_MEMBER, None) => {
+            let detail =
+                invalid_value_detail("job status", "statuses", value, &bare_set(refused.allowed));
+            // One sentence, two layers: the job plane's listing is recorded answering it
+            // inside the frontend envelope and the service-job plane's own listing
+            // ([`BARE_JOB_STATUS_OPERATIONS`]) answering it alone.
+            Some(
+                if refused
+                    .operation
+                    .is_some_and(|operation| BARE_JOB_STATUS_OPERATIONS.contains(&operation))
+                {
+                    bare(detail)
+                } else {
+                    wrapped(detail)
+                },
+            )
+        }
         // The `state` member: the same name on four resources, and AWS words the job
         // queue's with the resource's name and the quota share's and the service
         // environment's without it, so the operation is what tells them apart. The
@@ -243,15 +351,41 @@ fn recorded_detail(refused: &RefusedEnumValue<'_>) -> Option<String> {
             } else {
                 return None;
             };
-            Some(invalid_value_detail(
+            Some(wrapped(invalid_value_detail(
                 noun,
                 "states",
                 value,
                 &bare_set(refused.allowed),
-            ))
+            )))
         }
         _ => None,
     }
+}
+
+/// Whether the queue the refused entry was being attached to runs its work through SERVICE
+/// environments, which is what decides the actions a `jobStateTimeLimitActions` entry may
+/// name ([`super::queue_runs_service_environments`]).
+///
+/// The queue the request RECONFIGURES, where it reconfigures one
+/// ([`RefusedEnumValue::queue_runs_service_environments`]), and otherwise the queue the
+/// request itself configures — the `jobQueueType` it states, else the order it carries.
+/// A document that can not be read that way at all configures no service queue, which is the
+/// kind a queue has unless its order says otherwise.
+fn configures_service_queue(refused: &RefusedEnumValue<'_>) -> bool {
+    if let Some(stored) = refused.queue_runs_service_environments {
+        return stored;
+    }
+    let Ok(document) = ::serde_json::from_slice::<Value>(refused.body) else {
+        return false;
+    };
+    let stated = document
+        .get(JOB_QUEUE_TYPE_MEMBER)
+        .and_then(Value::as_str);
+    let orders_service_environments = document
+        .get(SERVICE_ENVIRONMENT_ORDER_MEMBER)
+        .and_then(Value::as_array)
+        .is_some_and(|entries| !entries.is_empty());
+    super::queue_runs_service_environments(stated, orders_service_environments)
 }
 
 /// The form most of these refusals take: what was invalid, the value that was refused, and
@@ -526,6 +660,116 @@ mod tests {
                 built, case.expected,
                 "case {}: expected the sentence AWS words this member with, got {built:?}",
                 case.label
+            );
+        }
+    }
+
+    /// RULE (the envelope is recorded per sentence): the validator reading a
+    /// `jobStateTimeLimitActions` entry and the service-job plane's own listing state their
+    /// sentence ALONE, while every other member's is wrapped by the frontend that raised it.
+    #[test]
+    fn each_sentence_carries_the_envelope_it_is_recorded_with() {
+        let actions = declared(&["CANCEL", "TERMINATE"]);
+        let states = declared(&["RUNNABLE"]);
+        let statuses = declared(&["SUBMITTED", "RUNNING"]);
+        let queue_states = declared(&["ENABLED", "DISABLED"]);
+        let service_queue =
+            br#"{"jobQueueType":"SAGEMAKER_TRAINING","serviceEnvironmentOrder":[{"order":1}]}"#;
+        let compute_queue = br#"{"computeEnvironmentOrder":[{"order":1}]}"#;
+
+        // (case, the refusal, the sentence, whether it is enveloped)
+        let cases: Vec<(&str, EnumValueRefusal, &str, bool)> = vec![
+            (
+                "the action of a queue over service environments",
+                enum_value_refusal(
+                    &RefusedEnumValue::new(
+                        "jobStateTimeLimitActions.1.member.action",
+                        Some("SUSPEND"),
+                        &actions,
+                    )
+                    .in_request("CreateJobQueue", service_queue),
+                ),
+                "Invalid job action. Valid job actions: [TERMINATE]",
+                false,
+            ),
+            (
+                "the action of a queue over compute environments",
+                enum_value_refusal(
+                    &RefusedEnumValue::new(
+                        "jobStateTimeLimitActions.1.member.action",
+                        Some("SUSPEND"),
+                        &actions,
+                    )
+                    .in_request("CreateJobQueue", compute_queue),
+                ),
+                "Invalid job action. Valid job actions: [CANCEL]",
+                false,
+            ),
+            (
+                "the action of a RECONFIGURED service queue, whose kind the request does not state",
+                enum_value_refusal(
+                    &RefusedEnumValue::new(
+                        "jobStateTimeLimitActions.1.member.action",
+                        Some("SUSPEND"),
+                        &actions,
+                    )
+                    .in_request("UpdateJobQueue", br#"{"jobQueue":"q"}"#)
+                    .on_job_queue(Some(true)),
+                ),
+                "Invalid job action. Valid job actions: [TERMINATE]",
+                false,
+            ),
+            (
+                "the state of a time-limit entry",
+                enum_value_refusal(
+                    &RefusedEnumValue::new(
+                        "jobStateTimeLimitActions.1.member.state",
+                        Some("RUNNING"),
+                        &states,
+                    )
+                    .in_request("CreateJobQueue", compute_queue),
+                ),
+                "Invalid job state. Valid job states: [RUNNABLE]",
+                false,
+            ),
+            (
+                "the service-job plane's listing status",
+                enum_value_refusal(
+                    &RefusedEnumValue::new("jobStatus", Some("QUEUED"), &statuses)
+                        .in_request("ListServiceJobs", b"{}"),
+                ),
+                "Invalid job status QUEUED. Valid statuses are [SUBMITTED, RUNNING].",
+                false,
+            ),
+            (
+                "the job plane's listing status",
+                enum_value_refusal(
+                    &RefusedEnumValue::new("jobStatus", Some("QUEUED"), &statuses)
+                        .in_request("ListJobs", b"{}"),
+                ),
+                "Invalid job status QUEUED. Valid statuses are [SUBMITTED, RUNNING].",
+                true,
+            ),
+            (
+                "a job queue's state",
+                enum_value_refusal(
+                    &RefusedEnumValue::new("state", Some("PAUSED"), &queue_states)
+                        .in_request("CreateJobQueue", b"{}"),
+                ),
+                "Invalid job queue state PAUSED. Valid states are [ENABLED, DISABLED].",
+                true,
+            ),
+        ];
+
+        for (case, refusal, detail, enveloped) in cases {
+            assert_eq!(
+                refusal.detail, detail,
+                "case {case}: expected the sentence AWS words this member with, got {:?}",
+                refusal.detail
+            );
+            assert_eq!(
+                refusal.enveloped, enveloped,
+                "case {case}: expected enveloped: {enveloped}, got {refusal:?}"
             );
         }
     }

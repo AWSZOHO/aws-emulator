@@ -534,6 +534,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             node_properties.as_mut(),
             ecs_properties.as_mut(),
         );
+        // A device cgroup permission is read without regard to case, and the case the
+        // request SPELLED it with is the one AWS keeps, so the revision is stored carrying
+        // that spelling and every later read of it reports what was really sent
+        // ([`crate::service::frontend_values::keep_sent_device_permissions`]).
+        crate::service::frontend_values::keep_sent_device_permissions(
+            container_properties.as_mut(),
+            node_properties.as_mut(),
+            ecs_properties.as_mut(),
+        );
         // "If one isn't specified, the LATEST platform version is used by default"
         // (`FargatePlatformConfiguration$platformVersion` and
         // `EcsTaskProperties$platformVersion`). The version decides how the job will

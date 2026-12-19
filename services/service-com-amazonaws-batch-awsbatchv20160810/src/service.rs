@@ -219,9 +219,11 @@ fn bounded_value_message(violation: &Violation) -> Option<String> {
 /// of any other class.
 ///
 /// A value outside the closed set a member's enum declares is a rule AWS Batch states
-/// ITSELF: the frontend envelope over the sentence the validator of THAT member words it
-/// with ([`crate::state::enum_value_detail`]) — which names the member as the API spells it
-/// and, for most of them, echoes the value it rejected. Every enum member of this service is
+/// ITSELF: the sentence the validator of THAT member words it with
+/// ([`crate::state::enum_value_refusal`]) — which names the member as the API spells it
+/// and, for most of them, echoes the value it rejected — inside Batch's frontend envelope
+/// where that validator's refusal is recorded wrapped, and alone where it is recorded bare.
+/// Every enum member of this service is
 /// a plain `String` in the generated input types, so the boundary validator is what finds
 /// the value — but the words are the service's, which is why they are chosen here instead of
 /// left to the framework's generic constraint rendering.
@@ -241,12 +243,19 @@ fn enum_membership_message(violation: &Violation) -> Option<String> {
         violation.value.as_deref(),
         allowed,
     );
-    let detail = served_request::with_served_request(|served| {
-        crate::state::enum_value_detail(&refused.in_request(&served.operation, &served.body))
+    let refusal = served_request::with_served_request(|served| {
+        crate::state::enum_value_refusal(
+            &refused
+                .in_request(&served.operation, &served.body)
+                .on_job_queue(served.queue_runs_service_environments),
+        )
     })
-    .unwrap_or_else(|| crate::state::enum_value_detail(&refused));
+    .unwrap_or_else(|| crate::state::enum_value_refusal(&refused));
+    if !refusal.enveloped {
+        return Some(refusal.detail);
+    }
     Some(crate::state::client_exception_message(
-        &detail,
+        &refusal.detail,
         &crate::state::new_request_id(),
     ))
 }
@@ -350,8 +359,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The MESSAGE is the service's own wherever Batch states the rule itself: a value
         // inside a member the request may not carry at all is answered by the sentence
         // naming that member ([`inapplicable_member_message`]), a member outside the closed
-        // set its enum declares with Batch's frontend envelope over that member's own
-        // refusal sentence ([`enum_membership_message`]), and a value outside a published
+        // set its enum declares with that member's own refusal sentence — inside Batch's
+        // frontend envelope where the validator that raised it is recorded wrapping it
+        // ([`enum_membership_message`]) — and a value outside a published
         // range with that member's own sentence ([`bounded_value_message`]) — because the
         // framework's generic constraint rendering is not what this API emits: it names a
         // dotted member path and states one clause for every member, where Batch names the

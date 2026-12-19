@@ -219,8 +219,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the same request. Both requests will succeed, but the update will only happen
         // once." The identical repeat therefore answers the response the first request
         // computed and applies no arithmetic; a token carrying a DIFFERENT payload is
-        // refused, because the service cannot honour one token for two updates (the rule
-        // `SubmitServiceJob`'s own token already follows here).
+        // refused, in the fixed sentence this operation words that conflict with — naming
+        // the class of request and nothing of the call
+        // ([`batch::CONSUMABLE_RESOURCE_TOKEN_CONFLICT`]) — because the service cannot honour
+        // one token for two updates (the rule `SubmitServiceJob`'s own token already follows
+        // here).
         let digest = request_digest(&input);
         if let Some(token) = input.client_token.as_deref() {
             if let Some(applied) = state.consumable_resource_update_for_token(token, now) {
@@ -232,10 +235,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     });
                 }
                 return Err(UpdateConsumableResourceErrorModeled::ClientException(
-                    batch::client_exception(format!(
-                        "clientToken {token} was already used for a different \
-                         UpdateConsumableResource request"
-                    )),
+                    batch::client_exception(batch::CONSUMABLE_RESOURCE_TOKEN_CONFLICT),
                 )
                 .into());
             }

@@ -49,6 +49,21 @@ pub struct ServedRequest {
     /// serving path admits a body at (`vendor/server`: a larger one is answered 413 before
     /// any handler sees it) rather than anything a caller can choose freely.
     pub body: Vec<u8>,
+    /// The body exactly as the CALLER sent it, for a request this service's frontend reads
+    /// differently from the document it dispatched ([`super::frontend_values`]), and `None`
+    /// for every request dispatched exactly as it arrived.
+    ///
+    /// One rule of that frontend resolves a value to the spelling the modelled member holds
+    /// while AWS KEEPS the spelling the caller sent, so the resource the handler stores is
+    /// built from the request as sent. Kept only where the two documents differ, so an
+    /// untouched request carries one copy and not two.
+    pub as_sent: Option<Vec<u8>>,
+    /// Whether the job queue this request RECONFIGURES dispatches its work to service
+    /// environments, for the refusal worded from the kind of queue a
+    /// `jobStateTimeLimitActions` entry is being attached to
+    /// ([`crate::state::reconfigured_job_queue_kind`]); `None` for a request that
+    /// reconfigures no stored job queue.
+    pub queue_runs_service_environments: Option<bool>,
 }
 
 tokio::task_local! {
@@ -85,6 +100,8 @@ mod tests {
         let request = ServedRequest {
             operation: "CreateJobQueue".to_string(),
             body: b"{\"state\":\"PAUSED\"}".to_vec(),
+            as_sent: None,
+            queue_runs_service_environments: None,
         };
         let read = serving(request, async {
             with_served_request(|served| (served.operation.clone(), served.body.clone()))

@@ -21,7 +21,9 @@
 //! * the fair-share scheduling policy "can be replaced but not removed", and a queue
 //!   created without one "can't have a fair-share scheduling policy added";
 //! * `jobStateTimeLimitActions` entries keep the documented `maxTimeSeconds` bounds
-//!   ([`crate::state::validate_job_state_time_limit_actions`]);
+//!   ([`crate::state::validate_job_state_time_limit_actions`]) and name an action the kind of
+//!   queue they are attached to supports
+//!   ([`crate::state::validate_job_state_time_limit_action_kinds`]);
 //! * a refused update writes NOTHING: every check runs before the first field is set.
 //!
 //! An accepted update leaves the queue in the non-terminal `UPDATING` status, which the
@@ -381,6 +383,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         if let Some(actions) = input.job_state_time_limit_actions.as_deref() {
             batch::validate_job_state_time_limit_actions(actions).map_err(|detail| {
+                UpdateJobQueueError::from(UpdateJobQueueErrorModeled::ClientException(
+                    batch::client_exception(detail),
+                ))
+            })?;
+            // Which actions the entries may name is decided by the environments this queue
+            // dispatches to ([`batch::validate_job_state_time_limit_action_kinds`]): the
+            // type the queue was created with, and the order the update would leave it with
+            // for a queue whose type was never settled. Raised before the queue is
+            // reconfigured, so a refused update changes nothing.
+            batch::validate_job_state_time_limit_action_kinds(
+                actions,
+                batch::queue_runs_service_environments(
+                    stored.job_queue_type.as_deref(),
+                    !effective_service.is_empty(),
+                ),
+            )
+            .map_err(|detail| {
                 UpdateJobQueueError::from(UpdateJobQueueErrorModeled::ClientException(
                     batch::client_exception(detail),
                 ))

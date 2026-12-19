@@ -333,9 +333,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // received, these requests are considered the same request and the second request
         // is rejected": the identical repeat is the SAME request, so it resolves to the
         // job the first one minted and mints nothing; a token reused for a DIFFERENT
-        // request is refused, because the service cannot honour one token for two jobs.
+        // request is refused, because the service cannot honour one token for two jobs — in
+        // the fixed sentence this plane words that conflict with, naming the class of request
+        // and nothing of the call ([`batch::SERVICE_JOB_TOKEN_CONFLICT`]).
         let digest = request_digest(&input);
-        if let Some(token) = input.client_token.as_deref() {
+        // The token as the caller sent it: this plane holds `clientToken` to no length, so a
+        // token past the modelled maximum reaches the handler through the request as sent
+        // rather than in the member the constraint walk read
+        // (`crate::service::frontend_values`). Either way it is the token the job is keyed
+        // by.
+        let client_token = input
+            .client_token
+            .clone()
+            .or_else(crate::service::frontend_values::sent_client_token);
+        if let Some(token) = client_token.as_deref() {
+            // What the walk no longer bounds on this path, this service bounds itself: the
+            // token is kept on the record and compared against every stored service job's
+            // ([`batch::validate_client_token`]).
+            batch::validate_client_token(token).map_err(|detail| {
+                SubmitServiceJobError::from(SubmitServiceJobErrorModeled::ClientException(
+                    batch::client_exception(detail),
+                ))
+            })?;
             if let Some(existing) = state.service_job_by_client_token(token) {
                 if existing.request_digest.as_deref() == Some(digest.as_str()) {
                     return Ok(SubmitServiceJobOutput {
@@ -345,10 +364,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     });
                 }
                 return Err(SubmitServiceJobErrorModeled::ClientException(
-                    batch::client_exception(format!(
-                        "clientToken {token} was already used for a different \
-                         SubmitServiceJob request"
-                    )),
+                    batch::client_exception(batch::SERVICE_JOB_TOKEN_CONFLICT),
                 )
                 .into());
             }
@@ -386,7 +402,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             timeout_config: input.timeout_config,
             preemption_configuration: input.preemption_configuration,
             tags: input.tags,
-            client_token: input.client_token,
+            client_token,
             request_digest: Some(digest),
             // Nothing has been handed on to the service that runs the work yet: the
             // scheduler decides that, one span from now

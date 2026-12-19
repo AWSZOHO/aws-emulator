@@ -536,10 +536,11 @@ async fn a_client_token_makes_an_identical_repeat_the_same_request() {
         "case a token reused for a different payload: expected the modelled \
          ClientException, got {refused}"
     );
-    assert!(
-        error_message(&refused).contains("clientToken"),
-        "case a token reused for a different payload: expected the refusal to name \
-         clientToken, got {refused}"
+    assert_eq!(
+        error_message(&refused),
+        state::CONSUMABLE_RESOURCE_TOKEN_CONFLICT,
+        "case a token reused for a different payload: expected the sentence this operation \
+         words that conflict with, got {refused}"
     );
     let total = stored_total(&batch, "tokened").await;
     assert_eq!(

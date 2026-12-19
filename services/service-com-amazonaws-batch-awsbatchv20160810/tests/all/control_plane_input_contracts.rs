@@ -597,7 +597,8 @@ async fn a_node_ranges_network_configuration_is_refused_for_being_there() {
 
 /// RULE: a listing's `jobStatus` selects the same jobs in any case — the page the declared
 /// spelling answers — and a status that is no declared value in ANY case is refused with the
-/// sentence naming the status it rejected and the statuses the member admits.
+/// sentence naming the status it rejected and the statuses the member admits, inside the
+/// frontend envelope on the plane that is recorded wrapping it.
 ///
 /// The rows differ along the status (every value each listing's own enum declares), its
 /// SPELLING (lower, upper and capitalised), and the listing that carries it — `ListJobs` and
@@ -610,13 +611,20 @@ async fn a_listings_job_status_selects_in_any_case() {
     let environment = compute_environment(&batch, "status-case-env").await;
     let queue = job_queue(&batch, "status-case-queue", &environment).await;
 
-    // (the listing's URI, the value set its `jobStatus` member's enum declares)
-    let listings: [(&str, &[&str]); 2] = [
-        ("/v1/listjobs", shared_types::JOB_STATUS_VALUES),
-        ("/v1/listservicejobs", shared_types::SERVICE_JOB_STATUS_VALUES),
+    // (the listing's URI, the value set its `jobStatus` member's enum declares, whether the
+    // refusal of a status outside it is answered inside Batch's frontend envelope — the job
+    // plane's listing is recorded wrapping it and the service-job plane's own listing is
+    // recorded answering the sentence alone)
+    let listings: [(&str, &[&str], bool); 2] = [
+        ("/v1/listjobs", shared_types::JOB_STATUS_VALUES, true),
+        (
+            "/v1/listservicejobs",
+            shared_types::SERVICE_JOB_STATUS_VALUES,
+            false,
+        ),
     ];
 
-    for (uri, declared) in listings {
+    for (uri, declared, enveloped_refusal) in listings {
         for status in declared {
             for spelled in [
                 status.to_lowercase(),
@@ -656,7 +664,12 @@ async fn a_listings_job_status_selects_in_any_case() {
                 CLIENT_EXCEPTION,
                 "case {case}: expected the modelled {CLIENT_EXCEPTION}, got {refused}"
             );
-            let (stated, _request_id) = enveloped(&case, &error_message(&refused));
+            let message = error_message(&refused);
+            let stated = if enveloped_refusal {
+                enveloped(&case, &message).0
+            } else {
+                message.clone()
+            };
             assert!(
                 stated.starts_with(&format!("Invalid job status {rejected}. Valid statuses are [")),
                 "case {case}: expected the sentence to name the rejected status, got {stated:?}"

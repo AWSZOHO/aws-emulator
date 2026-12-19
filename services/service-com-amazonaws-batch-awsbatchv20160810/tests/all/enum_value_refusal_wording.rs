@@ -82,6 +82,12 @@ struct WordedMember {
     /// The same set as the generated types carry it (`shared_types::*_VALUES`, sorted),
     /// which is what `allowed` is checked against.
     declared: &'static [&'static str],
+    /// Whether this service's frontend reads the member in ANY CASE, which AWS is recorded
+    /// doing for a device's cgroup permissions and for a retry condition's action ("the
+    /// values aren't case sensitive"): a declared value in another case is then ACCEPTED, so
+    /// it is no row of a refusal table (`device_permission_case` and
+    /// `enum_value_refusal_wording`'s own canonical-case suite assert that acceptance).
+    reads_any_case: bool,
 }
 
 /// A `resourceRequirements` list whose first entry carries `value` as its type.
@@ -110,6 +116,7 @@ fn worded_members() -> Vec<WordedMember> {
     vec![
         WordedMember {
             label: "CreateComputeEnvironment computeResources.type",
+            reads_any_case: false,
             uri: "/v1/createcomputeenvironment",
             body: |value| {
                 json!({
@@ -130,6 +137,7 @@ fn worded_members() -> Vec<WordedMember> {
         },
         WordedMember {
             label: "UpdateComputeEnvironment computeResources.type",
+            reads_any_case: false,
             uri: "/v1/updatecomputeenvironment",
             body: |value| {
                 json!({
@@ -143,6 +151,7 @@ fn worded_members() -> Vec<WordedMember> {
         },
         WordedMember {
             label: "CreateJobQueue state",
+            reads_any_case: false,
             uri: "/v1/createjobqueue",
             body: |value| {
                 json!({
@@ -162,6 +171,7 @@ fn worded_members() -> Vec<WordedMember> {
         },
         WordedMember {
             label: "UpdateJobQueue state",
+            reads_any_case: false,
             uri: "/v1/updatejobqueue",
             body: |value| json!({"jobQueue": "jq-worded", "state": value}),
             detail: |value| {
@@ -172,6 +182,7 @@ fn worded_members() -> Vec<WordedMember> {
         },
         WordedMember {
             label: "CreateQuotaShare state",
+            reads_any_case: false,
             uri: "/v1/createquotashare",
             body: |value| {
                 json!({
@@ -191,6 +202,7 @@ fn worded_members() -> Vec<WordedMember> {
         },
         WordedMember {
             label: "UpdateQuotaShare state",
+            reads_any_case: false,
             uri: "/v1/updatequotashare",
             body: |value| json!({"quotaShareArn": "qs-worded", "state": value}),
             detail: |value| {
@@ -201,6 +213,7 @@ fn worded_members() -> Vec<WordedMember> {
         },
         WordedMember {
             label: "CreateQuotaShare resourceSharingConfiguration.strategy",
+            reads_any_case: false,
             uri: "/v1/createquotashare",
             body: |value| {
                 json!({
@@ -222,6 +235,7 @@ fn worded_members() -> Vec<WordedMember> {
         },
         WordedMember {
             label: "UpdateQuotaShare resourceSharingConfiguration.strategy",
+            reads_any_case: false,
             uri: "/v1/updatequotashare",
             body: |value| {
                 json!({
@@ -240,6 +254,7 @@ fn worded_members() -> Vec<WordedMember> {
         },
         WordedMember {
             label: "CreateQuotaShare preemptionConfiguration.inSharePreemption",
+            reads_any_case: false,
             uri: "/v1/createquotashare",
             body: |value| {
                 json!({
@@ -261,6 +276,7 @@ fn worded_members() -> Vec<WordedMember> {
         },
         WordedMember {
             label: "CreateServiceEnvironment state",
+            reads_any_case: false,
             uri: "/v1/createserviceenvironment",
             body: |value| {
                 json!({
@@ -278,6 +294,7 @@ fn worded_members() -> Vec<WordedMember> {
         },
         WordedMember {
             label: "UpdateServiceEnvironment state",
+            reads_any_case: false,
             uri: "/v1/updateserviceenvironment",
             body: |value| json!({"serviceEnvironment": "se-worded", "state": value}),
             detail: |value| {
@@ -288,6 +305,7 @@ fn worded_members() -> Vec<WordedMember> {
         },
         WordedMember {
             label: "CreateServiceEnvironment serviceEnvironmentType",
+            reads_any_case: false,
             uri: "/v1/createserviceenvironment",
             body: |value| {
                 json!({
@@ -308,6 +326,7 @@ fn worded_members() -> Vec<WordedMember> {
         WordedMember {
             label: "RegisterJobDefinition containerProperties.linuxParameters.devices \
                     permissions",
+            reads_any_case: true,
             uri: "/v1/registerjobdefinition",
             body: |value| {
                 json!({
@@ -330,6 +349,7 @@ fn worded_members() -> Vec<WordedMember> {
         },
         WordedMember {
             label: "RegisterJobDefinition containerProperties.resourceRequirements type",
+            reads_any_case: false,
             uri: "/v1/registerjobdefinition",
             body: |value| {
                 json!({
@@ -348,6 +368,7 @@ fn worded_members() -> Vec<WordedMember> {
         },
         WordedMember {
             label: "RegisterJobDefinition a node range's container resourceRequirements type",
+            reads_any_case: false,
             uri: "/v1/registerjobdefinition",
             body: |value| {
                 json!({
@@ -373,6 +394,7 @@ fn worded_members() -> Vec<WordedMember> {
         },
         WordedMember {
             label: "SubmitJob containerOverrides.resourceRequirements type",
+            reads_any_case: false,
             uri: "/v1/submitjob",
             body: |value| {
                 json!({
@@ -388,6 +410,7 @@ fn worded_members() -> Vec<WordedMember> {
         },
         WordedMember {
             label: "SubmitServiceJob retryStrategy.evaluateOnExit action",
+            reads_any_case: true,
             uri: "/v1/submitservicejob",
             body: |value| {
                 json!({
@@ -409,6 +432,7 @@ fn worded_members() -> Vec<WordedMember> {
         },
         WordedMember {
             label: "SubmitJob retryStrategy.evaluateOnExit action",
+            reads_any_case: true,
             uri: "/v1/submitjob",
             body: |value| {
                 json!({
@@ -440,6 +464,9 @@ fn other_case(value: &str) -> String {
 /// The FORMS a rejected value takes, per row: a value no enum of this service holds (the
 /// recorded one), a declared value in the other case, a declared value with a suffix, and a
 /// long value.
+///
+/// The other-case form is a refusal only for a member this service's frontend does NOT read
+/// in any case (`WordedMember::reads_any_case`).
 fn rejected_values(allowed: &[&str]) -> Vec<(String, String)> {
     let first = allowed.first().copied().unwrap_or_default();
     vec![
@@ -477,6 +504,16 @@ async fn each_worded_member_is_refused_in_its_own_sentence() {
         );
 
         for (form, value) in rejected_values(member.allowed) {
+            if member.reads_any_case
+                && member
+                    .allowed
+                    .first()
+                    .is_some_and(|first| value.eq_ignore_ascii_case(first))
+            {
+                // A declared value in another case is one this member ADMITS, so it is not a
+                // refusal to word.
+                continue;
+            }
             let case = format!("{} with {form}", member.label);
             let (status, refused) = batch.call(member.uri, (member.body)(&value)).await;
             assert_eq!(

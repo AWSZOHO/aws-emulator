@@ -29,7 +29,9 @@ fn bounds() -> (i64, i64) {
 }
 
 /// One `jobStateTimeLimitActions` entry carrying `seconds`. `state` has one modelled value
-/// (`RUNNABLE`); `action` is one of the two the model declares (`CANCEL`, `TERMINATE`).
+/// (`RUNNABLE`); `action` is the one a queue over COMPUTE environments supports (`CANCEL`),
+/// which is the kind of queue every case here carries the entry on — which action a queue of
+/// each kind supports is the subject of `job_state_time_limit_action_kinds`.
 fn action_entry(seconds: i64, action: &str) -> Value {
     json!({
         "reason": "MISCONFIGURATION:COMPUTE_ENVIRONMENT_MAX_RESOURCE",
@@ -94,7 +96,7 @@ async fn an_out_of_range_wait_time_is_refused_with_one_fixed_sentence() {
         },
         OutOfRange {
             name: "far below the minimum: zero",
-            actions: vec![action_entry(0, "TERMINATE")],
+            actions: vec![action_entry(0, "CANCEL")],
         },
         OutOfRange {
             name: "negative",
@@ -102,7 +104,7 @@ async fn an_out_of_range_wait_time_is_refused_with_one_fixed_sentence() {
         },
         OutOfRange {
             name: "far above the maximum",
-            actions: vec![action_entry(maximum * 10, "TERMINATE")],
+            actions: vec![action_entry(maximum * 10, "CANCEL")],
         },
         OutOfRange {
             name: "the largest value the Integer member can carry",
@@ -112,7 +114,7 @@ async fn an_out_of_range_wait_time_is_refused_with_one_fixed_sentence() {
             name: "the offending entry second, behind a valid one",
             actions: vec![
                 action_entry(minimum, "CANCEL"),
-                action_entry(minimum - 1, "TERMINATE"),
+                action_entry(minimum - 1, "CANCEL"),
             ],
         },
         OutOfRange {
@@ -243,7 +245,7 @@ async fn a_wait_time_inside_the_published_bounds_is_stored() {
         ),
         (
             "the published maximum",
-            vec![action_entry(maximum, "TERMINATE")],
+            vec![action_entry(maximum, "CANCEL")],
             vec![maximum],
         ),
         (
@@ -255,7 +257,7 @@ async fn a_wait_time_inside_the_published_bounds_is_stored() {
             "both bounds in one list, in that order",
             vec![
                 action_entry(maximum, "CANCEL"),
-                action_entry(minimum, "TERMINATE"),
+                action_entry(minimum, "CANCEL"),
             ],
             vec![maximum, minimum],
         ),

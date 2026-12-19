@@ -150,6 +150,18 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdHeaderOperation<En
                     let operation = routing_key(svc, req).unwrap_or_default().to_string();
                     let read = frontend_values::as_read(&operation, req);
                     let dispatched = read.as_ref().unwrap_or(req);
+                    let body = dispatched.body().bytes().unwrap_or_default().to_vec();
+                    // Which actions a `jobStateTimeLimitActions` entry of a RECONFIGURED
+                    // queue may name is a fact about that queue rather than about the
+                    // request, and the refusal seam reaches no state, so it is resolved here
+                    // — where this wrapper holds both the request and the engine — and put in
+                    // scope with it (see [`crate::state::reconfigured_job_queue_kind`]).
+                    let queue_runs_service_environments =
+                        crate::state::reconfigured_job_queue_kind(
+                            &*self.engine,
+                            &operation,
+                            &body,
+                        );
                     // The request this walk is serving, in scope for the whole of it: the
                     // framework refuses a bad value before any handler runs and words that
                     // refusal through a seam it hands no request, while Batch words some of
@@ -158,7 +170,16 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdHeaderOperation<En
                     // the refusal seam and the handler read one request.
                     let request = served_request::ServedRequest {
                         operation,
-                        body: dispatched.body().bytes().unwrap_or_default().to_vec(),
+                        body,
+                        // The request as SENT, kept only where the frontend read it
+                        // differently: one of its rules resolves a value the walk would
+                        // refuse while AWS keeps the spelling the caller sent, so the
+                        // handler that stores a resource built from that value reads the
+                        // original document back.
+                        as_sent: read
+                            .is_some()
+                            .then(|| req.body().bytes().unwrap_or_default().to_vec()),
+                        queue_runs_service_environments,
                     };
                     let served =
                         served_request::serving(request, op.run(svc, dispatched, ctx)).await;

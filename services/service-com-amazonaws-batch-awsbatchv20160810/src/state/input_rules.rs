@@ -315,6 +315,43 @@ pub fn compute_resource_subnets_detail(resources: &ComputeResource) -> Option<&'
         .then_some(SUBNETS_REQUIRED)
 }
 
+/// How AWS Batch words the refusal of a `clientToken` already used for a request that asked
+/// for something ELSE.
+///
+/// `ClientRequestToken` is an `@idempotencyToken` of `@length 1..64`, and a token names ONE
+/// request: "two update requests with identical payloads and `clientToken`s … are considered
+/// the same request", so the same token carrying different parameters is a request the
+/// service cannot honour under that token. Each operation that takes the token publishes its
+/// OWN fixed sentence for the conflict, and every one of them is fixed text ALONE: it names
+/// the class of request the token was reused across and NOTHING of the call — not the token,
+/// which is the caller's own value and would make a text a client matches on unmatchable.
+/// Both sentences below are recorded behaviour, each on the operation it is stated under.
+pub const CONSUMABLE_RESOURCE_TOKEN_CONFLICT: &str = "Consumable resource update requests \
+     cannot have the same client token with different parameters.";
+
+/// The same conflict on `SubmitServiceJob`, in the sentence that plane states (see
+/// [`CONSUMABLE_RESOURCE_TOKEN_CONFLICT`]).
+pub const SERVICE_JOB_TOKEN_CONFLICT: &str =
+    "Service job requests cannot have the same client token.";
+
+/// Whether `token` fits [`super::limits::MAX_CLIENT_TOKEN_BYTES`], the refusal detail naming
+/// its size and the maximum otherwise.
+///
+/// The service-job plane does not hold its `clientToken` to the model's published maximum
+/// ([`crate::service::frontend_values`]), so what it stores is held to this service's own
+/// ceiling: the token is kept on the record the submit mints and compared against every stored
+/// job's, and nothing else bounds a value the caller chooses.
+pub fn validate_client_token(token: &str) -> Result<(), String> {
+    if token.len() > super::limits::MAX_CLIENT_TOKEN_BYTES {
+        return Err(format!(
+            "clientToken is {} bytes: at most {} are stored",
+            token.len(),
+            super::limits::MAX_CLIENT_TOKEN_BYTES
+        ));
+    }
+    Ok(())
+}
+
 /// What AWS Batch answers a submit whose `timeout.attemptDurationSeconds` is below the
 /// minimum the member documents.
 ///
