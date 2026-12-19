@@ -1046,6 +1046,13 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for FinishedEnvelope<Eng> {
             // so the one bounded clock that materialises it is (re)started here, with no store
             // lock held ([`crate::state::drive_guest_boots`]).
             crate::state::drive_guest_boots(&*self.engine);
+            // The FLOW LOG leg, in the same place and for the same reason: a flow log of this
+            // account publishes its records for as long as it exists, and the client that
+            // created it then reads its DESTINATION rather than this service, so the one clock
+            // that closes its aggregation windows and delivers them is (re)started here too,
+            // with no store lock held ([`crate::state::drive_flow_log_delivery`]). It publishes
+            // nothing itself and starts nothing when no flow log of the store publishes.
+            crate::state::drive_flow_log_delivery(ctx, &self.engine);
             response
         })
     }

@@ -126,15 +126,26 @@ const MIN_DELIVERY_WAIT: Duration = Duration::from_millis(50);
 /// since — at least this often.
 const MAX_DELIVERY_WAIT: Duration = Duration::from_secs(5);
 
-/// How many times one delivery clock wakes up before it stands down.
+/// How long one delivery clock runs before it stands down.
 ///
-/// A backstop, not a schedule: it bounds the work one request can start, and the next write to
-/// a flow log starts a clock again if none is running.
-const MAX_CLOCK_WAKE_UPS: usize = 2_000;
+/// A bound on the work ONE request can start: a clock that has been running this long stands
+/// down whatever is still publishing, and the next call of this service starts one again
+/// ([`drive_flow_log_delivery`]), so no single `CreateFlowLogs` can start a task that runs for
+/// the life of the process. A SPAN rather than a count of wake-ups, because a wake-up does a
+/// bounded amount of work ([`MAX_WINDOWS_PER_PASS_TOTAL`]) but waits as little as
+/// [`MIN_DELIVERY_WAIT`]: a count would stand the clock down within seconds of a store whose
+/// flow logs are publishing, which is the one thing a publisher may not do.
+const MAX_CLOCK_RUN: Duration = Duration::from_secs(60 * 60);
 
 /// How many windows of ONE flow log a single pass publishes — a bound on the work one wake-up
 /// does, the way [`super::nat_gateway_metrics`] bounds its own pass.
 const MAX_WINDOWS_PER_PASS: u32 = 4;
+
+/// How many windows a single pass publishes ACROSS every flow log of the store — the bound on
+/// the PRODUCT, so a store holding many flow logs costs no more per wake-up than one holding a
+/// few. A flow log a pass did not reach still owes its windows, which the next wake-up (at most
+/// [`MIN_DELIVERY_WAIT`] later) publishes: nothing is dropped by the bound.
+const MAX_WINDOWS_PER_PASS_TOTAL: usize = 64;
 
 /// How far back a pass REACHES for the windows it still owes.
 ///
@@ -244,6 +255,9 @@ pub const TRAFFIC_TYPE_ALL: &str = "ALL";
 struct DueDelivery {
     /// The flow log the records belong to, so the outcome is recorded against it.
     flow_log_id: String,
+    /// The Region the group is addressed in — the flow log's own
+    /// ([`super::FlowLogRecord::region`]).
+    region: String,
     /// "The name of the flow log group" (`FlowLog$LogGroupName`).
     log_group: String,
     /// "The ARN of the IAM role allows the service to publish logs to CloudWatch Logs"
@@ -286,28 +300,35 @@ fn flow_log_stream_name(network_interface_id: &str, traffic_type: Option<&str>) 
     }
 }
 
-/// Publish every flow-log window the clock has already made due, and start the one bounded
-/// in-process task that waits for the next one.
+/// Publish every flow-log window the clock has already made due, and start the one in-process
+/// task that waits for the next one.
 ///
-/// Called by the writes that create and delete a flow log — never by a read: what this
-/// materialises is what the stored windows have already made due, so what a caller sees does
-/// not depend on whether anybody called.
+/// Called by the writes that create and delete a flow log, and by this service's front door
+/// after every call it serves — never by a read alone: what this materialises is what the
+/// stored windows have already made due, so what a caller sees does not depend on whether
+/// anybody called. Starting it where every call passes is what makes the publisher of a store
+/// that still holds flow logs self-healing, the way the guest-boot clock is
+/// ([`super::drive_guest_boots`]): a client that creates a flow log and then reads only its
+/// DESTINATION makes no further call of this service, so a clock that had stood down would
+/// leave that destination empty for ever.
 ///
 /// With no async runtime to spawn onto there is no clock, and nothing is published until the
 /// next write — the router always runs on one.
+///
+/// The clock carries NO Region of its own: one store holds the flow logs of every Region, and
+/// each publishes into its own ([`super::FlowLogRecord::region`]), so which call started the
+/// clock decides nothing about where anything is delivered.
 pub fn drive_flow_log_delivery<Eng: Send + Sync + 'static>(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     engine: &Arc<Eng>,
-    region: &str,
 ) {
-    spawn_flow_log_delivery_clock(ctx.callback(), engine, region);
+    spawn_flow_log_delivery_clock(ctx.callback(), engine);
 }
 
 /// Start the ONE delivery clock of this store, unless a clock is already driving it.
 fn spawn_flow_log_delivery_clock<Eng: Send + Sync + 'static>(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     engine: &Arc<Eng>,
-    region: &str,
 ) {
     let Some(state) = super::service_state(&**engine) else {
         return;
@@ -320,14 +341,21 @@ fn spawn_flow_log_delivery_clock<Eng: Send + Sync + 'static>(
     };
     let callback = callback.clone();
     let engine = Arc::clone(engine);
-    let region = region.to_string();
     let claimed = ::engine::ServiceState::clone(&state);
     let handle = runtime.spawn(async move {
-        // `true` only if the wake-up cap is what ended the loop; a clock that ran out of work
-        // has already released its claim inside the one critical section that observed it.
+        // `true` while the loop is still the clock's own: a clock that ran out of flow logs to
+        // publish for has already released its claim inside the one critical section that
+        // observed it, and the other way out of the loop is the run cap it stood down on.
         let mut capped = true;
-        for _ in 0..MAX_CLOCK_WAKE_UPS {
-            let Some(wait) = next_wait_or_release(&mut state.lock(), generation) else {
+        let started = ::std::time::Instant::now();
+        while started.elapsed() < MAX_CLOCK_RUN {
+            // The guard is taken and dropped by THIS statement: a `while let` whose scrutinee
+            // borrows it would hold it across the wait below, which no task of this crate may
+            // do.
+            let next = next_wait_or_release(&mut state.lock(), generation);
+            let Some(wait) = next else {
+                // Nothing of this store publishes any more, and the claim was given up inside
+                // the critical section that observed it.
                 capped = false;
                 break;
             };
@@ -335,7 +363,7 @@ fn spawn_flow_log_delivery_clock<Eng: Send + Sync + 'static>(
             // window from costing a CPU-bound spin, and it hands the runtime back between
             // wake-ups.
             ::tokio::time::sleep(wait).await;
-            settle_flow_log_delivery(&callback, &*engine, &region).await;
+            settle_flow_log_delivery(&callback, &*engine).await;
         }
         if capped {
             // Only THIS clock's claim, so a clock started since keeps its own.
@@ -426,7 +454,6 @@ fn next_wait_or_release(store: &mut Ec2State, generation: u64) -> Option<Duratio
 pub async fn settle_flow_log_delivery<Eng: Send + Sync + 'static>(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     engine: &Eng,
-    region: &str,
 ) {
     let Some(state) = super::service_state(engine) else {
         return;
@@ -437,9 +464,9 @@ pub async fn settle_flow_log_delivery<Eng: Send + Sync + 'static>(
         // anybody called — materialising it is this store's own owed write, and the interfaces
         // a flow log captures are read after it.
         store.materialize_due_transitions();
-        due_deliveries(&mut store, SystemTime::now(), region)
+        due_deliveries(&mut store, SystemTime::now())
     };
-    super::flow_log_s3_objects::deliver_objects(callback, region, objects).await;
+    super::flow_log_s3_objects::deliver_objects(callback, objects).await;
     for delivery in due {
         if let Some(role_arn) = delivery.deliver_logs_permission_arn.as_deref() {
             // The write the records are put in the group with is made UNDER this role, so a
@@ -450,7 +477,7 @@ pub async fn settle_flow_log_delivery<Eng: Send + Sync + 'static>(
             // authority on what it may do ([`role_withholds_the_delivery_write`]).
             if role_withholds_the_delivery_write(
                 callback,
-                region,
+                &delivery.region,
                 role_arn,
                 &delivery.log_group,
             )
@@ -467,7 +494,7 @@ pub async fn settle_flow_log_delivery<Eng: Send + Sync + 'static>(
             }
             let delivered = ::service_common::cloudwatch_logs::delivered_stamped_over(
                 callback,
-                region,
+                &delivery.region,
                 &delivery.log_group,
                 &stream.log_stream,
                 &stream.events,
@@ -584,12 +611,18 @@ fn publishes_into_log_group(view: &FlowLog) -> bool {
 /// a flow of packets is captured and aggregated into a flow log record",
 /// `FlowLog$MaxAggregationInterval`), so a flow log created with a shorter interval than this
 /// emulator's own span captures over its own.
+///
+/// Never ZERO, whatever the stored value says: a window is a SPAN of time a flow of packets is
+/// aggregated over, and a span of no length is no window at all — one would leave the capture
+/// cursor exactly where it was, so a pass would report the same instant as published for ever
+/// ([`due_windows`] refuses such a window too). The floor is the shortest wait this clock takes
+/// ([`MIN_DELIVERY_WAIT`]).
 fn capture_window_of(view: &FlowLog) -> Duration {
     let stated = view
         .max_aggregation_interval
         .and_then(|seconds| u64::try_from(seconds).ok())
         .map_or(FLOW_LOG_CAPTURE_WINDOW, Duration::from_secs);
-    FLOW_LOG_CAPTURE_WINDOW.min(stated)
+    FLOW_LOG_CAPTURE_WINDOW.min(stated).max(MIN_DELIVERY_WAIT)
 }
 
 /// What every flow log of this store owes at `now`, advancing each past the windows it
@@ -599,10 +632,13 @@ fn capture_window_of(view: &FlowLog) -> Duration {
 /// One pass over the windows for both, because both carry the same records: a flow log's
 /// records are what its `LogFormat` and its `TrafficType` make of the flows its interfaces
 /// carried, and nothing about them depends on which kind of destination reads them.
+///
+/// Each flow log is published in ITS OWN Region ([`super::FlowLogRecord::region`]): one store
+/// holds the flow logs of every Region, so the Region a destination is addressed in, and the
+/// one a record's `region` field reports, come off the flow log rather than off any call.
 fn due_deliveries(
     store: &mut Ec2State,
     now: SystemTime,
-    region: &str,
 ) -> (Vec<DueDelivery>, Vec<super::flow_log_s3_objects::DueObject>) {
     let publishing: BTreeSet<String> = store
         .flow_logs
@@ -619,15 +655,24 @@ fn due_deliveries(
     let account_id = ::engine::emulator_account_id();
     let mut due: Vec<DueDelivery> = Vec::new();
     let mut objects: Vec<super::flow_log_s3_objects::DueObject> = Vec::new();
+    // The windows this pass has taken across every flow log of the store
+    // ([`MAX_WINDOWS_PER_PASS_TOTAL`]): the bound on the PRODUCT, so one wake-up costs the same
+    // whether the store holds one flow log or a hundred. A flow log this pass does not reach
+    // still owes its windows, and the next wake-up takes them.
+    let mut taken: usize = 0;
     for flow_log_id in publishing {
+        if taken >= MAX_WINDOWS_PER_PASS_TOTAL {
+            break;
+        }
         let windows = due_windows(store, &flow_log_id, now);
         if windows.is_empty() {
             continue;
         }
-        let Some(view) = store
+        taken = taken.saturating_add(windows.len());
+        let Some((view, region)) = store
             .flow_logs
             .get(&flow_log_id)
-            .map(|record| record.view.clone())
+            .map(|record| (record.view.clone(), record.region.clone()))
         else {
             continue;
         };
@@ -653,7 +698,7 @@ fn due_deliveries(
                     &log_format,
                     version,
                     account_id,
-                    region,
+                    &region,
                     &interface,
                     (*window_start, *window_end),
                 ) {
@@ -675,6 +720,7 @@ fn due_deliveries(
             if let Some(log_group) = view.log_group_name.clone() {
                 due.push(DueDelivery {
                     flow_log_id: flow_log_id.clone(),
+                    region: region.clone(),
                     log_group,
                     deliver_logs_permission_arn: view.deliver_logs_permission_arn.clone(),
                     streams,
@@ -685,7 +731,7 @@ fn due_deliveries(
             if let Some(object) = super::flow_log_s3_objects::due_object(
                 &view,
                 &flow_log_id,
-                region,
+                &region,
                 window_end,
                 records,
             ) {
@@ -793,6 +839,10 @@ fn log_group_arns(region: &str, log_group: &str) -> [String; 2] {
 /// anything could have been captured in — and one that has published owes the windows whose
 /// span has passed since its last, at most [`MAX_WINDOWS_PER_PASS`] of them and reaching no
 /// further back than [`MAX_BACKFILL_WINDOWS`].
+///
+/// A window has to ADVANCE the capture to be a window at all: one whose end is not past its
+/// start covers no span, reports no flow and would leave the cursor where it was, so none is
+/// ever taken ([`capture_window_of`] floors the span for the same reason).
 fn due_windows(
     store: &mut Ec2State,
     flow_log_id: &str,
@@ -823,9 +873,12 @@ fn due_windows(
         }
     }
     let mut windows: Vec<(SystemTime, SystemTime)> = Vec::new();
+    if window.is_zero() {
+        return windows;
+    }
     while windows.len() < MAX_WINDOWS_PER_PASS as usize {
         let end = *published_through + window;
-        if end > now {
+        if end > now || end <= *published_through {
             break;
         }
         windows.push((*published_through, end));
@@ -977,15 +1030,17 @@ mod tests {
     }
 
     /// The window a flow log captures over is never longer than the MAXIMUM the flow log
-    /// states, and is this emulator's own span for every value at or above it.
+    /// states, is this emulator's own span for every value at or above it, and is never a span
+    /// of NO length: a window of no length covers no traffic and advances no capture.
     #[test]
     fn the_capture_window_is_never_longer_than_the_flow_log_states() {
         // (case, the MaxAggregationInterval of the flow log, the window it captures over)
-        let cases: [(&str, Option<i32>, Duration); 5] = [
+        let cases: [(&str, Option<i32>, Duration); 6] = [
             ("the documented default", Some(600), FLOW_LOG_CAPTURE_WINDOW),
             ("the shorter documented interval", Some(60), FLOW_LOG_CAPTURE_WINDOW),
             ("an interval shorter than this emulator's span", Some(1), Duration::from_secs(1)),
-            ("an interval of no seconds at all", Some(0), Duration::ZERO),
+            ("an interval of no seconds at all", Some(0), MIN_DELIVERY_WAIT),
+            ("an interval below any span at all", Some(-1), FLOW_LOG_CAPTURE_WINDOW),
             ("a flow log reporting no interval", None, FLOW_LOG_CAPTURE_WINDOW),
         ];
         for (case, stated, expected) in cases {

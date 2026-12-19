@@ -136,6 +136,9 @@ impl ComAmazonawsEc2Amazonec2State {
             flow_log_id.clone(),
             FlowLogRecord {
                 view,
+                // The Region of the create, which is the Region this flow log's destination is
+                // addressed in for as long as it lives.
+                region: spec.region,
                 payload_bytes,
                 client_token,
             },

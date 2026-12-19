@@ -83,6 +83,9 @@ const PLAIN_TEXT_FILE_FORMAT: &str = "plain-text";
 pub(super) struct DueObject {
     /// The flow log the records belong to, so a failure is reported against it.
     pub(super) flow_log_id: String,
+    /// The Region the destination bucket is addressed in — the flow log's own
+    /// ([`super::FlowLogRecord::region`]), which is also the Region segment of its key.
+    pub(super) region: String,
     /// The destination bucket the object is written into.
     pub(super) bucket: String,
     /// The key it takes inside that bucket ([`delivered_object_key`]).
@@ -147,6 +150,7 @@ pub(super) fn due_object(
     );
     Some(DueObject {
         flow_log_id: flow_log_id.to_string(),
+        region: region.to_string(),
         bucket: destination.bucket,
         key,
         records,
@@ -164,13 +168,12 @@ pub(super) fn due_object(
 /// Logs", `FlowLog$DeliverLogsErrorMessage`) rather than about an object write.
 pub(super) async fn deliver_objects(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
-    region: &str,
     due: Vec<DueObject>,
 ) {
     for object in due {
         let delivered = ::service_common::vended_logs::delivered_object_over(
             callback,
-            region,
+            &object.region,
             &object.bucket,
             &object.key,
             &object.records,

@@ -624,6 +624,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // created by that call, so they carry the same `CreationTime` rather than one
         // per record.
         let created_at = SystemTime::now();
+        // The Region this call was signed for, which is the Region every flow log it mints lives
+        // in: a flow log, its monitored resource and its destination are all in one Region, so
+        // the delivery of its records addresses THAT Region's destination rather than whichever
+        // Region a later call happens to come from ([`state::FlowLogRecord::region`]).
+        let region = state::request_region(ctx.parts());
         let specs: Vec<state::FlowLogSpec> = resource_ids
             .iter()
             .map(|resource_id| state::FlowLogSpec {
@@ -641,6 +646,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 tags: tags.clone(),
                 client_token: Some(recorded_token.clone()),
                 created_at,
+                region: region.clone(),
             })
             .collect();
 
@@ -721,7 +727,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(destination) = log_destination.as_deref() {
             if let Some(absent) = state::absent_flow_log_destination(
                 ctx,
-                &state::request_region(ctx.parts()),
+                &region,
                 &log_destination_type,
                 destination,
             )
@@ -772,7 +778,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(destination) = log_destination.as_deref() {
                 state::grant_flow_log_delivery(
                     ctx,
-                    &state::request_region(ctx.parts()),
+                    &region,
                     destination,
                     // "The default is false" (`DestinationOptionsRequest$HiveCompatiblePartitions`),
                     // already applied to the options this call stored.
@@ -791,7 +797,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the create starts the clock that closes those windows and delivers what they hold
         // ([`state::drive_flow_log_delivery`]); it publishes nothing itself, the first window
         // being owed only once its span has passed.
-        state::drive_flow_log_delivery(ctx, &self.engine, &state::request_region(ctx.parts()));
+        state::drive_flow_log_delivery(ctx, &self.engine);
 
         Ok(CreateFlowLogsOutput {
             client_token: Some(recorded_token),

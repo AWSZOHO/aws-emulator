@@ -168,12 +168,24 @@ struct ReachableHost {
     /// The instance whose machine it is, which is whose own storage a line its server logged
     /// goes into ([`GuestRequestLogged`]).
     instance_id: String,
-    /// The interface a packet arriving at it crosses — the `interface-id` a flow log record of
-    /// that arrival names ([`super::flow_log_capture`]), and `None` for a machine this store
+    /// The VPC its interfaces sit in — the network that HOLDS its private addresses, so a
+    /// program of another machine of that same network reaches it at one of them
+    /// ([`GuestNetworkView::reached`]).
+    vpc_id: String,
+    /// The interface a packet arriving at it crosses when the address it was sent to names no
+    /// interface of its own — the machine's PRIMARY one, and `None` for a machine this store
     /// holds no attached interface of.
+    ///
+    /// Which interface a packet actually arrives at is a fact of the ADDRESS it was sent to
+    /// ([`Self::interface_at`]): a machine holds one interface per attachment and each answers
+    /// at its own addresses, so the `interface-id` of a flow log record of that arrival
+    /// ([`super::flow_log_capture`]) is the interface that HOLDS the destination address.
     network_interface_id: Option<String>,
     /// The addresses its own interfaces answer at.
     addresses: Vec<String>,
+    /// Which of its interfaces answers at each of those addresses, so a packet is accounted to
+    /// the interface it really crossed rather than to the machine's primary one.
+    interface_of_address: BTreeMap<String, String>,
     /// The DNS names the account's own resolver answers for it — the private DNS name its
     /// launch gave it, which is what a program inside another guest of the VPC reaches it by
     /// when it names the machine rather than its address (the Amazon-provided DNS server
@@ -204,6 +216,23 @@ struct ReachableHost {
     files: BTreeMap<String, String>,
 }
 
+impl ReachableHost {
+    /// The interface of this machine a packet sent to `address` arrives at: the one that ANSWERS
+    /// at that address, and the machine's primary interface for an address none of its
+    /// interfaces is held to answer at.
+    ///
+    /// "The ID of the network interface" (the `interface-id` field of a flow log record) is the
+    /// interface the recorded traffic crossed, and a machine holds one interface per attachment:
+    /// a packet to a secondary interface's address arrives at THAT interface, so the flow log of
+    /// that interface is the one reporting it.
+    fn interface_at(&self, address: &str) -> Option<String> {
+        self.interface_of_address
+            .get(address)
+            .cloned()
+            .or_else(|| self.network_interface_id.clone())
+    }
+}
+
 /// What the guest of ONE machine can reach over the account's own network, read out of this
 /// store before that machine's program runs.
 #[derive(Debug, Clone, Default)]
@@ -215,6 +244,10 @@ pub struct GuestNetworkView {
     /// The address the machine's own interface sends from, and the empty string for a view of
     /// no machine at all.
     source_address: String,
+    /// The VPC the machine's own interface sits in — the network its private address belongs
+    /// to, which is what decides WHICH machine an address of that network names
+    /// ([`Self::reached`]).
+    source_vpc_id: String,
     /// The ids of the security groups on that interface, which a rule naming another security
     /// group as its source matches on.
     source_group_ids: Vec<String>,
@@ -384,11 +417,22 @@ impl GuestNetworkView {
     /// The ONE resolution of an address in this view, so a connection and the request made over
     /// it reach the same machine. A `host` is one of that machine's own addresses, or a DNS name
     /// the account's resolver answers for it ([`ReachableHost::dns_names`]).
+    ///
+    /// A private address belongs to the NETWORK that holds it: "the IPv4 CIDR block" of a VPC
+    /// (`CreateVpcRequest$CidrBlock`) is the account's to choose and two VPCs may be given the
+    /// same one, so one private address can name a machine in each of them. The machine of the
+    /// program's OWN VPC answers for it — that is the network the address is an address of — and
+    /// a machine of another VPC answers only where no machine of this one does, which is the
+    /// case a route across a peering carries.
     fn reached(&self, host: &str) -> Option<&ReachableHost> {
-        self.hosts.iter().find(|reached| {
+        let answers = |reached: &&ReachableHost| {
             reached.addresses.iter().any(|address| address == host)
                 || reached.dns_names.iter().any(|name| name == host)
-        })
+        };
+        self.hosts
+            .iter()
+            .find(|reached| answers(reached) && reached.vpc_id == self.source_vpc_id)
+            .or_else(|| self.hosts.iter().find(answers))
     }
 
     /// The ADDRESS of `reached` a flow to `host` is about: the address `host` names, and that
@@ -421,12 +465,17 @@ impl GuestNetworkView {
         http: Option<&InspectedHttpRequest>,
     ) -> GuestConnection {
         let outcome = self.path_of(reached, host, port, http);
+        // The ADDRESS the packets were sent to, and so the interface of that machine they
+        // arrived at ([`ReachableHost::interface_at`]): a machine holding several interfaces
+        // receives a packet at the one that answers at the destination address, which is the
+        // interface whose flow log reports it.
+        let address = Self::addressed(reached, host);
         self.record_attempt(
-            &Self::addressed(reached, host),
+            &address,
             port,
             outcome
                 .ingress_admitted
-                .and(reached.network_interface_id.clone()),
+                .and(reached.interface_at(&address)),
             outcome,
         );
         outcome.connection
@@ -828,10 +877,24 @@ impl ComAmazonawsEc2Amazonec2State {
                 // unassignment has taken it off. Read off the ONE reading of what a machine's
                 // interfaces present ([`super::guest_network_devices`]), so the addresses a peer
                 // can reach and the ones the machine's own guest holds cannot disagree.
-                let mut addresses: Vec<String> = self
+                let devices: Vec<_> = self
                     .guest_network_devices(&instance.instance_id)
                     .into_iter()
                     .filter(|device| device.is_network_interface())
+                    .collect();
+                // WHICH interface answers at each of those addresses, so a packet is accounted
+                // to the interface it really arrived at
+                // ([`ReachableHost::interface_at`]) rather than to the machine's primary one.
+                let interface_of_address: BTreeMap<String, String> = devices
+                    .iter()
+                    .flat_map(|device| {
+                        device.addresses.iter().map(|address| {
+                            (address.clone(), device.network_interface_id.clone())
+                        })
+                    })
+                    .collect();
+                let mut addresses: Vec<String> = devices
+                    .into_iter()
                     .flat_map(|device| device.addresses)
                     .collect();
                 if addresses.is_empty() {
@@ -858,10 +921,12 @@ impl ComAmazonawsEc2Amazonec2State {
                         .is_some();
                 ReachableHost {
                     instance_id: instance.instance_id.clone(),
+                    vpc_id: vpc.clone(),
                     network_interface_id: self
                         .primary_network_interface_of_instance(&instance.instance_id)
                         .and_then(|interface| interface.network_interface_id.clone()),
                     addresses,
+                    interface_of_address,
                     dns_names: [instance.private_dns_name.clone()]
                         .into_iter()
                         .filter(|name| !name.is_empty())
@@ -886,6 +951,7 @@ impl ComAmazonawsEc2Amazonec2State {
                 .primary_network_interface_of_instance(instance_id)
                 .and_then(|interface| interface.network_interface_id.clone()),
             source_address: source.private_ip.clone(),
+            source_vpc_id: source_vpc.clone(),
             source_groups: self.interface_groups(source),
             source_group_ids,
             // The ranges a rule whose source is a managed prefix list admits
@@ -1174,9 +1240,72 @@ pub fn no_network() -> Arc<GuestNetworkView> {
 #[cfg(test)]
 mod tests {
     use super::{
-        published_network_sysctl_files, EPHEMERAL_PORT_RANGE, EPHEMERAL_SOURCE_PORT,
-        GUEST_EPHEMERAL_PORT_RANGE_PATH,
+        published_network_sysctl_files, ReachableHost, EPHEMERAL_PORT_RANGE,
+        EPHEMERAL_SOURCE_PORT, GUEST_EPHEMERAL_PORT_RANGE_PATH,
     };
+    use ::std::collections::BTreeMap;
+
+    /// One machine holding two interfaces, each answering at its own address: the one its
+    /// launch attached and one attached beside it.
+    fn reached() -> ReachableHost {
+        ReachableHost {
+            instance_id: "i-0123456789abcdef0".to_string(),
+            vpc_id: "vpc-0123456789abcdef0".to_string(),
+            network_interface_id: Some("eni-0000000000000first".to_string()),
+            addresses: vec!["10.0.1.10".to_string(), "10.0.1.20".to_string()],
+            interface_of_address: BTreeMap::from([
+                ("10.0.1.10".to_string(), "eni-0000000000000first".to_string()),
+                (
+                    "10.0.1.20".to_string(),
+                    "eni-000000000000second".to_string(),
+                ),
+            ]),
+            dns_names: Vec::new(),
+            listening: Vec::new(),
+            listening_is_known: true,
+            groups: Vec::new(),
+            endpoints_on_path: Vec::new(),
+            carries_packets: true,
+            servers: BTreeMap::new(),
+            files: BTreeMap::new(),
+        }
+    }
+
+    /// RULE: a packet is observed at the interface that HOLDS the address it was sent to — "the
+    /// ID of the network interface" of a record is the interface the traffic crossed — so each
+    /// of a machine's interfaces answers for its own addresses, and an address none of them is
+    /// held to answer at is accounted to the interface its launch attached.
+    #[test]
+    fn a_packet_arrives_at_the_interface_holding_its_destination_address() {
+        // (case, the address the packets were sent to, the interface they arrived at)
+        let cases: [(&str, &str, Option<&str>); 3] = [
+            (
+                "the address the launch's own interface answers at",
+                "10.0.1.10",
+                Some("eni-0000000000000first"),
+            ),
+            (
+                "the address an interface attached beside it answers at",
+                "10.0.1.20",
+                Some("eni-000000000000second"),
+            ),
+            (
+                "an address no interface of it is held to answer at",
+                "10.0.1.30",
+                Some("eni-0000000000000first"),
+            ),
+        ];
+        let host = reached();
+        for (case, address, expected) in cases {
+            let at = host.interface_at(address);
+            assert_eq!(
+                at.as_deref(),
+                expected,
+                "case {case:?}: expected the flow at {address} to be observed on {expected:?}, \
+                 got {at:?}"
+            );
+        }
+    }
 
     /// RULE: the ephemeral port range the kernel publishes to a guest is the range the
     /// connections of that guest really come from — so the port this emulator reports a guest's

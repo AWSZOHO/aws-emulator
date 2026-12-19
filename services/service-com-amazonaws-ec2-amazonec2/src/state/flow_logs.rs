@@ -369,6 +369,15 @@ pub fn flow_log_payload_bytes(spec: &FlowLogSpec) -> usize {
 pub struct FlowLogRecord {
     /// The flow log as every reader of it reports it.
     pub view: FlowLog,
+    /// The Region this flow log lives in — the Region the `CreateFlowLogs` that minted it was
+    /// signed for.
+    ///
+    /// A flow log, the resource it monitors and the destination it publishes to are all in one
+    /// Region, and no member of the reported shape carries it, so it is kept here beside the
+    /// view: the delivery addresses that Region's destination and writes it into the `region`
+    /// field of every record ([`super::flow_log_delivery`]), rather than whichever Region
+    /// happened to be asking.
+    pub region: String,
     /// What [`flow_log_payload_bytes`] charged for this record when it was stored.
     pub payload_bytes: usize,
     /// The `ClientToken` of the `CreateFlowLogs` that minted this flow log, if it carried
@@ -431,6 +440,11 @@ pub struct FlowLogSpec {
     /// `FlowLog$CreationTime`). Taken from the request's instant rather than read here, so
     /// every flow log one call mints carries the same creation time.
     pub created_at: SystemTime,
+    /// The Region the `CreateFlowLogs` was signed for, which is the Region the flow log and
+    /// its destination live in ([`FlowLogRecord::region`]). Not caller-chosen text: it comes
+    /// from the request's credential scope, already narrowed to the Region grammar this
+    /// service admits ([`super::request_region`]).
+    pub region: String,
 }
 
 /// What makes two flow logs the SAME flow log: the resource monitored, what is captured of
