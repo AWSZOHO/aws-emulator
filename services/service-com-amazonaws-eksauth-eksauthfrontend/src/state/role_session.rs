@@ -29,7 +29,10 @@
 //!   the temporary credentials authenticate to, named through the session of it that was
 //!   minted, the target role where the association chains into one. It is the same identity
 //!   the credential resolves to everywhere a request it signs is judged, so what the answer
-//!   reports and what a later denial names are one value;
+//!   reports and what a later denial names are one value — and it is spelled by the shared
+//!   writing of that form ([`::service_common::iam_role::assumed_role_session_arn`]), the
+//!   one place the workspace shapes a session's ARN out of the role's own ARN, so this
+//!   service's rendering of the identity cannot drift from any other's;
 //! * `assumedRoleUser.assumeRoleId` is "a unique identifier that contains the role ID, a
 //!   colon (:), and the role session name", so the role's OWN id is its first half: IAM's
 //!   id for the role when the account holds one, and the id this service minted for the
@@ -207,7 +210,10 @@ fn chained_role<Eng: Send + Sync + 'static>(
         let held = iam.lock();
         sts_store::resolve_role(&held, target_role_arn).ok_or(SessionRefusal::TargetRoleNotTrusted)?
     };
-    let session_arn = assumed_role_user_arn(association_role, &plan.session_name);
+    let session_arn = ::service_common::iam_role::assumed_role_session_arn(
+        &association_role.arn,
+        &plan.session_name,
+    );
     // The spellings a trust policy may name the assuming identity by: the role itself and
     // the session of it this chain assumes from.
     let principals = vec![association_role.arn.clone(), session_arn.clone()];
@@ -249,15 +255,11 @@ fn chained_role<Eng: Send + Sync + 'static>(
         );
         return Err(SessionRefusal::TargetRoleNotTrusted);
     }
-    let parsed =
-        ::service_common::arn::parse(&target.arn).ok_or(SessionRefusal::TargetRoleNotTrusted)?;
     Ok(ResolvedRole {
         arn: target.arn.clone(),
-        name: target.role_name,
         id: target.role_id.clone(),
         iam_role_id: Some(target.role_id),
         account: target.account,
-        partition: parsed.partition.to_string(),
     })
 }
 
@@ -273,7 +275,8 @@ fn mint<Eng: Send + Sync + 'static>(
     role: &ResolvedRole,
     tags: Vec<(String, String)>,
 ) -> Result<VendedSession, SessionRefusal> {
-    let assumed_role_user_arn = assumed_role_user_arn(role, &plan.session_name);
+    let assumed_role_user_arn =
+        ::service_common::iam_role::assumed_role_session_arn(&role.arn, &plan.session_name);
     let assume_role_id = assumed_role_user_id(role, &plan.session_name);
     let identity = sts_store::Identity {
         user_id: assume_role_id.clone(),
@@ -328,15 +331,6 @@ fn mint<Eng: Send + Sync + 'static>(
     })
 }
 
-/// The ARN of the session `session_name` of `role`, which is what AWS reports for an
-/// assumed-role identity.
-fn assumed_role_user_arn(role: &ResolvedRole, session_name: &str) -> String {
-    format!(
-        "arn:{}:sts::{}:assumed-role/{}/{session_name}",
-        role.partition, role.account, role.name
-    )
-}
-
 /// The user id of the session `session_name` of `role`: "a unique identifier that contains
 /// the role ID, a colon (:), and the role session name", which is what AWS reports for an
 /// assumed-role identity and what `aws:userid` holds for a request it signs.
@@ -347,10 +341,10 @@ fn assumed_role_user_id(role: &ResolvedRole, session_name: &str) -> String {
 /// What a session of one role is named from.
 struct ResolvedRole {
     /// The role's ARN, exactly as the association names it — the spelling a policy names
-    /// the role by.
+    /// the role by, and what the session's own ARN is shaped from
+    /// ([`::service_common::iam_role::assumed_role_session_arn`]): the partition, the
+    /// account and the role name that ARN carries are the session's.
     arn: String,
-    /// Its name, which the session's own ARN carries.
-    name: String,
     /// Its unique id, which `assumeRoleId` is built from: IAM's own id for the role where
     /// the account holds a record of it, and the id this service minted for the role
     /// otherwise.
@@ -363,9 +357,6 @@ struct ResolvedRole {
     iam_role_id: Option<String>,
     /// The account whose IAM holds it, read off its ARN.
     account: String,
-    /// The partition that ARN names, so a session of a role of another partition is named
-    /// in that partition.
-    partition: String,
 }
 
 /// The role `role_arn` names: its record in the account's IAM when that store holds one,
@@ -385,33 +376,33 @@ fn resolved_role<Eng: Send + Sync + 'static>(
     fallback_role_id: &str,
 ) -> Option<ResolvedRole> {
     let parsed = ::service_common::arn::parse(role_arn)?;
-    // An IAM role's resource is `role/<path><name>`, and IAM addresses the role by its
-    // NAME, so the path it sits under is not part of it.
-    let name = parsed
+    // An IAM role's resource is `role/<path><name>`, so a value whose resource names no
+    // role names no role in any account either. The role NAME the session's own ARN
+    // carries is read off this same ARN by the shared shaping, which addresses the role by
+    // its name, so the path it sits under is not part of it.
+    if parsed
         .resource
         .strip_prefix("role/")
-        .filter(|name| !name.is_empty())?
-        .rsplit('/')
-        .next()?
-        .to_string();
+        .is_none_or(str::is_empty)
+    {
+        return None;
+    }
     let held = sts_store::iam_state(engine).and_then(|iam| {
         let store = iam.lock();
         store
             .roles
             .values()
             .find(|role| role.arn == role_arn)
-            .map(|role| (role.role_name.clone(), role.role_id.clone()))
+            .map(|role| role.role_id.clone())
     });
-    let (name, id, iam_role_id) = match held {
-        Some((held_name, held_id)) => (held_name, held_id.clone(), Some(held_id)),
-        None => (name, fallback_role_id.to_string(), None),
+    let (id, iam_role_id) = match held {
+        Some(held_id) => (held_id.clone(), Some(held_id)),
+        None => (fallback_role_id.to_string(), None),
     };
     Some(ResolvedRole {
         arn: role_arn.to_string(),
-        name,
         id,
         iam_role_id,
         account: parsed.account.to_string(),
-        partition: parsed.partition.to_string(),
     })
 }
