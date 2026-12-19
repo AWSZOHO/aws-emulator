@@ -49,6 +49,23 @@
 //! them (or in an identity-based policy) grants. That is what makes a domain-policy `Deny`
 //! override a repository-policy `Allow` for the same action.
 //!
+//! ## The one document that decides nothing: the policy being replaced
+//!
+//! An operation that SETS a resource policy is not decided by the document it replaces. This
+//! service documents that for both of them — "when you call `PutDomainPermissionsPolicy`, the
+//! resource policy on the domain is ignored when evaluting permissions. This ensures that the
+//! owner of a domain cannot lock themselves out of the domain, which would prevent them from
+//! being able to update the resource policy"
+//! (`smithy_query(query="doc",shape="PutDomainPermissionsPolicy")`, and the same sentence
+//! about the repository for `PutRepositoryPermissionsPolicy`). So for those operations the
+//! addressed resource's OWN policy is left out of the documents the decision reads
+//! ([`own_policy`]): neither an `Allow` in it grants the call — the caller needs the action
+//! allowed somewhere else, its identity-based policies or a resource policy that is not the
+//! one it is replacing — nor does a `Deny` in it refuse, which is what the lock-out sentence
+//! is about. Only the document being REPLACED is set aside: a repository's put is still
+//! decided by the policy of the DOMAIN holding it, which is not the document that call
+//! writes.
+//!
 //! Three pieces, each held in exactly one place:
 //!
 //! 1. **who** — the principal the request's access key id speaks for: the session STS minted
@@ -132,7 +149,13 @@ pub fn authorize_repository_action<Eng: Send + Sync + 'static>(
     let region = crate::state::request_region(ctx.parts());
     let resource = crate::state::repository_arn(&region, domain, repository);
     let action = format!("{ACTION_PREFIX}:{operation}");
-    let policies = resource_policies(engine, domain, domain_owner, Some(repository));
+    let policies = resource_policies(
+        engine,
+        domain,
+        domain_owner,
+        Some(repository),
+        own_policy(operation),
+    );
     decide(&caller, &action, &resource, &policies)
 }
 
@@ -177,7 +200,15 @@ pub fn authorize_package_action<Eng: Send + Sync + 'static>(
         addressed.package,
     );
     let action = format!("{ACTION_PREFIX}:{operation}");
-    let policies = resource_policies(engine, domain, domain_owner, Some(addressed.repository));
+    // A package carries no resource policy of its own, so neither document in force is one
+    // this call could be replacing.
+    let policies = resource_policies(
+        engine,
+        domain,
+        domain_owner,
+        Some(addressed.repository),
+        OwnPolicy::InForce,
+    );
     decide(&caller, &action, &resource, &policies)
 }
 
@@ -198,7 +229,7 @@ pub fn authorize_domain_action<Eng: Send + Sync + 'static>(
     let region = crate::state::request_region(ctx.parts());
     let resource = crate::state::domain_arn(&region, domain);
     let action = format!("{ACTION_PREFIX}:{operation}");
-    let policies = resource_policies(engine, domain, domain_owner, None);
+    let policies = resource_policies(engine, domain, domain_owner, None, own_policy(operation));
     decide(&caller, &action, &resource, &policies)
 }
 
@@ -252,7 +283,9 @@ pub fn authorize_arn_addressed_action<Eng: Send + Sync + 'static>(
         ),
     };
     let action = format!("{ACTION_PREFIX}:{operation}");
-    let policies = resource_policies(engine, domain, owner, repository);
+    // Every operation addressed by an ARN leaves the policies it is decided against alone:
+    // the two that replace a permissions policy address their resource by name members.
+    let policies = resource_policies(engine, domain, owner, repository, OwnPolicy::InForce);
     decide(&caller, &action, &resource, &policies)
 }
 
@@ -305,10 +338,39 @@ fn decide(
     Err(not_authorized(&caller.arn, action, resource, false))
 }
 
+/// Whether the addressed resource's OWN permissions policy is one of the documents a
+/// decision is read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnPolicy {
+    /// Read, as it is for every operation this service does not document otherwise.
+    InForce,
+    /// Left out: this operation REPLACES that document, and the service documents it as
+    /// ignored when the call is authorized (see the module docs).
+    Ignored,
+}
+
+/// Whether `operation` is one this service documents as ignoring the addressed resource's own
+/// permissions policy when it evaluates permissions — the two operations that SET such a
+/// policy, each saying so in its own documentation
+/// (`smithy_query(query="doc",shape="PutDomainPermissionsPolicy")` and
+/// `smithy_query(query="doc",shape="PutRepositoryPermissionsPolicy")`).
+fn own_policy(operation: &str) -> OwnPolicy {
+    match operation {
+        "PutDomainPermissionsPolicy" | "PutRepositoryPermissionsPolicy" => OwnPolicy::Ignored,
+        _ => OwnPolicy::InForce,
+    }
+}
+
 /// The resource policy documents in force on the addressed resource: the policy of the domain
 /// the request named, and — for a request that addressed a repository inside it — that
 /// repository's own, each present only where this service holds the resource and the resource
 /// carries a document.
+///
+/// `own` leaves out the document the addressed resource itself carries — the repository's for
+/// a request that addressed one, the domain's for a domain-scoped request — for the
+/// operations that replace it (see the module docs). The policy of a domain HOLDING an
+/// addressed repository is not that repository's own document, so it stays in force either
+/// way.
 ///
 /// Read under one short-lived guard, so no handler's state guard is held across this gate's
 /// STS and IAM reads.
@@ -317,6 +379,7 @@ fn resource_policies<Eng: Send + Sync + 'static>(
     domain: &str,
     domain_owner: Option<&str>,
     repository: Option<&str>,
+    own: OwnPolicy,
 ) -> Vec<String> {
     let Some(state) = crate::state::service_state(engine) else {
         return Vec::new();
@@ -326,10 +389,21 @@ fn resource_policies<Eng: Send + Sync + 'static>(
         return Vec::new();
     };
     let mut documents = Vec::new();
-    if let Some(document) = held.policy.as_ref().and_then(|policy| policy.document.clone()) {
+    // The domain's own document is the one being replaced only for a DOMAIN-scoped request:
+    // for a request inside a repository it governs the resource from above rather than being
+    // the document that request writes.
+    let domain_is_addressed = repository.is_none();
+    let domain_document = if domain_is_addressed && own == OwnPolicy::Ignored {
+        None
+    } else {
+        held.policy.as_ref().and_then(|policy| policy.document.clone())
+    };
+    if let Some(document) = domain_document {
         documents.push(document);
     }
-    let repository_document = repository
+    let repository_document = (own == OwnPolicy::InForce)
+        .then_some(repository)
+        .flatten()
         .and_then(|name| held.repositories.get(name))
         .and_then(|held| held.policy.as_ref())
         .and_then(|policy| policy.document.clone());
