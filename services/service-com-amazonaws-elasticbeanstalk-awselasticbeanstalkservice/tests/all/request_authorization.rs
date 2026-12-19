@@ -116,6 +116,7 @@ fn given_session(emulator: &Emulator, scope: iam::SessionPolicies) {
             expires,
             scope,
             tags: Vec::new(),
+            federated_claims: Vec::new(),
         },
         now,
     );

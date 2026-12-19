@@ -233,9 +233,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteIdentityPoo
         // the policies in force on that role, exactly as it was before the delete. The pool
         // is gone, so no FURTHER session can be vended for its identities.
         //
-        // The web identity tokens issued FOR this pool name nothing now, so the registry the
-        // redeemer of one reads gives them up with the pool.
-        crate::state::forget_issued_web_identities(&*self.engine, &input.identity_pool_id);
+        // An OpenID Connect token this pool's identities were already issued is left in the
+        // registry the redeemer of one reads for the same reason: it is a bearer of the
+        // claims it carries, validated by the exchange that redeems it on its own evidence
+        // and its own expiry rather than by looking the pool up at that instant, so the
+        // delete stops further issuance and revokes no token already minted.
         Ok(DeleteIdentityPoolOutput)
     }
 }

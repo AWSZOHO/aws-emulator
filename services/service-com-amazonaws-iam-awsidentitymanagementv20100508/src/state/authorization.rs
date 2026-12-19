@@ -705,6 +705,11 @@ enum Caller<'a> {
         /// The session tags the mint attached, as it submitted them
         /// ([`super::RoleSessionRecord::tags`]).
         session_tags: &'a [(String, String)],
+        /// The claims of the web identity the mint federated, as the `<provider>:<claim>`
+        /// condition keys they answer for
+        /// ([`super::RoleSessionRecord::federated_claims`]). Empty for a session no
+        /// web-identity exchange minted.
+        federated_claims: &'a [(String, String)],
     },
 }
 
@@ -762,7 +767,11 @@ fn principal_tags(role: &Role, session_tags: &[(String, String)]) -> Vec<(String
 /// so that key is left undeclared rather than answered as absent. Its principal TAGS are
 /// the role's tags AND the session's ([`principal_tags`]), both of which the account knows
 /// in full — the session's travel with the record the mint left — so that family is
-/// published for a session exactly as it is for a user.
+/// published for a session exactly as it is for a user. A session a WEB IDENTITY exchange
+/// minted also answers for the claims of that identity, each under the `<provider>:<claim>`
+/// key the provider publishes it as ([`super::RoleSessionRecord::federated_claims`]), so a
+/// clause over one of them is decided and a policy variable naming one is substituted from
+/// it.
 ///
 /// The principal's and the target's tags are the ones they hold NOW — nothing in the
 /// request carries them — so retagging either side changes what the same unchanged request
@@ -770,17 +779,17 @@ fn principal_tags(role: &Role, session_tags: &[(String, String)]) -> Vec<(String
 /// A call that NAMES a managed policy carries that ARN too, under the key IAM publishes it
 /// as ([`POLICY_ARN_KEY`]), and one that SETS a boundary carries the boundary's
 /// ([`PERMISSIONS_BOUNDARY_KEY`]) — both out of [`RequestParameters`].
-fn request_context(
-    store: &IamState,
-    caller: Caller<'_>,
+fn request_context<'a>(
+    store: &'a IamState,
+    caller: Caller<'a>,
     credential: PresentedCredential,
     resource: &str,
     parameters: RequestParameters<'_>,
     connection: &Connection,
     requested_region: Option<&str>,
-) -> (Vec<(String, String)>, Vec<&'static str>) {
+) -> (Vec<(String, String)>, Vec<&'a str>) {
     let mut context = Vec::new();
-    let mut published = Vec::new();
+    let mut published: Vec<&'a str> = Vec::new();
     match caller {
         Caller::User(user) => {
             context.push((USER_NAME_KEY.to_string(), user.user_name.clone()));
@@ -797,6 +806,7 @@ fn request_context(
             role,
             session_name,
             session_tags,
+            federated_claims,
         } => {
             context.push((
                 USER_ID_KEY.to_string(),
@@ -807,6 +817,22 @@ fn request_context(
                 context.push((format!("{PRINCIPAL_TAG_PREFIX}{key}"), value));
             }
             published.push(PRINCIPAL_TAG_PREFIX);
+            // What the WEB IDENTITY this session federates answers for: the claims the
+            // exchange established it by, each under the `<provider>:<claim>` key the
+            // provider publishes it as. They are facts of the credential, so a clause over
+            // one of them decides a request this session signs — and a policy variable
+            // naming one is substituted from here, which is how an attribute-based statement
+            // compares a resource's tag with the federated subject itself. A session no
+            // exchange federated carries none, so such a key stays unpublished and a clause
+            // over it is left undecided.
+            for (key, value) in federated_claims {
+                context.push((key.clone(), value.clone()));
+            }
+            for (key, _) in federated_claims {
+                if !published.contains(&key.as_str()) {
+                    published.push(key);
+                }
+            }
         }
     }
     // What the CLASS of the presented credential answers `aws:PrincipalType` with: a role
@@ -1582,6 +1608,9 @@ fn signing_principal<'a>(
                     &session.session_arn,
                 )?,
                 session_tags: &session.tags,
+                // The web identity the mint federated, as the condition keys its claims
+                // answer for: a request this credential signs is decided against them.
+                federated_claims: &session.federated_claims,
             },
             credential,
             arn: session.session_arn.clone(),
@@ -1613,6 +1642,9 @@ fn signing_principal<'a>(
                     principal_arn,
                 )?,
                 session_tags: &[],
+                // A credential whose role session this store no longer holds carries no
+                // record of the claims its mint federated, so it answers for none of them.
+                federated_claims: &[],
             },
             credential,
             arn: principal_arn.to_string(),

@@ -274,25 +274,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteIdentities<
         // service holds no identity for has nothing left to delete — a second call over an
         // overlapping batch asks for a deletion that has already happened — so it is
         // processed and leaves nothing to report.
-        let mut deleted: Vec<String> = Vec::new();
         {
             let mut store = state.lock();
             for identity_id in &input.identity_ids_to_delete {
-                if store.delete_identity(identity_id) {
-                    deleted.push(identity_id.clone());
-                }
+                store.delete_identity(identity_id);
             }
         }
 
-        // The store the deleted identities were known in OUTSIDE this service's own is
-        // written with this lock released, so two of them are never held at once: a token
-        // issued for a deleted identity names nobody its redeemer can resolve. A role
-        // session a vend already handed out is left alone — it is a session of the IAM role
-        // the pool resolved, held by the token service's registry until its own expiry, and
-        // deleting the identity it was vended for is not its revocation.
-        for identity_id in &deleted {
-            crate::state::forget_issued_web_identities_of_identity(&*self.engine, identity_id);
-        }
+        // A role session a vend already handed out is left alone — it is a session of the IAM
+        // role the pool resolved, held by the token service's registry until its own expiry,
+        // and deleting the identity it was vended for is not its revocation. Neither is an
+        // OpenID Connect token already issued for that identity given up in the registry the
+        // redeemer of one reads: a token is a bearer of the claims it carries, validated by
+        // the exchange that redeems it on its own evidence and its own expiry rather than by
+        // looking the identity up at that instant.
 
         // `UnprocessedIdentityIds` reports the ids the call could NOT carry out, each with
         // the code of what stopped it — the modelled `ErrorCode` admits exactly

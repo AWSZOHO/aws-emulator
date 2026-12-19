@@ -137,39 +137,24 @@ impl IssuedWebIdentityTokens {
         self.issued.is_empty()
     }
 
-    /// Drop every issuance made for `audience` — the audience the issuing call recorded —
-    /// because the thing that audience names no longer exists.
-    ///
-    /// The issuer owns that judgement: a token is evidence of an identity, and when the
-    /// resource the token was issued FOR is deleted the token names nothing, so the
-    /// redeemer must stop resolving it. Called by the issuing service's own delete path,
-    /// which is what keeps this registry from outliving the records it mirrors.
-    pub fn forget_audience(&mut self, audience: &str) {
-        self.issued.retain(|_, held| held.audience != audience);
-    }
-
     /// Drop every issuance made BY `issuer` — the issuing authority the issuance recorded —
     /// because that issuer no longer exists.
     ///
-    /// The same judgement [`Self::forget_audience`] makes, one issuer rather than one
-    /// audience: an issuer this emulator HOSTS goes away when the resource publishing it is
-    /// deleted (an Amazon EKS cluster and the OIDC issuer it announced), and a token it
-    /// signed can be verified against no key set afterwards — so the record that would still
-    /// resolve it to a role goes with the issuer. The comparison is on the issuer as
-    /// recorded, which is the `iss` the token itself carries.
+    /// This record stands in place of a SIGNATURE, so it is given up exactly when the
+    /// material a verifier would check the token against is gone: an issuer this emulator
+    /// HOSTS goes away when the resource publishing it is deleted (an Amazon EKS cluster and
+    /// the OIDC issuer it announced), and a token it signed can be verified against no key
+    /// set afterwards — so the record that would still resolve it to a role goes with the
+    /// issuer. The comparison is on the issuer as recorded, which is the `iss` the token
+    /// itself carries.
+    ///
+    /// Nothing ELSE gives an issuance up before its expiry. A token is a bearer of the
+    /// claims it carries, and a redeemer validates those claims rather than looking the
+    /// resources they name up: deleting the resource a token was issued FOR, or the identity
+    /// it names, stops further issuance and leaves a token already in a holder's hands
+    /// redeemable until the instant [`IssuedWebIdentity::expires_at`] states.
     pub fn forget_issuer(&mut self, issuer: &str) {
         self.issued.retain(|_, held| held.issuer != issuer);
-    }
-
-    /// Drop every issuance made for `subject` — the identity the issuing call recorded —
-    /// because that identity no longer exists.
-    ///
-    /// The same judgement [`Self::forget_audience`] makes, one identity rather than
-    /// everything an audience holds: an issuing service that removes a single identity (it
-    /// was deleted, or merged into another) gives up the tokens that named it, so the
-    /// redeemer stops resolving them to a role.
-    pub fn forget_subject(&mut self, subject: &str) {
-        self.issued.retain(|_, held| held.subject != subject);
     }
 
     /// Drop what the clock has already made unredeemable.
@@ -246,8 +231,8 @@ mod tests {
         }
     }
 
-    /// A read reports the same answer twice: redeeming is not consuming. An issuance the
-    /// ISSUER gives up, because the thing its audience names is gone, stops resolving.
+    /// A read reports the same answer twice: redeeming is not consuming, and the window the
+    /// issuance recorded is the whole of what bounds it.
     #[test]
     fn redeeming_a_token_does_not_consume_it() {
         let mut registry = IssuedWebIdentityTokens::default();
@@ -268,49 +253,17 @@ mod tests {
             1,
             "case two reads: the registry must still hold the issuance"
         );
-        registry.forget_audience("another-pool");
-        assert!(
-            registry.issued("token", now).is_some(),
-            "case another audience: an issuance for a different audience must stay"
-        );
-        registry.forget_audience(&issuance("identity-1", now).audience);
+        for at in [now, now + Duration::from_secs(599)] {
+            assert!(
+                registry.issued("token", at).is_some(),
+                "case inside the window: the issuance must still resolve at {at:?}"
+            );
+        }
         assert_eq!(
-            registry.issued("token", now),
+            registry.issued("token", now + Duration::from_secs(600)),
             None,
-            "case its own audience: an issuance the issuer gave up must stop resolving"
+            "case at its expiry: the issuance must stop resolving"
         );
-    }
-
-    /// RULE: an issuance the ISSUER gives up for its SUBJECT stops resolving, and an
-    /// issuance for any other subject does not.
-    #[test]
-    fn an_issuance_whose_subject_the_issuer_gave_up_stops_resolving() {
-        let mut registry = IssuedWebIdentityTokens::default();
-        let now = SystemTime::now();
-        // (the token, the subject it was issued for)
-        let rows: Vec<(&str, &str)> = vec![
-            ("merged-away", "identity-1"),
-            ("still-there", "identity-2"),
-            ("also-merged-away", "identity-1"),
-        ];
-        for (token, subject) in &rows {
-            registry.record(
-                (*token).to_string(),
-                issuance(subject, now + Duration::from_secs(600)),
-                now,
-            );
-        }
-
-        registry.forget_subject("identity-1");
-        for (token, subject) in &rows {
-            let resolves = registry.issued(token, now).is_some();
-            let expected = *subject != "identity-1";
-            assert_eq!(
-                resolves, expected,
-                "case {token:?} issued for {subject:?}: expected resolvable == {expected}, got \
-                 {resolves}"
-            );
-        }
     }
 
     /// RULE: an issuance whose ISSUER no longer exists stops resolving, and an issuance of

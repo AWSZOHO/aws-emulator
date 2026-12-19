@@ -121,6 +121,7 @@ fn given_caller(emulator: &Emulator, document: &str) {
             expires,
             scope: iam::SessionPolicies::default(),
             tags: Vec::new(),
+            federated_claims: Vec::new(),
         },
         now,
     );

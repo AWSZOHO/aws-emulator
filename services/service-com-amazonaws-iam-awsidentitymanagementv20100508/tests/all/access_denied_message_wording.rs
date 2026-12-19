@@ -1157,6 +1157,7 @@ pub(crate) async fn session_scoped_caller(
             ),
             scope: scoped,
             tags: Vec::new(),
+            federated_claims: Vec::new(),
         },
         minted,
     );

@@ -1147,7 +1147,8 @@ pub struct AccessKeyRecord {
 /// to reach the role the session is of and the scope it was minted with. The session itself
 /// belongs to STS, which is why only the facts an IAM decision needs are recorded
 /// here — the principal the refusal names, the role whose policies it is judged on, the
-/// session policies that cap them and the tags the session carries — written by the
+/// session policies that cap them, the tags the session carries and the claims of the web
+/// identity it federates — written by the
 /// operation that mints the session.
 #[derive(Debug, Clone)]
 pub struct RoleSessionRecord {
@@ -1176,6 +1177,19 @@ pub struct RoleSessionRecord {
     /// principal tag is decided against them. Empty for a mint that attached none, which is
     /// a session carrying no tag of its own.
     pub tags: Vec<(String, String)>,
+    /// The CLAIMS of the web identity the exchange that minted this session federated, as
+    /// `(condition key, value)` pairs — each key spelled `<provider>:<claim>` after the
+    /// identity provider that issued the token.
+    ///
+    /// They are the values a request signed with this credential carries for those keys, so
+    /// a statement in force on the role is decided against the very facts the identity the
+    /// session speaks for was established by — read through a `Condition` clause over one of
+    /// them, or through a policy VARIABLE naming one, which is what an attribute-based
+    /// statement written over a federated subject is spelled with. A claim carrying several
+    /// values contributes one pair per value, the form a multi-valued key is read in. Empty
+    /// for a session no web-identity exchange minted, which answers for none of those keys
+    /// at all.
+    pub federated_claims: Vec<(String, String)>,
 }
 
 /// One X.509 signing certificate an IAM user holds, keyed in

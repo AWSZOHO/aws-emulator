@@ -1910,7 +1910,7 @@ pub fn iam_state<Eng: Send + Sync + 'static>(
 /// permissions of the role", `AssumeRole`), capped by the session policies the mint passed.
 /// The session itself stays this service's, which is why only the facts an IAM
 /// decision needs travel: the principal the session is, the role it is of, the scope it
-/// was minted with and the tags it carries.
+/// was minted with, the tags it carries and the claims of the web identity it federates.
 ///
 /// The CLASS travels for every mint, including the two kinds that are no role's session
 /// ([`IamState::record_temporary_credential`]): which kind of credential was presented is
@@ -1970,6 +1970,13 @@ pub fn publish_minted_credential(
             // conditioned on one. They are copied exactly as the mint stored them, which is
             // as the request submitted them.
             tags: minted.session.tags.clone(),
+            // And the claims of the web identity the mint federated, for the same reason
+            // again: they are the values the `<provider>:<claim>` keys hold for a request
+            // this credential signs, so a statement of the role conditioned on one of them —
+            // or naming one as a policy variable — is decided from the identity the exchange
+            // established ([`Session::federated_claims`]). Empty for a mint that federated
+            // nothing.
+            federated_claims: minted.session.federated_claims.clone(),
         },
         now_stamp,
     );

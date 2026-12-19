@@ -332,6 +332,7 @@ impl Emulator {
                 expires: ::aws_smithy_types::DateTime::from_secs(minted.secs() + 3_600),
                 scope: Default::default(),
                 tags: tags.to_vec(),
+                federated_claims: Vec::new(),
             },
             minted,
         );

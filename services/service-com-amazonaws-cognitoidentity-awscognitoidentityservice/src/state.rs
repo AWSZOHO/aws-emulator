@@ -4778,37 +4778,6 @@ pub fn record_issued_web_identity<Eng: Send + Sync + 'static>(
     );
 }
 
-/// Give up every web identity token this emulator issued FOR `identity_pool_id`, in the
-/// registry the redeemer of one reads.
-///
-/// Called by this service's delete path: a token names an identity of a pool, and once
-/// neither the pool nor the identity exists the token names nothing — so the record that
-/// would still resolve it to a role goes with the pool, exactly as this service's own
-/// record of the issuance does.
-pub fn forget_issued_web_identities<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    identity_pool_id: &str,
-) {
-    if let Some(registry) = issued_web_identity_tokens(engine) {
-        registry.lock().forget_audience(identity_pool_id);
-    }
-}
-
-/// Give up every web identity token this emulator issued FOR one identity, in the registry
-/// the redeemer of one reads.
-///
-/// The same judgement [`forget_issued_web_identities`] makes, one identity rather than a
-/// whole pool: a DELETE leaves the identity it removes existing no longer, so a token
-/// naming it names nobody and must stop resolving to a role.
-pub fn forget_issued_web_identities_of_identity<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    identity_id: &str,
-) {
-    if let Some(registry) = issued_web_identity_tokens(engine) {
-        registry.lock().forget_subject(identity_id);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

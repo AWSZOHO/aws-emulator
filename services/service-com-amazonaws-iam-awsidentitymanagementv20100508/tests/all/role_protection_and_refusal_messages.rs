@@ -616,6 +616,7 @@ fn session_record(in_seconds: i64) -> RoleSessionRecord {
         expires: ::aws_smithy_types::DateTime::from_secs(in_seconds),
         scope: Default::default(),
         tags: Vec::new(),
+        federated_claims: Vec::new(),
     }
 }
 

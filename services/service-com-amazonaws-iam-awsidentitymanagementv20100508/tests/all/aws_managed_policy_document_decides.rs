@@ -658,6 +658,7 @@ fn record_session(
             ),
             scope: SessionPolicies::default(),
             tags: Vec::new(),
+            federated_claims: Vec::new(),
         },
         minted,
     );
