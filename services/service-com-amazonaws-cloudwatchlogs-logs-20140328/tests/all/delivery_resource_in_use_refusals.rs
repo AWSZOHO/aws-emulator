@@ -98,14 +98,14 @@ const SOURCE_RESOURCES: [(&str, &str, &str); 3] = [
     ),
 ];
 
-/// The resource whose logs are vended AS TRACES, paired with the `TRACES` log type the
-/// catalogue of `PutDeliverySourceRequest$logType` publishes for it. The X-Ray destination
-/// receives those traces and no log type that is vended as records
-/// (`crate::delivery_configuration_admission`), so it is the sender a row pointed at that
+/// The resource whose vended TRACES the X-RAY destination receives, paired with the `TRACES` log
+/// type the catalogue of `PutDeliverySourceRequest$logType` publishes for it. That destination
+/// receives the traces of the senders that deliver them there and no log type that is vended as
+/// records (`crate::delivery_configuration_admission`), so it is the sender a row pointed at that
 /// destination uses.
 const TRACE_SOURCE: (&str, &str, &str) = (
-    "agentcore",
-    "arn:aws:bedrock-agentcore:eu-west-2:123456789012:workload-identity/in-use",
+    "eventbus",
+    "arn:aws:events:eu-west-2:123456789012:event-bus/in-use",
     "TRACES",
 );
 

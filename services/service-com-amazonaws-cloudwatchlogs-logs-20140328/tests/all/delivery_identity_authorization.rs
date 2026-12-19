@@ -385,13 +385,12 @@ async fn delivery_source_of(aws: &Emulator, name: &str, log_type: &str) -> Strin
     source_over(aws, name, &group_arn, log_type).await
 }
 
-/// A delivery source over a resource that vends its logs AS TRACES — an AgentCore workload
-/// identity, one of the kinds the `logType` catalogue publishes `TRACES` for
-/// (`smithy_query(query="doc",shape="PutDeliverySourceRequest",member="logType")`) — which is
-/// what a delivery to the X-Ray trace destination carries.
+/// A delivery source over a resource whose vended TRACES go to the X-RAY trace destination — an
+/// EventBridge event bus, whose sender publishes its trace template for that destination alone —
+/// which is what a delivery to the X-Ray trace destination carries.
 async fn trace_delivery_source(aws: &Emulator, name: &str) -> String {
     let resource_arn = format!(
-        "arn:aws:bedrock-agentcore:{REGION}:{}:workload-identity/{name}",
+        "arn:aws:events:{REGION}:{}:event-bus/{name}",
         engine::emulator_account_id()
     );
     source_over(aws, name, &resource_arn, "TRACES").await

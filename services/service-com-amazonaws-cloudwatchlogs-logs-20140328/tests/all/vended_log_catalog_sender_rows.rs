@@ -227,10 +227,13 @@ const EKS_RECORD_FIELDS: &[&str] = &[
     "totalItems",
 ];
 
-/// The record of an EKS CAPABILITY: the capability's own structured line, which is not the
-/// cluster controller's reconciliation dimensions.
+/// The record of an EKS CAPABILITY: the vended-log envelope the capability attributes its records
+/// with, then the capability's own structured line — which is not the cluster controller's
+/// reconciliation dimensions.
 const EKS_CAPABILITY_FIELDS: &[(&str, bool)] = &[
+    ("timestamp", false),
     ("resource_arn", true),
+    ("resource_id", false),
     ("event_timestamp", true),
     ("stream", false),
     ("level", false),

@@ -72,6 +72,14 @@ const COLUMNAR_FORMAT: &str = "parquet";
 /// it.
 const TRACE_LOG_TYPE: &str = "TRACES";
 
+/// The services whose vended TRACES go to the X-Ray trace destination and nowhere else.
+///
+/// WHERE a sender delivers its traces is its own published data: the senders here publish the
+/// trace destination's template alone for their trace log type, while a sender not named here
+/// delivers the records of its traces to the destinations that receive records and publishes no
+/// X-Ray template at all.
+const TRACE_DESTINATION_SENDERS: [&str; 1] = ["events"];
+
 /// One sender the catalogue publishes a row for: the log types that kind of resource sends, and
 /// log types it does NOT send — each of them one some OTHER row of the same service, or of
 /// another service, does send, so a template for it would be a capability the sender does not
@@ -90,6 +98,14 @@ struct Sender {
 }
 
 const SENDERS: &[Sender] = &[
+    // A sender whose traces go to the X-Ray trace destination ALONE, so its trace log type
+    // publishes that one template and no record destination's.
+    Sender {
+        service: "events",
+        resource_type: "event-busv2",
+        sends: &[TRACE_LOG_TYPE],
+        does_not_send: &["ERROR_LOGS", "INFO_LOGS"],
+    },
     Sender {
         service: "bedrock",
         resource_type: "agent-alias",
@@ -355,17 +371,17 @@ async fn row(logs: &Logs, service: &str, resource_type: &str) -> Vec<Value> {
 }
 
 /// The destination types one log type's templates are published for, in the order the model's
-/// enum declares them: the three that receive a record, plus the X-Ray trace destination for the
-/// log type a sender vends AS TRACES, which is what that destination receives.
-fn destination_types_of(log_type: &str) -> Vec<String> {
-    let mut published: Vec<String> = DESTINATION_TYPE_ORDER
+/// enum declares them: the three that receive a record, or the X-Ray trace destination alone for
+/// the trace log type of a sender that delivers its traces there
+/// ([`TRACE_DESTINATION_SENDERS`]).
+fn destination_types_of(service: &str, log_type: &str) -> Vec<String> {
+    if log_type == TRACE_LOG_TYPE && TRACE_DESTINATION_SENDERS.contains(&service) {
+        return vec![TRACE_DESTINATION_TYPE.to_string()];
+    }
+    DESTINATION_TYPE_ORDER
         .iter()
         .map(|destination_type| (*destination_type).to_string())
-        .collect();
-    if log_type == TRACE_LOG_TYPE {
-        published.push(TRACE_DESTINATION_TYPE.to_string());
-    }
-    published
+        .collect()
 }
 
 /// A sender publishes templates for the log types that kind of resource sends, and for no
@@ -408,16 +424,17 @@ async fn a_sender_publishes_the_log_types_that_kind_of_resource_sends_and_no_oth
                 .filter(|template| member(template, "logType") == *log_type)
                 .map(|template| member(template, "deliveryDestinationType"))
                 .collect();
-            let expected = destination_types_of(log_type);
+            let expected = destination_types_of(sender.service, log_type);
             assert_eq!(
                 reported, expected,
                 "case {case}|{log_type}: expected the destination types {expected:?}, got {reported:?}"
             );
         }
 
-        // The trace destination is published a template of this sender's exactly where it vends
-        // a log type AS TRACES: that destination receives the traces, so a sender that vends
-        // none is offered no trace delivery.
+        // The trace destination is published a template of this sender's exactly where it delivers
+        // its traces there: that destination receives the traces, so a sender that vends none, or
+        // that delivers the records of its traces to the destinations that receive records, is
+        // offered no trace delivery.
         let traced = walk(
             &logs,
             &json!({
@@ -427,7 +444,8 @@ async fn a_sender_publishes_the_log_types_that_kind_of_resource_sends_and_no_oth
             }),
         )
         .await;
-        let vends_traces = sender.sends.contains(&TRACE_LOG_TYPE);
+        let vends_traces = sender.sends.contains(&TRACE_LOG_TYPE)
+            && TRACE_DESTINATION_SENDERS.contains(&sender.service);
         assert_eq!(
             !traced.is_empty(),
             vends_traces,

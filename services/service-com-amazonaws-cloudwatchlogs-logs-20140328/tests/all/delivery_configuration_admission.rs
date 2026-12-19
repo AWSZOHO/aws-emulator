@@ -305,8 +305,10 @@ struct Pairing {
     published: bool,
 }
 
-/// The pairings: two senders, each publishing one log type delivered to the destinations that
-/// receive RECORDS and one vended as TRACES, which is also published for the trace destination.
+/// The pairings: three senders — one publishing a log type delivered to the destinations that
+/// receive RECORDS, one whose traces its sender delivers to the X-RAY trace destination, and one
+/// whose traces its sender delivers to the destinations that receive records instead, so the
+/// trace destination is not offered for them.
 /// Source for every log type: the `logType` member of `PutDeliverySourceRequest`
 /// (`smithy_query(query="doc",shape="PutDeliverySourceRequest",member="logType")`).
 fn pairings() -> Vec<Pairing> {
@@ -321,13 +323,22 @@ fn pairings() -> Vec<Pairing> {
             published: false,
         },
         Pairing {
+            case: "traces of an EventBridge event bus to the trace destination",
+            resource_arn: format!("arn:aws:events:{REGION}:123456789012:event-bus/pairing-bus"),
+            log_type: "TRACES",
+            traces: true,
+            published: true,
+        },
+        Pairing {
             case: "traces of an AgentCore workload identity to the trace destination",
             resource_arn: format!(
                 "arn:aws:bedrock-agentcore:{REGION}:123456789012:workload-identity/wi-2"
             ),
             log_type: "TRACES",
             traces: true,
-            published: true,
+            // This sender delivers the records of its traces to the destinations that receive
+            // records and publishes no X-Ray template, so the pairing is not offered.
+            published: false,
         },
         Pairing {
             case: "application logs of an AgentCore workload identity to a log group",

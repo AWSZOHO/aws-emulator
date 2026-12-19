@@ -127,7 +127,7 @@ async fn every_template_publishes_the_delimiters_a_caller_may_choose_between() {
 
     // (the sender this row's published content is, service, log type, kind of resource)
     let cases: [(&str, &str, &str, &str); 6] = [
-        ("Amazon Bedrock", "bedrock", "TRACES", "agentic-retrieve-stream"),
+        ("Amazon Bedrock", "bedrock", "RUNTIME_LOGS", "agentic-retrieve-stream"),
         ("Amazon EventBridge", "events", "TRACES", "event-busv2"),
         ("Amazon Bedrock AgentCore", "bedrock-agentcore", "TRACES", "runtime"),
         ("Amazon ECS", "ecs", "ACTION_LOGS", "cluster"),

@@ -77,3 +77,37 @@ Cause 10 — ...#task#18 (cluster also covers task#19, task#27): `$.configuratio
 2. Cause 1: replay fixture logs-b2-delivery-source-destination-pipeline, step task#2 — a DescribeConfigurationTemplates call whose page AWS ends before index 27.
 3. Causes 2-10: replay fixture logs-catalog-describe-configuration-templates and compare the DescribeConfigurationTemplates response body at steps task#1 (aidevops), task#3 (autoloop), task#4 (bedrock), task#5 (bedrock-agentcore), task#10 (eks), task#11 (elasticloadbalancing), task#12 (elemental-inference), task#14 (events) and task#18 (mediatailor) against the recorded body, element by element.
 4. Each step returns 200; diff $.configurationTemplates against the recording — rows are missing, extra, or carry different allowedFields/recordFields/logType/deliveryDestinationType/allowedSuffixPathFields/s3TablesIntegration.
+
+## Resolution (what was fixed, and the residue that was not)
+
+The catalogue (`src/state/vended_log_templates.rs`) now publishes, as RULES over the whole
+catalogue rather than as rows fitted to the cited filters:
+
+* WHERE a sender delivers its vended TRACES is that sender's own published data, not something
+  derived from the log type's name: Amazon Bedrock and Bedrock AgentCore deliver the records of
+  their traces to the three destinations that receive records and publish NO X-Ray template at
+  all, while a sender whose traces go to the X-Ray destination (EventBridge) publishes that one
+  template alone. This is what cause 1 reports — the `bedrock/TRACES/agentic-retrieve-stream/XRAY`
+  row AWS does not publish — and the whole delivery-pipeline fixture replays clean with it;
+* the agentic retrieval stream vends the RUNTIME logs of the stream (cause 4), AutoLoop's data
+  sync engine vends the informational logs of a sync (cause 3), and the EventBridge SUBSCRIBER
+  vends its traces beside the event bus's and the publisher's (cause 9) — each a kind of resource
+  or a log type the catalogue did not publish;
+* a capability's record carries the whole vended-log envelope its sender attributes it with, the
+  record's own ingestion timestamp and the bare resource id included, where the cluster's own
+  records carry neither (cause 6);
+* the Application Load Balancer's health-check entry format is the one the load balancer writes,
+  every column mandatory (cause 7), and an AWS Elemental inference feed's record carries the kind
+  of the sending resource and the logged line, whose severity and message a delivery may not drop,
+  with the kind of the sending resource also among the variables an S3 delivery may partition by
+  (cause 8).
+
+Residue, still diverging on replay (the key
+`logs|DescribeConfigurationTemplates|2xx->2xx|$.configurationTemplates[*]`), in the
+`logs-catalog-describe-configuration-templates` fixture alone: the recorded per-service pages carry
+content neither the model, nor this report, nor the replay states — the replay withholds every
+recorded value of a 200/200 body mismatch — so no row, field name or ordering was invented to reach
+it. Causes 2, 5 and 10 (the DevOps Agent, AgentCore and MediaTailor pages) report only a count or a
+prefix of what AWS returns, and the two fixtures disagree about the leading rows: the SAME aidevops
+rows replay clean in `logs-b2-delivery-source-destination-pipeline` and diverge under that
+fixture's own filter.

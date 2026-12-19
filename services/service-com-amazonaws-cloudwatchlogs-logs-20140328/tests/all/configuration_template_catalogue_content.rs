@@ -244,10 +244,14 @@ const ECS_ACTION_FIELDS: [(&str, bool); 6] = [
     ("detail", true),
 ];
 
-/// The record of an EKS capability's logs: the capability's own structured line, not the cluster
-/// controller's reconciliation dimensions.
-const EKS_CAPABILITY_FIELDS: [(&str, bool); 9] = [
+/// The record of an EKS capability's logs: the vended-log envelope the capability attributes its
+/// records with, then the capability's own structured line — not the cluster controller's
+/// reconciliation dimensions, and unlike the cluster, whose records carry neither the record's
+/// own ingestion timestamp nor a bare resource id.
+const EKS_CAPABILITY_FIELDS: [(&str, bool); 11] = [
+    ("timestamp", false),
     ("resource_arn", true),
+    ("resource_id", false),
     ("event_timestamp", true),
     ("stream", false),
     ("level", false),
@@ -338,13 +342,14 @@ fn rows() -> Vec<Row> {
             suffix: Some((&ACCOUNT_SUFFIX_PATH_FIELDS, HOURLY_SUFFIX_PATH)),
             s3_tables: None,
         },
-        // A resource whose logs are vended AS TRACES ALONE: the one template published for it is
-        // the trace destination's, and what it carries is the trace.
+        // A sender whose vended traces go to the X-Ray trace destination ALONE: the one template
+        // published for that log type is the trace destination's, and what it carries is the
+        // trace.
         Row {
-            sender: "Amazon Bedrock",
-            service: "bedrock",
+            sender: "Amazon EventBridge",
+            service: "events",
             log_type: "TRACES",
-            resource_type: "agentic-retrieve-stream",
+            resource_type: "event-busv2",
             destination_type: "XRAY",
             fields: &TRACE_FIELDS,
             not_delivered_by_default: &["timestamp", "resourceArn"],
@@ -352,17 +357,18 @@ fn rows() -> Vec<Row> {
             suffix: None,
             s3_tables: None,
         },
-        // A sender that vends traces BESIDE its records: the same log type is published for the
-        // destinations that receive records, carrying the sender's own record there.
+        // A sender that delivers the records of its traces to the destinations that receive
+        // RECORDS instead: the trace log type is published for those, carrying the sender's own
+        // record, and no X-Ray template stands beside them.
         Row {
             sender: "Amazon Bedrock AgentCore",
             service: "bedrock-agentcore",
             log_type: "TRACES",
             resource_type: "runtime",
-            destination_type: "XRAY",
-            fields: &TRACE_FIELDS,
-            not_delivered_by_default: &["timestamp", "resourceArn"],
-            formats: &[],
+            destination_type: "CWL",
+            fields: &AGENTCORE_FIELDS,
+            not_delivered_by_default: &FIELDS_NOT_DELIVERED_BY_DEFAULT,
+            formats: &LOG_GROUP_FORMATS,
             suffix: None,
             s3_tables: None,
         },
@@ -587,9 +593,9 @@ async fn each_published_template_carries_what_its_sender_publishes() {
     }
 }
 
-/// The trace destination is published a template by the log type a sender vends AS TRACES and by
-/// no other, and every one of those templates carries the trace itself rather than the sender's
-/// record of named fields.
+/// The trace destination is published a template by the log types whose SENDER delivers its
+/// traces there and by no other, and every one of those templates carries the trace itself rather
+/// than the sender's record of named fields.
 #[tokio::test]
 async fn the_trace_destination_is_published_for_the_traces_log_type_alone() {
     let logs = Logs::new();
@@ -640,7 +646,8 @@ async fn the_trace_destination_is_published_for_the_traces_log_type_alone() {
         );
     }
 
-    // Every log type vended as traces publishes one, and it is the only one that does.
+    // Every log type vended as traces publishes one where its sender delivers traces to that
+    // destination.
     let all = slice(&logs, &json!({})).await;
     let trace_log_types: Vec<String> = all
         .iter()
@@ -675,16 +682,13 @@ async fn the_trace_destination_is_published_for_the_traces_log_type_alone() {
             )
         })
         .collect();
+    // A trace template belongs to a log type vended as traces; which of those publish one is the
+    // SENDER's published data, so a log type whose sender delivers the records of its traces to
+    // the destinations that receive records publishes none.
     for sender in &with_trace_destination {
         assert!(
             trace_log_types.contains(sender),
             "case {sender}: a trace template belongs to a log type vended as traces, got {trace_log_types:?}"
-        );
-    }
-    for sender in &trace_log_types {
-        assert!(
-            with_trace_destination.contains(sender),
-            "case {sender}: a log type vended as traces publishes a trace template, got {with_trace_destination:?}"
         );
     }
 }

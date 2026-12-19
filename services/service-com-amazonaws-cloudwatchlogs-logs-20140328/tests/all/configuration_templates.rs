@@ -95,7 +95,7 @@ const FIELDS_NOT_DELIVERED_BY_DEFAULT: [&str; 2] = ["timestamp", "resource_id"];
 /// than the sender's record: the two fields the trace is attributed by are allowed without being
 /// delivered when the delivery names none, so such a delivery carries the trace alone.
 const TRACE_RECORD_FIELDS_NOT_DELIVERED_BY_DEFAULT: [&str; 2] = ["timestamp", "resourceArn"];
-const SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS: [(&str, &str, &[&str]); 3] = [
+const SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS: [(&str, &str, &[&str]); 4] = [
     (
         "codewhisperer",
         "EVENT_LOGS",
@@ -110,6 +110,13 @@ const SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS: [(&str, &str, &[&str]); 3] = [
         "workmail",
         "ACCESS_CONTROL_LOGS",
         &["timestamp", "organization_id"],
+    ),
+    // The AWS Elemental inference sender leaves out the KIND of the sending resource, which the
+    // resource ARN beside it already states and which it also publishes for an S3 suffix path.
+    (
+        "elemental-inference",
+        "APPLICATION_LOGS",
+        &["timestamp", "resource_id", "resource_type"],
     ),
 ];
 
@@ -129,18 +136,21 @@ const VENDED_LOGS_DELIVERY_ACTION: &str = "AllowVendedLogDeliveryForResource";
 /// `service|logType|resourceType|deliveryDestinationType`: a CloudFront access log delivered
 /// to S3, a WorkMail access-control log delivered to a log group, an Application Load
 /// Balancer access log delivered to Firehose, an AgentCore trace delivered to a stream, a
-/// Security Hub finding log delivered to a LOG GROUP from each of the two hub resources that
-/// send one — the only kind of destination that sender delivers to — an Amazon Q Business
-/// event log delivered to a log group, and the TRACES of two resources whose logs are vended as
-/// traces alone, delivered to the X-Ray trace destination.
-const CATALOGUE_TEMPLATES: usize = 201;
-const PINNED_TEMPLATES: [&str; 12] = [
+/// Bedrock knowledge base's trace delivered to S3 and the runtime log of a Bedrock agentic
+/// stream — the senders that deliver the records of their traces to the destinations that
+/// receive records rather than to the X-Ray destination — a Security Hub finding log delivered
+/// to a LOG GROUP from each of the two hub resources that send one, the only kind of destination
+/// that sender delivers to, an Amazon Q Business event log delivered to a log group, and the
+/// TRACES of a resource whose sender delivers them to the X-Ray trace destination alone.
+const CATALOGUE_TEMPLATES: usize = 200;
+const PINNED_TEMPLATES: [&str; 13] = [
     "cloudfront|ACCESS_LOGS|distribution|S3",
     "workmail|ACCESS_CONTROL_LOGS|organization|CWL",
     "elasticloadbalancing|ALB_ACCESS_LOGS|loadbalancer|FH",
     "bedrock-agentcore|TRACES|runtime|FH",
-    "bedrock-agentcore|TRACES|runtime|XRAY",
-    "bedrock|TRACES|agentic-retrieve-stream|XRAY",
+    "bedrock-agentcore|TRACES|workload-identity|CWL",
+    "bedrock|TRACES|knowledge-base|S3",
+    "bedrock|RUNTIME_LOGS|agentic-retrieve-stream|S3",
     "events|TRACES|event-busv2|XRAY",
     "apigateway|EXECUTION_LOGS|stages|S3",
     "eks|AUTO_MODE_LOAD_BALANCING_LOGS|cluster|FH",
@@ -221,9 +231,9 @@ fn catalogue() -> Vec<(String, String)> {
                 source.service,
                 log_type.log_type
             );
-            assert_eq!(
-                published.contains(&TRACE_DESTINATION_TYPE),
-                log_type.log_type == TRACE_LOG_TYPE,
+            assert!(
+                !published.contains(&TRACE_DESTINATION_TYPE)
+                    || log_type.log_type == TRACE_LOG_TYPE,
                 "{}|{}: the trace destination is published for the log type vended as traces \
                  and for no other, got {published:?}",
                 source.service,

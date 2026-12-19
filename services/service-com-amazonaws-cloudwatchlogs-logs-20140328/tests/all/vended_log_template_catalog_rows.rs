@@ -159,7 +159,7 @@ async fn a_log_types_templates_are_published_in_the_models_destination_type_orde
     let logs = Logs::new();
 
     // (service, log type, resource type, the destination types it is published for)
-    let cases: [(&str, &str, &str, &[&str]); 10] = [
+    let cases: [(&str, &str, &str, &[&str]); 11] = [
         (
             "apigateway",
             "EXECUTION_LOGS",
@@ -191,20 +191,27 @@ async fn a_log_types_templates_are_published_in_the_models_destination_type_orde
             &RECORD_DESTINATION_TYPES,
         ),
         ("mediatailor", "TRANSCODE_LOGS", "playbackConfiguration", &RECORD_DESTINATION_TYPES),
-        // A source that sends traces: its records are published for the destinations that
-        // receive them, and the trace destination is published beside them, because that is
-        // where the traces themselves go.
+        // A source that sends traces: WHERE its traces go is the sender's own published data —
+        // these two deliver the records of their traces to the destinations that receive records
+        // and publish no X-Ray template, while the senders whose traces go to the X-Ray
+        // destination publish that one alone (the EventBridge rows below).
         (
             "bedrock-agentcore",
             TRACE_LOG_TYPE,
             "runtime",
-            &TRACE_DELIVERY_DESTINATION_TYPES,
+            &RECORD_DESTINATION_TYPES,
         ),
         (
             "bedrock",
             TRACE_LOG_TYPE,
             "knowledge-base",
-            &TRACE_DELIVERY_DESTINATION_TYPES,
+            &RECORD_DESTINATION_TYPES,
+        ),
+        (
+            "events",
+            TRACE_LOG_TYPE,
+            "event-busv2",
+            &TRACE_DELIVERY_ONLY,
         ),
         // A sender that delivers its log type to a LOG GROUP alone: one template, and no object
         // or stream template beside it.
@@ -680,21 +687,21 @@ async fn the_catalogue_holds_one_row_per_kind_of_resource_a_service_sends_logs_f
                     "gateway",
                     &[
                         ("APPLICATION_LOGS", &RECORD_DESTINATION_TYPES),
-                        (TRACE_LOG_TYPE, &TRACE_DELIVERY_DESTINATION_TYPES),
+                        (TRACE_LOG_TYPE, &RECORD_DESTINATION_TYPES),
                     ],
                 ),
                 (
                     "memory",
                     &[
                         ("APPLICATION_LOGS", &RECORD_DESTINATION_TYPES),
-                        (TRACE_LOG_TYPE, &TRACE_DELIVERY_DESTINATION_TYPES),
+                        (TRACE_LOG_TYPE, &RECORD_DESTINATION_TYPES),
                     ],
                 ),
                 (
                     "payments",
                     &[
                         ("APPLICATION_LOGS", &RECORD_DESTINATION_TYPES),
-                        (TRACE_LOG_TYPE, &TRACE_DELIVERY_DESTINATION_TYPES),
+                        (TRACE_LOG_TYPE, &RECORD_DESTINATION_TYPES),
                     ],
                 ),
                 (
@@ -702,7 +709,7 @@ async fn the_catalogue_holds_one_row_per_kind_of_resource_a_service_sends_logs_f
                     &[
                         ("APPLICATION_LOGS", &RECORD_DESTINATION_TYPES),
                         ("USAGE_LOGS", &RECORD_DESTINATION_TYPES),
-                        (TRACE_LOG_TYPE, &TRACE_DELIVERY_DESTINATION_TYPES),
+                        (TRACE_LOG_TYPE, &RECORD_DESTINATION_TYPES),
                     ],
                 ),
                 (
@@ -710,14 +717,14 @@ async fn the_catalogue_holds_one_row_per_kind_of_resource_a_service_sends_logs_f
                     &[
                         ("APPLICATION_LOGS", &RECORD_DESTINATION_TYPES),
                         ("USAGE_LOGS", &RECORD_DESTINATION_TYPES),
-                        (TRACE_LOG_TYPE, &TRACE_DELIVERY_DESTINATION_TYPES),
+                        (TRACE_LOG_TYPE, &RECORD_DESTINATION_TYPES),
                     ],
                 ),
                 (
                     "workload-identity",
                     &[
                         ("APPLICATION_LOGS", &RECORD_DESTINATION_TYPES),
-                        (TRACE_LOG_TYPE, &TRACE_DELIVERY_DESTINATION_TYPES),
+                        (TRACE_LOG_TYPE, &RECORD_DESTINATION_TYPES),
                     ],
                 ),
             ],
@@ -728,7 +735,9 @@ async fn the_catalogue_holds_one_row_per_kind_of_resource_a_service_sends_logs_f
                 // "For Amazon Bedrock Agents, the valid values are APPLICATION_LOGS and
                 // EVENT_LOGS" — the ALIAS sends no traces, so no trace template is published
                 // for it; its knowledge base sends traces instead of event logs, and its
-                // agentic streaming resource sends traces ALONE.
+                // agentic streaming resource sends the RUNTIME logs of the stream itself. This
+                // sender delivers the records of its traces to the destinations that receive
+                // records and publishes no X-Ray template.
                 (
                     "agent-alias",
                     &[
@@ -738,13 +747,13 @@ async fn the_catalogue_holds_one_row_per_kind_of_resource_a_service_sends_logs_f
                 ),
                 (
                     "agentic-retrieve-stream",
-                    &[(TRACE_LOG_TYPE, &TRACE_DELIVERY_ONLY)],
+                    &[("RUNTIME_LOGS", &RECORD_DESTINATION_TYPES)],
                 ),
                 (
                     "knowledge-base",
                     &[
                         ("APPLICATION_LOGS", &RECORD_DESTINATION_TYPES),
-                        (TRACE_LOG_TYPE, &TRACE_DELIVERY_DESTINATION_TYPES),
+                        (TRACE_LOG_TYPE, &RECORD_DESTINATION_TYPES),
                     ],
                 ),
             ],
@@ -757,6 +766,7 @@ async fn the_catalogue_holds_one_row_per_kind_of_resource_a_service_sends_logs_f
                     &[
                         ("ERROR_LOGS", &RECORD_DESTINATION_TYPES),
                         ("INFO_LOGS", &RECORD_DESTINATION_TYPES),
+                        (TRACE_LOG_TYPE, &TRACE_DELIVERY_ONLY),
                     ],
                 ),
                 (

@@ -236,16 +236,20 @@ const RECORDS: &[Record] = &[
             ("authentication_result", true),
         ],
     },
-    // An EKS cluster carries no record-ingestion timestamp and no bare resource id at all: its
-    // records are attributed by the cluster ARN and the event instant, both mandatory. The
-    // capability log here is not the Auto Mode log type the issue cited.
+    // An EKS CLUSTER carries no record-ingestion timestamp and no bare resource id at all: its
+    // records are attributed by the cluster ARN and the event instant, both mandatory. A
+    // CAPABILITY of a cluster publishes the whole envelope around its own structured line, which
+    // is what this row pins; the capability log here is not the Auto Mode log type the issue
+    // cited.
     Record {
         label: "an EKS capability log",
         service: "eks",
         log_type: "EKS_CAPABILITY_KRO_LOGS",
         resource_type: "kro",
         fields: &[
+            ("timestamp", false),
             ("resource_arn", true),
+            ("resource_id", false),
             ("event_timestamp", true),
             ("stream", false),
             ("level", false),
@@ -510,14 +514,16 @@ async fn one_senders_templates_are_published_in_the_order_the_sender_publishes_t
 
     // EventBridge vends the two log types the `logType` member's catalogue names from either of
     // two kinds of resource, and publishes the error logs of each kind before the info logs of
-    // either; between them it publishes the TRACES of its newer event-bus resource and of the
-    // publisher that puts events on a bus, both delivered to the trace destination alone:
+    // either; between them it publishes the TRACES of its newer event-bus resource, of the
+    // publisher that puts events on a bus and of the subscriber that receives from one, each
+    // delivered to the trace destination alone:
     // (log type, resource type, destination types) in published order.
-    const PUBLISHED_ORDER: [(&str, &str, &[&str]); 6] = [
+    const PUBLISHED_ORDER: [(&str, &str, &[&str]); 7] = [
         ("ERROR_LOGS", "subscriber", &RECORD_DESTINATION_TYPES),
         ("ERROR_LOGS", "event-bus", &RECORD_DESTINATION_TYPES),
         ("TRACES", "event-busv2", &TRACE_DELIVERY_ONLY),
         ("TRACES", "publisher", &TRACE_DELIVERY_ONLY),
+        ("TRACES", "subscriber", &TRACE_DELIVERY_ONLY),
         ("INFO_LOGS", "subscriber", &RECORD_DESTINATION_TYPES),
         ("INFO_LOGS", "event-bus", &RECORD_DESTINATION_TYPES),
     ];
