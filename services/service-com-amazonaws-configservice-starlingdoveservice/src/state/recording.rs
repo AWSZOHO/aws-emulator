@@ -42,8 +42,8 @@ use super::{
     run_remediation_actions, service_state, stream_recorded_item_changes,
     ComAmazonawsConfigserviceStarlingdoveserviceState, DiscoveredResourceEntry,
     EvaluationResultEntry, RecordedItemChange, RuleParameters, COMPLIANCE_CHANGE_DETAIL_TYPE,
-    COMPLIANCE_TYPE_COMPLIANT, COMPLIANCE_TYPE_NON_COMPLIANT, CONFIG_RULE_STATE_ACTIVE,
-    EVALUATION_MODE_DETECTIVE,
+    COMPLIANCE_TYPE_COMPLIANT, COMPLIANCE_TYPE_NON_COMPLIANT, COMPLIANCE_TYPE_NOT_APPLICABLE,
+    CONFIG_RULE_STATE_ACTIVE, EVALUATION_MODE_DETECTIVE,
 };
 use crate::ops::types::{Scope, Source};
 
@@ -61,9 +61,10 @@ pub const SQS_QUEUE_RESOURCE_TYPE: &str = "AWS::SQS::Queue";
 /// group names, so a recording group of `allSupported` records exactly these — less the
 /// GLOBAL types, which such a group covers only when it asks for them
 /// ([`super::observed_iam::is_global_resource_type`]).
-pub const OBSERVABLE_RESOURCE_TYPES: [&str; 9] = [
+pub const OBSERVABLE_RESOURCE_TYPES: [&str; 10] = [
     S3_BUCKET_RESOURCE_TYPE,
     SQS_QUEUE_RESOURCE_TYPE,
+    super::observed_acm::ACM_CERTIFICATE_RESOURCE_TYPE,
     super::observed_ec2::EC2_INSTANCE_RESOURCE_TYPE,
     super::observed_iam::IAM_ROLE_RESOURCE_TYPE,
     super::observed_iam::IAM_POLICY_RESOURCE_TYPE,
@@ -255,7 +256,7 @@ pub struct RecordedSubject<'a> {
 /// listed here is left unevaluated — Config records no verdict for it rather than a
 /// made-up one — which is why this table is the single statement of what this emulator
 /// can judge.
-pub const MANAGED_RULES: [ManagedRule; 3] = [
+pub const MANAGED_RULES: [ManagedRule; 4] = [
     ManagedRule {
         identifier: "S3_BUCKET_VERSIONING_ENABLED",
         resource_type: Some(S3_BUCKET_RESOURCE_TYPE),
@@ -265,6 +266,11 @@ pub const MANAGED_RULES: [ManagedRule; 3] = [
         identifier: "S3_BUCKET_SERVER_SIDE_ENCRYPTION_ENABLED",
         resource_type: Some(S3_BUCKET_RESOURCE_TYPE),
         verdict: bucket_encryption_verdict,
+    },
+    ManagedRule {
+        identifier: "ACM_CERTIFICATE_RSA_CHECK",
+        resource_type: Some(super::observed_acm::ACM_CERTIFICATE_RESOURCE_TYPE),
+        verdict: certificate_rsa_key_verdict,
     },
     ManagedRule {
         identifier: "REQUIRED_TAGS",
@@ -358,6 +364,33 @@ fn bucket_encryption_verdict(subject: &RecordedSubject<'_>) -> &'static str {
                 })
             }),
     )
+}
+
+/// How many bits long the key pair of an RSA certificate has to be for
+/// `ACM_CERTIFICATE_RSA_CHECK` to find it compliant: "checks if RSA certificates managed by
+/// AWS Certificate Manager (ACM) have a key length of at least '2048' bits", that rule's
+/// own entry in *List of Config Managed Rules*.
+const CERTIFICATE_MIN_RSA_KEY_BITS: u32 = 2048;
+
+/// `ACM_CERTIFICATE_RSA_CHECK` — "checks if RSA certificates managed by AWS Certificate
+/// Manager (ACM) have a key length of at least '2048' bits. The rule is NON_COMPLIANT if
+/// the minimum key length is less than 2048 bits": COMPLIANT exactly while the RSA key pair
+/// the certificate was issued over is at least [`CERTIFICATE_MIN_RSA_KEY_BITS`] bits, read
+/// off the algorithm the recorder recorded for it
+/// ([`super::observed_acm::CERTIFICATE_KEY_ALGORITHM`]).
+///
+/// A certificate whose key pair is NOT an RSA one is no subject of this check — its
+/// parameter is a curve rather than a key length — so the rule places it at
+/// `NOT_APPLICABLE` rather than at a verdict about a length it has none of; so is a
+/// certificate whose item carries no key algorithm at all, which is nothing to judge.
+fn certificate_rsa_key_verdict(subject: &RecordedSubject<'_>) -> &'static str {
+    let recorded = subject.recorded.configuration[super::observed_acm::CERTIFICATE_KEY_ALGORITHM]
+        .as_str()
+        .and_then(super::observed_acm::rsa_key_bits);
+    match recorded {
+        Some(bits) => verdict(bits >= CERTIFICATE_MIN_RSA_KEY_BITS),
+        None => COMPLIANCE_TYPE_NOT_APPLICABLE,
+    }
 }
 
 /// How many tag requirements one `REQUIRED_TAGS` rule states: "you can check up to 6 tags
@@ -1185,6 +1218,13 @@ async fn observed_resources(
         if resource_type == SQS_QUEUE_RESOURCE_TYPE {
             if let Some(queues) = observed_sqs_queues(callback, region, now, only).await {
                 observed.push((resource_type, queues));
+            }
+        }
+        if resource_type == super::observed_acm::ACM_CERTIFICATE_RESOURCE_TYPE {
+            if let Some(certificates) =
+                super::observed_acm::observed_acm_certificates(callback, region, now, only).await
+            {
+                observed.push((resource_type, certificates));
             }
         }
         if resource_type == super::observed_ec2::EC2_INSTANCE_RESOURCE_TYPE {
@@ -2186,6 +2226,102 @@ mod tests {
                 placed, expected,
                 "case {case:?}: expected {identifier} to place the bucket at {expected}, \
                  got {placed:?}"
+            );
+        }
+    }
+
+    /// A recorded ACM certificate whose configuration item carries `key_algorithm` as the
+    /// algorithm its key pair was generated with, or no such member when there is none.
+    fn certificate(arn: &str, key_algorithm: Option<&str>) -> RecordedResource {
+        let mut configuration = ::serde_json::json!({ "certificateArn": arn });
+        if let Some(key_algorithm) = key_algorithm {
+            configuration[crate::state::observed_acm::CERTIFICATE_KEY_ALGORITHM] =
+                ::serde_json::json!(key_algorithm);
+        }
+        RecordedResource {
+            resource_type: crate::state::observed_acm::ACM_CERTIFICATE_RESOURCE_TYPE.to_string(),
+            resource_id: arn.to_string(),
+            recorded: RecordedConfiguration {
+                configuration,
+                supplementary: BTreeMap::new(),
+            },
+            captured_at: SystemTime::UNIX_EPOCH,
+            tags: BTreeMap::new(),
+        }
+    }
+
+    /// `ACM_CERTIFICATE_RSA_CHECK` places a recorded certificate from the key it was issued
+    /// over and from nothing else: compliant exactly while that key is an RSA key of at
+    /// least the length the rule requires.
+    ///
+    /// The rows differ along the key algorithm the recorder recorded — every RSA size and
+    /// every curve `com.amazonaws.acm#KeyAlgorithm` declares, each in the enum's
+    /// underscored spelling and in the X.509 descriptor ACM reports, plus a certificate
+    /// whose item carries no key algorithm at all.
+    #[test]
+    fn the_rsa_check_places_a_certificate_by_the_key_it_was_issued_over() {
+        let cases: [(&str, Option<&str>, &str); 10] = [
+            (
+                "a 1024-bit key, the enum spelling",
+                Some("RSA_1024"),
+                COMPLIANCE_TYPE_NON_COMPLIANT,
+            ),
+            (
+                "a 1024-bit key, as ACM reports it",
+                Some("RSA-1024"),
+                COMPLIANCE_TYPE_NON_COMPLIANT,
+            ),
+            (
+                "the shortest compliant key",
+                Some("RSA_2048"),
+                COMPLIANCE_TYPE_COMPLIANT,
+            ),
+            (
+                "the shortest compliant key, as ACM reports it",
+                Some("RSA-2048"),
+                COMPLIANCE_TYPE_COMPLIANT,
+            ),
+            ("a 3072-bit key", Some("RSA_3072"), COMPLIANCE_TYPE_COMPLIANT),
+            ("a 4096-bit key", Some("RSA-4096"), COMPLIANCE_TYPE_COMPLIANT),
+            (
+                "a P-256 key pair",
+                Some("EC_prime256v1"),
+                COMPLIANCE_TYPE_NOT_APPLICABLE,
+            ),
+            (
+                "a P-384 key pair, as ACM reports it",
+                Some("EC-secp384r1"),
+                COMPLIANCE_TYPE_NOT_APPLICABLE,
+            ),
+            (
+                "a P-521 key pair",
+                Some("EC_secp521r1"),
+                COMPLIANCE_TYPE_NOT_APPLICABLE,
+            ),
+            ("no key algorithm recorded", None, COMPLIANCE_TYPE_NOT_APPLICABLE),
+        ];
+
+        let managed = MANAGED_RULES
+            .iter()
+            .find(|managed| managed.identifier == "ACM_CERTIFICATE_RSA_CHECK")
+            .expect("ACM_CERTIFICATE_RSA_CHECK is in the catalogue");
+        assert_eq!(
+            managed.resource_type,
+            Some(crate::state::observed_acm::ACM_CERTIFICATE_RESOURCE_TYPE),
+            "the rule judges ACM certificates alone, got {:?}",
+            managed.resource_type
+        );
+
+        for (case, key_algorithm, expected) in cases {
+            let recorded = certificate(
+                "arn:aws:acm:us-west-2:000000000000:certificate/ab-cd",
+                key_algorithm,
+            );
+            let parameters = RuleParameters::default();
+            let placed = (managed.verdict)(&recorded.subject(&parameters));
+            assert_eq!(
+                placed, expected,
+                "case {case:?}: expected the certificate placed at {expected}, got {placed:?}"
             );
         }
     }

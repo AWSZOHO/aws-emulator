@@ -37,6 +37,11 @@ aws-sdk-s3 = { version = "1", default-features = false }
 # recorder observes this account's queues and their configuration through Amazon SQS's own
 # API (`state::recording`), the way it observes every other resource type it records.
 aws-sdk-sqs = { version = "1", default-features = false }
+# The AWS SDK for AWS Certificate Manager, driven over the same callback: a running
+# configuration recorder observes this Region's ACM certificates and their configuration
+# through ACM's own API (`state::observed_acm`), the way it observes every other resource
+# type it records.
+aws-sdk-acm = { version = "1", default-features = false }
 # The AWS SDK for Amazon SNS: a delivery channel "sends notifications and updated
 # configuration states" to the topic its `snsTopicARN` names, so each configuration item
 # Config records is published to that topic with `Publish`
@@ -159,6 +164,10 @@ service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
 # recorder discovers: the recorder reads them from Lightsail's own API, so without Lightsail
 # mounted there is nothing to discover.
 service-com-amazonaws-lightsail-lightsail-20161128 = { workspace = true }
+# ACM is mounted beside Config where the suite is about the certificates a recorder
+# discovers: the recorder reads them from ACM's own API, so without ACM mounted there is
+# nothing to discover.
+service-com-amazonaws-acm-certificatemanager = { workspace = true }
 # `zip`: a function's deployment package — the .zip archive that suite writes in memory —
 # is uploaded the way a caller uploads one.
 zip = { version = "9", default-features = false, features = ["deflate"] }

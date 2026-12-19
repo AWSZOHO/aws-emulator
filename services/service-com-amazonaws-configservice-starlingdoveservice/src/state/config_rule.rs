@@ -926,6 +926,46 @@ pub fn scope_names_both_dimensions(scope: Option<&Scope>) -> bool {
     names_resource && names_tag
 }
 
+/// How Config words `InvalidParameterValueException` for a rule whose `Scope` names ONE
+/// resource without naming the one type that resource is of.
+///
+/// The sentence is FIXED: it states what a scope naming a resource id has to name beside
+/// it, and takes nothing from the request, because such a scope is wrong whatever the id
+/// and the types name.
+pub const SCOPE_SINGLE_RESOURCE_TYPE_MESSAGE: &str =
+    "A single resourceType should be provided when resourceId is provided in scope";
+
+/// How many resource types `scope` names: the entries of `Scope$ComplianceResourceTypes`
+/// that name a value at all, because an absent, blank or empty entry narrows nothing.
+fn scoped_resource_types(scope: &Scope) -> usize {
+    scope
+        .compliance_resource_types
+        .iter()
+        .flatten()
+        .filter(|resource_type| names_a_value(Some(resource_type)))
+        .count()
+}
+
+/// Whether `scope` names ONE resource and not the single type that resource is of, which
+/// is a scope no Config rule can carry.
+///
+/// "The ID of the only Amazon Web Services resource that you want to trigger an evaluation
+/// for the rule. If you specify a resource ID, you must specify one resource type for
+/// `ComplianceResourceTypes`" (`Scope$ComplianceResourceId`), and "you can only specify one
+/// type if you also specify a resource ID" (`Scope$ComplianceResourceTypes`): a resource id
+/// names one resource, so the type of that resource is the one type the scope names — a
+/// scope naming an id beside no type, or beside several, selects no resource at all.
+///
+/// Read wherever a `Scope` is written, so the rule a caller creates and the rule a
+/// conformance pack's template declares are held to one requirement
+/// ([`unselectable_scope`]).
+pub fn scope_names_a_resource_id_without_its_type(scope: Option<&Scope>) -> bool {
+    let Some(scope) = scope else {
+        return false;
+    };
+    names_a_value(scope.compliance_resource_id.as_deref()) && scoped_resource_types(scope) != 1
+}
+
 /// Whether a scope member names a value at all: a member the request left out, or left
 /// blank, narrows nothing.
 fn names_a_value(member: Option<&str>) -> bool {
@@ -987,11 +1027,14 @@ pub fn missing_custom_policy_details(source: &Source) -> bool {
 /// evaluator itself, which is another service's answer rather than a reading of the
 /// definition ([`unusable_rule_evaluator`]).
 ///
-/// [`unselectable_scope`] is read on the DECLARATION path alone: the two requirements it
-/// holds to are documented on the `Scope` members rather than modelled as constraints, so
-/// no request boundary holds a direct caller to them and `PutConfigRule` does not read them
-/// either — a scope they refuse is a scope a template's author cannot see the service refuse,
-/// which is what makes the deployment the place to report it.
+/// [`unselectable_scope`]'s second reading is on the DECLARATION path alone: a tag value
+/// with no tag key is a requirement documented on the member that carries it rather than
+/// modelled as a constraint, so no request boundary holds a direct caller to it and
+/// `PutConfigRule` does not read it either — a scope it refuses is a scope a template's
+/// author cannot see the service refuse, which is what makes the deployment the place to
+/// report it. Its FIRST reading — a resource id beside other than one resource type — is
+/// what `PutConfigRule` refuses as well ([`scope_names_a_resource_id_without_its_type`]),
+/// so a rule created directly and a rule a template declares carry the same scopes.
 ///
 /// The answer is a REASON for a deployment that could not be performed rather than the
 /// refusal the API answers a caller with, because that is what the caller of this reports;
@@ -1068,13 +1111,8 @@ pub fn unusable_config_rule(
 /// created and nothing of the rule it belongs to.
 pub fn unselectable_scope(scope: Option<&Scope>) -> Option<String> {
     let scope = scope?;
-    let resource_types = scope
-        .compliance_resource_types
-        .iter()
-        .flatten()
-        .filter(|resource_type| names_a_value(Some(resource_type)))
-        .count();
-    if names_a_value(scope.compliance_resource_id.as_deref()) && resource_types != 1 {
+    if scope_names_a_resource_id_without_its_type(Some(scope)) {
+        let resource_types = scoped_resource_types(scope);
         return Some(format!(
             "is scoped to one resource id beside {resource_types} resource type(s), and a \
              scope naming a resource id names the one type that resource is of"

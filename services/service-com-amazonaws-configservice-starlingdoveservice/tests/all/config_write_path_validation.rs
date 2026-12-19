@@ -28,7 +28,12 @@
 //!    ids, OR a tag — so a scope naming both is refused 400
 //!    `InvalidParameterValueException` with the service's fixed sentence, wherever a
 //!    scope is written (`PutConfigRule` directly, and a rule a conformance pack's
-//!    template declares), while each single-dimension form is accepted and read back.
+//!    template declares), while each single-dimension form is accepted and read back;
+//! 7. a `Scope` naming ONE resource names the one type that resource is of, so a scope
+//!    carrying a `ComplianceResourceId` beside other than one `ComplianceResourceTypes`
+//!    entry is refused 400 `InvalidParameterValueException` with the service's fixed
+//!    sentence and stores nothing, while the same scope naming exactly one type is stored
+//!    as sent.
 //!
 //! Every case drives the emulator the way a client does — an `awsJson1_1` `POST /`
 //! through the same `MultiServiceRouter` the production router builds — using the
@@ -940,6 +945,154 @@ async fn put_config_rule_accepts_a_scope_naming_one_dimension() {
             held["ConfigRuleState"].as_str(),
             Some(ACTIVE),
             "case {case:?}: expected the written rule to be {ACTIVE}, got {held}"
+        );
+    }
+}
+
+/// How Config words its refusal of a `Scope` that names ONE resource without naming the
+/// one type that resource is of: FIXED text, stating what such a scope has to name beside
+/// the id and taking nothing from the request.
+const SCOPE_SINGLE_RESOURCE_TYPE: &str =
+    "A single resourceType should be provided when resourceId is provided in scope";
+
+#[tokio::test]
+async fn put_config_rule_refuses_a_resource_id_scope_that_names_other_than_one_type() {
+    // A resource id names ONE resource, so the type of that resource is the one type the
+    // scope names: "if you specify a resource ID, you must specify one resource type for
+    // `ComplianceResourceTypes`" (`Scope$ComplianceResourceId`). Rows differ along HOW MANY
+    // resource types the scope names beside the id — none at all, an empty list, two and
+    // three — and along which types those are, so the refusal is about the count and not
+    // about any one type.
+    let cases: [(&str, Value); 5] = [
+        (
+            "a resource id and no resource type member",
+            json!({ "ComplianceResourceId": "the-logs-bucket" }),
+        ),
+        (
+            "a resource id and an empty resource type list",
+            json!({
+                "ComplianceResourceTypes": [],
+                "ComplianceResourceId": "the-logs-bucket",
+            }),
+        ),
+        (
+            "a resource id and two resource types",
+            json!({
+                "ComplianceResourceTypes": ["AWS::ACM::Certificate", "AWS::ApiGateway::RestApi"],
+                "ComplianceResourceId": "the-logs-bucket",
+            }),
+        ),
+        (
+            "a resource id and two other resource types",
+            json!({
+                "ComplianceResourceTypes": ["AWS::S3::Bucket", "AWS::SQS::Queue"],
+                "ComplianceResourceId": "the-logs-bucket",
+            }),
+        ),
+        (
+            "a resource id and three resource types",
+            json!({
+                "ComplianceResourceTypes": [
+                    "AWS::S3::Bucket",
+                    "AWS::SQS::Queue",
+                    "AWS::KMS::Key",
+                ],
+                "ComplianceResourceId": "the-logs-bucket",
+            }),
+        ),
+    ];
+
+    for (index, (case, scope)) in cases.into_iter().enumerate() {
+        let emulator = Emulator::new();
+        with_recorder_and_channel(&emulator).await;
+
+        // The rule the UPDATE is refused for, created with a scope that selects a set
+        // Config does make.
+        let name = format!("id-scoped-rule-{index}");
+        emulator
+            .ok("PutConfigRule", &rule_scoped_by(&name, Some(&resource_scope())))
+            .await;
+
+        let (status, code, message) =
+            refusal(&emulator, "PutConfigRule", &rule_scoped_by(&name, Some(&scope))).await;
+        assert_eq!(
+            (status, code.as_str(), message.as_str()),
+            (
+                400,
+                "InvalidParameterValueException",
+                SCOPE_SINGLE_RESOURCE_TYPE,
+            ),
+            "case {case:?}: expected the single-resource-type refusal for {scope}, got {status} \
+             with {code} and {message:?}"
+        );
+
+        // The refused write changed NOTHING: the rule still selects by the scope it was
+        // created with.
+        let held = described_rule(case, &emulator, &name).await;
+        assert_eq!(
+            held["Scope"],
+            resource_scope(),
+            "case {case:?}: a refused update must leave the rule's scope as it was, got {held}"
+        );
+
+        // The CREATE leg is the same write: the same scope under a name the account does
+        // not hold is refused the same way and creates no rule at all.
+        let fresh = format!("{name}-fresh");
+        let (status, code, message) =
+            refusal(&emulator, "PutConfigRule", &rule_scoped_by(&fresh, Some(&scope))).await;
+        assert_eq!(
+            (status, code.as_str(), message.as_str()),
+            (
+                400,
+                "InvalidParameterValueException",
+                SCOPE_SINGLE_RESOURCE_TYPE,
+            ),
+            "case {case:?}: expected the create to be refused too, got {status} with {code} \
+             and {message:?}"
+        );
+        let (status, code) = emulator
+            .refused("DescribeConfigRules", &json!({ "ConfigRuleNames": [fresh] }))
+            .await;
+        assert_eq!(
+            (status, code.as_str()),
+            (400, "NoSuchConfigRuleException"),
+            "case {case:?}: a refused create must create no rule, got {status} with {code}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn put_config_rule_accepts_a_resource_id_scope_naming_the_one_type_it_is_of() {
+    // The positive control of the same rule: a scope naming a resource id beside exactly
+    // one resource type is stored as sent. Rows differ along WHICH type that is and along
+    // the form of the id, so acceptance is about the count of types and nothing else.
+    let cases: [(&str, &str, &str); 4] = [
+        (
+            "a certificate scoped by its ARN",
+            "AWS::ACM::Certificate",
+            "arn:aws:acm:us-west-2:000000000000:certificate/ab-cd",
+        ),
+        ("a bucket scoped by its name", "AWS::S3::Bucket", "the-logs-bucket"),
+        ("a queue scoped by its url", "AWS::SQS::Queue", "https://sqs.us-west-2.amazonaws.com/000000000000/q"),
+        ("a volume scoped by its id", "AWS::EC2::Volume", "vol-0123456789abcdef0"),
+    ];
+
+    for (index, (case, resource_type, resource_id)) in cases.into_iter().enumerate() {
+        let emulator = Emulator::new();
+        with_recorder_and_channel(&emulator).await;
+        let name = format!("one-typed-rule-{index}");
+        let scope = json!({
+            "ComplianceResourceTypes": [resource_type],
+            "ComplianceResourceId": resource_id,
+        });
+
+        emulator
+            .ok("PutConfigRule", &rule_scoped_by(&name, Some(&scope)))
+            .await;
+        let held = described_rule(case, &emulator, &name).await;
+        assert_eq!(
+            held["Scope"], scope,
+            "case {case:?}: expected the scope stored as sent, got {held}"
         );
     }
 }

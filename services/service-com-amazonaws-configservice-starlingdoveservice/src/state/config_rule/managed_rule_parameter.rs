@@ -49,11 +49,18 @@ const REQUIRED_TAGS_PARAMETERS: &[&str] = &[
 /// Source: each managed rule's own entry in *List of Config Managed Rules*, the list
 /// `Source$SourceIdentifier` points at, which states the parameters that rule takes —
 /// `s3-bucket-versioning-enabled`, `s3-bucket-server-side-encryption-enabled`,
-/// `required-tags`, `iam-password-policy`, `cloudtrail-enabled` and
-/// `route53-resolver-resolver-rule-tagged`. The first five are the rules this emulator
-/// EVALUATES, so the names below are the ones its own checks read (`MANAGED_RULES` and
-/// `ACCOUNT_MANAGED_RULES`).
-pub const MANAGED_RULE_PARAMETERS: [ManagedRuleParameters; 6] = [
+/// `required-tags`, `iam-password-policy`, `cloudtrail-enabled`,
+/// `acm-certificate-rsa-check` and `route53-resolver-resolver-rule-tagged`. The first six
+/// are the rules this emulator EVALUATES, so the names below are the ones its own checks
+/// read (`MANAGED_RULES` and `ACCOUNT_MANAGED_RULES`).
+pub const MANAGED_RULE_PARAMETERS: [ManagedRuleParameters; 7] = [
+    ManagedRuleParameters {
+        // "Checks if RSA certificates managed by AWS Certificate Manager (ACM) have a key
+        // length of at least '2048' bits": the check reads the certificate's own key
+        // algorithm alone, so the rule takes no parameter.
+        identifier: "ACM_CERTIFICATE_RSA_CHECK",
+        declared: &[],
+    },
     ManagedRuleParameters {
         // "Checks if an CloudTrail trail is enabled": the destinations it optionally
         // checks the trail delivers to.

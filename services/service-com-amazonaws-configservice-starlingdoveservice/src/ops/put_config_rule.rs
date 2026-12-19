@@ -13,7 +13,10 @@
 //! A rule's `Scope` selects the resources it evaluates along ONE dimension — resource
 //! types and ids, OR a tag — so a scope naming both is no scope Config can select with and
 //! the write is refused, leaving the rule the account holds as it was
-//! ([`crate::state::scope_names_both_dimensions`]).
+//! ([`crate::state::scope_names_both_dimensions`]); and a scope naming ONE resource names
+//! the one type that resource is of, so one naming an id beside no type or beside several
+//! selects no resource and is refused too
+//! ([`crate::state::scope_names_a_resource_id_without_its_type`]).
 //!
 //! A rule owned by Amazon Web Services states the parameters the MANAGED rule it is an
 //! instance of DECLARES, so a parameter naming none of them is a requirement that rule's
@@ -302,6 +305,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(PutConfigRuleErrorModeled::InvalidParameterValueException(
                 InvalidParameterValueException {
                     message: Some(crate::state::SCOPE_RESOURCE_AND_TAG_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // A scope naming ONE resource names the one type that resource is of: "if you
+        // specify a resource ID, you must specify one resource type for
+        // `ComplianceResourceTypes`" (`Scope$ComplianceResourceId`), so a scope naming an
+        // id beside no type, or beside several, selects no resource and no rule is created
+        // or updated to carry it
+        // ([`crate::state::scope_names_a_resource_id_without_its_type`]). Judged after the
+        // reading above, because a scope combining the two dimensions is wrong as a whole
+        // whichever of its resource members it names, and before anything is written, so a
+        // refused request leaves the rule the account holds — or does not hold — exactly as
+        // it was.
+        if crate::state::scope_names_a_resource_id_without_its_type(requested.scope.as_ref()) {
+            return Err(PutConfigRuleErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(
+                        crate::state::SCOPE_SINGLE_RESOURCE_TYPE_MESSAGE.to_string(),
+                    ),
                 },
             )
             .into());
