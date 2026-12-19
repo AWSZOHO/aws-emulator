@@ -301,18 +301,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         };
-        let identity = crate::state::mint_identity(
-            &region,
-            &crate::state::announced_zone(ctx),
-            &input.name,
-            now,
-        );
+        let identity = crate::state::mint_identity(&region, &input.name, now);
         let candidate = crate::state::Proxy {
             arn: identity.arn,
             name: input.name,
             proxy_type: input.r#type,
             proxy_version: input.proxy_version,
-            dns_name: identity.dns_name,
             role_arn: input.role_arn,
             network_configuration,
             created_at: now,
@@ -320,13 +314,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `active` from here ([`crate::state::PROXY_READY_AFTER`]).
             ready_at: now + crate::state::PROXY_READY_AFTER,
             customer_kms_key_arn: input.customer_kms_key_arn,
-            configuration_metadata: crate::state::configuration_metadata(
-                config_file.as_deref(),
-                config_archive.as_deref(),
-                now,
-            ),
-            config_file,
-            config_archive,
+            // The configuration halves are stored with the hash taken over exactly the bytes
+            // stored and the instant they were stored at, so `configurationMetadata` is
+            // derived from what the proxy HOLDS rather than frozen here.
+            config_file: config_file
+                .map(|bytes| crate::state::StoredConfiguration::stored(bytes, now)),
+            config_archive: config_archive
+                .map(|bytes| crate::state::StoredConfiguration::stored(bytes, now)),
+            updates: ::std::collections::BTreeMap::new(),
             // "Attributes that you don't specify are set to their default values"
             // (`$attributes`): the defaults belong to `GetProxyAttributes`, which reports
             // them, so what is stored here is what the request specified.
@@ -341,6 +336,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             client_token: input.client_token,
         };
 
+        // The host a client reaches this proxy at, read off the request being served rather
+        // than stored (`crate::state::announced_dns_host`).
+        let dns_name = crate::state::announced_dns_host(ctx);
+
         let mut store = state.lock();
 
         // `clientToken` is an `@idempotencyToken`, so the same create replayed is answered
@@ -348,7 +347,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = candidate.client_token.clone() {
             if let Some(existing) = store.proxy_of_client_token(&token) {
                 if existing.is_replay_of(&candidate) {
-                    return Ok(existing.to_create_output(now));
+                    return Ok(existing.to_create_output(now, &dns_name));
                 }
                 return Err(CreateProxyErrorModeled::ConflictException(ConflictException {
                     message: format!(
@@ -392,6 +391,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Render the response from the STORED record rather than from the value just built,
         // so a create can never report something a later read would not.
-        Ok(store.insert_proxy(candidate).to_create_output(now))
+        Ok(store.insert_proxy(candidate).to_create_output(now, &dns_name))
     }
 }

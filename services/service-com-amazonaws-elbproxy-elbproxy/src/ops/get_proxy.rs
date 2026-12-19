@@ -164,7 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetProxyErrorModeled::InternalServerException(
@@ -175,6 +175,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let now = ::std::time::SystemTime::now();
+        // The host a client reaches this proxy at, read off the request being served
+        // (`crate::state::announced_dns_host`).
+        let dns_name = crate::state::announced_dns_host(ctx);
         let store = state.lock();
 
         let Some(proxy) = store.proxy(&input.proxy_identifier) else {
@@ -185,6 +188,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        Ok(proxy.to_get_output(now))
+        Ok(proxy.to_get_output(now, &dns_name))
     }
 }

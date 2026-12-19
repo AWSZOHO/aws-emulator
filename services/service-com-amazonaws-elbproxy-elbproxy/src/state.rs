@@ -3,14 +3,15 @@
 //! Engine state for the com-amazonaws-elbproxy-elbproxy service.
 //!
 //! The service's primary resource is the PROXY, and this module is the one place a proxy
-//! lives: `CreateProxy` writes a [`Proxy`] record here, and `GetProxy`,
+//! lives: `CreateProxy` writes a [`Proxy`] record here, `UpdateProxyConfiguration` and
+//! `UpdateProxyNetworkConfiguration` rewrite that same record, and `GetProxy`,
 //! `GetProxyConfigurationContents`, `ListProxies` and `DeleteProxy` all render their
-//! answers from that record rather than from the request that reached them. So a value a
-//! create reported is the value every later read reports, and a value no read reports was
+//! answers from it rather than from the request that reached them. So a value a write
+//! reported is the value every later read reports, and a value no read reports was
 //! never stored.
 //!
-//! Three things are DERIVED on every read rather than frozen at create time, because the
-//! clock moves them:
+//! Four things are DERIVED on every read rather than frozen at create time, because the
+//! clock, a later write or the address the request reached move them:
 //!
 //! * a proxy's [`ProxyStatus`] — a create hands back a proxy that is still being built, and
 //!   the clock owes it `active` [`PROXY_READY_AFTER`] later whether or not anybody calls
@@ -18,7 +19,15 @@
 //! * a deleted proxy's status, for the same reason in the other direction
 //!   ([`DeletedProxy::status`]);
 //! * the Availability Zones a proxy's subnets lie in, which are Amazon EC2's facts rather
-//!   than this service's (`network_placement`).
+//!   than this service's (`network_placement`);
+//! * the host a proxy publishes as its `dnsName`, which is the address THIS emulator answers
+//!   on for the request being served rather than a name stored on the record
+//!   (`published_dns_name`).
+//!
+//! The `configurationMetadata` a read reports is derived too, from the configuration the
+//! proxy HOLDS ([`Proxy::configuration_metadata`]): each hash is taken over the bytes the
+//! reads serve and each instant is the one those bytes were stored at, so a rewrite is
+//! reported by every read.
 
 mod network_placement;
 mod published_dns_name;
@@ -33,7 +42,7 @@ use std::time::{Duration, SystemTime};
 use crate::ops::types::{
     CertificateAssociation, ConfigurationMetadata, CreateProxyOutput, DeleteProxyOutput,
     GetProxyConfigurationContentsOutput, GetProxyOutput, ProxyNetworkConfiguration, ProxyStatus,
-    ProxySummary,
+    ProxySummary, UpdateProxyNetworkConfigurationOutput,
 };
 
 /// The ARN namespace of this service, from `smithy_query(query="service_info")`:
@@ -116,6 +125,19 @@ pub const MAX_SUBNETS_PER_PROXY: usize = 16;
 /// every id in it is stored on the proxy.
 pub const MAX_SECURITY_GROUPS_PER_PROXY: usize = 16;
 
+/// The most updates one proxy's history keeps.
+///
+/// `UpdateProxyConfiguration` mints an update per call and the record holds what it minted,
+/// so without a ceiling a caller could grow one proxy's history until the host ran out of
+/// memory. Past it the update whose propagation fell due longest ago is dropped, which is
+/// the one a caller is least likely to still be asking about.
+pub const MAX_UPDATES_PER_PROXY: usize = 20;
+
+/// The `ProxyUpdateType` of an update submitted by `UpdateProxyConfiguration`:
+/// `update-proxy-configuration`, the only value that enum carries
+/// (`smithy_query(query="shape",shape="ProxyUpdateType")`).
+pub const UPDATE_TYPE_CONFIGURATION: &str = "update-proxy-configuration";
+
 /// The most attributes one create may set on a proxy. `ProxyAttributeList` carries no
 /// maximum, and each entry is a key of up to 1024 and a value of up to 2048 characters that
 /// the record holds for as long as the proxy lives.
@@ -186,29 +208,44 @@ static ID_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// characters, so that is the width minted here.
 const PROXY_ID_HEX_LENGTH: usize = 16;
 
-/// A fresh proxy id: 16 hex characters, unique BY CONSTRUCTION rather than by chance.
+/// A fresh id: 16 hex characters, unique BY CONSTRUCTION rather than by chance.
 ///
-/// SHA-256 (the `sha2` crate) over the proxy's name, the region it is created in, the
-/// creation instant and a process-unique counter, truncated to [`PROXY_ID_HEX_LENGTH`] hex
-/// characters.
-fn mint_proxy_id(name: &str, region: &str, created_at: SystemTime) -> String {
+/// SHA-256 (the `sha2` crate) over `seed`, the instant the id is minted at and a
+/// process-unique counter, truncated to [`PROXY_ID_HEX_LENGTH`] hex characters. The counter
+/// is what makes it unique: two ids minted inside the same nanosecond from the same seed
+/// still differ.
+fn mint_hex_id(seed: &[&str], at: SystemTime) -> String {
     use ::sha2::{Digest, Sha256};
 
-    let nanos = created_at
+    let nanos = at
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let sequence = ID_SEQUENCE.fetch_add(1, Ordering::Relaxed);
 
     let mut hasher = Sha256::new();
-    hasher.update(name.as_bytes());
-    hasher.update(region.as_bytes());
+    for part in seed {
+        hasher.update(part.as_bytes());
+    }
     hasher.update(nanos.to_be_bytes());
     hasher.update(sequence.to_be_bytes());
     ::hex::encode(hasher.finalize())
         .chars()
         .take(PROXY_ID_HEX_LENGTH)
         .collect()
+}
+
+/// A fresh proxy id, minted over the proxy's name and the region it is created in.
+fn mint_proxy_id(name: &str, region: &str, created_at: SystemTime) -> String {
+    mint_hex_id(&[name, region], created_at)
+}
+
+/// A fresh id for an update submitted against the proxy `proxy_arn` names.
+///
+/// `ProxyUpdateIdentifier` is 1..64 characters of `[a-zA-Z0-9-]`, which the minted
+/// hexadecimal satisfies.
+pub fn mint_update_id(proxy_arn: &str, submitted_at: SystemTime) -> String {
+    mint_hex_id(&[proxy_arn], submitted_at)
 }
 
 /// `arn:aws:elasticloadbalancing:<region>:<account>:proxy/<name>:<id>` — the form
@@ -227,10 +264,45 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     ::hex::encode(Sha256::digest(bytes))
 }
 
-/// `SystemTime` as the modelled `Timestamp`, keeping sub-second precision so a read reports
-/// the instant that was stored.
+/// `SystemTime` as the modelled `Timestamp` this service reports: the instant cut down to
+/// the whole second it falls in.
+///
+/// Every timestamp member of this service (`GetProxyResponse$createdAt`,
+/// `ConfigurationMetadata$configFileLastUpdatedAt`/`$configArchiveLastUpdatedAt` and the
+/// copies the other reads carry) is a plain `Timestamp` with no `@timestampFormat`, so
+/// `rpcv2Cbor` writes each as an epoch-seconds value and this service reports those instants
+/// in whole seconds: a response never carries a sub-second part. A record stamped straight
+/// off the host clock has one, so the instant is cut HERE — at the one boundary where a
+/// stored instant becomes a reported timestamp — rather than at each read's own call site.
+///
+/// Only the REPORTED value is cut: what the store measures its owed transitions against
+/// keeps every bit of the instant it recorded ([`Proxy::ready_at`]), so a span this service
+/// plans is unaffected by how an instant is reported.
+///
+/// Cut towards the past, never up, so a reported timestamp never names an instant that has
+/// not happened yet, and monotonic: of two instants the later one is never reported earlier.
 pub fn as_timestamp(instant: SystemTime) -> ::aws_smithy_types::DateTime {
-    ::aws_smithy_types::DateTime::from(instant)
+    ::aws_smithy_types::DateTime::from(whole_second(instant))
+}
+
+/// The whole second `at` falls in, as an instant.
+fn whole_second(at: SystemTime) -> SystemTime {
+    match at.duration_since(SystemTime::UNIX_EPOCH) {
+        // Past the epoch: drop the sub-second part of the elapsed span.
+        Ok(since) => SystemTime::UNIX_EPOCH + Duration::from_secs(since.as_secs()),
+        // Before it, which no instant a request reaches this service at is: the cut is still
+        // towards the past, so a sub-second part counts as a whole second BACK.
+        Err(before) => {
+            let since = before.duration();
+            let seconds = match since.subsec_nanos() {
+                0 => since.as_secs(),
+                _ => since.as_secs().saturating_add(1),
+            };
+            SystemTime::UNIX_EPOCH
+                .checked_sub(Duration::from_secs(seconds))
+                .unwrap_or(SystemTime::UNIX_EPOCH)
+        }
+    }
 }
 
 /// The pagination cursor for a page that starts at `key`.
@@ -300,63 +372,101 @@ pub fn page<V, T>(
 }
 
 /// The identity a create mints for a proxy: the id that distinguishes it from every other
-/// proxy of that name the account ever had, the ARN that carries that id, and the DNS name
-/// the proxy publishes.
+/// proxy of that name the account ever had, and the ARN that carries that id.
+///
+/// The host a proxy publishes is NOT part of its identity: it is the address this emulator
+/// answers on, read per response (`published_dns_name`), not a value minted here.
 #[derive(Debug, Clone)]
 pub struct ProxyIdentity {
     pub id: String,
     pub arn: String,
-    pub dns_name: String,
 }
 
-/// Mint the identity of the proxy `name` being created in `region` at `created_at`, to be
-/// published in `zone` ([`announced_zone`]).
-pub fn mint_identity(
-    region: &str,
-    zone: &str,
-    name: &str,
-    created_at: SystemTime,
-) -> ProxyIdentity {
+/// Mint the identity of the proxy `name` being created in `region` at `created_at`.
+pub fn mint_identity(region: &str, name: &str, created_at: SystemTime) -> ProxyIdentity {
     let id = mint_proxy_id(name, region, created_at);
     ProxyIdentity {
         arn: proxy_arn(region, name, &id),
-        dns_name: published_dns_name(region, name, &id, zone),
         id,
     }
 }
 
-/// The `configurationMetadata` of a proxy whose stored configuration is `config_file` and
-/// `config_archive`, as of `updated_at`.
+/// One half of a proxy's configuration, as stored: the bytes that were submitted, the
+/// SHA-256 `ConfigurationMetadata` reports over exactly those bytes, and the instant they
+/// were stored.
 ///
-/// `configFileHash` is "the SHA-256 hash of the configuration file" and `configArchiveHash`
-/// "the SHA-256 hash of the configuration archive. This value is absent when the proxy does
-/// not have a configuration archive" — so each hash is taken over the bytes that were
-/// STORED, and each is absent exactly when those bytes are, with the instant they were
-/// stored beside it.
-pub fn configuration_metadata(
-    config_file: Option<&[u8]>,
-    config_archive: Option<&[u8]>,
-    updated_at: SystemTime,
+/// The three travel together so a read can never report the hash of bytes it does not serve
+/// or date them to an instant other than the one they were written at: a rewrite replaces
+/// the whole record ([`StoredConfiguration::stored`]).
+#[derive(Debug, Clone)]
+pub struct StoredConfiguration {
+    /// The bytes as submitted — what `GetProxyConfigurationContents` hands back.
+    pub bytes: Vec<u8>,
+    /// [`sha256_hex`] of [`StoredConfiguration::bytes`].
+    pub hash: String,
+    /// When these bytes were stored: the create that submitted them, or the update that
+    /// rewrote them.
+    pub updated_at: SystemTime,
+}
+
+impl StoredConfiguration {
+    /// `bytes` as stored at `at`, with the hash taken over them here rather than by the
+    /// caller.
+    pub fn stored(bytes: Vec<u8>, at: SystemTime) -> Self {
+        Self {
+            hash: sha256_hex(&bytes),
+            bytes,
+            updated_at: at,
+        }
+    }
+}
+
+/// One update submitted against a proxy, as stored.
+///
+/// `UpdateProxyConfiguration` answers with "the ID of the update that was submitted", and
+/// this is the update that id names — so the id a caller is handed is one this account
+/// really holds rather than a value minted into a response and forgotten.
+#[derive(Debug, Clone)]
+pub struct ProxyUpdate {
+    pub update_id: String,
+    /// `ProxyUpdateType`, e.g. [`UPDATE_TYPE_CONFIGURATION`].
+    pub update_type: String,
+    pub submitted_at: SystemTime,
+    /// When this update's propagation to every proxy node falls due
+    /// ([`PROXY_READY_AFTER`]).
+    pub propagated_at: SystemTime,
+}
+
+/// The `configurationMetadata` of a proxy, derived from the configuration it HOLDS.
+///
+/// Deliberately not a stored struct: `configFileHash` is "the SHA-256 hash of the
+/// configuration file" and `configArchiveHash` "the SHA-256 hash of the configuration
+/// archive. This value is absent when the proxy does not have a configuration archive" — so
+/// each hash is taken over the bytes the reads SERVE, each is absent exactly when those
+/// bytes are, and each instant is the one those bytes were stored at, whether that was the
+/// create or a later rewrite.
+fn configuration_metadata_of(
+    config_file: Option<&StoredConfiguration>,
+    config_archive: Option<&StoredConfiguration>,
 ) -> ConfigurationMetadata {
     ConfigurationMetadata {
-        config_file_hash: config_file.map(sha256_hex),
-        config_archive_hash: config_archive.map(sha256_hex),
-        config_file_last_updated_at: config_file.map(|_| as_timestamp(updated_at)),
-        config_archive_last_updated_at: config_archive.map(|_| as_timestamp(updated_at)),
+        config_file_hash: config_file.map(|stored| stored.hash.clone()),
+        config_archive_hash: config_archive.map(|stored| stored.hash.clone()),
+        config_file_last_updated_at: config_file.map(|stored| as_timestamp(stored.updated_at)),
+        config_archive_last_updated_at: config_archive
+            .map(|stored| as_timestamp(stored.updated_at)),
     }
 }
 
 /// The message a read of a proxy this account does not hold is refused with.
 ///
 /// Built from the request: the identifier it named is the only thing the caller can act on,
-/// and the refusal names the KIND of identifier it was given — `ProxyIdentifier` is an ARN
-/// by its own pattern. Worded the way the Elastic Load Balancing endpoint this service
-/// shares its signing name with words a refusal about a resource addressed by its ARN, so
-/// one endpoint does not word that one fact two ways.
+/// and it is reported verbatim — the fixed text is `Proxy not found: ` and the identifier
+/// follows it.
 ///
 /// The ONE wording, shared by every operation that resolves a `proxyIdentifier`.
 pub fn proxy_not_found_message(identifier: &str) -> String {
-    format!("Proxy ARN '{identifier}' not found")
+    format!("Proxy not found: {identifier}")
 }
 
 /// The message a call whose `proxyIdentifier` resolves to no proxy of this account is
@@ -375,8 +485,8 @@ pub fn proxy_identifier_refusal_message(identifier: &str) -> String {
 
 /// A proxy, as stored.
 ///
-/// Every member each of the five implemented operations reports comes from this record:
-/// the identity minted for it, the configuration bytes the create submitted, the network
+/// Every member each implemented operation reports comes from this record:
+/// the identity minted for it, the configuration bytes it holds, the network
 /// configuration resolved for it, and the instants its clock-owed status is read against.
 #[derive(Debug, Clone)]
 pub struct Proxy {
@@ -385,7 +495,6 @@ pub struct Proxy {
     /// `ProxyType`, whose only value is `envoy`.
     pub proxy_type: String,
     pub proxy_version: String,
-    pub dns_name: String,
     pub role_arn: String,
     pub network_configuration: ProxyNetworkConfiguration,
     pub created_at: SystemTime,
@@ -393,12 +502,16 @@ pub struct Proxy {
     /// ([`PROXY_READY_AFTER`]).
     pub ready_at: SystemTime,
     pub customer_kms_key_arn: Option<String>,
-    /// The configuration file bytes the create submitted, held as submitted: what
+    /// The configuration file the proxy HOLDS: the bytes the create submitted or the last
+    /// rewrite stored, with the hash and the instant that go with them. What
     /// `GetProxyConfigurationContents` returns and what `configFileHash` is taken over.
-    pub config_file: Option<Vec<u8>>,
-    /// The configuration archive bytes the create submitted, on the same terms.
-    pub config_archive: Option<Vec<u8>>,
-    pub configuration_metadata: ConfigurationMetadata,
+    pub config_file: Option<StoredConfiguration>,
+    /// The configuration archive the proxy holds, on the same terms — absent when it has
+    /// none, which a rewrite may also make it.
+    pub config_archive: Option<StoredConfiguration>,
+    /// The updates submitted against this proxy, by update id. Bounded by
+    /// [`MAX_UPDATES_PER_PROXY`].
+    pub updates: BTreeMap<String, ProxyUpdate>,
     /// The proxy's attributes, by key, for `GetProxyAttributes` and
     /// `UpdateProxyAttributes` to read and write when they are written.
     pub attributes: BTreeMap<String, String>,
@@ -438,8 +551,8 @@ impl Proxy {
             self.proxy_version,
             self.role_arn,
             self.customer_kms_key_arn,
-            self.configuration_metadata.config_file_hash,
-            self.configuration_metadata.config_archive_hash,
+            self.config_file.as_ref().map(|stored| &stored.hash),
+            self.config_archive.as_ref().map(|stored| &stored.hash),
             self.attributes,
             self.tags,
             self.network_configuration,
@@ -483,18 +596,47 @@ impl Proxy {
         self.network_configuration.vpc_configuration.vpc_id.clone()
     }
 
-    /// The stored proxy as `CreateProxy`'s own output.
-    pub fn to_create_output(&self, now: SystemTime) -> CreateProxyOutput {
+    /// This proxy's `configurationMetadata`, derived from the configuration it holds
+    /// ([`configuration_metadata_of`]) rather than frozen at create time — so a rewrite is
+    /// reported by every read, hash and instant together.
+    pub fn configuration_metadata(&self) -> ConfigurationMetadata {
+        configuration_metadata_of(self.config_file.as_ref(), self.config_archive.as_ref())
+    }
+
+    /// Record `update` against this proxy and answer its id.
+    ///
+    /// Bounded by [`MAX_UPDATES_PER_PROXY`]: once the history is full the update whose
+    /// propagation fell due longest ago is dropped before the new one is kept.
+    pub fn record_update(&mut self, update: ProxyUpdate) -> String {
+        let update_id = update.update_id.clone();
+        while self.updates.len() >= MAX_UPDATES_PER_PROXY {
+            let oldest = self
+                .updates
+                .values()
+                .min_by_key(|held| held.propagated_at)
+                .map(|held| held.update_id.clone());
+            let Some(oldest) = oldest else {
+                break;
+            };
+            self.updates.remove(&oldest);
+        }
+        self.updates.insert(update_id.clone(), update);
+        update_id
+    }
+
+    /// The stored proxy as `CreateProxy`'s own output, publishing `dns_name` as the host a
+    /// client reaches this proxy at (`published_dns_name`).
+    pub fn to_create_output(&self, now: SystemTime, dns_name: &str) -> CreateProxyOutput {
         CreateProxyOutput {
             arn: Some(self.arn.clone()),
             name: Some(self.name.clone()),
             r#type: Some(self.proxy_type.clone()),
             proxy_version: Some(self.proxy_version.clone()),
-            dns_name: Some(self.dns_name.clone()),
+            dns_name: Some(dns_name.to_string()),
             role_arn: Some(self.role_arn.clone()),
             network_configuration: Some(self.network_configuration.clone()),
             status: Some(self.status(now)),
-            configuration_metadata: Some(self.configuration_metadata.clone()),
+            configuration_metadata: Some(self.configuration_metadata()),
             created_at: Some(as_timestamp(self.created_at)),
             customer_kms_key_arn: self.customer_kms_key_arn.clone(),
         }
@@ -502,29 +644,52 @@ impl Proxy {
 
     /// The stored proxy as `GetProxy`'s output — the same members `CreateProxy` reported,
     /// read back out of the record that create wrote.
-    pub fn to_get_output(&self, now: SystemTime) -> GetProxyOutput {
+    pub fn to_get_output(&self, now: SystemTime, dns_name: &str) -> GetProxyOutput {
         GetProxyOutput {
             arn: Some(self.arn.clone()),
             name: Some(self.name.clone()),
             r#type: Some(self.proxy_type.clone()),
             proxy_version: Some(self.proxy_version.clone()),
-            dns_name: Some(self.dns_name.clone()),
+            dns_name: Some(dns_name.to_string()),
             role_arn: Some(self.role_arn.clone()),
             network_configuration: Some(self.network_configuration.clone()),
             status: Some(self.status(now)),
-            configuration_metadata: Some(self.configuration_metadata.clone()),
+            configuration_metadata: Some(self.configuration_metadata()),
+            created_at: Some(as_timestamp(self.created_at)),
+            customer_kms_key_arn: self.customer_kms_key_arn.clone(),
+        }
+    }
+
+    /// The stored proxy as `UpdateProxyNetworkConfiguration`'s output: the same members
+    /// `GetProxy` reports, read back out of the record the update just wrote, so the call
+    /// that changed the placement reports what the next read will report.
+    pub fn to_network_update_output(
+        &self,
+        now: SystemTime,
+        dns_name: &str,
+    ) -> UpdateProxyNetworkConfigurationOutput {
+        UpdateProxyNetworkConfigurationOutput {
+            arn: Some(self.arn.clone()),
+            name: Some(self.name.clone()),
+            r#type: Some(self.proxy_type.clone()),
+            proxy_version: Some(self.proxy_version.clone()),
+            dns_name: Some(dns_name.to_string()),
+            role_arn: Some(self.role_arn.clone()),
+            network_configuration: Some(self.network_configuration.clone()),
+            status: Some(self.status(now)),
+            configuration_metadata: Some(self.configuration_metadata()),
             created_at: Some(as_timestamp(self.created_at)),
             customer_kms_key_arn: self.customer_kms_key_arn.clone(),
         }
     }
 
     /// The stored proxy as the `ProxySummary` `ListProxies` reports.
-    pub fn to_summary(&self, now: SystemTime) -> ProxySummary {
+    pub fn to_summary(&self, now: SystemTime, dns_name: &str) -> ProxySummary {
         ProxySummary {
             arn: Some(self.arn.clone()),
             name: Some(self.name.clone()),
             r#type: Some(self.proxy_type.clone()),
-            dns_name: Some(self.dns_name.clone()),
+            dns_name: Some(dns_name.to_string()),
             vpc_id: self.vpc_id(),
             status: Some(self.status(now)),
             created_at: Some(as_timestamp(self.created_at)),
@@ -532,7 +697,7 @@ impl Proxy {
     }
 
     /// The configuration contents of this proxy, as `GetProxyConfigurationContents` reports
-    /// them: the bytes the create stored, each included only when the request asked for it.
+    /// them: the bytes the proxy HOLDS, each included only when the request asked for it.
     ///
     /// "Retrieves the configuration file, the configuration archive, or both for the
     /// specified proxy" — `includeConfigFile` and `includeConfigArchive` select which, so a
@@ -545,12 +710,16 @@ impl Proxy {
     ) -> GetProxyConfigurationContentsOutput {
         GetProxyConfigurationContentsOutput {
             configuration_file_contents: include_config_file
-                .then(|| self.config_file.clone())
+                .then(|| self.config_file.as_ref().map(|stored| stored.bytes.clone()))
                 .flatten(),
             configuration_archive_contents: include_config_archive
-                .then(|| self.config_archive.clone())
+                .then(|| {
+                    self.config_archive
+                        .as_ref()
+                        .map(|stored| stored.bytes.clone())
+                })
                 .flatten(),
-            configuration_metadata: Some(self.configuration_metadata.clone()),
+            configuration_metadata: Some(self.configuration_metadata()),
             customer_kms_key_arn: self.customer_kms_key_arn.clone(),
         }
     }
@@ -602,6 +771,12 @@ impl ComAmazonawsElbproxyElbproxyState {
     /// The proxy `identifier` names, or `None` when the account holds none.
     pub fn proxy(&self, identifier: &str) -> Option<&Proxy> {
         self.proxies.get(identifier)
+    }
+
+    /// The proxy `identifier` names, to be CHANGED by an update operation — the one way a
+    /// stored proxy is rewritten, so every read keeps answering from the single record.
+    pub fn proxy_mut(&mut self, identifier: &str) -> Option<&mut Proxy> {
+        self.proxies.get_mut(identifier)
     }
 
     /// Store `proxy` and answer the record as stored, so a create reports what a later read
@@ -684,5 +859,183 @@ impl ComAmazonawsElbproxyElbproxyState {
             );
         }
         self.deleted.get(identifier)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a reported timestamp is the whole epoch second its instant falls in, cut
+    /// towards the past.
+    #[test]
+    fn every_reported_timestamp_is_a_whole_number_of_seconds() {
+        let at = |seconds: u64, nanos: u32| SystemTime::UNIX_EPOCH + Duration::new(seconds, nanos);
+        let rows: &[(&str, SystemTime, i64)] = &[
+            ("the epoch", SystemTime::UNIX_EPOCH, 0),
+            ("a whole second", at(1_700_000_000, 0), 1_700_000_000),
+            (
+                "one nanosecond past a second",
+                at(1_700_000_000, 1),
+                1_700_000_000,
+            ),
+            (
+                "the host clock's microsecond tail",
+                at(1_797_449_762, 193_797_000),
+                1_797_449_762,
+            ),
+            ("half a second", at(1_700_000_000, 500_000_000), 1_700_000_000),
+            (
+                "one nanosecond short of the next second",
+                at(1_700_000_000, 999_999_999),
+                1_700_000_000,
+            ),
+            (
+                "an instant before the epoch",
+                SystemTime::UNIX_EPOCH - Duration::new(2, 500_000_000),
+                -3,
+            ),
+        ];
+        for (case, instant, expected_seconds) in rows {
+            let reported = as_timestamp(*instant);
+            assert_eq!(
+                reported.subsec_nanos(),
+                0,
+                "case {case:?}: a reported timestamp carries no sub-second part, got {reported:?}"
+            );
+            assert_eq!(
+                reported.secs(),
+                *expected_seconds,
+                "case {case:?}: expected {expected_seconds} epoch seconds, got {reported:?}"
+            );
+        }
+    }
+
+    /// RULE: each half of `configurationMetadata` reports the SHA-256 of the bytes that half
+    /// HOLDS and the instant those bytes were stored — so a rewrite of one half re-dates
+    /// that half alone, and the proxy's creation instant is not what either half reports.
+    #[test]
+    fn each_configuration_half_is_hashed_and_dated_from_the_bytes_it_holds() {
+        let created_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let rewritten_at = created_at + Duration::from_secs(900);
+
+        let file = StoredConfiguration::stored(b"listeners: []".to_vec(), created_at);
+        let archive = StoredConfiguration::stored(b"PK\x03\x04first".to_vec(), created_at);
+        let rows: &[(&str, Option<&StoredConfiguration>, Option<&StoredConfiguration>)] = &[
+            ("neither half", None, None),
+            ("the file alone", Some(&file), None),
+            ("the archive alone", None, Some(&archive)),
+            ("both halves", Some(&file), Some(&archive)),
+        ];
+        for (case, held_file, held_archive) in rows {
+            let metadata = configuration_metadata_of(*held_file, *held_archive);
+            assert_eq!(
+                (
+                    metadata.config_file_hash.clone(),
+                    metadata.config_archive_hash.clone(),
+                ),
+                (
+                    held_file.map(|stored| sha256_hex(&stored.bytes)),
+                    held_archive.map(|stored| sha256_hex(&stored.bytes)),
+                ),
+                "case {case:?}: each hash is taken over the bytes that half holds, got \
+                 {metadata:?}"
+            );
+            assert_eq!(
+                (
+                    metadata.config_file_last_updated_at.is_some(),
+                    metadata.config_archive_last_updated_at.is_some(),
+                ),
+                (held_file.is_some(), held_archive.is_some()),
+                "case {case:?}: each half is dated exactly when it exists, got {metadata:?}"
+            );
+        }
+
+        // A rewrite of ONE half re-dates that half and leaves the other where it was.
+        let rewritten = StoredConfiguration::stored(b"listeners: [second]".to_vec(), rewritten_at);
+        let metadata = configuration_metadata_of(Some(&rewritten), Some(&archive));
+        assert_eq!(
+            (
+                metadata
+                    .config_file_last_updated_at
+                    .map(|instant| instant.secs()),
+                metadata
+                    .config_archive_last_updated_at
+                    .map(|instant| instant.secs()),
+            ),
+            (
+                Some(as_timestamp(rewritten_at).secs()),
+                Some(as_timestamp(created_at).secs()),
+            ),
+            "case \"a rewrite of the file alone\": expected the file dated at the rewrite and \
+             the archive still at the create, got {metadata:?}"
+        );
+        assert_eq!(
+            metadata.config_file_hash.clone(),
+            Some(sha256_hex(b"listeners: [second]")),
+            "case \"a rewrite of the file alone\": the hash follows the bytes, got {metadata:?}"
+        );
+    }
+
+    /// RULE: a proxy's update history is bounded — past the ceiling the update whose
+    /// propagation fell due longest ago is dropped, and the newest one is always kept.
+    #[test]
+    fn a_proxys_update_history_is_bounded() {
+        let created_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mut proxy = Proxy {
+            arn: proxy_arn("us-west-2", "px", "0123456789abcdef"),
+            name: "px".to_string(),
+            proxy_type: "envoy".to_string(),
+            proxy_version: "1.27".to_string(),
+            role_arn: "arn:aws:iam::123456789012:role/elb-proxy".to_string(),
+            network_configuration: ProxyNetworkConfiguration::default(),
+            created_at,
+            ready_at: created_at + PROXY_READY_AFTER,
+            customer_kms_key_arn: None,
+            config_file: Some(StoredConfiguration::stored(
+                b"listeners: []".to_vec(),
+                created_at,
+            )),
+            config_archive: None,
+            updates: BTreeMap::new(),
+            attributes: BTreeMap::new(),
+            tags: BTreeMap::new(),
+            certificate_associations: BTreeMap::new(),
+            client_token: None,
+        };
+
+        let submitted = u64::try_from(MAX_UPDATES_PER_PROXY).unwrap_or(0) + 5;
+        let mut recorded = Vec::new();
+        for index in 0..submitted {
+            let submitted_at = created_at + Duration::from_secs(index);
+            recorded.push(proxy.record_update(ProxyUpdate {
+                update_id: mint_update_id(&proxy.arn, submitted_at),
+                update_type: UPDATE_TYPE_CONFIGURATION.to_string(),
+                submitted_at,
+                propagated_at: submitted_at + PROXY_READY_AFTER,
+            }));
+            assert!(
+                proxy.updates.len() <= MAX_UPDATES_PER_PROXY,
+                "case \"update {index}\": expected at most {MAX_UPDATES_PER_PROXY} updates \
+                 kept, got {}",
+                proxy.updates.len()
+            );
+        }
+        let newest = recorded.last().cloned().unwrap_or_default();
+        assert!(
+            proxy.updates.contains_key(&newest),
+            "case \"more updates than the ceiling\": the newest update {newest:?} is kept, got \
+             {:?}",
+            proxy.updates.keys().collect::<Vec<&String>>()
+        );
+        assert_eq!(
+            recorded
+                .iter()
+                .collect::<::std::collections::BTreeSet<&String>>()
+                .len(),
+            recorded.len(),
+            "case \"more updates than the ceiling\": every minted update id is distinct, got \
+             {recorded:?}"
+        );
     }
 }

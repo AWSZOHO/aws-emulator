@@ -68,8 +68,8 @@ const REGION: &str = "us-west-2";
 const CFN_VERSION: &str = "2010-05-15";
 const EC2_VERSION: &str = "2016-11-15";
 /// The ELBv2 API version: the awsQuery envelope's `Version` is what names this model behind
-/// the one Elastic Load Balancing endpoint both models are published on (see
-/// `elb_classic_and_v2_signing_name_routing.rs`).
+/// the one Elastic Load Balancing endpoint both models are published on (see that crate's own
+/// `tests/all/shared_endpoint_routing.rs`).
 const ELB_VERSION: &str = "2015-12-01";
 
 /// The signing names the calls below are signed for. Elastic Load Balancing publishes ONE

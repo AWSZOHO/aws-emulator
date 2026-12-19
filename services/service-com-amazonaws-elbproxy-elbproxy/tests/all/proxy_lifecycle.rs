@@ -599,10 +599,14 @@ async fn a_created_proxy_is_reported_by_every_read_from_the_record_it_stored() {
         );
         let dns_name = created.dns_name.clone().unwrap_or_default();
         assert!(
-            dns_name.contains(&id)
-                && dns_name.ends_with(&format!(".elb-proxy.{REGION}.localhost")),
-            "case {case:?}: expected a DNS name of the modelled form naming this proxy in a \
-             zone this emulator may announce in, got {dns_name:?}"
+            ::service_common::data_plane_addressing::is_announceable_host(&dns_name)
+                && !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&dns_name)
+                && !dns_name.ends_with(&format!(
+                    ".{}",
+                    ::service_common::data_plane_addressing::LOOPBACK_ZONE
+                )),
+            "case {case:?}: expected a published host this emulator answers on rather than a \
+             label minted under the zone it announces in, got {dns_name:?}"
         );
 
         // The members the request named, reported back.

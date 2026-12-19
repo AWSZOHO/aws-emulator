@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateProxyConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateProxyConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateProxyConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: see the handler at the bottom of this file.
+//! The rewrite is applied to the proxy record in
+//! [`crate::state::ComAmazonawsElbproxyElbproxyState`]: each half of the configuration the
+//! request names replaces the bytes the proxy held, dated to this call, and
+//! `resetConfigurationArchive` / `resetCustomerKmsKeyArn` remove the archive and the
+//! customer managed key. The response reports the `configurationMetadata` of the proxy AFTER
+//! the update, so `GetProxy` and `GetProxyConfigurationContents` serve the bytes, the hash
+//! and the instant this call stored.
 //!
 //! ## Shape of an operation
 //!
@@ -109,10 +108,14 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-elbproxy-elbproxy.json"
 // here — hence the `UpdateProxyConfigurationError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.elbproxy#UpdateProxyConfiguration")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.elbproxy#UpdateProxyConfiguration",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum UpdateProxyConfigurationErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    InternalServerException(InternalServerException),
     PriorRequestNotCompletedException(PriorRequestNotCompletedException),
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
@@ -167,20 +170,131 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateProxyConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateProxyConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateProxyConfiguration"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateProxyConfigurationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the ELB Proxy emulator state store is unavailable".to_string(),
+                },
+            )
+            .into());
+        };
+        let now = ::std::time::SystemTime::now();
+
+        // A member and the reset of that same member ask for opposite things, and the model
+        // cannot state that both may not be named at once — so it is refused here, as the
+        // `ValidationException` this operation declares.
+        for (member, reset_member, reset, named) in [
+            (
+                "configurationArchive",
+                "resetConfigurationArchive",
+                input.reset_configuration_archive,
+                input.configuration_archive.is_some(),
+            ),
+            (
+                "customerKmsKeyArn",
+                "resetCustomerKmsKeyArn",
+                input.reset_customer_kms_key_arn,
+                input.customer_kms_key_arn.is_some(),
+            ),
+        ] {
+            if reset.unwrap_or(false) && named {
+                return Err(UpdateProxyConfigurationErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(format!(
+                            "1 validation error detected: Value at '{member}' failed to \
+                             satisfy constraint: Member must not be specified together with \
+                             {reset_member}"
+                        )),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // "If you don't specify a value, the existing X is unchanged" holds of every member
+        // of this request, so a request that names none of them asks for no update at all —
+        // there is nothing to submit, and no update for the response's `updateId` to name.
+        if input.configuration_file.is_none()
+            && input.configuration_archive.is_none()
+            && !input.reset_configuration_archive.unwrap_or(false)
+            && input.customer_kms_key_arn.is_none()
+            && !input.reset_customer_kms_key_arn.unwrap_or(false)
+        {
+            return Err(UpdateProxyConfigurationErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(
+                        "1 validation error detected: Value at \
+                         'updateProxyConfigurationRequest' failed to satisfy constraint: \
+                         Member must specify configurationFile, configurationArchive, \
+                         resetConfigurationArchive, customerKmsKeyArn, or \
+                         resetCustomerKmsKeyArn"
+                            .to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+        let Some(proxy) = store.proxy_mut(&input.proxy_identifier) else {
+            return Err(
+                UpdateProxyConfigurationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::proxy_not_found_message(&input.proxy_identifier),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // Each half the request carries REPLACES the bytes the proxy held, dated to this
+        // call: the hash and `configFileLastUpdatedAt` are taken over the stored record, so
+        // a read after this one serves these bytes and dates them here.
+        if let Some(file) = input.configuration_file {
+            proxy.config_file = Some(crate::state::StoredConfiguration::stored(
+                file.configuration_bytes,
+                now,
+            ));
+        }
+        if let Some(archive) = input.configuration_archive {
+            proxy.config_archive = Some(crate::state::StoredConfiguration::stored(
+                archive.configuration_bytes,
+                now,
+            ));
+        }
+        // "Indicates whether to remove the configuration archive from the proxy" — so the
+        // proxy has none afterwards, which is exactly when `configArchiveHash` is absent.
+        if input.reset_configuration_archive.unwrap_or(false) {
+            proxy.config_archive = None;
+        }
+        if let Some(key_arn) = input.customer_kms_key_arn {
+            proxy.customer_kms_key_arn = Some(key_arn);
+        }
+        // "Indicates whether to remove the customer managed KMS key from the proxy and use
+        // the default service-owned key", and the key member is "absent when the proxy uses
+        // the default service-owned key".
+        if input.reset_customer_kms_key_arn.unwrap_or(false) {
+            proxy.customer_kms_key_arn = None;
+        }
+
+        // The update this call submitted, kept on the proxy so the id the response hands
+        // back names an update this account holds.
+        let update_id = crate::state::mint_update_id(&proxy.arn, now);
+        let update_id = proxy.record_update(crate::state::ProxyUpdate {
+            update_id,
+            update_type: crate::state::UPDATE_TYPE_CONFIGURATION.to_string(),
+            submitted_at: now,
+            propagated_at: now + crate::state::PROXY_READY_AFTER,
+        });
+
+        Ok(UpdateProxyConfigurationOutput {
+            // "The configuration metadata for the proxy after the update": read back off the
+            // record this call just wrote.
+            configuration_metadata: proxy.configuration_metadata(),
+            update_id: Some(update_id),
+            customer_kms_key_arn: proxy.customer_kms_key_arn.clone(),
+        })
     }
 }

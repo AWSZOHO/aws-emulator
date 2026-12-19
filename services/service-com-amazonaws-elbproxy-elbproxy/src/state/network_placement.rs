@@ -25,14 +25,16 @@
 //!   what `availabilityZones` being `@required` asks for (a list that is present) without
 //!   claiming a zone for a subnet nobody confirmed.
 //!
-//! The resolution happens ONCE, when the proxy is created, and its result is stored on the
-//! proxy — so every later read of that proxy reports the same placement, which is what
-//! `GetProxy` and `ListProxies` answering from state means.
+//! The resolution happens when the proxy is PLACED — at the create, and again at an
+//! `UpdateProxyNetworkConfiguration` that names new subnets — and its result is stored on
+//! the proxy, so every later read of that proxy reports the placement the last placing call
+//! resolved, which is what `GetProxy` and `ListProxies` answering from state means.
 
 use ::smithy_server_runtime::OperationContext;
 
 use crate::ops::types::{
-    ProxyNetworkConfiguration, ProxyNetworkUserConfiguration, ProxyVpcConfiguration, SubnetAndZone,
+    ProxyNetworkConfiguration, ProxyNetworkUserConfiguration, ProxyVpcConfiguration,
+    ProxyVpcUserConfiguration, SubnetAndZone, UpdateProxyVpcConfiguration,
 };
 
 use ::service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::network as elb;
@@ -103,6 +105,43 @@ pub async fn resolve_network_configuration(
             security_groups: requested.vpc_configuration.security_groups.clone(),
         },
     })
+}
+
+/// The `networkConfiguration` a proxy whose placement is `current` is stored and reported
+/// with after an `UpdateProxyNetworkConfiguration` naming `requested`, or the sentence the
+/// update is refused with when EC2 holds no subnet for an id it named.
+///
+/// "The updated subnets for the proxy" and "the updated security groups for the proxy" are
+/// each optional and each replaces what the proxy holds; a member the request omits leaves
+/// that half of the placement as it was. Only a request that names subnets re-resolves the
+/// placement against the account's network (see the module docs), because only then is there
+/// a new set of subnets to place the proxy in.
+pub async fn resolve_network_update(
+    ctx: &OperationContext<'_>,
+    region: &str,
+    current: &ProxyNetworkConfiguration,
+    requested: &UpdateProxyVpcConfiguration,
+) -> Result<ProxyNetworkConfiguration, String> {
+    let mut updated = current.clone();
+    if let Some(security_groups) = &requested.security_groups {
+        updated.vpc_configuration.security_groups = security_groups.clone();
+    }
+    if let Some(subnets) = &requested.subnets {
+        let placed = resolve_network_configuration(
+            ctx,
+            region,
+            &ProxyNetworkUserConfiguration {
+                ip_configuration: current.ip_configuration.clone(),
+                vpc_configuration: ProxyVpcUserConfiguration {
+                    subnets: subnets.clone(),
+                    security_groups: updated.vpc_configuration.security_groups.clone(),
+                },
+            },
+        )
+        .await?;
+        updated.vpc_configuration = placed.vpc_configuration;
+    }
+    Ok(updated)
 }
 
 /// The `networkConfiguration` of a proxy created where there was no EC2 to ask: the IP

@@ -45,8 +45,9 @@
 //! RPC form and a REST-shaped path; an envelope naming either API version, naming an action
 //! only one model declares, naming an action both declare, and naming no version at all — are
 //! rows of this one table, driven through one router assembly. Which of the two query API
-//! versions serves an envelope behind the shared front door is the sibling
-//! `elb_classic_and_v2_signing_name_routing.rs`, which tables that half over its own set.
+//! versions serves an envelope behind the shared front door is tabled over its own
+//! eighteen-row set, through the same two services on one engine, by the ELBv2 crate's own
+//! `tests/all/shared_endpoint_routing.rs`.
 
 use std::sync::Arc;
 

@@ -1,70 +1,64 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The NAME a proxy publishes as its `dnsName`.
+//! WHICH host a proxy ANNOUNCES as its `dnsName`.
 //!
-//! `CreateProxyResponse$dnsName` is "the DNS name of the proxy", and `GetProxy` and
-//! `ListProxies` report the same value: it is the address a client would send the traffic
-//! it wants proxied to. A name in a zone AWS serves resolves nowhere near this process or,
-//! worse, at genuine AWS infrastructure, so the name is minted in the zone this emulator
-//! may announce a name of its own in instead — the reading every data plane of this tree
-//! shares (`service_common::data_plane_addressing`): the name the request reached this
-//! emulator at, or the loopback zone for a request that reached an address.
+//! `CreateProxyResponse$dnsName` is "The DNS name of the proxy", and `GetProxy`,
+//! `ListProxies` and `UpdateProxyNetworkConfiguration` report the same value. It is not a
+//! label a client reads back and puts away: it is the host a client RESOLVES and then sends
+//! the traffic it wants proxied to. So the only thing the member may carry is a host THIS
+//! emulator answers on — the host of the one endpoint it serves its whole surface at, read
+//! through the tree's one reading of where that is
+//! ([`::service_common::data_plane_addressing`]).
 //!
-//! The name names WHICH proxy it belongs to — the proxy's own name and the id minted with
-//! it, the same id its ARN carries — so two proxies never publish one name, and it is
-//! stored on the proxy when it is created, so every later read reports the value the create
-//! reported.
+//! A host under the zone AWS publishes this endpoint's own names in
+//! (`<name>-<id>.elb-proxy.<region>.on.aws`, the form the model's examples carry) is a host
+//! AWS serves: it resolves nowhere near this process or, worse, at genuine infrastructure, so
+//! a client handed one leaves the emulated environment carrying the credentials it holds. A
+//! host of this emulator's own invention is no better, whatever zone it is minted in:
+//! a resolver answers the single label the loopback zone reserves and not labels prepended to
+//! it ([`addressing::announced_dns_host`] states that reading for the whole workspace), so
+//! `<name>-<id>.elb-proxy.<region>.localhost` identifies the proxy and resolves NOWHERE, and
+//! the recorded traces report a host under such a name as one the responder does not own.
+//!
+//! ONE host therefore answers for every proxy of this emulator, where AWS mints a name per
+//! proxy — and the scheme AWS encodes in that name's first label (the `internal-` an internal
+//! load balancer's published name carries) is not expressible in it either, for the same
+//! reason: a prefixed label is a name nothing resolves. A proxy's own identity travels in its
+//! ARN, its name and its network configuration, which are per-record; the addressability a
+//! proxy was created with is reported by `networkConfiguration.ipConfiguration`, which is the
+//! member that carries it.
+//!
+//! The host is read per response rather than stored, so nothing persists an address this
+//! emulator may no longer be reached at: a create, a read, a listing and a network update all
+//! announce the address of the request being served. An emulator served on NO port has no
+//! address of its own to announce, and the loopback zone is then what is named — the honest
+//! answer for an in-process caller with no socket behind it, because it names no host of
+//! AWS's and leads no client out of this process.
 //!
 //! Nothing serves Envoy traffic at that address: this slice of the service is its control
 //! plane, and a socket that accepted a connection and spoke no protocol would be worse than
-//! a name, so none is opened.
+//! none, so none is opened.
 
+use ::service_common::data_plane_addressing as addressing;
 use ::smithy_server_runtime::OperationContext;
 
-/// The label that says which endpoint a name belongs to, from the `endpointPrefix` this
-/// model's own `aws.api#service` trait publishes (`elb-proxy`), which is the label the DNS
-/// names in the model's own `CreateProxy`/`GetProxy` examples carry
-/// (`my-proxy-….elb-proxy.<region>.on.aws`).
-pub const ELB_PROXY_DNS_LABEL: &str = "elb-proxy";
-
-/// The name proxy `name` with id `id` publishes in `region`:
-/// `<name>-<id>.elb-proxy.<region>.<zone>`.
+/// The host a proxy's `dnsName` announces for the request being served: the host of the
+/// endpoint the request reached, or of the address this process is served at for a caller
+/// that addressed one of AWS's own hosts — and the zone reserved for the loopback interface
+/// when neither names a host a client can dial a name at (see the module docs).
 ///
-/// The shape is the one the model's own examples report, with the zone AWS serves its
-/// endpoints in replaced by `zone`, the zone this emulator may announce a name of its own in
-/// ([`announced_zone`]): the fixed text is [`ELB_PROXY_DNS_LABEL`] and the separating dots,
-/// and the variable parts are the proxy's own name, the id minted for it, the Region it was
-/// created in, and that zone.
-///
-/// The caller's name is written as ONE DNS label
-/// (`service_common::data_plane_addressing::dns_label`), so a name carrying a host or path
-/// delimiter cannot make the published value name an authority the caller chose.
+/// A HOST, with no port: a client feeds this value to a resolver, writes it in a `Host`
+/// header and uses it as a TLS server name.
 #[must_use]
-pub fn published_dns_name(region: &str, name: &str, id: &str, zone: &str) -> String {
-    let label = ::service_common::data_plane_addressing::dns_label(name);
-    format!("{label}-{id}.{ELB_PROXY_DNS_LABEL}.{region}.{zone}")
-}
-
-/// The DNS zone this emulator may announce a name of its own in, for the request in `ctx`.
-///
-/// The workspace's one reading of that question
-/// (`service_common::data_plane_addressing::announced_zone_of_authority`), applied to the
-/// address this request reached this emulator at: the reached name itself for a request
-/// that reached one of this emulator's own names, and the loopback zone — which a resolver
-/// answers with the interface the core binds on — for a request that reached an address or
-/// that this emulator has no endpoint of its own to name.
-#[must_use]
-pub fn announced_zone(ctx: &OperationContext<'_>) -> String {
-    let base = ctx.endpoint();
-    let authority =
-        ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(ctx.parts())
-            .or_else(|| {
-                ::service_common::data_plane_addressing::served_endpoint_authority(base.as_str())
-            });
-    match authority {
-        Some(authority) => {
-            ::service_common::data_plane_addressing::announced_zone_of_authority(&authority)
-        }
-        None => ::service_common::data_plane_addressing::LOOPBACK_ZONE.to_string(),
+pub fn announced_dns_host(ctx: &OperationContext<'_>) -> String {
+    let Some(reached) = addressing::reached_emulator_endpoint_of_parts(ctx.parts()) else {
+        // No address of this emulator's own was addressed, so the question is where this
+        // process is SERVED — the workspace's one reading of it.
+        return addressing::announced_dns_host(ctx.endpoint().as_str());
+    };
+    let host = addressing::host_only(&reached);
+    match addressing::is_announceable_host(host) {
+        true => host.to_string(),
+        false => addressing::LOOPBACK_ZONE.to_string(),
     }
 }

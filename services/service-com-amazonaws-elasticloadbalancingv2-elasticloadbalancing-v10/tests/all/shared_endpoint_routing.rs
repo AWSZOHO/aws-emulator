@@ -27,7 +27,7 @@
 //!   answer — never the router's JSON refusal.
 //!
 //! That exactly one service claims the shared key, whichever signal resolves it, is the
-//! claim table in `core/router/tests/all/elb_classic_and_v2_signing_name_routing.rs`,
+//! claim table in `core/router/tests/all/elb_shared_name_claims_its_own_wire_surface.rs`,
 //! which asks each service's `can_handle` over the assembled production router; this
 //! suite does not restate it.
 //!
