@@ -34,6 +34,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::aggregate_checksum_of_a_completion::linear_aggregate;
 use crate::declared_block_inputs::{assert_validation, invalid_volume_size_message};
+// The `@length` maximum of `ErrorMessage`, the shape every modelled error's `Message` member
+// targets: the one figure the sibling suite states, named here rather than copied.
+use crate::refusal_messages_fit_the_modelled_length::ERROR_MESSAGE_MAX_LENGTH;
 use crate::snapshot_block_loop::{
     block_bytes, checksum, complete_snapshot, complete_snapshot_with_algorithm, get_block,
     list_blocks, listed_blocks, member, put_block, put_block_with_algorithm,
@@ -1019,8 +1022,51 @@ pub(crate) fn assert_constraint_refusal(case: &str, reply: &Reply, expected: &st
 
 /// One clause of a constraint report: the value echoed, the member as the report names it
 /// (its Smithy name lower-camelled) and the requirement the value failed.
+///
+/// The value a clause quotes is held to what that clause leaves of the `Message` member
+/// carrying the report ([`ERROR_MESSAGE_MAX_LENGTH`]): the report travels in a MODELLED
+/// `Message`, and what one clause may quote is therefore decided by the clause's own prose —
+/// the same number in every report that clause is stated in, so the same value earns the same
+/// clause from every operation judging the member. Computed here independently of the
+/// service, from the clause text this helper itself writes.
 pub(crate) fn clause(value: &str, member_path: &str, requirement: &str) -> String {
+    let prose = constraint_report(&[stated_clause("", member_path, requirement)]).len();
+    stated_clause(
+        &held_quote(value, ERROR_MESSAGE_MAX_LENGTH.saturating_sub(prose)),
+        member_path,
+        requirement,
+    )
+}
+
+/// One clause as the report words it, quoting `value` exactly as handed in.
+fn stated_clause(value: &str, member_path: &str, requirement: &str) -> String {
     format!("Value '{value}' at '{member_path}' failed to satisfy constraint: {requirement}")
+}
+
+/// `value` as a clause quotes it when `budget` bytes are left for it: the value itself where
+/// it fits, otherwise a prefix plus the `... [N bytes]` marker naming how much was sent —
+/// kept whichever way, since it is what a caller can read nowhere else. A value shorter than
+/// that marker is quoted whole, which is what the service does: stating it by the count of
+/// its own bytes would say less in more characters.
+fn held_quote(value: &str, budget: usize) -> String {
+    if value.len() <= budget {
+        return value.to_string();
+    }
+    // An echo the framework already elided names a byte count of its own, which is the
+    // SUBMITTED value's size; holding it again keeps that count and shortens only the prefix.
+    let (prefix, marker) = match value.rfind("... [") {
+        Some(at) if value.ends_with(" bytes]") => (&value[..at], value[at..].to_string()),
+        _ => (value, format!("... [{} bytes]", value.len())),
+    };
+    let kept: String = prefix
+        .chars()
+        .take(budget.saturating_sub(marker.len()))
+        .collect();
+    let held = format!("{kept}{marker}");
+    if held.len() >= value.len() {
+        return value.to_string();
+    }
+    held
 }
 
 /// The envelope the constraint report travels in, which is the one the request boundary

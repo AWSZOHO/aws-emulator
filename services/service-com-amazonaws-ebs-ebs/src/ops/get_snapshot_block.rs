@@ -308,11 +308,17 @@ static BLOCK_TOKEN_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
 /// the expression this operation really enforces and cannot drift from the boundary's
 /// wording for every other member. Only that SENTENCE comes from the framework: the shape
 /// it travels in is this service's own modelled error, as at the call site.
+///
+/// The report goes out through the service's one fit
+/// ([`crate::state::constraint_report::fitted`]): it is carried in a MODELLED `Message`,
+/// whose `@length` nothing else holds it to, and the member carries `skip_validation`, so no
+/// bound holds its value by the time a clause quotes it — `BlockToken`'s own modelled
+/// maximum is as large as that `Message` member's.
 fn block_token_refusal(block_token: &str) -> Option<String> {
     let mut validator = ValidatingSerializer::new();
     // Infallible: the validator accumulates violations instead of failing.
     let _ = validator.write_string(&BLOCK_TOKEN_SCHEMA, block_token);
-    ::aws_smithy_schema_server::envelope(&validator.into_violations())
+    crate::state::constraint_report::fitted(&validator.into_violations())
 }
 
 /// The modelled server error for an engine that holds no state for this service.

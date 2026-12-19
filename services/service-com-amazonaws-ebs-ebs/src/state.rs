@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 pub mod checksum;
 pub mod checksum_algorithm;
+pub mod constraint_report;
 pub mod kms_reference;
 
 /// The block size, in bytes, of every snapshot this service creates.
@@ -927,6 +928,12 @@ pub enum MessagePart<'a> {
 /// The sentences this service words leave every echo a share far wider than the elision
 /// marker, which is the one thing a caller can read nowhere else and is therefore never
 /// dropped.
+///
+/// A refusal whose sentence is the FRAMEWORK's rather than this service's — the constraint
+/// report an operation raises for a member it judges off the boundary — is held to the same
+/// maximum through [`constraint_report::fitted`]: it is assembled clause by clause by the
+/// framework rather than from [`MessagePart`]s, so it cannot be worded here, but no refusal
+/// path of this service reaches a `Message` without one of the two.
 pub fn fitted_message(parts: &[MessagePart<'_>]) -> String {
     let fixed: usize = parts
         .iter()

@@ -388,6 +388,11 @@ static CHANGED_BLOCKS_COUNT_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
 /// carried, in the order the input shape declares them, so an absent optional header
 /// contributes nothing and a request breaking more than one constraint is reported as the
 /// boundary would have reported it.
+///
+/// The report goes out through the service's one fit
+/// ([`crate::state::constraint_report::fitted`]): it is carried in a MODELLED `Message`,
+/// whose `@length` nothing else holds it to, and these members carry `skip_validation`, so
+/// no bound holds their values by the time a clause quotes one.
 fn header_constraint_refusal(input: &CompleteSnapshotInput) -> Option<String> {
     let mut validator = ValidatingSerializer::new();
     // Infallible: the validator accumulates violations instead of failing.
@@ -406,7 +411,7 @@ fn header_constraint_refusal(input: &CompleteSnapshotInput) -> Option<String> {
     if let Some(method) = input.checksum_aggregation_method.as_deref() {
         let _ = validator.write_string(&CHECKSUM_AGGREGATION_METHOD_SCHEMA, method);
     }
-    ::aws_smithy_schema_server::envelope(&validator.into_violations())
+    crate::state::constraint_report::fitted(&validator.into_violations())
 }
 
 /// The modelled server error for an engine that holds no state for this service.

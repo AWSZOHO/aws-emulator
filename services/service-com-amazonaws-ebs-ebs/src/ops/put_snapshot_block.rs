@@ -442,6 +442,11 @@ static PROGRESS_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
 /// envelope it travels in differs. Every member is judged on the value the request
 /// carried, so an absent `Progress` (optional) contributes nothing, and a request breaking
 /// more than one constraint is reported in the ONE envelope the boundary would have used.
+///
+/// The report goes out through the service's one fit
+/// ([`crate::state::constraint_report::fitted`]): it is carried in a MODELLED `Message`,
+/// whose `@length` nothing else holds it to, and these members carry `skip_validation`, so
+/// no bound holds their values by the time a clause quotes one.
 fn header_constraint_refusal(input: &PutSnapshotBlockInput) -> Option<String> {
     let mut validator = ValidatingSerializer::new();
     // Infallible: the validator accumulates violations instead of failing.
@@ -453,7 +458,7 @@ fn header_constraint_refusal(input: &PutSnapshotBlockInput) -> Option<String> {
         &crate::state::checksum_algorithm::CHECKSUM_ALGORITHM_SCHEMA,
         &input.checksum_algorithm,
     );
-    ::aws_smithy_schema_server::envelope(&validator.into_violations())
+    crate::state::constraint_report::fitted(&validator.into_violations())
 }
 
 /// The modelled server error for an engine that holds no state for this service.
