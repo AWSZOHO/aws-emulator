@@ -2453,6 +2453,21 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
     // read from — is now recorded wording the same count, so every recorded provider of that
     // service words one shape and it belongs to the service's own entry
     // ([`SDK_SERVICE_NAMES`]), which cites all four reasons.
+    // The `AWS::Backup::LegalHold` provider words the OPERATION-naming shape, where AWS
+    // Backup's own entry above carries the ATTEMPT-counting one its BACKUP PLAN provider
+    // words. Read from the recorded `ResourceStatusReason` of an `AWS::Backup::LegalHold`
+    // whose `RecoveryPointSelection` carries a `DateRange` reaching into the future (in the
+    // behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `backup__cloudformation.deploy-backup-legal-hold-future-to-date-rejected`, whose reason
+    // reads `<the service's sentence> Response body: {…} (Service: Backup; Operation:
+    // CreateLegalHold; Status Code: 400; Error Code: InvalidParameterValueException; Request
+    // ID: …)` with `HandlerErrorCode: InvalidRequest`). That provider also states the refused
+    // answer's own body before the diagnostic ([`SDK_RESPONSE_BODY_CALLS`]). The rows beside
+    // the create are the other calls that provider makes whose operation this crate states,
+    // which word the shape it words; a recording of one of them is what would correct them.
+    ("backup", "CreateLegalHold", SdkDiagnostic::Operation),
+    ("backup", "GetLegalHold", SdkDiagnostic::Operation),
+    ("backup", "CancelLegalHold", SdkDiagnostic::Operation),
 ];
 
 /// The SDK NAME a provider reports the service it called under, where that differs from the name
@@ -2965,6 +2980,81 @@ pub(super) fn attributed_parameter(
         .and_then(Value::as_str)
         .filter(|parameter| !parameter.is_empty())?;
     Some(format!("'{parameter}'"))
+}
+
+/// The CALLS whose provider states the REFUSED ANSWER'S OWN BODY between the service's
+/// sentence and the SDK's diagnostic, keyed by the OPERATION the refused call named.
+///
+/// Whether a provider states it is the PROVIDER's, exactly as the diagnostic's shape is
+/// ([`SDK_PROVIDER_SHAPES`]) and as the attributed member above is: most providers report the
+/// sentence and the diagnostic alone, and one that was built to log what the service answered
+/// carries the serialized refusal between them.
+///
+/// Read from the recorded `ResourceStatusReason` of an `AWS::Backup::LegalHold` whose declared
+/// `DateRange` reaches into the future (the reason cited on that type's rows in
+/// [`SDK_PROVIDER_SHAPES`]), where the sentence is followed by
+/// `Response body: {"Code":…,"Context":…,"Type":…}` and then by the diagnostic.
+const SDK_RESPONSE_BODY_CALLS: &[(&str, &str)] = &[("backup", "CreateLegalHold")];
+
+/// The lead that segment opens with, which is fixed text.
+const RESPONSE_BODY_LEAD: &str = "Response body: ";
+
+/// The members such a provider writes out of the refused answer, in the order it writes them:
+/// the error's own `Code`, the `Context` it attributes itself to and its `Type`. A member the
+/// answer does not carry is written as JSON `null` — the names are the provider's, not the
+/// answer's, so the body it logs carries all of them whatever the service sent.
+const RESPONSE_BODY_MEMBERS: &[&str] = &["Code", "Context", "Type"];
+
+/// What such a provider states between the message and the diagnostic for a refusal
+/// `document`: that answer's own body, as the provider serializes it — `None` for a call
+/// whose provider states none ([`SDK_RESPONSE_BODY_CALLS`]).
+fn response_body(
+    signing_name: &str,
+    operation: Option<&str>,
+    document: &Value,
+) -> Option<String> {
+    let operation = operation?;
+    if !SDK_RESPONSE_BODY_CALLS
+        .iter()
+        .any(|(name, called)| *name == signing_name && *called == operation)
+    {
+        return None;
+    }
+    let members: Vec<String> = RESPONSE_BODY_MEMBERS
+        .iter()
+        .map(|member| {
+            let value = document.get(*member).cloned().unwrap_or(Value::Null);
+            format!("{}:{value}", Value::String((*member).to_string()))
+        })
+        .collect();
+    Some(format!("{RESPONSE_BODY_LEAD}{{{}}}", members.join(",")))
+}
+
+/// [`sdk_message_of`] for a provider that also states the refused answer's own body, between
+/// the service's sentence and the SDK's diagnostic ([`response_body`]).
+///
+/// The ONE composer of a refused call's message for callers that hold the answer document, so
+/// the segment cannot be placed on one side of the diagnostic here and the other side there.
+pub(super) fn sdk_message_with_body(
+    signing_name: &str,
+    operation: Option<&str>,
+    uri: Option<&str>,
+    status: u16,
+    code: &str,
+    message: &str,
+    document: &Value,
+) -> String {
+    let worded = sdk_worded_message(code, message);
+    let message = match response_body(signing_name, operation, document) {
+        Some(body) if worded.is_empty() => body,
+        Some(body) => format!("{worded} {body}"),
+        None => worded.to_string(),
+    };
+    match sdk_diagnostic(signing_name, operation, uri, status, code) {
+        Some(diagnostic) if message.is_empty() => diagnostic,
+        Some(diagnostic) => format!("{message} {diagnostic}"),
+        None => message,
+    }
 }
 
 /// [`sdk_message`] for a caller that knows WHICH operation of that service it called, which

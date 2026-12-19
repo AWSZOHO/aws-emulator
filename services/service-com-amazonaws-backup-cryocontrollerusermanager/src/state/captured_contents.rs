@@ -66,6 +66,10 @@ pub struct CapturedContents {
     /// The items of a captured DynamoDB table, in the order the owning service answered
     /// with.
     pub dynamodb_items: Vec<CapturedItem>,
+    /// The template body of a captured application stack, exactly as CloudFormation holds
+    /// it for the stack ([`super::composite_backup`]): the document the nested recovery
+    /// point for a stack's template IS a backup of. `None` for every other capture.
+    pub cloudformation_template: Option<String>,
     /// How much item data this capture holds, by the rule [`captured_item_size`] states.
     /// It is what the recovery point and the job that wrote it report as the backup's size,
     /// so the size reported is the size of what was captured.
@@ -81,7 +85,7 @@ impl CapturedContents {
     /// Whether this capture holds nothing at all, so a restore of it writes nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.dynamodb_items.is_empty()
+        self.dynamodb_items.is_empty() && self.cloudformation_template.is_none()
     }
 }
 

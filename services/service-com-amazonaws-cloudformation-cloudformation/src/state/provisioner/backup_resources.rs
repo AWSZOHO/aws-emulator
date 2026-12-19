@@ -570,10 +570,12 @@ pub(super) async fn create_backup_resource(
                 });
             };
             Ok(Created {
-                physical_resource_id: Some(arn.clone()),
-                attributes: [(REPORT_PLAN_ARN_MEMBER.to_string(), arn)]
-                    .into_iter()
-                    .collect(),
+                physical_resource_id: Some(arn),
+                attributes: reported_attribute(
+                    &resource.resource_type,
+                    &answered,
+                    REPORT_PLAN_ARN_MEMBER,
+                ),
             })
         }
         Resource::RestoreTestingPlan => {
@@ -593,6 +595,7 @@ pub(super) async fn create_backup_resource(
             let answered =
                 call_backup(ctx, region, "PUT", RESTORE_TESTING_PLANS_URI, Some(&request)).await?;
             Ok(Created::attributes(reported_attribute(
+                &resource.resource_type,
                 &answered,
                 RESTORE_TESTING_PLAN_ARN_MEMBER,
             )))
@@ -643,6 +646,7 @@ pub(super) async fn create_backup_resource(
             )
             .await?;
             Ok(Created::attributes(reported_attribute(
+                &resource.resource_type,
                 &answered,
                 TIERING_CONFIGURATION_ARN_MEMBER,
             )))
@@ -911,7 +915,7 @@ pub(super) async fn update_backup_resource(
     // rather than computing anything.
     let attributes = resource_kind
         .arn_member()
-        .map(|member| reported_attribute(&answered, member))
+        .map(|member| reported_attribute(&resource.resource_type, &answered, member))
         .unwrap_or_default();
     Ok(Some(Created::attributes(attributes)))
 }
@@ -1322,11 +1326,26 @@ fn vault_configuration_uri(name: &str, segment: &str) -> String {
 /// One attribute read off what a create or an update answered, or the empty set where that
 /// service answered no value for it — the stack publishes what the resource really has or
 /// nothing at all, never a guess.
-fn reported_attribute(answered: &Value, member: &str) -> BTreeMap<String, String> {
-    reported_text(answered, member)
-        .map(|value| (member.to_string(), value))
-        .into_iter()
-        .collect()
+///
+/// The member read is the resource's ARN, which AWS Backup MINTS, so it is published under
+/// every name a type's ARN is published by as well ([`super::template::arn_attributes`], the
+/// one place that set is built): the stand-in the naming rules computed before the resource
+/// existed would otherwise be left standing under the conventional `Arn` of the type, naming
+/// a resource that service does not hold.
+fn reported_attribute(
+    resource_type: &str,
+    answered: &Value,
+    member: &str,
+) -> BTreeMap<String, String> {
+    let Some(arn) = reported_text(answered, member) else {
+        return BTreeMap::new();
+    };
+    let mut attributes: BTreeMap<String, String> =
+        super::template::arn_attributes(resource_type, &arn)
+            .into_iter()
+            .collect();
+    attributes.insert(member.to_string(), arn);
+    attributes
 }
 
 /// The tag MAP one of these creates takes, written into `request` under `member` — the

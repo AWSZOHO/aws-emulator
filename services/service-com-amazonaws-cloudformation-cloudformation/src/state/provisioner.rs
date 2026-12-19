@@ -3417,6 +3417,7 @@ pub(in crate::state) mod backup_legal_holds;
 use backup_legal_holds::{
     backup_legal_hold_readiness, backup_legal_hold_ready_attributes, cancel_backup_legal_hold,
     create_backup_legal_hold, describe_backup_legal_hold, retag_backup_legal_hold,
+    update_backup_legal_hold,
 };
 use amplify_ui_builder::*;
 use amplify_apps::*;

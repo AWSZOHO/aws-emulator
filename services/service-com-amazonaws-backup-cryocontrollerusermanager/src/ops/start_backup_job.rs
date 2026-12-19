@@ -359,15 +359,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             0
         };
+        // WHAT THE RESOURCE COMPOSES: a protected resource that CONTAINS other resources is
+        // backed up as a composite — the point this job reports is the parent and the same
+        // job mints one NESTED point per member in the same vault
+        // (`crate::state::composite_backup`). The members are what the service that owns the
+        // composite resource holds for it, read at this same instant and with no store guard
+        // held; a resource that composes nothing has none, and its backup mints no child.
+        let composite_members = if withheld.is_none() {
+            let budget = crate::state::service_state(&*self.engine)
+                .map_or(0, |state| state.lock().captured_content_budget());
+            crate::state::captured_composite_members(
+                &*self.engine,
+                &region,
+                &input.resource_arn,
+                budget,
+            )
+        } else {
+            Vec::new()
+        };
         // Starting the job holds this store's lock; neither the questions above nor
         // the publication below does, so no lock is held across an await.
         let output = self.started_job(
             input,
             &region,
             withheld,
-            captured_restore_metadata,
-            captured_contents,
-            reported_size,
+            Captured {
+                restore_metadata: captured_restore_metadata,
+                contents: captured_contents,
+                reported_size,
+                composite_members,
+            },
         )?;
         crate::state::publish_job_state_changes(ctx, &*self.engine).await;
         // The transition this job is owed falls due on the clock, not on the next
@@ -376,6 +397,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::drive_job_clock(ctx, &self.engine);
         Ok(output)
     }
+}
+
+/// What the capture read off the protected resource before the job was stored, carried to the
+/// store as one value: each part is read at the same instant and from the service that OWNS
+/// the resource, so they travel together rather than as a list of arguments.
+struct Captured {
+    /// The original configuration of the protected resource, as the service that owns it
+    /// reported it (`crate::state::captured_restore_metadata`); it is stored ON the recovery
+    /// point, which is what the restore-metadata read of that point reports.
+    restore_metadata: ::std::collections::BTreeMap<String, String>,
+    /// The resource's own data, as that service answered it to the same capture; it too is
+    /// stored on the recovery point, and is what a restore of that point writes back
+    /// (`crate::state::captured_contents`).
+    contents: crate::state::CapturedContents,
+    /// The size a backup of this protected resource reports, as the rule keyed on the
+    /// resource's TYPE answered it at the same instant
+    /// (`crate::state::reported_backup_size`): it is what the point and the job report as the
+    /// size of the backup.
+    reported_size: i64,
+    /// The members the composite resource this backup was taken of holds, as the service that
+    /// owns it reported them (`crate::state::captured_composite_members`): one NESTED recovery
+    /// point is minted for each, linked to the point the job reports, which is then the
+    /// composite PARENT. Empty for a resource that composes nothing, and then exactly one
+    /// point is written.
+    composite_members: Vec<crate::state::CompositeMember>,
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<Eng> {
@@ -387,19 +433,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
     /// point, since a backup nothing performs produces none, and the clock settles
     /// it `FAILED` with that reason.
     ///
-    /// `captured_restore_metadata` is the original configuration of the protected
-    /// resource, as the service that owns it reported it to the capture above; it is
-    /// stored ON the recovery point, which is what the restore-metadata read of that
-    /// point reports.
-    ///
-    /// `captured_contents` is the resource's own data, as that service answered it to
-    /// the same capture; it too is stored on the recovery point, and is what a restore
-    /// of that point writes back (`crate::state::captured_contents`).
-    ///
-    /// `reported_size` is the size a backup of this protected resource reports, as the rule
-    /// keyed on the resource's TYPE answered it at the same instant
-    /// (`crate::state::reported_backup_size`): it is what the point and the job report as the
-    /// size of the backup.
+    /// `captured` is what the capture read off the protected resource ([`Captured`]).
     ///
     /// Separate from `handle` so this store's lock lives for exactly this call: the
     /// publication `handle` makes afterwards awaits, and a guard must not be held
@@ -410,10 +444,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
         input: StartBackupJobInput,
         region: &str,
         withheld: Option<crate::state::BackupFailure>,
-        captured_restore_metadata: ::std::collections::BTreeMap<String, String>,
-        captured_contents: crate::state::CapturedContents,
-        reported_size: i64,
+        captured: Captured,
     ) -> Result<StartBackupJobOutput, StartBackupJobError> {
+        let Captured {
+            restore_metadata: captured_restore_metadata,
+            contents: captured_contents,
+            reported_size,
+            composite_members,
+        } = captured;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartBackupJobErrorModeled::ServiceUnavailableException(ServiceUnavailableException {
                 message: Some("the backup vault store is unavailable".to_string()),
@@ -548,7 +586,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
         // concurrent backup jobs per account and answers the same modelled
         // error.
         if store.backup_jobs.len() >= crate::state::MAX_BACKUP_JOBS
-            || store.recovery_points.len() >= crate::state::MAX_RECOVERY_POINTS
+            || store
+                .recovery_points
+                .len()
+                .saturating_add(composite_members.len())
+                >= crate::state::MAX_RECOVERY_POINTS
         {
             return Err(StartBackupJobErrorModeled::LimitExceededException(
                 LimitExceededException {
@@ -566,11 +608,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
         // and the one sized by the protected resource rather than by the request: a
         // backup whose capture does not fit the budget left is refused with the same
         // modelled class, so no point is ever stored holding PART of a resource while
-        // reporting a backup of all of it (`crate::state::captured_contents`).
+        // reporting a backup of all of it (`crate::state::captured_contents`). What the
+        // NESTED points of a composite backup hold is part of the same capture, so it is
+        // measured against the same ceiling and refused the same way.
+        let captured_bytes = composite_members
+            .iter()
+            .fold(captured_contents.size_in_bytes, |total, member| {
+                total.saturating_add(member.contents.size_in_bytes)
+            });
         if captured_contents.over_budget
+            || composite_members
+                .iter()
+                .any(|member| member.contents.over_budget)
             || store
                 .captured_content_bytes()
-                .saturating_add(captured_contents.size_in_bytes)
+                .saturating_add(captured_bytes)
                 > crate::state::MAX_CAPTURED_CONTENT_BYTES
         {
             return Err(StartBackupJobErrorModeled::LimitExceededException(
@@ -652,7 +704,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
             lifecycle: input.lifecycle.clone(),
             encryption_key_arn: point_encryption_key_arn,
             is_encrypted: true,
-            is_parent: false,
+            // The point a backup of a COMPOSITE resource writes is the composite parent:
+            // the nested points for its members are minted from it below
+            // (`crate::state::composite_backup`). A resource that composes nothing has no
+            // members, so its point is nobody's parent.
+            is_parent: !composite_members.is_empty(),
+            parent_recovery_point_arn: None,
+            composite_member_identifier: None,
             tags,
             // `Index: ENABLED` asks for a searchable index; it is built by the
             // same job, so it starts PENDING and settles with it.
@@ -695,7 +753,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
             backup_options,
             encryption_key_arn: job_encryption_key_arn,
             is_encrypted: job_is_encrypted,
-            is_parent: false,
+            // A job that writes a composite parent IS the parent (composite) backup job,
+            // which is what its own answer reports ([`StartBackupJobOutput::is_parent`]).
+            is_parent: point.is_parent,
             idempotency_token: input.idempotency_token.clone(),
         };
 
@@ -712,12 +772,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
         // with, which resolves to nothing — as the recovery point of a failed job
         // does.
         if job.failure.is_none() {
-            store
+            // The nested points of a composite backup land in the SAME vault as their
+            // parent, minted from it and linked back to it
+            // (`crate::state::nested_recovery_point`), so one filter on the parent's ARN
+            // lists the children of that one backup.
+            let nested: Vec<crate::state::RecoveryPoint> = composite_members
+                .iter()
+                .map(|member| store.nested_recovery_point(&point, member, region, now))
+                .collect();
+            let held = store
                 .recovery_points_by_vault
                 .entry(crate::state::vault_key(&vault.region, &vault.name))
-                .or_default()
-                .push(point.arn.clone());
+                .or_default();
+            held.push(point.arn.clone());
+            for child in &nested {
+                held.push(child.arn.clone());
+            }
             store.recovery_points.insert(point.arn.clone(), point);
+            for child in nested {
+                store.recovery_points.insert(child.arn.clone(), child);
+            }
         }
         if let Some(token) = input.idempotency_token {
             store.idempotency_tokens.insert(

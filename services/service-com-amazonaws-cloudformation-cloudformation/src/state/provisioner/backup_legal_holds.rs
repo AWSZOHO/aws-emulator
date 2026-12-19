@@ -170,7 +170,15 @@ pub(super) async fn create_backup_legal_hold(
     if !tags.is_empty() {
         body.insert(TAGS_MEMBER.to_string(), Value::Object(tags_as_map(&tags)));
     }
-    let answered = call_backup_legal_holds(ctx, region, "POST", LEGAL_HOLDS_URI, Some(&body)).await?;
+    let answered = call_backup_legal_holds(
+        ctx,
+        region,
+        CREATE_LEGAL_HOLD_OPERATION,
+        "POST",
+        LEGAL_HOLDS_URI,
+        Some(&body),
+    )
+    .await?;
     let Some(arn) = reported_text(&answered, LEGAL_HOLD_ARN_MEMBER) else {
         return Err(Refusal {
             code: "InternalFailure".to_string(),
@@ -179,6 +187,15 @@ pub(super) async fn create_backup_legal_hold(
     };
     let mut attributes = BTreeMap::new();
     attributes.insert(LEGAL_HOLD_ARN_MEMBER.to_string(), arn.clone());
+    // The hold's ARN is AWS Backup's to MINT, so every name the type's ARN is published
+    // under carries the one that service answered rather than the stand-in the naming rules
+    // computed before the hold existed ([`super::template::arn_attributes`], the one place
+    // that set is built) — the conventional `Arn` among them, which is what an
+    // `Fn::GetAtt` over it and the `Ref` of this type have to resolve to the same string.
+    attributes.extend(super::template::arn_attributes(
+        &resource.resource_type,
+        &arn,
+    ));
     for member in [LEGAL_HOLD_ID_MEMBER, STATUS_MEMBER] {
         if let Some(value) = reported_text(&answered, member) {
             attributes.insert(member.to_string(), value);
@@ -262,6 +279,12 @@ pub(super) async fn backup_legal_hold_ready_attributes(
             attributes.insert((*member).to_string(), value);
         }
     }
+    // Under every name the type's ARN is published by as well, for the reason the create's
+    // own answer carries it under all of them ([`create_backup_legal_hold`]): one hold has
+    // one ARN whatever the name reading it is spelled like.
+    if let Some(arn) = attributes.get(LEGAL_HOLD_ARN_MEMBER).cloned() {
+        attributes.extend(super::template::arn_attributes(BACKUP_LEGAL_HOLD, &arn));
+    }
     Ok(attributes)
 }
 
@@ -285,6 +308,7 @@ pub(super) async fn retag_backup_legal_hold(
     let answered = match call_backup_legal_holds(
         ctx,
         region,
+        LIST_TAGS_OPERATION,
         "GET",
         &backup_tags_uri(BACKUP_TAGS_URI, &arn),
         None,
@@ -306,6 +330,7 @@ pub(super) async fn retag_backup_legal_hold(
         call_backup_legal_holds(
             ctx,
             region,
+            TAG_RESOURCE_OPERATION,
             "POST",
             &backup_tags_uri(BACKUP_TAGS_URI, &arn),
             Some(&request),
@@ -320,6 +345,7 @@ pub(super) async fn retag_backup_legal_hold(
         call_backup_legal_holds(
             ctx,
             region,
+            UNTAG_RESOURCE_OPERATION,
             "POST",
             &backup_tags_uri(BACKUP_UNTAG_URI, &arn),
             Some(&request),
@@ -361,7 +387,16 @@ pub(super) async fn cancel_backup_legal_hold(
             percent_encoded(&days)
         ));
     }
-    match call_backup_legal_holds(ctx, region, "DELETE", &uri, None).await {
+    match call_backup_legal_holds(
+        ctx,
+        region,
+        CANCEL_LEGAL_HOLD_OPERATION,
+        "DELETE",
+        &uri,
+        None,
+    )
+    .await
+    {
         Ok(_) => Ok(()),
         Err(refusal)
             if refusal.code == BACKUP_RESOURCE_NOT_FOUND
@@ -371,6 +406,37 @@ pub(super) async fn cancel_backup_legal_hold(
         }
         Err(refusal) => Err(refusal),
     }
+}
+
+/// Apply a CHANGED declaration to the legal hold the stack already has — which is NOTHING but
+/// its tags.
+///
+/// AWS Backup publishes no update of a hold at all, so every property of the type but its tag
+/// set is create-only and a declaration restating one REPLACES the hold rather than reaching
+/// here ([`crate::state::template::replacement_properties`]). What is left for an in-place
+/// change to carry is the tag set, which is reconciled through that service's own tagging
+/// calls beside this ([`retag_backup_legal_hold`]) — so nothing is asked of AWS Backup here
+/// and the hold keeps every value it publishes, rather than the change being reported as one
+/// this emulator cannot make.
+///
+/// A declared property no arm maps is still REFUSED, exactly as the create refuses one: a
+/// change this emulator would drop is not a change applied.
+pub(super) fn update_backup_legal_hold(
+    resource: &StoredResource,
+    declared: &Value,
+) -> Result<Option<Created>, Refusal> {
+    if let Value::Object(properties) = declared {
+        if let Some(property) = unmapped_property(properties, MAPPED_PROPERTIES) {
+            return Err(Refusal {
+                code: NOT_IMPLEMENTED.to_string(),
+                message: format!(
+                    "this emulator does not apply the {property} property of {}",
+                    resource.resource_type
+                ),
+            });
+        }
+    }
+    Ok(Some(Created::default()))
 }
 
 /// The hold's configuration as AWS Backup reports it, for drift detection: that service's own
@@ -395,7 +461,7 @@ async fn read_legal_hold(
     physical_resource_id: &str,
 ) -> Result<Option<Value>, Refusal> {
     let uri = legal_hold_uri(hold_id(physical_resource_id));
-    match call_backup_legal_holds(ctx, region, "GET", &uri, None).await {
+    match call_backup_legal_holds(ctx, region, GET_LEGAL_HOLD_OPERATION, "GET", &uri, None).await {
         Ok(answered) => Ok(Some(answered)),
         Err(refusal) if refusal.code == BACKUP_RESOURCE_NOT_FOUND => Ok(None),
         Err(refusal) => Err(refusal),
@@ -432,24 +498,40 @@ fn legal_hold_uri(id: &str) -> String {
 /// Call one AWS Backup operation in process, on the `restJson1` wire that service publishes:
 /// every operation binds to a method and a URI of its own, and the calls are signed under the one
 /// signing name that service's model declares.
+///
+/// `operation` is the called operation as that model names it. A REST URI is a resource rather
+/// than an operation, so the binding alone does not say which call was made — and what this
+/// provider reports for a refused one does: the diagnostic its SDK client words NAMES the
+/// operation and the error code ([`super::super::provisioning::SdkDiagnostic::Operation`]) and
+/// carries the refused answer's own body with it.
 async fn call_backup_legal_holds(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
+    operation: &str,
     method: &'static str,
     uri: &str,
     body: Option<&Map<String, Value>>,
 ) -> Result<Value, Refusal> {
     let body = body.map(|body| Value::Object(body.clone()));
-    call_rest_json(
+    call_rest_json_named(
         ctx,
         BACKUP_SIGNING_NAME,
         region,
+        operation,
         method,
         uri,
         body.as_ref(),
     )
     .await
 }
+
+/// The operations of AWS Backup these arms call, as that service's own model names them.
+const CREATE_LEGAL_HOLD_OPERATION: &str = "CreateLegalHold";
+const GET_LEGAL_HOLD_OPERATION: &str = "GetLegalHold";
+const CANCEL_LEGAL_HOLD_OPERATION: &str = "CancelLegalHold";
+const LIST_TAGS_OPERATION: &str = "ListTags";
+const TAG_RESOURCE_OPERATION: &str = "TagResource";
+const UNTAG_RESOURCE_OPERATION: &str = "UntagResource";
 
 #[cfg(test)]
 mod tests {

@@ -1408,8 +1408,9 @@ pub(super) fn refusal_of(
 ///
 /// It is also what says which PROVIDER made the call, and a provider of some services states
 /// the input member the refusal was attributed to after that diagnostic
-/// ([`attributed_parameter`]) — so a refused resource reports the member a caller has to fix
-/// as well as the sentence.
+/// ([`attributed_parameter`]) or the refused answer's own body before it
+/// ([`sdk_message_with_body`]) — so a refused resource reports what that provider's own SDK
+/// call raised, and not only the sentence.
 pub(super) fn refusal_of_call(
     signing_name: &str,
     operation: Option<&str>,
@@ -1455,7 +1456,15 @@ fn refusal_naming(
         .or_else(|| document.get("Message"))
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let mut message = sdk_message_of(signing_name, operation, uri, status, &code, message);
+    let mut message = sdk_message_with_body(
+        signing_name,
+        operation,
+        uri,
+        status,
+        &code,
+        message,
+        document,
+    );
     if let Some(parameter) = attributed_parameter(signing_name, operation, document) {
         message = match message.is_empty() {
             true => parameter,

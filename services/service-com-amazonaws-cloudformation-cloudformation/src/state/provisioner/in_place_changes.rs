@@ -1506,6 +1506,11 @@ impl Provisioner {
                 ))
                 .await
             }
+            // A LEGAL HOLD takes no in-place change but its TAGS, for the reason that arm
+            // records ([`backup_legal_holds::update_backup_legal_hold`]): that service
+            // publishes no update of a hold, so every other property is create-only and a
+            // declaration restating one replaces the hold instead of reaching here.
+            Self::BackupLegalHold => update_backup_legal_hold(resource, declared),
             // `UpdatePackageGroup` takes a package group's contact information and its
             // description, and `UpdatePackageGroupOriginConfiguration` its origin restrictions,
             // so a changed declaration of any of them reaches the group CodeArtifact already

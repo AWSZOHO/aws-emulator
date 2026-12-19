@@ -49,6 +49,12 @@ aws-sdk-eventbridge = { version = "1", default-features = false }
 # (`state::restore_execution::perform_restore`). Only the generated client is
 # needed — the emulator supplies the transport.
 aws-sdk-dynamodb = { version = "1", default-features = false }
+# The AWS SDK for CloudFormation, driven over the in-process callback: the restore of a
+# CloudFormation template recovery point creates a CHANGE SET on a stack, which is that
+# service's own `CreateChangeSet` — the one call that undoes nothing and proposes the
+# captured template (`state::restore_execution`). Only the generated client is needed — the
+# emulator supplies the transport.
+aws-sdk-cloudformation = { version = "1", default-features = false }
 # The AWS SDK for Multi-party Approval, driven over the same in-process callback: the
 # approval team a vault is put under has to be a team the service that MINTS teams holds,
 # so `MpaApprovalTeamArn` is resolved through that service's own read
@@ -74,6 +80,11 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # The IAM store, for the identity-based policy documents in force on that principal,
 # and for what a backup job's own role is allowed to create.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The CloudFormation store, for the members an application STACK composes: a backup of a
+# stack is a composite backup, and the service that owns the stack is the only component
+# that holds its template and the parameter values it was deployed with
+# (`state::composite_backup`).
+service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
 # `eventbridge_client`: the tree's ONE construction of that in-process EventBridge
 # client, so this service configures the publication hop exactly as every other
 # publisher does. `iam_role`: the shared reading of a caller-supplied IAM role ARN

@@ -361,20 +361,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             encryption_key_type: view.encryption_key_type,
             is_encrypted: view.is_encrypted,
             is_parent: view.is_parent,
+            parent_recovery_point_arn: view.parent_recovery_point_arn,
+            composite_member_identifier: view.composite_member_identifier,
             vault_type: view.vault_type,
             index_status: view.index_status,
             storage_class: Some(view.storage_class),
             // A point this slice stores was backed up into the vault that holds
             // it, in this account and Region, and `SourceBackupVaultArn` is
-            // `null` exactly then (its model doc). Backup plans, composite
-            // recovery points, restores, malware scans and index status
-            // messages are all reached only by operations still at 501.
+            // `null` exactly then (its model doc). Backup plans, restores, malware
+            // scans and index status messages are all reached only by operations
+            // still at 501.
             source_backup_vault_arn: None,
             created_by: None,
             status_message: None,
             last_restore_time: None,
-            parent_recovery_point_arn: None,
-            composite_member_identifier: None,
             index_status_message: None,
             scan_results: None,
         })

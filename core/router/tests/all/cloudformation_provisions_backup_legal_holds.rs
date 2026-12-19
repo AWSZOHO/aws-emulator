@@ -52,10 +52,16 @@ const TERMINAL_DEADLINE: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// The account id every ARN this emulator mints carries.
-const ACCOUNT: &str = "000000000000";
+///
+/// `pub(crate)` for the sibling suite whose subject is the COMPOSITE backup of a stack
+/// ([`crate::backup_composite_stack_backup`]): it works with the same two services on one
+/// engine, so it reads this suite's account id, emulator, CloudFormation wire and stack wait
+/// rather than growing copies of them.
+pub(crate) const ACCOUNT: &str = "000000000000";
 
-/// The two terminal stack statuses the rows below expect.
-const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
+/// The two terminal stack statuses the rows below expect. `CREATE_COMPLETE` is `pub(crate)`
+/// for the reason [`ACCOUNT`] is.
+pub(crate) const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 const ROLLBACK_COMPLETE: &str = "ROLLBACK_COMPLETE";
 
 /// The `LegalHoldStatus` a placed hold is in force in, and the one a cancellation leaves it in
@@ -73,7 +79,9 @@ const FUTURE_DATE_MESSAGE: &str = "Date Range Selection is invalid: To date can 
 /// `core/router/src/lib.rs` mounts them. Request authentication is off, as in every other suite
 /// here; the in-process callback CloudFormation makes signs its request either way (the
 /// credential scope is what routes it).
-fn build_router() -> MultiServiceRouter {
+///
+/// `pub(crate)` for the reason [`ACCOUNT`] is.
+pub(crate) fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -99,7 +107,9 @@ fn authorization(service: &str, region: &str) -> String {
 }
 
 /// Call one CloudFormation operation over its awsQuery wire, signed for `region`.
-async fn cloudformation(
+///
+/// `pub(crate)` for the reason [`ACCOUNT`] is.
+pub(crate) async fn cloudformation(
     router: &MultiServiceRouter,
     region: &str,
     action: &str,
@@ -152,7 +162,9 @@ fn legal_hold_arn(region: &str, id: &str) -> String {
 /// The stack's status once it is no longer `*_IN_PROGRESS`, with the `DescribeStacks` answer it
 /// was read from: looked at again until it settles or [`TERMINAL_DEADLINE`] passes, so what the
 /// suite waits for is the CONDITION rather than a span of the host's clock.
-async fn settled_stack(
+///
+/// `pub(crate)` for the reason [`ACCOUNT`] is.
+pub(crate) async fn settled_stack(
     router: &MultiServiceRouter,
     region: &str,
     stack_name: &str,
@@ -286,6 +298,7 @@ fn rows() -> Vec<Row> {
                         "HoldRef": {"Value": {"Ref": "Hold"}},
                         "HoldId": {"Value": {"Fn::GetAtt": ["Hold", "LegalHoldId"]}},
                         "HoldArn": {"Value": {"Fn::GetAtt": ["Hold", "LegalHoldArn"]}},
+                        "HoldConventionalArn": {"Value": {"Fn::GetAtt": ["Hold", "Arn"]}},
                         "HoldStatus": {"Value": {"Fn::GetAtt": ["Hold", "Status"]}}
                     }
                 })
@@ -295,7 +308,7 @@ fn rows() -> Vec<Row> {
             description: "held for the quarterly audit",
             vault_names: Some(json!(["*"])),
             declared_tags: &[("Owner", "legal")],
-            outputs: &["HoldRef", "HoldId", "HoldArn", "HoldStatus"],
+            outputs: &["HoldRef", "HoldId", "HoldArn", "HoldConventionalArn", "HoldStatus"],
         },
         // A hold narrowed to one named vault and one resource, over a past date range, declared
         // in YAML with the record window a released hold is kept for and no tags of its own.
@@ -325,6 +338,8 @@ fn rows() -> Vec<Row> {
                     "    Value: !Ref Hold",
                     "  HoldArn:",
                     "    Value: !GetAtt Hold.LegalHoldArn",
+                    "  HoldConventionalArn:",
+                    "    Value: !GetAtt Hold.Arn",
                     "  HoldStatus:",
                     "    Value: !GetAtt Hold.Status",
                 ]
@@ -334,7 +349,7 @@ fn rows() -> Vec<Row> {
             description: "held while the matter is open",
             vault_names: Some(json!(["audited-vault"])),
             declared_tags: &[],
-            outputs: &["HoldRef", "HoldArn", "HoldStatus"],
+            outputs: &["HoldRef", "HoldArn", "HoldConventionalArn", "HoldStatus"],
         },
         // A hold whose selection names resources alone, declared with the tag MAP spelling, in a
         // third Region.
@@ -360,7 +375,8 @@ fn rows() -> Vec<Row> {
                         }
                     },
                     "Outputs": {
-                        "HoldArn": {"Value": {"Fn::GetAtt": ["Hold", "LegalHoldArn"]}}
+                        "HoldArn": {"Value": {"Fn::GetAtt": ["Hold", "LegalHoldArn"]}},
+                        "HoldConventionalArn": {"Value": {"Fn::GetAtt": ["Hold", "ARN"]}}
                     }
                 })
                 .to_string()
@@ -369,7 +385,7 @@ fn rows() -> Vec<Row> {
             description: "held over a single protected resource",
             vault_names: None,
             declared_tags: &[("Matter", "2024-17"), ("Owner", "legal")],
-            outputs: &["HoldArn"],
+            outputs: &["HoldArn", "HoldConventionalArn"],
         },
     ]
 }
@@ -471,6 +487,11 @@ async fn a_declared_legal_hold_is_placed_in_aws_backup_and_released_with_the_sta
             ("HoldRef", arn.as_str()),
             ("HoldId", id.as_str()),
             ("HoldArn", arn.as_str()),
+            // Every name the type's ARN is published under answers the ARN AWS Backup minted:
+            // the conventional `Arn` of a resource, and the upper-case `ARN` spelling of it,
+            // are the SAME string as the `LegalHoldArn` the type publishes and as the identity
+            // `Ref` returns — a `GetAtt` over one of them must not address another hold.
+            ("HoldConventionalArn", arn.as_str()),
             ("HoldStatus", LEGAL_HOLD_ACTIVE),
         ] {
             if !row.outputs.contains(&key) {
@@ -539,7 +560,8 @@ async fn a_declared_legal_hold_is_placed_in_aws_backup_and_released_with_the_sta
     }
 }
 
-/// One refused row: a declaration AWS Backup will not accept, and the sentence it words for it.
+/// One refused row: a declaration AWS Backup will not accept, the sentence it words for it, and
+/// the body its answer carries.
 struct RefusalRow {
     case: &'static str,
     region: &'static str,
@@ -547,6 +569,14 @@ struct RefusalRow {
     template: fn() -> String,
     failed: &'static str,
     sentence: &'static str,
+    /// The refused answer's own body as the provider logs it: the `Code` the condition carries,
+    /// the `Context` it attributes itself to and its `Type`, each as JSON — `null` for a member
+    /// that answer does not carry, since the field names are the provider's rather than the
+    /// answer's.
+    body: &'static str,
+    /// The error SHAPE AWS Backup refused the create with, which the diagnostic names as the
+    /// error code.
+    error_shape: &'static str,
 }
 
 fn refusal_rows() -> Vec<RefusalRow> {
@@ -580,6 +610,8 @@ fn refusal_rows() -> Vec<RefusalRow> {
             },
             failed: "Hold",
             sentence: FUTURE_DATE_MESSAGE,
+            body: "{\"Code\":\"ERROR_4124\",\"Context\":\"To date can not be future date\",\"Type\":null}",
+            error_shape: "InvalidParameterValueException",
         },
         // The same rule one member along: a hold declared with no selection at all names no
         // recovery point, which is what a legal hold IS.
@@ -603,6 +635,10 @@ fn refusal_rows() -> Vec<RefusalRow> {
             },
             failed: "Hold",
             sentence: "Missing Resource Selection.",
+            // That condition carries no token of its own, and the provider still logs the body's
+            // field names: a member the answer does not carry is `null`.
+            body: "{\"Code\":null,\"Context\":null,\"Type\":null}",
+            error_shape: "MissingParameterValueException",
         },
     ]
 }
@@ -657,6 +693,25 @@ async fn aws_backups_own_refusal_fails_the_hold_and_rolls_the_stack_back() {
                 "case {case:?}: expected the failure of {logical_id:?} to carry AWS Backup's own \
                  sentence {:?}, got {reason:?}",
                 row.sentence
+            );
+            // What the provider's own SDK call raised: that service's sentence, the refused
+            // answer's body, and the diagnostic naming the OPERATION that was refused and the
+            // error shape it was refused with — semicolon-separated, and with no attempt count,
+            // which this provider's client words none of.
+            let frame = format!(
+                "{} Response body: {} (Service: Backup; Operation: CreateLegalHold; Status Code: \
+                 400; Error Code: {}; Request ID: ",
+                row.sentence, row.body, row.error_shape
+            );
+            assert!(
+                reason.contains(&frame),
+                "case {case:?}: expected the failure of {logical_id:?} to carry {frame:?}, got \
+                 {reason:?}"
+            );
+            assert!(
+                !reason.contains("SDK Attempt Count"),
+                "case {case:?}: expected no attempt count in the failure of {logical_id:?}, got \
+                 {reason:?}"
             );
         }
 

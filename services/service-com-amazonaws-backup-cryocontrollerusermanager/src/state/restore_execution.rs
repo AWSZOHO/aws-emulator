@@ -117,6 +117,12 @@ pub async fn perform_restore(
 ) -> RestoreOutcome {
     match restore.resource_type {
         Some(RESOURCE_TYPE_DYNAMODB) => restore_dynamodb_table(callback, &restore).await,
+        // An application STACK's template is proposed back to CloudFormation as a CHANGE
+        // SET, which is what that service takes a template back as
+        // ([`super::restore_stack_template`]).
+        Some(super::RESOURCE_TYPE_CLOUDFORMATION) => {
+            super::restore_stack_template(callback, &restore).await
+        }
         // A type this emulator cannot re-create has no restore to perform, so
         // the job says so rather than reporting a resource nothing created.
         Some(other) => RestoreOutcome::Failed(format!(

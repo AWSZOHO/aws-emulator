@@ -639,6 +639,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
             encryption_key_arn: Some(destination_vault.encryption_key_arn.clone()),
             is_encrypted: true,
             is_parent: false,
+            // A copy is a recovery point of its own in the destination vault, not a
+            // member of a composite: the composite its source may belong to is the
+            // source vault's (`crate::state::composite_backup`), so the copy stands
+            // alone there.
+            parent_recovery_point_arn: None,
+            composite_member_identifier: None,
             tags: source_point.tags.clone(),
             // An index belongs to the recovery point it was built for, so the
             // copy carries none until something asks for one.

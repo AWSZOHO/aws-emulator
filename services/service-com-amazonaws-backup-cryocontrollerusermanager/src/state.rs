@@ -255,6 +255,17 @@ mod timestamp;
 mod backup_plans;
 pub use backup_plans::*;
 
+/// The NESTED recovery points a backup of a COMPOSITE resource mints beside its own,
+/// and what the service that owns such a resource reports its members as. Re-exported
+/// for the reason given on `events`.
+mod composite_backup;
+pub use composite_backup::*;
+
+/// Performing the restore of an application stack's TEMPLATE: the change set it proposes
+/// in CloudFormation. Re-exported for the reason given on `events`.
+mod stack_template_restore;
+pub use stack_template_restore::*;
+
 use crate::ops::types::{
     AdvancedBackupSetting, AlreadyExistsException, BackupPlan, BackupPlanInput,
     BackupPlansListMember, BackupRule,
@@ -1430,8 +1441,31 @@ pub const MESSAGE_DATE_RANGE_INVALID_PREFIX: &str = "Date Range Selection is inv
 /// How that sentence spells each bound of the range it names.
 pub const DATE_RANGE_FROM_LABEL: &str = "From date";
 pub const DATE_RANGE_TO_LABEL: &str = "To date";
-/// What a bound of the range may not be, closing the sentence.
-pub const MESSAGE_DATE_RANGE_FUTURE_SUFFIX: &str = " can not be future date.";
+/// What a bound of the range may not be: the text that closes the `Context` this refusal
+/// attributes itself to, and — with the sentence's own closing `.` after it — the text that
+/// closes the sentence.
+pub const MESSAGE_DATE_RANGE_FUTURE_SUFFIX: &str = " can not be future date";
+
+/// `Code` for "a `DateRange` bound of the selection reaches into the future" — the
+/// condition's own token, constant across the two bounds that can raise it.
+pub const ERROR_CODE_DATE_RANGE_FUTURE: &str = "ERROR_4124";
+
+/// The modelled refusal for a `DateRange` bound that reaches into the future, for the bound
+/// `label` names ([`DATE_RANGE_FROM_LABEL`], [`DATE_RANGE_TO_LABEL`]).
+///
+/// The condition's own token ([`ERROR_CODE_DATE_RANGE_FUTURE`]), the `Context` it attributes
+/// itself to — the bound and the rule it broke, which is the variable part of the sentence —
+/// and the sentence built around that same context, so the body a client reads the condition
+/// out of and the sentence it reads cannot disagree about which bound was refused.
+pub fn date_range_in_future(label: &str) -> InvalidParameterValueException {
+    let context = format!("{label}{MESSAGE_DATE_RANGE_FUTURE_SUFFIX}");
+    InvalidParameterValueException {
+        code: Some(ERROR_CODE_DATE_RANGE_FUTURE.to_string()),
+        message: Some(format!("{MESSAGE_DATE_RANGE_INVALID_PREFIX}{context}.")),
+        context: Some(context),
+        ..Default::default()
+    }
+}
 
 /// The values the model's `AggregationPeriod` enum admits, in model order
 /// (`smithy_query(query="shape", shape="AggregationPeriod")`). The summary
@@ -2871,13 +2905,7 @@ pub fn rejected_recovery_point_selection(
     ] {
         let in_future = SystemTime::try_from(at).is_ok_and(|at| at > now);
         if in_future {
-            return Some(InvalidParameterValueException {
-                message: Some(format!(
-                    "{MESSAGE_DATE_RANGE_INVALID_PREFIX}{label}\
-                     {MESSAGE_DATE_RANGE_FUTURE_SUFFIX}"
-                )),
-                ..Default::default()
-            });
+            return Some(date_range_in_future(label));
         }
     }
     None
@@ -3249,6 +3277,14 @@ pub struct RecoveryPoint {
     pub encryption_key_arn: Option<String>,
     pub is_encrypted: bool,
     pub is_parent: bool,
+    /// `ParentRecoveryPointArn`: the composite recovery point this one is a NESTED
+    /// member of ([`composite_backup`]), or `None` for a point that is nobody's
+    /// child — which every point a backup of a non-composite resource writes is.
+    pub parent_recovery_point_arn: Option<String>,
+    /// `CompositeMemberIdentifier`: which member of that composite this point was
+    /// taken of, as the service owning the composite resource identifies it; `None`
+    /// for a point that is no member of one.
+    pub composite_member_identifier: Option<String>,
     pub tags: BTreeMap<String, String>,
     /// `IndexStatus`, set only when `StartBackupJob` asked for an index
     /// (`Index: ENABLED`); it settles from `PENDING` to `ACTIVE` alongside the
@@ -3361,6 +3397,11 @@ pub struct RecoveryPointView {
     pub encryption_key_type: Option<String>,
     pub is_encrypted: bool,
     pub is_parent: bool,
+    /// The composite recovery point this one is a nested member of, and which member
+    /// of it this point was taken of — both as the point stores them
+    /// ([`RecoveryPoint::parent_recovery_point_arn`]).
+    pub parent_recovery_point_arn: Option<String>,
+    pub composite_member_identifier: Option<String>,
     /// The type of the vault holding the point, read off that vault rather than
     /// stored on the point; `None` when the account no longer holds it.
     pub vault_type: Option<String>,
@@ -4446,6 +4487,8 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
             encryption_key_type: vault.and_then(|vault| vault.encryption_key_type.clone()),
             is_encrypted: point.is_encrypted,
             is_parent: point.is_parent,
+            parent_recovery_point_arn: point.parent_recovery_point_arn.clone(),
+            composite_member_identifier: point.composite_member_identifier.clone(),
             vault_type: vault.map(|vault| vault.vault_type.clone()),
             index_status: point.index_status.clone(),
             storage_class: point.storage_class(now).to_string(),

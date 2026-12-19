@@ -261,9 +261,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .is_none_or(|ty| point.resource_type.as_deref() == Some(ty))
                     && created_before.is_none_or(|before| point.creation_date <= before)
                     && created_after.is_none_or(|after| point.creation_date >= after)
-                    // Nothing in this slice composes recovery points, so no
-                    // stored point has a parent to match.
-                    && input.by_parent_recovery_point_arn.is_none()
+                    // The NESTED points of a composite backup carry the parent they were
+                    // minted with (`state::composite_backup`), so this filter answers the
+                    // children of one composite recovery point.
+                    && input
+                        .by_parent_recovery_point_arn
+                        .as_deref()
+                        .is_none_or(|parent| {
+                            point.parent_recovery_point_arn.as_deref() == Some(parent)
+                        })
                     // A recovery point this slice stores was started directly by
                     // `StartBackupJob`, so none was created by a backup plan.
                     && input.by_backup_plan_id.is_none()
@@ -334,17 +340,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     encryption_key_type: view.encryption_key_type,
                     is_encrypted: view.is_encrypted,
                     is_parent: view.is_parent,
+                    parent_recovery_point_arn: view.parent_recovery_point_arn,
+                    composite_member_identifier: view.composite_member_identifier,
                     vault_type: view.vault_type,
                     index_status: view.index_status,
-                    // Backup plans, composite recovery points, restores,
-                    // malware scans and restore-access vaults are all reached
-                    // only by operations still at 501.
+                    // Backup plans, restores, malware scans and restore-access
+                    // vaults are all reached only by operations still at 501.
                     created_by: None,
                     status_message: None,
                     source_backup_vault_arn: None,
                     last_restore_time: None,
-                    parent_recovery_point_arn: None,
-                    composite_member_identifier: None,
                     index_status_message: None,
                     aggregated_scan_result: None,
                 }
