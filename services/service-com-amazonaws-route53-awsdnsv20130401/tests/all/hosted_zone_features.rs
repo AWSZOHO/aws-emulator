@@ -204,14 +204,15 @@ async fn a_features_update_persists_and_every_hosted_zone_read_reports_it() {
     let mut ids = Vec::new();
     for (case, name) in zones {
         let id = create_zone_ok(&router, name, &format!("features-persist-{case}")).await;
-        // Every status the member carries is a state the feature is in, and a zone nobody
-        // has configured it on has it off, so a fresh public zone reports the off status.
+        // Every status the member carries is a setting that was asked for, and a zone
+        // nobody has configured the feature on holds none, so a fresh zone reports no
+        // status at all.
         let fresh = get_zone(&router, &id).await;
         assert_eq!(
             reported_status(&fresh),
-            Some(ACCELERATED_RECOVERY_DISABLED),
-            "case {case:?}: a zone whose features were never updated must report the off \
-             accelerated-recovery status, got {:?} with body {}",
+            None,
+            "case {case:?}: a zone whose features were never updated holds no \
+             accelerated-recovery setting, so it must report no status, got {:?} with body {}",
             reported_status(&fresh),
             fresh.body
         );
@@ -477,12 +478,12 @@ async fn an_update_for_an_id_that_names_no_zone_is_a_not_found() {
     }
 
     // The real zone is untouched by any of that: nothing configured the feature on
-    // it, so it still reports the off status the feature is in for it.
+    // it, so it still holds no setting of it and reports no status.
     let read = get_zone(&router, &real).await;
     assert_eq!(
         reported_status(&read),
-        Some(ACCELERATED_RECOVERY_DISABLED),
-        "the untouched zone must still report the off status, got {:?} with \
+        None,
+        "the untouched zone must still report no status, got {:?} with \
          body {}",
         reported_status(&read),
         read.body
