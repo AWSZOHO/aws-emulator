@@ -205,7 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // back; an already-cancelled one is left exactly as it settled. Otherwise the
             // cancel replaces whatever stages the clock still owed the run.
             if !matches!(job_run.job_run.state.as_str(), "CANCELLING" | "CANCELLED") {
-                job_run.job_run.state = "CANCELLING".to_string();
+                job_run.job_run.state = crate::state::CANCELLING_JOB_RUN_STATE.to_string();
                 job_run.job_run.updated_at = crate::state::now_timestamp(now);
                 job_run.job_run.attempt_updated_at = Some(crate::state::now_timestamp(now));
                 job_run.pending.clear();

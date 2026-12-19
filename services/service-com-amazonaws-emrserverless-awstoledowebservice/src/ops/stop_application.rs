@@ -170,7 +170,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The operation documents the one precondition the model cannot express: "All
         // scheduled and running jobs must be completed or cancelled before stopping an
         // application."
-        let unfinished = record.unfinished_job_run_ids();
+        //
+        // A run whose cancellation this service has ACCEPTED counts as cancelled here: it
+        // is no longer scheduled or running, and the terminal `CANCELLED` the clock still
+        // owes it is this service's own bookkeeping, not work the caller has left to do.
+        // So a caller that cancels every run and then stops the application is not refused
+        // for the very runs whose cancel it just accepted.
+        let unfinished = record.job_run_ids_awaiting_completion_or_cancellation();
         if !unfinished.is_empty() {
             return Err(StopApplicationErrorModeled::ValidationException(
                 ValidationException {

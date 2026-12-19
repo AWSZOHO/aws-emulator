@@ -444,6 +444,13 @@ pub const TERMINAL_JOB_RUN_STATES: &[&str] = &["SUCCESS", "FAILED", "CANCELLED"]
 /// The `JobRunState` a job run carries while its own work is executing.
 pub const RUNNING_JOB_RUN_STATE: &str = "RUNNING";
 
+/// The `JobRunState` a job run carries once a cancellation has been ACCEPTED for it and
+/// before the terminal `CANCELLED` falls due.
+///
+/// Source: the `JobRunState` enum, which enumerates this in-flight value ahead of the
+/// terminal `CANCELLED`.
+pub const CANCELLING_JOB_RUN_STATE: &str = "CANCELLING";
+
 /// `JobRun$totalExecutionDurationSeconds` for a run that ended at `ended_at` having moved
 /// to `RUNNING` at `started_at`: the whole seconds between the two, and `None` for a run
 /// that never reached `RUNNING` and so executed nothing.
@@ -791,6 +798,21 @@ pub const UNSUPPORTED_RELEASE_LABEL_MESSAGE: &str =
 /// True when `state` names a `JobRunState` a job run never leaves.
 pub fn is_terminal_job_run_state(state: &str) -> bool {
     TERMINAL_JOB_RUN_STATES.contains(&state)
+}
+
+/// True when `state` names a job run that is COMPLETED OR CANCELLED in the sense the
+/// application lifecycle asks about — the sense of `StopApplication`'s "All scheduled and
+/// running jobs must be completed or cancelled before stopping an application."
+///
+/// A run is completed when it has reached a state it never leaves
+/// ([`is_terminal_job_run_state`]), and it is CANCELLED the moment its cancellation has
+/// been accepted, which is what [`CANCELLING_JOB_RUN_STATE`] records: the run is no longer
+/// scheduled or running, and the terminal `CANCELLED` the clock still owes it is this
+/// service's own bookkeeping rather than work the caller has left to wait for. So a caller
+/// who has cancelled every run has satisfied the precondition, and a precondition judged
+/// against this never refuses a caller for the very runs whose cancel it just accepted.
+pub fn is_completed_or_cancelled_job_run_state(state: &str) -> bool {
+    is_terminal_job_run_state(state) || state == CANCELLING_JOB_RUN_STATE
 }
 
 /// A state change the clock owes a resource: the instant it falls due, the state the
@@ -1368,6 +1390,21 @@ impl ApplicationRecord {
             .as_ref()
             .and_then(|config| config.enabled)
             .unwrap_or(DEFAULT_AUTO_START_ENABLED)
+    }
+
+    /// The job runs of this application that are neither completed nor cancelled: the
+    /// ones that still hold open a lifecycle leg requiring every job to be "completed or
+    /// cancelled" ([`is_completed_or_cancelled_job_run_state`]).
+    ///
+    /// A run whose cancellation has been accepted is NOT among them, so a caller that
+    /// cancels its runs and stops the application straight away is not refused for those
+    /// runs. They are reported in id order, because `job_runs` is keyed by id.
+    pub fn job_run_ids_awaiting_completion_or_cancellation(&self) -> Vec<String> {
+        self.job_runs
+            .values()
+            .filter(|record| !is_completed_or_cancelled_job_run_state(&record.job_run.state))
+            .map(|record| record.job_run.job_run_id.clone())
+            .collect()
     }
 
     /// The job runs of this application that have not finished.
