@@ -2097,6 +2097,14 @@ pub use image_recycle_bin::{
 mod image_deregistration;
 pub use image_deregistration::*;
 
+/// The instance type compatibility rules one AMI carries: the stored reading of
+/// `Image$InstanceTypeSpecification` that `ReplaceImageInstanceTypeSpecification` writes and
+/// takes away, the constraints its entries are held to, and the evaluation a launch asks it.
+/// Re-exported, so a handler reaches them as `crate::state::<item>` like every other
+/// primitive of this module.
+mod image_instance_type_specification;
+pub use image_instance_type_specification::*;
+
 // WHO MAY LAUNCH from one AMI of the account beside its owner: the launch permissions
 // `ModifyImageAttribute` grants and revokes, `DescribeImageAttribute` reports and
 // `DescribeImages` narrows its `ExecutableUsers` on, in a module of its own. Re-exported, so a

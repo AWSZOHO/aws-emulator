@@ -1245,6 +1245,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(message) = store.launch_architecture_mismatch(&image_id, &instance_type) {
             return Err(Scaffolded::invalid_parameter_value(message));
         }
+        // An AMI may also declare WHICH instance types it is compatible with at all: "when you
+        // launch an instance using RunInstances, Amazon EC2 validates the requested instance
+        // type against the AMI's instance type specification. If the instance type is not
+        // compatible, the request fails with an InvalidParameterCombination error"
+        // (`ReplaceImageInstanceTypeSpecification`). Asked through the ONE place those rules are
+        // evaluated
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::image_admits_launch_instance_type`]),
+        // beside the architecture question above and BEFORE the first write, so a refused launch
+        // creates no instance at all.
+        if !store.image_admits_launch_instance_type(&image_id, &instance_type) {
+            return Err(crate::state::unsupported_launch_instance_type(
+                &image_id,
+                &instance_type,
+            ));
+        }
         // How many interfaces an instance may hold is a fact of its instance type, so a
         // launch that names more than its type can hold is refused before anything is
         // stored.

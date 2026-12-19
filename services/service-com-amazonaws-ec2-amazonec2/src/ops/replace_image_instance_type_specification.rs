@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ReplaceImageInstanceTypeSpecification
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ReplaceImageInstanceTypeSpecification`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: writes the instance type specification the request names onto the account's
+//! own AMI in [`crate::state`], where every read of that image reports it as
+//! `Image$InstanceTypeSpecification` and a launch of that image is weighed against it. This
+//! is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ReplaceImageInstanceTypeSpecification::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The specification is STORED, never echoed: the entries the request sent become the image's
+//! own member through the store's one writer of it
+//! ([`crate::state::ComAmazonawsEc2Amazonec2State::set_image_instance_type_specification`]), so
+//! a `DescribeImages` of the image afterwards reports exactly what this call left, and a call
+//! that omits the specification takes the member away again.
+//!
+//! The refusals: an entry outside the form its member publishes — its length bounds, its
+//! pattern, consecutive wildcards, or an entry repeated within a list or across the two — is
+//! `InvalidParameterValue`; something that is not an AMI id is `InvalidAMIID.Malformed`; a
+//! `DryRun` request is `DryRunOperation`; an id the account can see no image for is
+//! `InvalidAMIID.NotFound`; an AMI the account does not own is `AuthFailure`, since only the
+//! AMI owner may set a specification; and an AMI sold through Amazon Web Services Marketplace
+//! cannot carry one at all.
 //!
 //! ## Shape of an operation
 //!
@@ -116,6 +125,29 @@ impl From<ReplaceImageInstanceTypeSpecificationErrorModeled> for ReplaceImageIns
     }
 }
 
+/// The two entry lists of `specification`, as the pair this operation compares what it wrote
+/// against what the store reports back: the modelled shapes carry no equality, so the read-back
+/// is made on the entries themselves — an empty pair for a call that removed the specification.
+fn instance_type_specification_entries(
+    specification: Option<&InstanceTypeSpecification>,
+) -> (Vec<String>, Vec<String>) {
+    fn entries(items: Option<&Vec<InstanceTypeItem>>) -> Vec<String> {
+        items
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|item| item.instance_type.clone())
+            .collect()
+    }
+    match specification {
+        Some(specification) => (
+            entries(specification.supported_instance_types.as_ref()),
+            entries(specification.unsupported_instance_types.as_ref()),
+        ),
+        None => (Vec::new(), Vec::new()),
+    }
+}
+
 /// The `ReplaceImageInstanceTypeSpecification` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -152,18 +184,106 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ReplaceImageInstanceTypeSpecification` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ReplaceImageInstanceTypeSpecificationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ReplaceImageInstanceTypeSpecification"))
+        use crate::state::{
+            MAX_STORED_BYTES, dry_run_operation, image_id_is_well_formed,
+            image_sells_through_marketplace, instance_type_specification_bytes, internal_error,
+            invalid_ami_id_malformed, request_region, require_own_modifiable_image,
+            require_service_state, requested_instance_type_specification, resource_limit_exceeded,
+        };
+
+        // `ctx` carries the Region this request was signed for, which is the Region whose AMIs
+        // the id it names is resolved among — an AMI is a resource of one Region. The store is
+        // reached through the engine held on `self`.
+        let region = request_region(ctx.parts());
+
+        // An id that is not an AMI id at all names no image that could ever exist, so it is
+        // refused before anything is looked up under it — and before the `DryRun` arm below:
+        // the FORM of a value is a fact of the request, not of the permission check.
+        if !image_id_is_well_formed(&input.image_id) {
+            return Err(invalid_ami_id_malformed(&input.image_id));
+        }
+
+        // The specification the request asks for, read into the shape the store holds and held
+        // to every constraint its members publish before any image is looked at, because those
+        // are facts of the REQUEST. `None` is the request that REMOVES the specification: "to
+        // remove an existing instance type specification, omit the InstanceTypeSpecification
+        // parameter or set it to null" (`$InstanceTypeSpecification`).
+        let specification =
+            requested_instance_type_specification(input.instance_type_specification.as_ref())?;
+
+        let state = require_service_state(&*self.engine)?;
+        let mut store = state.lock();
+        // A `pending` AMI a copy produced reaches `available` at an instant that call fixed,
+        // so that move is owed whether or not anybody asked: it is applied before this one
+        // resolves the image it is to change.
+        store.materialize_due_transitions();
+
+        // DryRun sits after every parameter the REQUEST carries has been read and before the
+        // image it names is resolved, which is where the recorded contract of this surface puts
+        // it (`crate::ops::enable_image_deprecation`): the flag asks whether the CALLER may make
+        // the request, which nothing the store holds can answer. A request answered here leaves
+        // the store untouched.
+        if input.dry_run == Some(true) {
+            return Err(dry_run_operation());
+        }
+
+        // "To set the instance type specification, you must be the AMI owner": the id has to
+        // resolve to an image this account owns, through the crate's one owner rule — a
+        // well-formed id the account can see no image of this Region for does not exist, and one
+        // it can see but does not own is not authorized.
+        let sells_through_marketplace = {
+            let image = require_own_modifiable_image(&store, &region, &input.image_id)?;
+            // "Any product codes associated with the AMI" (`Image$ProductCodes`): read off the
+            // resolved image here, so the Marketplace rule below asks nothing further of the
+            // store and the borrow ends before the first write.
+            image.product_codes.iter().flatten().next().is_some()
+        };
+
+        // "You cannot set an instance type specification on an AMI that is listed in Amazon Web
+        // Services Marketplace", read off the codes the image itself carries — a fact of the
+        // image, so it is asked before anything is written, and only of a call that SETS one: a
+        // call that removes the specification takes nothing on.
+        if specification.is_some() && sells_through_marketplace {
+            return Err(image_sells_through_marketplace(&input.image_id));
+        }
+
+        // The entries a stored specification retains are caller-chosen text, so the budget is
+        // asked about the NET change the way every other modification of a stored image asks
+        // it: the specification that leaves is refunded and the one that arrives is charged.
+        let charge = specification
+            .as_ref()
+            .map_or(0, instance_type_specification_bytes);
+        let refund = store
+            .image_instance_type_specification(&input.image_id)
+            .as_ref()
+            .map_or(0, instance_type_specification_bytes);
+        if store.would_exceed_stored_bytes_after_refund(charge, refund) {
+            return Err(resource_limit_exceeded(format!(
+                "This emulator holds {held} of at most {MAX_STORED_BYTES} bytes of \
+                 caller-supplied data, so it cannot store this instance type specification's \
+                 {charge} bytes",
+                held = store.stored_bytes(),
+            )));
+        }
+
+        // Written through the store's ONE writer of that member, so the image reports this
+        // specification to every later reader and every launch from it is weighed against it.
+        store.set_image_instance_type_specification(&input.image_id, specification.clone());
+
+        // Read the answer back OUT of the store: "returns true if the request succeeds"
+        // (`ReturnValue`) is a claim about what the store now holds, so it is made from what it
+        // holds rather than from this stack frame.
+        let stored = store.image_instance_type_specification(&input.image_id);
+        if instance_type_specification_entries(stored.as_ref())
+            != instance_type_specification_entries(specification.as_ref())
+        {
+            return Err(internal_error(format!(
+                "the instance type specification of AMI '{}' could not be read back",
+                input.image_id
+            )));
+        }
+        Ok(ReplaceImageInstanceTypeSpecificationOutput {
+            return_value: Some(true),
+        })
     }
 }
