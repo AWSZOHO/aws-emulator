@@ -403,7 +403,12 @@ pub fn source_version_refusal<Eng: Send + Sync + 'static>(
 /// called, the status and error code S3 answered with, and the pair of correlation ids that
 /// one call is named by — so the only parts that differ between two calls are those ids,
 /// which are minted by S3's own mint ([`::service_com_amazonaws_s3_amazons3::state::request_ids`]).
-fn s3_metadata_read_forbidden() -> String {
+///
+/// Public to this crate's other reading of that same answer: a read of the version the
+/// retrieval role may not read is answered `403 Forbidden` too, and a caller that may not read
+/// the version cannot be told apart from a version the object does not have
+/// ([`super::source_retrieval::version_read_refusal`]).
+pub fn s3_metadata_read_forbidden() -> String {
     let correlation =
         ::service_com_amazonaws_s3_amazons3::state::request_ids::RequestCorrelation::mint();
     format!(

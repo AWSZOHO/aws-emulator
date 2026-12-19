@@ -186,6 +186,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let region = crate::state::request_region(ctx.parts());
+
+        // The same read `CreateConfigurationProfile` makes at an `s3://` source, applied to the
+        // role this update would leave behind: `RetrievalRoleArn` is the role AppConfig reads the
+        // configuration through, so re-pointing a profile at a role that does not carry those
+        // reads is refused by the read itself rather than stored
+        // (`crate::state::source_retrieval`). `LocationUri` is not a member of this request, so
+        // the location read against is the one the profile already holds. The profile is resolved
+        // under the guard and the guard released before anything is awaited: the reads below
+        // reach the object store, the key store and IAM. A request whose path resolves no profile
+        // asks nothing here and is refused as that profile below.
+        let source = {
+            let store = state.lock();
+            store
+                .resolve_configuration_profile(
+                    &input.application_id,
+                    &input.configuration_profile_id,
+                )
+                .map(|profile| {
+                    (
+                        profile.location_uri.clone(),
+                        input
+                            .retrieval_role_arn
+                            .clone()
+                            .or_else(|| profile.retrieval_role_arn.clone()),
+                    )
+                })
+        };
+        if let Some((location_uri, retrieval_role_arn)) = source {
+            if let Some(refusal) = crate::state::source_retrieval::profile_source_refusal(
+                ctx,
+                &*self.engine,
+                &region,
+                &location_uri,
+                retrieval_role_arn.as_deref(),
+            )
+            .await
+            {
+                return Err(UpdateConfigurationProfileErrorModeled::BadRequestException(
+                    BadRequestException {
+                        message: Some(refusal),
+                        reason: None,
+                        details: None,
+                    },
+                )
+                .into());
+            }
+        }
+
         let mut store = state.lock();
 
         // The resource this update acts on is the configuration profile, so the whole path

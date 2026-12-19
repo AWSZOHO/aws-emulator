@@ -257,6 +257,25 @@ fn key_required() -> StartDeploymentError {
     .into()
 }
 
+/// A `BadRequestException` (HTTP 400) refusing the deployment because the configuration data the
+/// version it names holds AT AN EXTERNAL SOURCE is sealed by a customer managed key and the
+/// request named no key for the deployment to draw its own data key from.
+///
+/// The same error class [`key_required`] answers for a hosted configuration version, worded for
+/// the configuration data the deployment names
+/// ([`crate::state::source_retrieval::SOURCE_DEPLOYMENT_KEY_REQUIRED_MESSAGE`]): fixed text,
+/// substituting nothing from the request or from state.
+fn source_key_required() -> StartDeploymentError {
+    StartDeploymentErrorModeled::BadRequestException(BadRequestException {
+        message: Some(
+            crate::state::source_retrieval::SOURCE_DEPLOYMENT_KEY_REQUIRED_MESSAGE.to_string(),
+        ),
+        reason: None,
+        details: None,
+    })
+    .into()
+}
+
 /// A `BadRequestException` (HTTP 400) refusing the deployment because the Key Management
 /// Service key it named would not encrypt the configuration data.
 ///
@@ -325,6 +344,12 @@ struct Prepared {
     /// content that store holds for the version being deployed, read with no guard of this
     /// service's store held ([`crate::state::configuration_sources`]).
     external_location: Option<String>,
+    /// The `RetrievalRoleArn` that profile carries, read with everything else this call
+    /// resolves: the read AppConfig makes at an external source is made THROUGH that role, so
+    /// what the permissions in force on it carry decides whether that read is answered
+    /// ([`crate::state::source_retrieval`]). `None` for a profile that names none, which is
+    /// every profile on a store needing no role.
+    retrieval_role_arn: Option<String>,
     /// What the configuration profile's `Type` makes of a version's bytes, read off the
     /// profile with everything else this call resolves: the candidate configuration a
     /// validator judges and an action point is handed is the content a consumer of the
@@ -552,6 +577,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::configuration_sources::ConfigurationSource::Hosted => None,
                 _ => Some(configuration_location_uri.clone()),
             };
+        // The role that read is made THROUGH, read off the profile with everything else: a
+        // deployment of an external source is only answered where the permissions in force on
+        // that role carry the read of the version it names.
+        let retrieval_role_arn = profile.retrieval_role_arn.clone();
         // "A validator provides a syntactic or semantic check to ensure the configuration
         // that you want to deploy functions as intended": the gate the profile carries at
         // the instant the deployment was asked for, so a validator added later does not
@@ -698,6 +727,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 validators,
                 hosted_candidate,
                 external_location,
+                retrieval_role_arn,
                 projection,
                 applied_extensions,
                 targets,
@@ -713,12 +743,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rather than recorded and found missing when a client polls for it. Made with no
         // guard of this service's store held, like the content read below.
         if let Some(location_uri) = &prepared.external_location {
+            // That read is made THROUGH the profile's retrieval role, so the permissions in
+            // force on it decide whether it is answered at all: a role that does not carry the
+            // read of the named object version is answered `403 Forbidden`, which is the same
+            // answer the store gives for a version of a held bucket it does not hold — a caller
+            // that may not read the version cannot be told the two apart. Asked FIRST for that
+            // reason: the permission decides the call before the store decides the version.
+            if let Some(refusal) = crate::state::source_retrieval::version_read_refusal(
+                ctx,
+                &region,
+                location_uri,
+                prepared.retrieval_role_arn.as_deref(),
+            )
+            .await
+            {
+                return Err(source_read_failed(refusal));
+            }
             if let Some(refusal) = crate::state::configuration_sources::source_version_refusal(
                 &*self.engine,
                 location_uri,
                 &input.configuration_version,
             ) {
                 return Err(source_read_failed(refusal));
+            }
+            // Configuration data a customer managed key seals is deployed only by a call that
+            // NAMES a key — the gate the hosted store's own versions pass above — and for a
+            // profile pointing at another store the sealed data is the SOURCE version, whose key
+            // is the one that store records for it
+            // (`crate::state::source_retrieval::version_is_sealed_by_a_customer_managed_key`).
+            // Decided here, where this service's guard is released, because it reads that store
+            // and the key service's own answer about the key.
+            if crate::state::configuration_key::named_key(input.kms_key_identifier.as_deref())
+                .is_none()
+                && crate::state::source_retrieval::version_is_sealed_by_a_customer_managed_key(
+                    &*self.engine,
+                    &region,
+                    location_uri,
+                    &input.configuration_version,
+                )
+            {
+                return Err(source_key_required());
             }
         }
 

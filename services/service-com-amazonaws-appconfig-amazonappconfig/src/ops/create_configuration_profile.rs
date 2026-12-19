@@ -240,6 +240,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let region = crate::state::request_region(ctx.parts());
+
+        // A configuration profile on an Amazon S3 object is REACHED before it is recorded:
+        // `RetrievalRoleArn` is "the ARN of an IAM role with permission to access the
+        // configuration at the specified LocationUri", and AppConfig takes that role on and reads
+        // the object through it as the profile is created — so a role that does not carry those
+        // reads, and an object no deployment could name a version of, are refused by that read
+        // rather than stored as a profile that is wired up to nothing
+        // (`crate::state::source_retrieval`). Made before this service's own store is locked,
+        // because it reads the object store, the key store and IAM, and holds no guard while it
+        // does. A location naming no S3 object asks nothing of it, and a profile naming no
+        // retrieval role at all is refused below for naming none.
+        if let Some(refusal) = crate::state::source_retrieval::profile_source_refusal(
+            ctx,
+            &*self.engine,
+            &region,
+            &input.location_uri,
+            input.retrieval_role_arn.as_deref(),
+        )
+        .await
+        {
+            return Err(CreateConfigurationProfileErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(refusal),
+                    reason: None,
+                    details: None,
+                },
+            )
+            .into());
+        }
+
         let mut store = state.lock();
 
         // The model's `Type` documentation names the values this member accepts: "When

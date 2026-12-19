@@ -138,7 +138,15 @@ pub(crate) async fn cloudwatch_ok(
 }
 
 /// One `awsQuery` request against the IAM emulator, answering its XML body.
-async fn iam_query(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)]) -> String {
+///
+/// `pub(crate)`: the suite that gives a retrieval role its permissions
+/// ([`super::s3_retrieval_role`]) writes them through IAM's own operations over this one
+/// dispatcher.
+pub(crate) async fn iam_query(
+    router: &MultiServiceRouter,
+    action: &str,
+    params: &[(&str, &str)],
+) -> String {
     let mut body = format!("Action={action}&Version=2010-05-08");
     for (name, value) in params {
         body.push('&');
@@ -174,12 +182,12 @@ async fn iam_query(router: &MultiServiceRouter, action: &str, params: &[(&str, &
 /// Percent-encode one form value the way an AWS SDK encodes an `awsQuery` body — through the
 /// crate that owns percent-encoding, over the set that escapes everything outside the
 /// unreserved characters.
-fn form_encode(value: &str) -> String {
+pub(crate) fn form_encode(value: &str) -> String {
     ::percent_encoding::utf8_percent_encode(value, ::percent_encoding::NON_ALPHANUMERIC).to_string()
 }
 
 /// The text of the first `<name>` element of an `awsQuery` XML answer.
-fn xml_field(document: &str, name: &str) -> Option<String> {
+pub(crate) fn xml_field(document: &str, name: &str) -> Option<String> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let start = document.find(&open)? + open.len();

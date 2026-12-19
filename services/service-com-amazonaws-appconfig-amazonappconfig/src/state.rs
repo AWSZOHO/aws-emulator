@@ -68,6 +68,10 @@ pub mod feature_flags;
 /// the resource's name, which every operation taking one of those members does.
 mod identifiers;
 pub mod rollout;
+/// Whether AppConfig can REACH the configuration an `s3://` location names through the
+/// configuration profile's retrieval role, and whether that object carries a version id and a
+/// key of its own.
+pub mod source_retrieval;
 /// The Systems Manager document a deployment strategy whose `ReplicateTo` asks for one is
 /// mirrored by, and the calls that write and remove it.
 pub mod strategy_documents;

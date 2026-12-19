@@ -9,10 +9,17 @@
 //! operation="GetLatestConfiguration")`) — only when the configuration in force IS the one
 //! that session has already been served, its content included. A store's identity of a
 //! version says WHICH version is in force and not what is in it: an object written into a
-//! bucket whose versioning is not enabled is stored with no id of its own, is addressed as
+//! bucket whose versioning is not ENABLED is stored with no id of its own, is addressed as
 //! the `null` version, and a later write of that key replaces those bytes while the id stays
 //! `null` — so a poll resolving the same version with different content has a change to
 //! deliver, and the live read it just made is what it must serve.
+//!
+//! A bucket a profile may point at carries a versioning state (AppConfig refuses a
+//! configuration profile on an object Amazon S3 reports no version id for at all), so the
+//! bucket of a row whose write REPLACES the deployed bytes is versioning-SUSPENDED: "all
+//! objects added to the bucket receive the version ID null" and a write of a key that already
+//! holds the null version overwrites it (`PutBucketVersioning`), which is the state the rule
+//! under test is about.
 //!
 //! Only a cross-service suite can state that end to end: Amazon S3 owns the bucket, the
 //! object and whether a write of a key supersedes the stored version or replaces it, the
@@ -341,9 +348,12 @@ async fn appconfigdata(
     .await
 }
 
-/// Create `bucket` in `region`, turning its versioning on only when the row asks for it: a
-/// bucket left as created keeps no superseded version of a key, which is the state the rule
-/// under test is about.
+/// Create `bucket` in `region`, with the versioning state the row asks for: `Enabled` where the
+/// bucket keeps every superseded version of a key, and `Suspended` where a write replaces the one
+/// version the key has — "all objects added to the bucket receive the version ID null"
+/// (`PutBucketVersioning`), which is the state the rule under test is about. Either way the bucket
+/// CARRIES a versioning state, which is what gives its objects the version id a configuration
+/// profile on one needs.
 async fn given_bucket(
     router: &MultiServiceRouter,
     case: &str,
@@ -377,9 +387,9 @@ async fn given_bucket(
         created.status,
         created.text()
     );
-    if !versioned {
-        return;
-    }
+    // The two published statuses: `Enabled` mints a unique id per write and keeps the one it
+    // supersedes, `Suspended` gives every write the `null` version and keeps none.
+    let status = if versioned { "Enabled" } else { "Suspended" };
     let versioning = s3(
         router,
         region,
@@ -387,7 +397,7 @@ async fn given_bucket(
         &format!("/{bucket}?versioning"),
         &[("content-type", XML_CONTENT_TYPE.to_string())],
         format!(
-            "<VersioningConfiguration xmlns=\"{S3_XMLNS}\"><Status>Enabled</Status>\
+            "<VersioningConfiguration xmlns=\"{S3_XMLNS}\"><Status>{status}</Status>\
              </VersioningConfiguration>"
         )
         .as_bytes(),
@@ -396,7 +406,7 @@ async fn given_bucket(
     assert_eq!(
         versioning.status,
         200,
-        "case {case:?}: PutBucketVersioning({bucket:?}) must succeed, got {} with {}",
+        "case {case:?}: PutBucketVersioning({bucket:?}, {status}) must succeed, got {} with {}",
         versioning.status,
         versioning.text()
     );

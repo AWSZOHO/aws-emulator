@@ -99,7 +99,11 @@ fn router_with_object_store() -> MultiServiceRouter {
 
 /// One call to Amazon S3's own REST wire, path-addressed. The router picks the service by the
 /// credential scope, so this call carries `s3`'s rather than AppConfig's.
-async fn s3(
+///
+/// `pub(crate)`: the suite that drives the retrieval role's own reads
+/// ([`super::s3_retrieval_role`]) stands its buckets and objects up through this one dispatcher
+/// rather than a second copy of it.
+pub(crate) async fn s3(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
