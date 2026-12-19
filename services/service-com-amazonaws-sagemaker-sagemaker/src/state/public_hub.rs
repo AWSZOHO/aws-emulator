@@ -15,7 +15,11 @@
 //! The emulator ships no copy of that catalogue (it is Amazon's, it is published per
 //! Region and it changes continuously), so the entry a model id addresses is MATERIALISED
 //! on the first call that addresses it, under the `aws` account namespace the pattern
-//! mandates. From then on the entry is ordinary stored state of the hub-content store:
+//! mandates — but ONLY for a model id the catalogue publishes
+//! ([`PUBLISHED_MODEL_NAMESPACES`]): a well-formed ARN naming content the catalogue does
+//! not publish resolves to nothing, and the call that addresses it is refused rather than
+//! served against a source that does not exist. From then on the entry is ordinary stored
+//! state of the hub-content store:
 //! the record the reference resolved to, which the reference's own readers report through
 //! `SageMakerPublicHubContentArn`, rather than a value one operation answered with and no
 //! other call can observe. The entries live under this hub's name and are bounded by the
@@ -50,6 +54,71 @@ pub const PUBLIC_HUB_ACCOUNT: &str = "aws";
 #[must_use]
 pub fn is_public_hub(hub_name: &str) -> bool {
     hub_name == PUBLIC_HUB_NAME
+}
+
+/// The namespaces the public catalogue publishes models under: the leading dash-separated
+/// segment of a published model id.
+///
+/// A model id of the public catalogue is `<namespace>-<task>-<model name>` — the framework
+/// that serves the model or the provider that publishes it, the task it performs, and the
+/// model itself (`autogluon-classification-ensemble`, `pytorch-ic-resnet18`,
+/// `huggingface-text2text-flan-t5-base`, `meta-textgeneration-llama-3-8b-instruct`). The
+/// namespaces are the frameworks SageMaker serves public models on and the providers whose
+/// models the catalogue carries; the member's pattern admits any name at all, so this is
+/// what separates a model id the catalogue publishes from one it does not.
+const PUBLISHED_MODEL_NAMESPACES: &[&str] = &[
+    "ai21",
+    "alexa",
+    "amazon",
+    "autogluon",
+    "catboost",
+    "cohere",
+    "databricks",
+    "deepseek",
+    "google",
+    "huggingface",
+    "lightgbm",
+    "meta",
+    "mistral",
+    "model",
+    "mxnet",
+    "nvidia",
+    "openai",
+    "pytorch",
+    "qwen",
+    "sklearn",
+    "stabilityai",
+    "tensorflow",
+    "writer",
+    "xgboost",
+];
+
+/// How many dash-separated segments a published model id carries at least: the namespace,
+/// the task and the model's own name, the three parts of the id form documented on
+/// [`PUBLISHED_MODEL_NAMESPACES`].
+const PUBLISHED_MODEL_SEGMENTS: usize = 3;
+
+/// Whether the public catalogue publishes a model called `model`.
+///
+/// The catalogue is Amazon's and this emulator holds no copy of it, so membership is
+/// decided from the published id FORM: the id names one of the namespaces
+/// ([`PUBLISHED_MODEL_NAMESPACES`]) and carries the task and model-name segments beside it.
+/// Published ids are lower case while `SageMakerPublicHubContentArn`'s pattern admits
+/// either case, so the namespace is matched without regard to case.
+///
+/// Everything else the pattern admits — a bare word, a name under no published namespace —
+/// addresses no content of the catalogue, and the call that addresses it is refused rather
+/// than served against a source that does not exist.
+#[must_use]
+pub fn publishes_model(model: &str) -> bool {
+    let mut segments = model.split('-').filter(|segment| !segment.is_empty());
+    let Some(namespace) = segments.next() else {
+        return false;
+    };
+    PUBLISHED_MODEL_NAMESPACES
+        .iter()
+        .any(|published| published.eq_ignore_ascii_case(namespace))
+        && segments.count() + 1 >= PUBLISHED_MODEL_SEGMENTS
 }
 
 /// The ARN of ONE version of one public hub content:
@@ -113,7 +182,8 @@ pub fn referenced_public_content_arn(content: &HubContent) -> Option<String> {
 
 /// The catalogue entry the public hub publishes for `model`, and the key the hub-content
 /// store holds it under — or `None` when `hub_name` is not the hub Amazon Web Services
-/// publishes.
+/// publishes, or when the catalogue publishes no model called `model`
+/// ([`publishes_model`]).
 ///
 /// The published version is the revision the request ADDRESSES: [`HUB_CONTENT_FIRST_VERSION`]
 /// for a request that states no floor, and the floor itself for one that states a higher
@@ -137,7 +207,7 @@ pub fn public_hub_publication(
     min_version: Option<(u32, u32, u32)>,
     now: SystemTime,
 ) -> Option<(HubContentKey, HubContent)> {
-    if !is_public_hub(hub_name) {
+    if !is_public_hub(hub_name) || !publishes_model(model) {
         return None;
     }
     let version = match min_version.filter(|floor| *floor > version_key(HUB_CONTENT_FIRST_VERSION))
@@ -199,20 +269,30 @@ pub fn public_hub_publication(
 mod tests {
     use super::*;
 
-    /// RULE: the public catalogue publishes the first released revision of any model id the
-    /// `SageMakerPublicHubContentArn` pattern admits in the hub Amazon Web Services
-    /// publishes, and nothing in any other hub of that namespace.
+    /// RULE: the public catalogue publishes the first released revision of a model id it
+    /// publishes in the hub Amazon Web Services publishes, and nothing for a model id it
+    /// does not publish or in any other hub of that namespace.
     #[test]
     fn the_public_hub_publishes_a_model_under_the_aws_namespace() {
         // Rows differ along the hub the source names (the published one, another hub of the
-        // `aws` namespace, one differing only in case) and the shape of the model id (a
-        // JumpStart-style id, a single character, the longest the pattern admits).
+        // `aws` namespace, one differing only in case) and the shape of the model id (ids
+        // under several published namespaces, a single character, the longest the pattern
+        // admits, a bare namespace, a namespace and a task with no model name, and a name
+        // under no published namespace).
         let longest = "a".repeat(64);
-        let cases: [(&str, &str, &str, bool); 6] = [
+        let cases: [(&str, &str, &str, bool); 12] = [
             ("published-hub", PUBLIC_HUB_NAME, "autogluon-classification-ensemble", true),
             ("other-model", PUBLIC_HUB_NAME, "xgboost-classification-model", true),
-            ("shortest-model", PUBLIC_HUB_NAME, "a", true),
-            ("longest-model", PUBLIC_HUB_NAME, longest.as_str(), true),
+            // An entry under a namespace whose ids carry more than three segments.
+            ("many-segments", PUBLIC_HUB_NAME, "huggingface-text2text-flan-t5-base", true),
+            // Published ids are lower case, the member's pattern admits either.
+            ("namespace-upper-case", PUBLIC_HUB_NAME, "Meta-textgeneration-llama-3-8b", true),
+            ("shortest-model", PUBLIC_HUB_NAME, "a", false),
+            ("longest-model", PUBLIC_HUB_NAME, longest.as_str(), false),
+            ("namespace-alone", PUBLIC_HUB_NAME, "autogluon", false),
+            ("namespace-and-task-only", PUBLIC_HUB_NAME, "autogluon-classification", false),
+            ("unpublished-namespace", PUBLIC_HUB_NAME, "definitely-nonexistent-probe-model", false),
+            ("namespace-merely-starts-the-same", PUBLIC_HUB_NAME, "metaphor-textgeneration-xl", false),
             ("another-hub", "OtherPublicHub", "autogluon-classification-ensemble", false),
             ("case-differs", "sagemakerpublichub", "autogluon-classification-ensemble", false),
         ];
@@ -256,6 +336,33 @@ mod tests {
             assert!(
                 content.sage_maker_public_hub_content_arn.is_none(),
                 "case {case}: the entry IS the public content, got {content:?}"
+            );
+        }
+    }
+
+    /// RULE: every namespace the catalogue publishes under publishes a model id formed
+    /// `<namespace>-<task>-<model name>`, and a name under no such namespace is published
+    /// by none of them.
+    #[test]
+    fn every_published_namespace_publishes_an_id_formed_under_it() {
+        for namespace in PUBLISHED_MODEL_NAMESPACES {
+            let published = format!("{namespace}-classification-ensemble");
+            assert!(
+                publishes_model(&published),
+                "case {namespace}: the catalogue publishes ids under its own namespace, \
+                 got {published} unpublished"
+            );
+            // The namespace alone names no model: the task and the model name are part of
+            // every published id.
+            assert!(
+                !publishes_model(namespace),
+                "case {namespace}: a bare namespace names no model"
+            );
+            // A longer name that merely BEGINS with the namespace is a different namespace.
+            let lookalike = format!("{namespace}ish-classification-ensemble");
+            assert!(
+                !publishes_model(&lookalike),
+                "case {namespace}: {lookalike} is under no published namespace"
             );
         }
     }

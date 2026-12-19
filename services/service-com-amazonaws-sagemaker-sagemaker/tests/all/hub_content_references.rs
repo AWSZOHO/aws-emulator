@@ -571,16 +571,16 @@ async fn tags_are_stored_and_a_second_identical_call_is_refused() {
 /// `ModelReference` carrying the public source it points at, and tagged.
 #[tokio::test]
 async fn a_model_of_the_public_hub_resolves_with_nothing_seeded() {
-    // Rows differ along the shape of the model id the pattern admits: JumpStart-style ids
-    // of different families, a single-character id, and the longest the pattern's
-    // `[a-zA-Z0-9](-*[a-zA-Z0-9]){0,63}` admits. None of them is stored by anything.
-    let longest = "a".repeat(64);
+    // Rows differ along the shape of the model id the catalogue publishes: ids under
+    // several published namespaces, one carrying more segments than the three a published
+    // id is formed of, and one whose namespace arrived in another case. None of them is
+    // stored by anything.
     let cases: [(&str, &str); 5] = [
         ("autogluon", "autogluon-classification-ensemble"),
         ("xgboost", "xgboost-classification-model"),
         ("huggingface", "huggingface-text2text-flan-t5-base"),
-        ("shortest", "a"),
-        ("longest", longest.as_str()),
+        ("meta", "meta-textgeneration-llama-3-8b-instruct"),
+        ("namespace-upper-case", "Pytorch-ic-resnet18"),
     ];
 
     for (case, model) in cases {
@@ -668,6 +668,123 @@ async fn a_model_of_the_public_hub_resolves_with_nothing_seeded() {
             "case {case}: the published entry's ARN, got {published:?}"
         );
     }
+}
+
+/// RULE: a `SageMakerPublicHubContentArn` whose model the public catalogue does not
+/// publish resolves to no content, so the call is refused with HTTP 400
+/// `ValidationException` and the service's fixed source-ARN sentence — resolved BEFORE the
+/// target hub, so a request naming neither a published source nor an existing hub is
+/// refused for the source — and nothing is recorded: no reference, no catalogue entry and
+/// no hub.
+#[tokio::test]
+async fn a_source_the_public_catalogue_does_not_publish_is_refused() {
+    let emulator = emulator_with_private_hub().await;
+    let missing_hub = "never-created-hub";
+    let missing_hub_by_arn = hub_arn(missing_hub);
+    // Rows differ along WHY the catalogue publishes no such model — a single character and
+    // the longest id the pattern's `[a-zA-Z0-9](-*[a-zA-Z0-9]){0,63}` admits, a namespace
+    // with no task or model name, a name under no published namespace, and one whose first
+    // segment merely begins like a published namespace — and, in the last two rows, along
+    // whether the hub the request names exists at all, named by both forms of the modelled
+    // `HubNameOrArn`, which is what makes the order of the two preconditions observable.
+    let longest = "a".repeat(64);
+    let unpublished = "definitely-nonexistent-probe-model";
+    let cases: Vec<(&str, String, &str)> = vec![
+        ("single-character", PRIVATE_HUB.to_string(), "a"),
+        ("longest-the-pattern-admits", PRIVATE_HUB.to_string(), longest.as_str()),
+        ("namespace-alone", PRIVATE_HUB.to_string(), "autogluon"),
+        (
+            "namespace-and-task-only",
+            PRIVATE_HUB.to_string(),
+            "autogluon-classification",
+        ),
+        ("unpublished-namespace", PRIVATE_HUB.to_string(), unpublished),
+        (
+            "namespace-merely-starts-the-same",
+            PRIVATE_HUB.to_string(),
+            "metaphor-textgeneration-xl",
+        ),
+        ("hub-never-created-too", missing_hub.to_string(), unpublished),
+        (
+            "hub-never-created-named-by-arn",
+            missing_hub_by_arn.clone(),
+            unpublished,
+        ),
+    ];
+
+    for (case, hub, model) in cases {
+        let source = public_arn(PUBLIC_HUB, model);
+        let (status, refused) = emulator
+            .call(
+                "CreateHubContentReference",
+                &reference_request(&hub, &source, json!({ "HubContentName": "wanted-ref" })),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected HTTP 400, got {status} {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ValidationException",
+            "case {case}: error code, got {refused:?}"
+        );
+        assert_eq!(
+            message(&refused),
+            "Requested source ARN does not exist.",
+            "case {case}: refusal message, got {refused:?}"
+        );
+        assert!(
+            listed_references(&emulator, PRIVATE_HUB).await.is_empty(),
+            "case {case}: a refused call must record no reference, got {:?}",
+            listed_references(&emulator, PRIVATE_HUB).await
+        );
+        // Nor is the unpublished model materialised into the catalogue: the hub-content
+        // store holds no entry for it under the published hub.
+        let store = emulator
+            .engine
+            .state::<ComAmazonawsSagemakerSagemakerState>();
+        let held = store
+            .lock()
+            .hub_content_versions(PUBLIC_HUB, "Model", model)
+            .len();
+        assert_eq!(
+            held, 0,
+            "case {case}: the catalogue must publish no entry for {model}, got {held}"
+        );
+    }
+
+    // The hub the last two rows named was not created as a side effect of refusing them.
+    let (status, refused) = emulator
+        .call("DescribeHub", &json!({ "HubName": missing_hub }))
+        .await;
+    assert_eq!(
+        status, 400,
+        "case hub-never-created-too: DescribeHub must still refuse, got {status} {refused}"
+    );
+    assert_eq!(
+        message(&refused),
+        format!("Hub with name {missing_hub} does not exist."),
+        "case hub-never-created-too: DescribeHub refusal, got {refused:?}"
+    );
+
+    // The refusal is about the CATALOGUE, not the hub: the same hub takes a reference to a
+    // model the catalogue does publish.
+    let created = emulator
+        .ok(
+            "CreateHubContentReference",
+            &reference_request(
+                PRIVATE_HUB,
+                &public_arn(PUBLIC_HUB, "autogluon-classification-ensemble"),
+                json!({ "HubContentName": "wanted-ref" }),
+            ),
+        )
+        .await;
+    assert_eq!(
+        str_field(&created, "HubContentArn"),
+        reference_content_arn(PRIVATE_HUB, "wanted-ref"),
+        "case published-control: the reference must be created, got {created:?}"
+    );
 }
 
 /// RULE: a reference to a model the public hub publishes resolves at the revision the
@@ -827,11 +944,11 @@ async fn the_published_catalogue_is_bounded() {
             let (key, content) = state::public_hub_publication(
                 REGION,
                 PUBLIC_HUB,
-                &format!("published-{index}"),
+                &format!("huggingface-text2text-flan-t5-{index}"),
                 None,
                 SystemTime::UNIX_EPOCH,
             )
-            .expect("the published hub publishes every model id");
+            .expect("the published hub publishes a model id of its own namespaces");
             store.hub_contents.insert(key, content);
         }
     }
@@ -842,7 +959,7 @@ async fn the_published_catalogue_is_bounded() {
             "CreateHubContentReference",
             &reference_request(
                 PRIVATE_HUB,
-                &public_arn(PUBLIC_HUB, "published-0"),
+                &public_arn(PUBLIC_HUB, "huggingface-text2text-flan-t5-0"),
                 json!({ "HubContentName": "held-ref" }),
             ),
         )
@@ -859,7 +976,7 @@ async fn the_published_catalogue_is_bounded() {
             "CreateHubContentReference",
             &reference_request(
                 PRIVATE_HUB,
-                &public_arn(PUBLIC_HUB, "beyond-the-ceiling"),
+                &public_arn(PUBLIC_HUB, "xgboost-classification-beyond-the-ceiling"),
                 json!({ "HubContentName": "beyond-ref" }),
             ),
         )

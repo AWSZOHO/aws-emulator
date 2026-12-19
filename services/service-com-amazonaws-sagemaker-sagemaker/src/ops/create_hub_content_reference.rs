@@ -6,8 +6,9 @@
 //! AWS-managed public hub publishes for it (`crate::state::public_hub_publication`), which
 //! this call materialises into the hub-content store — then records a `ModelReference`
 //! content version in the hub the request names, carrying the resolved content's metadata,
-//! the source ARN, the `MinVersion` the reference accepts and the request's tags. A hub
-//! that does not exist and a source that resolves to no content version are refused; a
+//! the source ARN, the `MinVersion` the reference accepts and the request's tags. A source
+//! that resolves to no content version — a model the public catalogue does not publish — is
+//! refused BEFORE the hub is looked up, a hub that does not exist is refused next, and a
 //! reference this hub already holds at that version is refused with the modelled
 //! `ResourceInUse`. This is the ONLY file to touch for this operation.
 //!
@@ -241,8 +242,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .cloned();
         // A source the AWS-MANAGED PUBLIC HUB publishes needs no earlier call to have
         // stored it: the account does not own that catalogue and never imported into it, so
-        // every model id the member's pattern admits in that hub addresses content that is
-        // there. The entry is materialised into the hub-content store below — once the hub
+        // a model id that catalogue publishes addresses content that is there. A model id
+        // it does NOT publish addresses nothing, however well-formed the ARN carrying it is,
+        // and the refusal below is what the request gets. The entry is materialised into the
+        // hub-content store below — once the hub
         // this reference is added to has been resolved — so every later reader of the store
         // sees the very record this reference resolved to.
         let published = match stored {
