@@ -155,6 +155,37 @@ pub fn add_on_operation_details(operation_type: &str, add_on_type: &str) -> Stri
     format!("{operation_type} - {add_on_type}")
 }
 
+/// Where the operation-log entry of a TAG CHANGE sits: the Region of
+/// `resource_location` as a whole, every zone of it
+/// ([`StoredLocation::regional`]), rather than the one Availability Zone the
+/// resource whose tags changed happens to occupy.
+///
+/// An entry of this log reports the scope of the WORK it records, not the
+/// placement of the resource it names. A tag is a label the account holds on a
+/// resource — "a tag consists of a key and an optional value" — and adding or
+/// removing one touches no zone's capacity and moves nothing between zones, so
+/// the work belongs to the Region as a whole and its entry names that Region's
+/// zones collectively ([`AVAILABILITY_ZONE_ALL`]). The ONE owner of that rule,
+/// so `TagResource` and `UntagResource` locate their entries alike however the
+/// resource they name is placed.
+pub fn tag_operation_location(resource_location: &StoredLocation) -> StoredLocation {
+    StoredLocation::regional(&resource_location.region_name)
+}
+
+/// The detail the entry of a snapshot COPY reports: the source the copy was made
+/// from, as the Region holding that source and the name the request addressed it
+/// by, joined by a colon.
+///
+/// `Operation$operationDetails` is "details about the operation", a member
+/// BESIDE the `resourceName` the entry already carries — which for a copy is the
+/// name of the COPY. What the call acted WITH is the source, and a copy is made
+/// "from one Amazon Web Services Region to another", so neither half of the
+/// source identifies it alone: the entry reports the pair, and a caller reading
+/// the log learns which snapshot of which Region the copy came from.
+pub fn copy_snapshot_operation_details(source_region: &str, source_name: &str) -> String {
+    format!("{source_region}:{source_name}")
+}
+
 /// Whether `operation_type` is one of the object-storage calls: the calls that
 /// act on a bucket, its plan, its access keys or the access another resource of
 /// the account is granted to it.

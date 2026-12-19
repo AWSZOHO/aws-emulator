@@ -213,6 +213,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let source_region = input.source_region;
         let target_name = input.target_snapshot_name;
         let now = crate::state::now_ms();
+        // What this copy acted WITH: the snapshot it was made FROM, which neither
+        // the Region nor the name identifies on its own because a copy crosses
+        // Regions (`crate::state::copy_snapshot_operation_details`).
+        let source_details = crate::state::copy_snapshot_operation_details(
+            &source_region,
+            source.addressed_name(),
+        );
 
         crate::state::with_state(&*self.engine, |store| {
             // A snapshot name addresses ONE snapshot of this account — a name is
@@ -343,13 +350,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // resource the call created — left non-terminal until the copy the
             // clock owes it is due. The entry names the call that wrote it, as
             // every entry of this log does
-            // (`crate::state::OPERATION_TYPE_COPY_SNAPSHOT`).
-            let operation = store.start_operation(
+            // (`crate::state::OPERATION_TYPE_COPY_SNAPSHOT`), and details the
+            // source it was copied from, the second party this call acted with.
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_COPY_SNAPSHOT,
-                resource_type,
-                &target_name,
-                &entry_location,
+                crate::state::OperationSubject {
+                    resource_type,
+                    resource_name: &target_name,
+                    location: &entry_location,
+                },
+                &source_details,
                 Some(settles_at_ms),
             );
             Ok(CopySnapshotOutput {

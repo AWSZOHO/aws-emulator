@@ -37,6 +37,22 @@ pub enum RequestedSnapshotSource {
     },
 }
 
+impl RequestedSnapshotSource {
+    /// The name the request addressed this source by: the manual snapshot's own
+    /// name, or the name of the instance or disk whose automatic copy it is.
+    ///
+    /// An automatic snapshot has no name of its own — it "is addressed by the
+    /// resource it was taken of plus the date it was taken on" — so the name a
+    /// caller addressed either source by is the one it sent in the source member,
+    /// which is what a record reporting the source names it by.
+    pub fn addressed_name(&self) -> &str {
+        match self {
+            Self::Snapshot(name) => name,
+            Self::AutoSnapshot { resource_name, .. } => resource_name,
+        }
+    }
+}
+
 /// What one door's wording of [`requested_snapshot_source`]'s refusals needs
 /// from that door: the names of the two source members the CALLER sent, and how
 /// this operation's own documentation words what it does with the snapshot.

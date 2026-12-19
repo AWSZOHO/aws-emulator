@@ -240,13 +240,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the one resource it names, so it answers exactly one entry. The
             // entry is terminal — the next read already reports the kept tags —
             // and it names the call that wrote it, as every entry of this log
-            // does (`crate::state::OPERATION_TYPE_COPY_SNAPSHOT`).
+            // does (`crate::state::OPERATION_TYPE_COPY_SNAPSHOT`). It is located
+            // where the WORK was done rather than where the resource sits: a tag
+            // change is the Region's own work, in every zone of it
+            // (`crate::state::tag_operation_location`).
             let operation = store.start_operation(
                 now,
                 crate::state::OPERATION_TYPE_UNTAG_RESOURCE,
                 resource_type,
                 &name,
-                &location,
+                &crate::state::tag_operation_location(&location),
                 None,
             );
             Ok(UntagResourceOutput {
