@@ -8,8 +8,10 @@
 //! rather than one recorded request:
 //!
 //! * a value outside `ConditionalOperator`'s set is refused with the clause this service's
-//!   own check states for that member, over the set the service publishes for it — the values
-//!   the member's enum declares, in declaration order. The rows vary the rejected value's
+//!   own check states for that member, over the set that clause's FORM publishes — the values
+//!   the member's enum declares where the clause names the member and the value it refused,
+//!   and the combining value spelled as the legacy condition's prose writes it where the
+//!   clause states the requirement alone. The rows vary the rejected value's
 //!   form and the operation that carried it, and one row sends a second defect in the
 //!   same request to show which one is reported;
 //! * `ConditionalOperator` combines the ENTRIES of the legacy map beside it, so the
@@ -43,14 +45,20 @@ const TABLE: &str = "LegacyConditions";
 /// The envelope a write's refusal carries, and a read's does not.
 const ENVELOPE: &str = "1 validation error detected: ";
 
-/// The set the service's own check states for `ConditionalOperator`: the values the model
-/// declares for the member's own enum
+/// The set the clause that NAMES the member path and the rejected value states for
+/// `ConditionalOperator`: the values the model declares for the member's own enum
 /// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")` gives
 /// `AND OR`), in that declaration order — which is not the order the generic request validator
 /// states them in (`[OR, AND]`, its own), so the two readers of one member are told apart by the
 /// order as well as by the clause's form
-/// (`tests/all/conditional_operator_stated_set.rs` reads the set back on every carrier).
-const CONDITIONAL_OPERATOR_SET: &str = "[AND, OR]";
+/// (`tests/all/conditional_operator_stated_set.rs` reads both sets back on every carrier).
+const NAMED_VALUE_SET: &str = "[AND, OR]";
+
+/// The set the clause stating the REQUIREMENT ALONE states for the same member: the combining
+/// value spelled the way the legacy condition's own prose writes it. The two forms of one
+/// member's clause publish two sets, so each is pinned where it is stated rather than derived
+/// from the other.
+const REQUIREMENT_ALONE_SET: &str = "[ALL, OR]";
 
 /// The clause the single-item DELETE's and the KEYED read's refusals of that member state:
 /// the member path and the value the request carried, so a caller can read out of the message
@@ -58,7 +66,7 @@ const CONDITIONAL_OPERATOR_SET: &str = "[AND, OR]";
 fn requirement_clause(value: &str) -> String {
     format!(
         "Value '{value}' at 'conditionalOperator' failed to satisfy constraint: Member must \
-         satisfy enum value set: {CONDITIONAL_OPERATOR_SET}"
+         satisfy enum value set: {NAMED_VALUE_SET}"
     )
 }
 
@@ -67,7 +75,7 @@ fn requirement_clause(value: &str) -> String {
 fn requirement_alone() -> String {
     format!(
         "Failed to satisfy constraint: Member must satisfy enum value set: \
-         {CONDITIONAL_OPERATOR_SET}"
+         {REQUIREMENT_ALONE_SET}"
     )
 }
 

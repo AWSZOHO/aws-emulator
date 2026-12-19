@@ -108,6 +108,11 @@ fn enum_clause(value: &str, path: &str, declared: &[&str]) -> String {
 /// declared order as this service's own check of that member states it.
 const CONDITIONAL_OPERATOR: &[&str] = &["AND", "OR"];
 
+/// The set the same check states in the clause that states the REQUIREMENT ALONE, where the
+/// combining value is spelled as the legacy condition's own prose writes it — one member, two
+/// clause forms, two sets.
+const CONDITIONAL_OPERATOR_REQUIREMENT: &[&str] = &["ALL", "OR"];
+
 /// The set an index declaration's projection type states, which this service publishes in an
 /// order of its own: the model declares `ALL KEYS_ONLY INCLUDE`
 /// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ProjectionType")`).
@@ -274,10 +279,10 @@ async fn the_read_that_states_its_combining_member_bare_is_the_boundary() {
 
     // The BOUNDARY of the rule above: the legacy members a READ narrows its result with are
     // the ones recorded stating their clause outside the counting envelope, so the envelope
-    // is visible as a difference rather than asserted nowhere. The set is the same one the
-    // enveloped rows state, and WHICH of the two clause forms a read states follows the
-    // operation: the table walk states the requirement alone, the keyed read names the member
-    // and the value it refused.
+    // is visible as a difference rather than asserted nowhere. WHICH of the two clause forms a
+    // read states follows the operation: the table walk states the requirement alone, over the
+    // set that form publishes, and the keyed read names the member and the value it refused,
+    // over the set the enveloped rows above state.
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "a table walk's combining member",
@@ -288,7 +293,7 @@ async fn the_read_that_states_its_combining_member_bare_is_the_boundary() {
             }}),
             format!(
                 "Failed to satisfy constraint: Member must satisfy enum value set: [{}]",
-                CONDITIONAL_OPERATOR.join(", ")
+                CONDITIONAL_OPERATOR_REQUIREMENT.join(", ")
             ),
         ),
         (

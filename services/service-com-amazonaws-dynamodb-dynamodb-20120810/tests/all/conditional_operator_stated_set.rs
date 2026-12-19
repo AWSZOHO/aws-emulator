@@ -4,12 +4,14 @@
 //! that member ACCEPTS.
 //!
 //! One rule, pinned over every operation that carries the member rather than over one
-//! recorded request: the clause that check words states the values the member's own enum
-//! DECLARES, in that declaration order, so what the clause publishes and what the member
-//! accepts are the same set — and a legacy spelling of the combining operator (`ALL`, as the
-//! condition's own prose writes it) is outside it and refused like any other value of no enum,
-//! whichever of the five surfaces carried it and whichever form that surface states its clause
-//! in (`legacy_conditional_operator_refusals.rs` reads the forms back).
+//! recorded request: the set the clause publishes follows the FORM that clause takes — the
+//! clause naming the member path and the rejected value states the values the member's own enum
+//! DECLARES, in that declaration order, while the clause stating the requirement ALONE spells
+//! the combining value the way the legacy condition's own prose writes it (`ALL`). Neither
+//! clause widens what the member ACCEPTS: that spelling is outside the member's enum and is
+//! refused like any other value of no enum, whichever of the five surfaces carried it and
+//! whichever form that surface states its clause in
+//! (`legacy_conditional_operator_refusals.rs` reads the forms back).
 //!
 //! That is NOT the shape of the service's other self-checked enumerated member — a single-item
 //! write's report member, whose clause names `UPDATE_NEW` where the model declares
@@ -27,9 +29,15 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 /// condition, and the non-key attributes the legacy maps name.
 const TABLE: &str = "StatedOperatorSet";
 
-/// The set the service's own check of the member names, as that clause spells it: the values
-/// the member's enum declares, in declaration order.
-const STATED_SET: &str = "[AND, OR]";
+/// The set the service's own check of the member names where its clause NAMES the member path
+/// and the rejected value, as that clause spells it: the values the member's enum declares, in
+/// declaration order.
+const NAMED_VALUE_SET: &str = "[AND, OR]";
+
+/// The set the same check names where its clause states the REQUIREMENT ALONE: the combining
+/// value as the legacy condition's own prose writes it, which is a set of the service's own
+/// rendering rather than the set the member accepts.
+const REQUIREMENT_ALONE_SET: &str = "[ALL, OR]";
 
 /// The values the member's enum DECLARES — the ones the API accepts
 /// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")` gives
@@ -40,9 +48,20 @@ const DECLARED: [&str; 2] = ["AND", "OR"];
 /// does not declare, which no request may carry.
 const STATED_ONLY: [&str; 1] = ["ALL"];
 
-/// The clause's fixed requirement, which every refusal of the member below ends with.
-fn requirement() -> String {
-    format!("Member must satisfy enum value set: {STATED_SET}")
+/// The clause's fixed requirement over `set`, which every refusal of the member below ends
+/// with.
+fn requirement(set: &str) -> String {
+    format!("Member must satisfy enum value set: {set}")
+}
+
+/// The set the clause of `operation` publishes: the single-item DELETE and the KEYED read name
+/// the member path and the rejected value, and every other surface states the requirement alone
+/// (`legacy_conditional_operator_refusals.rs` reads those forms back whole).
+fn stated_set(operation: &str) -> &'static str {
+    match operation {
+        "DeleteItem" | "Query" => NAMED_VALUE_SET,
+        _ => REQUIREMENT_ALONE_SET,
+    }
 }
 
 /// One surface the member arrives on: the operation, and a request of it carrying `operator`
@@ -166,6 +185,7 @@ async fn the_set_the_clause_names_is_the_set_the_member_accepts() {
         // refuses it — naming the set the member really accepts.
         for value in STATED_ONLY {
             let case = format!("{operation} carrying {value:?}, a spelling of no enum");
+            let set = stated_set(operation);
             let (status, answered) = call(&router, operation, request(value, REFUSED_SUFFIX)).await;
             let stated = message(&answered);
             assert_eq!(
@@ -174,12 +194,12 @@ async fn the_set_the_clause_names_is_the_set_the_member_accepts() {
                 "case {case:?}: expected the value-set refusal, got {status} with {answered}"
             );
             assert!(
-                stated.ends_with(&requirement()),
-                "case {case:?}: expected a clause naming {STATED_SET}, got {stated:?}"
+                stated.ends_with(&requirement(set)),
+                "case {case:?}: expected a clause naming {set}, got {stated:?}"
             );
         }
-        // Every value the member's enum declares is served, and the clause names exactly
-        // those: the rendering above is the set the API accepts.
+        // Every value the member's enum declares is served, and no clause above widens that:
+        // what a clause publishes is this service's own rendering, not the set the API accepts.
         for (index, value) in DECLARED.iter().enumerate() {
             let case = format!("{operation} carrying the declared {value:?}");
             let suffix = index.to_string();

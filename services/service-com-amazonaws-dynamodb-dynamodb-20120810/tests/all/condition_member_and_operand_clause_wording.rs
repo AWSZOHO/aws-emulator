@@ -206,11 +206,15 @@ async fn the_operand_clause_does_not_depend_on_the_surface_that_carried_the_expr
     );
 }
 
-/// The set this service's own check publishes for the legacy combining member: the values
-/// the model declares for its enum
+/// The set this service's own check publishes for the legacy combining member in the clause
+/// that NAMES the member path and the rejected value: the values the model declares for its enum
 /// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")` gives
-/// `AND OR`), in that declaration order, as that check states them.
+/// `AND OR`), in that declaration order.
 const CONDITIONAL_OPERATOR_SET: &str = "[AND, OR]";
+
+/// The set the same check publishes in the clause that states the REQUIREMENT ALONE, where the
+/// combining value is spelled the way the legacy condition's own prose writes it.
+const CONDITIONAL_OPERATOR_REQUIREMENT_SET: &str = "[ALL, OR]";
 
 /// The set it publishes for the legacy comparator.
 const COMPARISON_OPERATOR_SET: &str = "[IN, NULL, BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, \
@@ -316,7 +320,7 @@ async fn the_combining_member_states_the_requirement_alone_outside_the_single_it
     // value it refused.
     let requirement = format!(
         "Failed to satisfy constraint: Member must satisfy enum value set: \
-         {CONDITIONAL_OPERATOR_SET}"
+         {CONDITIONAL_OPERATOR_REQUIREMENT_SET}"
     );
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (

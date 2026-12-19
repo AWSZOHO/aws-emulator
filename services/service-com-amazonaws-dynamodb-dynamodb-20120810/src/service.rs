@@ -394,7 +394,11 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
 ///   (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")`
 ///   gives `AND OR`), in that declaration order — which is not the order the generic request
 ///   validator states the same member's values in (`[OR, AND]`, its own), so the two readers of
-///   one member are told apart by the order as well as by the clause's form.
+///   one member are told apart by the order as well as by the clause's form. The two FORMS of
+///   that member's own clause state two different sets, which is why the set is recorded per
+///   form ([`StatedEnumSets`]): the clause naming the member path and the rejected value states
+///   the declared spellings, while the clause stating the requirement ALONE spells the
+///   combining value the way the legacy condition's own prose writes it (`ALL`).
 /// A value set a check names is the service's own rendering and not the set the API accepts:
 /// a request carrying a spelling the clause lists but the member's enum does not declare is
 /// refused exactly like any other value outside that enum.
@@ -403,18 +407,56 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
 /// client matching the message has to read the same text from the emulator and from
 /// DynamoDB; deriving a set from the model would state a different sentence from the one
 /// the service sends.
-const SERVICE_CHECKED_ENUMS: &[(&str, &[&str], CheckedEnumClause)] = &[
+const SERVICE_CHECKED_ENUMS: &[(&str, StatedEnumSets, CheckedEnumClause)] = &[
     (
         "returnValues",
-        &["ALL_OLD", "UPDATED_OLD", "ALL_NEW", "UPDATE_NEW", "NONE"],
+        StatedEnumSets::one(&["ALL_OLD", "UPDATED_OLD", "ALL_NEW", "UPDATE_NEW", "NONE"]),
         CheckedEnumClause::RequirementAlone,
     ),
     (
         "conditionalOperator",
-        &["AND", "OR"],
+        StatedEnumSets {
+            requirement_alone: &["ALL", "OR"],
+            path_and_value: &["AND", "OR"],
+        },
         CheckedEnumClause::RequirementAlone,
     ),
 ];
+
+/// The value set one member's own check names, per FORM its clause can take.
+///
+/// A member checked by the service's own code is observed to name ONE set whichever form its
+/// clause takes ([`Self::one`]), except for the legacy combining member, whose two forms name
+/// two: the requirement-alone clause and the clause naming the member path and the rejected
+/// value are two different sentences of the service, so what each publishes is recorded beside
+/// it rather than shared. The set is read off the form the served operation states
+/// ([`EnumClauses::form`]), so one operation cannot state one form over the other's set.
+#[derive(Debug, Clone, Copy)]
+struct StatedEnumSets {
+    /// The set the clause stating the requirement alone names.
+    requirement_alone: &'static [&'static str],
+    /// The set the clause naming the member path and the rejected value names.
+    path_and_value: &'static [&'static str],
+}
+
+impl StatedEnumSets {
+    /// One set for both forms, which is what a member whose two clauses publish the same
+    /// spellings states.
+    const fn one(stated: &'static [&'static str]) -> Self {
+        Self {
+            requirement_alone: stated,
+            path_and_value: stated,
+        }
+    }
+
+    /// The set the clause of `form` names.
+    fn stated_in(self, form: CheckedEnumClause) -> &'static [&'static str] {
+        match form {
+            CheckedEnumClause::RequirementAlone => self.requirement_alone,
+            CheckedEnumClause::PathAndValue => self.path_and_value,
+        }
+    }
+}
 
 /// Where ONE operation states a clause about a member this service checks itself in another
 /// form than [`SERVICE_CHECKED_ENUMS`] records for that member: the operation, the member,
@@ -513,18 +555,18 @@ enum CheckedEnumClause {
     PathAndValue,
 }
 
-/// The set and the clause form the service's own check states for `path`, or `None` for a
+/// The sets and the clause form the service's own check states for `path`, or `None` for a
 /// member the generic request walk words.
-fn service_checked_enum(path: &str) -> Option<(&'static [&'static str], CheckedEnumClause)> {
+fn service_checked_enum(path: &str) -> Option<(StatedEnumSets, CheckedEnumClause)> {
     SERVICE_CHECKED_ENUMS
         .iter()
         .find(|(member, _, _)| *member == path)
         .map(|(_, stated, form)| (*stated, *form))
 }
 
-/// The set the service's own check states for `path`, or `None` for a member the generic
+/// The sets the service's own check states for `path`, or `None` for a member the generic
 /// request walk words.
-fn service_checked_enum_set(path: &str) -> Option<&'static [&'static str]> {
+fn service_checked_enum_set(path: &str) -> Option<StatedEnumSets> {
     service_checked_enum(path).map(|(stated, _)| stated)
 }
 
@@ -2502,8 +2544,10 @@ fn violation_clause(
         ViolationKind::EnumValue(_)
             if own_words && service_checked_enum(&violation.path).is_some() =>
         {
-            let (stated, recorded) = service_checked_enum(&violation.path)?;
-            match enums.form(&violation.path, recorded) {
+            let (sets, recorded) = service_checked_enum(&violation.path)?;
+            let form = enums.form(&violation.path, recorded);
+            let stated = sets.stated_in(form);
+            match form {
                 CheckedEnumClause::RequirementAlone => Some(format!(
                     "Failed to satisfy constraint: {}",
                     crate::state::enum_value_requirement(stated)
