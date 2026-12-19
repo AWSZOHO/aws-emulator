@@ -37,6 +37,14 @@
 //! such view" stays distinguishable from "a view that draws only on its own
 //! data".
 //!
+//! An entry of that list is part of the view's DEFINITION, so it is reported for
+//! as long as the view holds it, whether or not the plane still resolves it: a
+//! source whose backing went away — a `BILLING_GROUP` view is Billing Conductor's
+//! group seen from here, and that service may drop it — is the condition the
+//! modelled `BillingViewStatusReason` calls `SOURCE_VIEW_NOT_FOUND`, which the
+//! reads that project a view's `healthStatus` report, rather than something this
+//! read drops from the list or rewrites.
+//!
 //! The caller-account boundary is decided before that lookup, as it is for every
 //! operation that identifies a billing view by ARN: an ARN whose embedded account
 //! id is not the caller's is `AccessDeniedException` (403), so the answer never

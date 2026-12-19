@@ -300,7 +300,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // every writer of a stored view shares — see
         // `crate::state::billing_view_not_healthy`.
         let health = state
-            .health_of(&input.arn, management_account.as_deref(), now)
+            .health_of(
+                &input.arn,
+                &billing_group_views,
+                management_account.as_deref(),
+                now,
+            )
             .unwrap_or_else(crate::state::ViewHealth::healthy);
         if !health.is_healthy() {
             return Err(

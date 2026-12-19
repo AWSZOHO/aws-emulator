@@ -239,6 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `state::view_health`.
         let health = state.view_health(
             view,
+            &billing_group_views,
             management_account.as_deref(),
             ::std::time::SystemTime::now(),
         );

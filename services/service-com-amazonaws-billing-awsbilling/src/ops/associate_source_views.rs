@@ -252,6 +252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // gate and its message.
         let target_health = state.view_health(
             target,
+            &billing_group_views,
             management_account.as_deref(),
             ::std::time::SystemTime::now(),
         );

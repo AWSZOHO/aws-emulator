@@ -33,7 +33,8 @@ use service_com_amazonaws_billingconductor_awsbillingconductor::state as billing
 
 use super::{
     arn_account_id, billing_view_arn, instant_from_millis, is_account_id, BillingView,
-    BILLING_VIEW_STATUS_HEALTHY, BILLING_VIEW_TYPE_BILLING_GROUP,
+    ComAmazonawsBillingAwsbillingState, BILLING_VIEW_STATUS_HEALTHY,
+    BILLING_VIEW_TYPE_BILLING_GROUP,
 };
 
 /// The first half of the resource id of a billing group's billing view: the
@@ -187,4 +188,29 @@ pub fn visible_billing_views<'views>(
         .chain(stored.iter())
         .map(|(arn, view)| (arn.as_str(), view))
         .collect()
+}
+
+impl ComAmazonawsBillingAwsbillingState {
+    /// The billing view `arn` names as of this read, or `None` when no view this
+    /// account has answers to it.
+    ///
+    /// The one existence answer of this plane, as a single ARN lookup:
+    /// [`visible_billing_views`] is the same answer for a read that ENUMERATES
+    /// the views, and `derived` is the projection the handler resolved before it
+    /// locked this store ([`billing_group_views`]). A record this store holds
+    /// wins over a derived one under the same ARN, as it does in that
+    /// enumeration.
+    ///
+    /// Callers that resolve the `arn` member of a request answer it this way, so
+    /// which ARNs resolve is decided once: the records this store holds AND the
+    /// `BILLING_GROUP` views projected off Billing Conductor's groups — a
+    /// projection that follows that service's store, so a view it yields now is
+    /// one it may not yield later.
+    pub fn visible_view<'views>(
+        &'views self,
+        arn: &str,
+        derived: &'views BTreeMap<String, BillingView>,
+    ) -> Option<&'views BillingView> {
+        self.billing_views.get(arn).or_else(|| derived.get(arn))
+    }
 }

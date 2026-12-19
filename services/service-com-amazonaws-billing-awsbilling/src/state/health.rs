@@ -20,7 +20,16 @@
 //!   so the view drawing from it carries `SOURCE_VIEW_UNHEALTHY` and is
 //!   `UNHEALTHY` too, and a source that is settling propagates its `UPDATING` the
 //!   same way — one event therefore reaches every view down the chain from where
-//!   it happened.
+//!   it happened;
+//! * a source view that no longer EXISTS leaves nothing to aggregate at all, so
+//!   the view drawing from it carries `SOURCE_VIEW_NOT_FOUND` and is `UNHEALTHY`
+//!   — the state a source whose backing resource went away leaves behind.
+//!
+//! Whether a source exists is the existence answer of this whole plane, so it is
+//! asked of the same views every ARN-addressed read resolves against
+//! ([`ComAmazonawsBillingAwsbillingState::visible_view`]): the records this store
+//! holds and the `BILLING_GROUP` views projected off Billing Conductor's groups,
+//! resolved by the caller before this store was locked.
 //!
 //! Nothing here writes: the health a read reports is computed from the records
 //! and the clock, so it needs no writer to keep it current and cannot go stale.
@@ -53,6 +62,11 @@ pub const STATUS_REASON_SOURCE_VIEW_UNHEALTHY: &str = "SOURCE_VIEW_UNHEALTHY";
 /// `SOURCE_VIEW_UPDATING`, a `BillingViewStatusReason` value: a billing view
 /// this one draws from has a definition change that has not reached it yet.
 pub const STATUS_REASON_SOURCE_VIEW_UPDATING: &str = "SOURCE_VIEW_UPDATING";
+
+/// `SOURCE_VIEW_NOT_FOUND`, a `BillingViewStatusReason` value: a billing view
+/// this one draws from is no view this account has any more, so there is
+/// nothing behind that part of the view's definition to aggregate.
+pub const STATUS_REASON_SOURCE_VIEW_NOT_FOUND: &str = "SOURCE_VIEW_NOT_FOUND";
 
 /// `VIEW_OWNER_NOT_MANAGEMENT_ACCOUNT`, a `BillingViewStatusReason` value: the
 /// account that owns the view is not the management account of the organization
@@ -158,16 +172,19 @@ impl ComAmazonawsBillingAwsbillingState {
     /// `management_account` is the management account of the organization this
     /// emulated account belongs to, as
     /// [`super::organization_management_account_id`] reads it off the
-    /// Organizations store — resolved by the caller BEFORE this store is locked,
-    /// so serving one request never holds two services' stores at once.
+    /// Organizations store, and `billing_group_views` the `BILLING_GROUP` views
+    /// projected off Billing Conductor's groups ([`super::billing_group_views`])
+    /// — both resolved by the caller BEFORE this store is locked, so serving one
+    /// request never holds two services' stores at once.
     pub fn health_of(
         &self,
         arn: &str,
+        billing_group_views: &BTreeMap<String, BillingView>,
         management_account: Option<&str>,
         now: SystemTime,
     ) -> Option<ViewHealth> {
         let view = self.billing_views.get(arn)?;
-        Some(self.view_health(view, management_account, now))
+        Some(self.view_health(view, billing_group_views, management_account, now))
     }
 
     /// The health of `view`, derived from the standing of its owner and from the
@@ -181,9 +198,18 @@ impl ComAmazonawsBillingAwsbillingState {
     /// every writer of a source list refuses to create (see
     /// [`ComAmazonawsBillingAwsbillingState::draws_from`]) — contributes nothing
     /// rather than looping.
-    pub fn view_health(
-        &self,
-        view: &BillingView,
+    ///
+    /// Every view on the walk is resolved against the views this account HAS at
+    /// the instant of the read — the stored records and the projected
+    /// `BILLING_GROUP` ones together
+    /// ([`ComAmazonawsBillingAwsbillingState::visible_view`]) — so a source of
+    /// either kind is weighed the same way, and a source that resolves to
+    /// nothing is the `SOURCE_VIEW_NOT_FOUND` condition rather than an entry the
+    /// derivation passes over.
+    pub fn view_health<'views>(
+        &'views self,
+        view: &'views BillingView,
+        billing_group_views: &'views BTreeMap<String, BillingView>,
         management_account: Option<&str>,
         now: SystemTime,
     ) -> ViewHealth {
@@ -195,7 +221,7 @@ impl ComAmazonawsBillingAwsbillingState {
         let mut pending: Vec<(&str, bool)> = vec![(view.arn.as_str(), false)];
         expanded.insert(view.arn.as_str());
         while let Some((arn, sources_pushed)) = pending.pop() {
-            let Some(current) = self.billing_views.get(arn) else {
+            let Some(current) = self.visible_view(arn, billing_group_views) else {
                 continue;
             };
             if let Some(recorded) = current.recorded_health() {
@@ -211,7 +237,13 @@ impl ComAmazonawsBillingAwsbillingState {
                 }
                 continue;
             }
-            let health = self.own_health(current, management_account, now, &resolved);
+            let health = self.own_health(
+                current,
+                billing_group_views,
+                management_account,
+                now,
+                &resolved,
+            );
             resolved.insert(current.arn.as_str(), health);
         }
         resolved
@@ -224,6 +256,7 @@ impl ComAmazonawsBillingAwsbillingState {
     fn own_health(
         &self,
         view: &BillingView,
+        billing_group_views: &BTreeMap<String, BillingView>,
         management_account: Option<&str>,
         now: SystemTime,
         resolved: &BTreeMap<&str, ViewHealth>,
@@ -235,13 +268,18 @@ impl ComAmazonawsBillingAwsbillingState {
             && management_account.is_some_and(|managing| managing != view.owner_account_id);
         let mut source_unhealthy = false;
         let mut source_updating = false;
+        let mut source_not_found = false;
         for source_arn in &view.source_views {
-            let Some(source) = self.billing_views.get(source_arn) else {
-                // Every writer of a source list resolves each ARN against this
-                // store and a delete takes the deleted view out of every list of
-                // the caller's own account that named it (`Self::forget_view`),
-                // so no source of a view this service reports names a view the
-                // store does not hold.
+            let Some(source) = self.visible_view(source_arn, billing_group_views) else {
+                // A source that names no view this account has is nothing to
+                // draw from. Every writer of a source list resolves each ARN
+                // against the views this plane answers for, but one of those is
+                // the FACE of another service's resource — a `BILLING_GROUP`
+                // view stands for as long as Billing Conductor holds its group —
+                // and the stored entry outlives it, so the view drawing from it
+                // reports the modelled `SOURCE_VIEW_NOT_FOUND` for as long as
+                // the ARN resolves to nothing.
+                source_not_found = true;
                 continue;
             };
             if source.definition_settling(now) {
@@ -268,12 +306,15 @@ impl ComAmazonawsBillingAwsbillingState {
         if source_updating {
             status_reasons.push(STATUS_REASON_SOURCE_VIEW_UPDATING.to_string());
         }
+        if source_not_found {
+            status_reasons.push(STATUS_REASON_SOURCE_VIEW_NOT_FOUND.to_string());
+        }
         if owner_not_management_account {
             status_reasons.push(STATUS_REASON_VIEW_OWNER_NOT_MANAGEMENT_ACCOUNT.to_string());
         }
         // A view that cannot serve its data is UNHEALTHY whatever else is also
         // true of it; one that only waits for a change to arrive is UPDATING.
-        let status_code = if owner_not_management_account || source_unhealthy {
+        let status_code = if owner_not_management_account || source_unhealthy || source_not_found {
             BILLING_VIEW_STATUS_UNHEALTHY
         } else if source_updating {
             BILLING_VIEW_STATUS_UPDATING

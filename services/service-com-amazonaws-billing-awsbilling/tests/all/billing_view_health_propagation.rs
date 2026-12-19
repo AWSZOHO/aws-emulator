@@ -80,7 +80,11 @@ const OTHER_ACCOUNT: &str = "111111111111";
 const THIRD_ACCOUNT: &str = "999999999999";
 
 /// The health a read reports for `arn`: its status code and its reason list.
-async fn health_of(router: &MultiServiceRouter, case: &str, arn: &str) -> (String, Vec<String>) {
+pub(crate) async fn health_of(
+    router: &MultiServiceRouter,
+    case: &str,
+    arn: &str,
+) -> (String, Vec<String>) {
     let (status, got) = call(router, "GetBillingView", &json!({ "arn": arn })).await;
     assert_eq!(
         status, 200,
@@ -92,7 +96,7 @@ async fn health_of(router: &MultiServiceRouter, case: &str, arn: &str) -> (Strin
 /// The same health, as the `ListBillingViews` entry for `arn` reports it: the
 /// two reads project one view's health from the same derivation, so they must
 /// agree.
-async fn listed_health_of(
+pub(crate) async fn listed_health_of(
     router: &MultiServiceRouter,
     case: &str,
     arn: &str,

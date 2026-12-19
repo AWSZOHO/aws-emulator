@@ -640,6 +640,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     billing_view_type: Some(view.billing_view_type.clone()),
                     health_status: Some(crate::state::health_status(&state.view_health(
                         view,
+                        &billing_group_views,
                         management_account.as_deref(),
                         now,
                     ))),

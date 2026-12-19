@@ -737,6 +737,12 @@ impl BillingView {
     /// A view a CALLER created is reported with exactly the sources persisted on
     /// it, in the order it stores them: those are the views its data really is
     /// an aggregation of, and the writers of that field are what put them there.
+    /// They stay its definition while a source stops resolving — a
+    /// `BILLING_GROUP` source is the face of another service's resource, which
+    /// that service may drop — because only a request of the caller's own
+    /// rewrites a definition; what a missing source changes is the view's
+    /// HEALTH, which reports the modelled `SOURCE_VIEW_NOT_FOUND`
+    /// ([`ComAmazonawsBillingAwsbillingState::view_health`]).
     ///
     /// WHICH view a managed one is reported as drawing from is this emulator's
     /// choice among the answers the model admits — the view itself is the one
@@ -1490,8 +1496,17 @@ impl ComAmazonawsBillingAwsbillingState {
     /// nothing to draw from. Every writer of a view's source list — the create
     /// that mints a view over them and the association that adds one later —
     /// refuses such a request with the modeled `ResourceNotFoundException`,
-    /// built by [`billing_view_not_found`], so no read can report a source the
-    /// same plane answers 404 for.
+    /// built by [`billing_view_not_found`], so no caller writes a source its own
+    /// request could not resolve.
+    ///
+    /// What is written stays the view's DEFINITION, which only a later request
+    /// of the caller's own rewrites: a source resolving here is no promise that
+    /// it keeps resolving, because one of the views this answers from is the
+    /// FACE of another service's resource (below) and that service may drop it.
+    /// The state that leaves — a stored source the plane no longer resolves — is
+    /// one the model declares a health reason for, `SOURCE_VIEW_NOT_FOUND`, so a
+    /// read reports the view as `UNHEALTHY` for it ([`Self::view_health`])
+    /// rather than the read's rewriting the definition the caller wrote.
     ///
     /// Which ARNs resolve is the same question every ARN-addressed path of this
     /// plane asks, so it is answered from the same views: the records this store

@@ -217,6 +217,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // off that service's store BEFORE this one is locked, so serving this
         // request never holds two services' stores at once.
         let management_account = crate::state::organization_management_account_id(&*self.engine);
+        // The `BILLING_GROUP` views this account has are Billing Conductor's
+        // billing groups seen from this plane, read off that service's store
+        // before this one is locked for the same reason: the health of the view
+        // this request edits counts a source of that type as the view it is, and
+        // reports one whose group is gone as the missing source it has become
+        // (`crate::state::view_health`).
+        let billing_group_views = crate::state::billing_group_views(&*self.engine);
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateBillingViewErrorModeled::InternalServerException(InternalServerException {
                 message: "the billing view store is unavailable".to_string(),
@@ -252,7 +259,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of a stored view shares — see
         // `crate::state::billing_view_not_healthy`.
         let health = state
-            .health_of(&input.arn, management_account.as_deref(), updated_at)
+            .health_of(
+                &input.arn,
+                &billing_group_views,
+                management_account.as_deref(),
+                updated_at,
+            )
             .unwrap_or_else(crate::state::ViewHealth::healthy);
         if !health.is_healthy() {
             return Err(
