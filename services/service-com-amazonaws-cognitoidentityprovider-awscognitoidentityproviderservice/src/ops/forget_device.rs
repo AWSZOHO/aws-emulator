@@ -201,6 +201,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let (pool, user) = guard
                 .signed_in_user(input.access_token.as_deref().unwrap_or_default(), now)
                 .map_err(token_rejected)?;
+            // A pool is held by the Region it lives in and by the Regions it has
+            // been replicated to, and by no other: a token of a pool presented to
+            // another Region's endpoint names a pool that Region holds nothing of,
+            // so the call is refused as the absent pool it is there rather than
+            // served from the Region that does hold the pool and its devices
+            // ([`crate::state::UserPool::region_holds_pool`], the gate the device
+            // LISTING applies to the same token).
+            if !pool.region_holds_pool(region.as_deref(), now) {
+                return Err(token_rejected(crate::state::TokenRejection::PoolGone(
+                    pool.id.clone(),
+                )));
+            }
             // WHICH Region the request NAMES decides whether this write is
             // served for the pool at all: a user's device belongs to the pool's
             // own data rather than to one replica's configuration, so a Region

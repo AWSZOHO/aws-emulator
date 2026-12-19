@@ -176,12 +176,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
         };
 
         let now = ::std::time::SystemTime::now();
+        // Request metadata only but for the Region it names, which decides whether
+        // the pool the access token belongs to is reachable from the endpoint the
+        // request was addressed to at all
+        // ([`crate::state::UserPool::region_holds_pool`]).
+        let region = crate::state::named_request_region(ctx.parts());
         // A read: this handler takes the lock to READ and writes nothing, so a
         // later caller sees exactly what it saw.
         let guard = state.lock();
@@ -194,6 +198,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .signed_in_user(input.access_token.as_deref().unwrap_or_default(), now)
             .map_err(token_rejected)?;
 
+        // A pool is held by the Region it lives in and by the Regions it has been
+        // replicated to, and by no other: a token of a pool presented to another
+        // Region's endpoint names a pool that Region holds nothing of, so the read
+        // is refused as the absent pool it is there rather than served from the
+        // Region that does hold the pool and its devices
+        // ([`crate::state::UserPool::region_holds_pool`], the gate the device
+        // LISTING applies to the same token).
+        if !pool.region_holds_pool(region.as_deref(), now) {
+            return Err(token_rejected(crate::state::TokenRejection::PoolGone(
+                pool.id.clone(),
+            )));
+        }
         if !pool.remembers_devices() {
             return Err(device_remembering_not_configured());
         }

@@ -604,8 +604,12 @@ async fn a_minted_device_key_fits_the_model_in_every_region() {
         // The device the key names round-trips through the reader, so the key a pool
         // in any region mints is one its own device surface accepts.
         let access_token = result["AccessToken"].as_str().expect("an access token");
-        ok(
+        // Addressed to the pool's OWN Region, which is the one that holds it: a
+        // token-authenticated device call is served by the Region the pool lives in
+        // (`pool_region_reachability`).
+        let (status, payload) = dispatch_in_region(
             &router,
+            region,
             "ConfirmDevice",
             &json!({
                 "AccessToken": access_token,
@@ -614,12 +618,21 @@ async fn a_minted_device_key_fits_the_model_in_every_region() {
             }),
         )
         .await;
-        let read = ok(
+        assert_eq!(
+            status, 200,
+            "case {case:?}: ConfirmDevice must succeed, got {status} with {payload}"
+        );
+        let (status, read) = dispatch_in_region(
             &router,
+            region,
             "GetDevice",
             &json!({ "AccessToken": access_token, "DeviceKey": device_key }),
         )
         .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetDevice must succeed, got {status} with {read}"
+        );
         assert_eq!(
             read["Device"]["DeviceKey"].as_str(),
             Some(device_key.as_str()),

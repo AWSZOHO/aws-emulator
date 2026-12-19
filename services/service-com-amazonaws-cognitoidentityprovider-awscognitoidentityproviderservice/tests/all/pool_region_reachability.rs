@@ -431,6 +431,43 @@ async fn a_pool_answers_only_where_it_is_held() {
         &absent,
     )
     .await;
+    // EVERY token-authenticated device call is the same lookup of the same pool, so
+    // each one is refused there and none of them touches the device: the rows differ
+    // along the operation and along whether it reads or writes.
+    let one_device = json!({
+        "AccessToken": fixture.access_token,
+        "DeviceKey": fixture.device_key,
+    });
+    let remember = json!({
+        "AccessToken": fixture.access_token,
+        "DeviceKey": fixture.device_key,
+        "DeviceRememberedStatus": "not_remembered",
+    });
+    for (operation, body) in [
+        ("GetDevice", &one_device),
+        ("UpdateDeviceStatus", &remember),
+        ("ForgetDevice", &one_device),
+    ] {
+        refused_as_absent_pool_at_host(
+            &router,
+            "a token-authorized device call through a Region holding no replica",
+            &regional_host(AWAY_REGION),
+            operation,
+            body,
+            &absent,
+        )
+        .await;
+    }
+    // Nothing those refusals named was touched: the device is still the one the
+    // pool's own Region reports, remembered as its confirmation left it.
+    let (status, payload) =
+        call_unsigned(&router, &regional_host(PRIMARY_REGION), "GetDevice", &one_device).await;
+    assert_eq!(
+        (status, payload["Device"]["DeviceKey"].as_str()),
+        (200, Some(fixture.device_key.as_str())),
+        "case \"the device after the foreign-Region calls\": the device must still be the \
+         pool's own Region's, got {status} with {payload}"
+    );
 
     // A request that names a Region NOWHERE — unsigned, addressed to an endpoint
     // whose host carries none — says nothing about which Region it reached, so

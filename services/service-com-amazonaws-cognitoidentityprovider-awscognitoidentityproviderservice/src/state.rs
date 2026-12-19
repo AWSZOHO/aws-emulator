@@ -170,6 +170,9 @@ pub use map_key_constraints::*;
 /// single-use authorization code they hand out, and the proof key its redemption is bound
 /// by.
 mod hosted_ui;
+/// Which address an app client REGISTERED a request's stated `redirect_uri` or `logout_uri`
+/// names, which is the one comparison this service makes between the two.
+mod registered_redirect_uri;
 pub use locators::*;
 pub use access_token_signature::*;
 pub use acr_levels::*;
@@ -201,6 +204,7 @@ pub use pool_preconditions::*;
 pub use pool_region_role::*;
 pub use pool_resources::*;
 pub use refresh_token_jwe::*;
+pub use registered_redirect_uri::*;
 pub use refresh_token_auth::*;
 pub use saml_signing_certificate::*;
 pub use explicit_auth_flow_order::*;

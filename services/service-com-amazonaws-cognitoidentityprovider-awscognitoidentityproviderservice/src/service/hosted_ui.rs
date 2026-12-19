@@ -102,6 +102,9 @@ const CODE_CHALLENGE_METHOD_PARAMETER: &str = "code_challenge_method";
 const LOGOUT_URI_PARAMETER: &str = "logout_uri";
 /// The parameter the error page names the refused request's `error` in.
 const ERROR_PARAMETER: &str = "error";
+/// The parameter a refusal returned to the app client's callback states the error's own
+/// description in (RFC 6749 §4.1.2.1).
+const ERROR_DESCRIPTION_PARAMETER: &str = "error_description";
 /// The parameter a redirect back to the app client's callback carries the code in.
 const CODE_PARAMETER: &str = "code";
 
@@ -542,11 +545,12 @@ fn logout(
     else {
         return to_error_page(base, INVALID_REQUEST_ERROR, Some(client_id));
     };
-    let registered: Vec<String> = client.logout_urls.clone().unwrap_or_default();
     let requested_logout_uri =
         super::oauth2::field(parameters, LOGOUT_URI_PARAMETER).map(ToString::to_string);
     if let Some(logout_uri) = &requested_logout_uri {
-        if !registered.iter().any(|allowed| allowed == logout_uri) {
+        // Named by the same comparison a callback is named by
+        // ([`crate::state::UserPoolClient::registers_logout_uri`]).
+        if !client.registers_logout_uri(logout_uri) {
             return to_error_page(base, REDIRECT_MISMATCH_ERROR, Some(client_id));
         }
     }
@@ -659,16 +663,17 @@ fn judged(
     };
     let registered: Vec<String> = client.callback_urls.clone().unwrap_or_default();
     // "`redirect_uri` ... must be one of the callback URLs of your app client" (Amazon Cognito
-    // Developer Guide, "Authorize endpoint"). A request that states none is answered at the
-    // callback the app client defaults to, and at its one registered callback where it
-    // registered exactly one — a client with several and no default leaves the address
-    // undecided, which is the mismatching redirection URI of RFC 6749 §4.1.2.1.
+    // Developer Guide, "Authorize endpoint"), by the one comparison this service makes between
+    // a stated address and a registered one
+    // ([`crate::state::UserPoolClient::registered_callback_url`]) — exact but for a trailing
+    // slash, so a NEAR match of a listed callback is no listed callback. The address the
+    // request stated is the one the browser is then sent to. A request that states none is
+    // answered at the callback the app client defaults to, and at its one registered callback
+    // where it registered exactly one — a client with several and no default leaves the
+    // address undecided, which is the mismatching redirection URI of RFC 6749 §4.1.2.1.
     let stated_redirect_uri = super::oauth2::field(parameters, REDIRECT_URI_PARAMETER);
     let redirect_uri = match stated_redirect_uri {
-        Some(stated) => registered
-            .iter()
-            .find(|allowed| allowed.as_str() == stated)
-            .cloned(),
+        Some(stated) => client.registered_callback_url(stated),
         None => client
             .default_redirect_uri
             .clone()
@@ -684,7 +689,13 @@ fn judged(
     };
     let stated = super::oauth2::field(parameters, STATE_PARAMETER).map(ToString::to_string);
     let to_callback_error = |error: &str| {
-        let mut pairs: Vec<(&str, &str)> = vec![(ERROR_PARAMETER, error)];
+        // RECORDED behaviour: an error this authorization server sends BACK TO THE CALLBACK
+        // states the code in `error` and in `error_description` alike — the member RFC 6749
+        // §4.1.2.1 recommends beside the code — followed by the request's own `state`.
+        let mut pairs: Vec<(&str, &str)> = vec![
+            (ERROR_PARAMETER, error),
+            (ERROR_DESCRIPTION_PARAMETER, error),
+        ];
         if let Some(stated) = stated.as_deref() {
             pairs.push((STATE_PARAMETER, stated));
         }

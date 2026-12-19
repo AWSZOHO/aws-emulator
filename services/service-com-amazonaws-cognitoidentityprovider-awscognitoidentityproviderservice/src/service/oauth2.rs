@@ -315,11 +315,33 @@ pub fn answer<Eng: Send + Sync + 'static>(
         }
     };
     let mut guard = state.lock();
-    Some(match endpoint {
+    let answered = match endpoint {
         Endpoint::Token => token(&mut guard, &user_pool_id, req, &fields, credentials, now),
         Endpoint::UserInfo => user_info(&guard, &user_pool_id, presented.as_deref(), now),
         Endpoint::Revoke => revoke(&mut guard, &user_pool_id, req, &fields),
-    })
+    };
+    Some(shared_with_the_stated_origin(req, answered))
+}
+
+/// `answered` carrying the CORS permission for the origin `req` states, where it states one.
+///
+/// A request that states an origin reaches this at all only when the cross-site guard in
+/// front of it ADMITTED it ([`cross_site_browser`], which keeps the core's same-origin-only
+/// posture), so the origin reflected here is one that posture admits — a page of this
+/// endpoint's own origin — and no origin it refuses is ever permitted to read an answer. The
+/// permission names THAT origin rather than the wildcard, which is the form an endpoint a
+/// request may carry a credential to states it in, and it is this endpoint's standing
+/// statement about the API it shares, so nothing of the request but the origin reaches it.
+fn shared_with_the_stated_origin(req: &RtRequest, mut answered: RtResponse) -> RtResponse {
+    let stated = req
+        .headers()
+        .get(ORIGIN_HEADER)
+        .map(str::trim)
+        .filter(|origin| !origin.is_empty() && *origin != NULL_ORIGIN);
+    if let Some(origin) = stated {
+        set_header(&mut answered, ALLOW_ORIGIN_HEADER, origin);
+    }
+    answered
 }
 
 /// The DOMAIN candidates the HOST a request addressed names, in the order they are resolved:
@@ -408,7 +430,7 @@ fn unknown_client(endpoint: Endpoint) -> RtResponse {
 pub(super) fn cross_site_browser(req: &RtRequest) -> Option<RtResponse> {
     let header = |name: &str| req.headers().get(name).map(str::trim).filter(|v| !v.is_empty());
     let verdict = ::emulator_server::classify_browser_request(
-        header("origin"),
+        header(ORIGIN_HEADER),
         header("sec-fetch-site"),
         &::emulator_server::RemoteOrigins::SameOriginOnly,
         false,
@@ -422,6 +444,18 @@ pub(super) fn cross_site_browser(req: &RtRequest) -> Option<RtResponse> {
         }
     }
 }
+
+/// The `Origin` a page served from no address at all states (a sandboxed frame, a `file://`
+/// document), which is never an origin of this authorization server
+/// ([`cross_site_browser`]).
+const NULL_ORIGIN: &str = "null";
+
+/// The header a request states the origin the page it acts for is served from in, and the
+/// header an answer states which origin may read it
+/// ([`shared_with_the_stated_origin`]).
+const ORIGIN_HEADER: &str = "origin";
+/// See [`ORIGIN_HEADER`].
+const ALLOW_ORIGIN_HEADER: &str = super::cors_preflight::ALLOW_ORIGIN_HEADER;
 
 /// The form fields a request carries, in the body every one of these endpoints takes its
 /// request in (`application/x-www-form-urlencoded`, RFC 6749 §3.2 and RFC 7009 §2.1).
@@ -541,7 +575,7 @@ fn token(
         .map(|client| client.accepts_client_secret(credential.client_secret.as_deref()));
     match authenticated {
         None => return error(400, INVALID_CLIENT, None),
-        Some(false) => return client_authentication_refused(),
+        Some(false) => return client_authentication_refused(Endpoint::Token),
         Some(true) => {}
     }
     let client_id = credential.client_id;
@@ -619,14 +653,17 @@ fn authorization_code_grant(
     // authorization request ..., and their values MUST be identical" (RFC 6749 §4.1.3), so a
     // grant the authorization request named an address for is redeemable only by an exchange
     // that names the same one, and one it named none for — answered at the app client's own
-    // default — owes nothing here.
+    // default — owes nothing here. The two name the same address by the comparison this
+    // service makes between a stated address and a registered one
+    // ([`crate::state::redirect_uri_matches`]), so an exchange spelling the callback as the
+    // authorization request spelled it is served whichever of the two forms that was.
     let states_redirect_uri = field(fields, REDIRECT_URI_FIELD);
-    if granted.redirect_uri_stated
-        && states_redirect_uri != Some(granted.redirect_uri.as_str())
-    {
+    let names_the_granted_callback = states_redirect_uri
+        .is_some_and(|stated| crate::state::redirect_uri_matches(&granted.redirect_uri, stated));
+    if granted.redirect_uri_stated && !names_the_granted_callback {
         return error(400, INVALID_GRANT, None);
     }
-    if states_redirect_uri.is_some_and(|stated| stated != granted.redirect_uri) {
+    if states_redirect_uri.is_some() && !names_the_granted_callback {
         return error(400, INVALID_GRANT, None);
     }
     if !crate::state::proof_key_satisfied(&granted, field(fields, CODE_VERIFIER_FIELD)) {
@@ -846,7 +883,7 @@ fn revoke(
         return error(400, INVALID_CLIENT, None);
     };
     if !client.accepts_client_secret(credential.client_secret.as_deref()) {
-        return client_authentication_refused();
+        return client_authentication_refused(Endpoint::Revoke);
     }
     if !client.enable_token_revocation {
         return error(400, UNSUPPORTED_TOKEN_TYPE, None);
@@ -876,13 +913,20 @@ fn revoke(
 /// the token and revocation endpoints: the client named one of this pool's app clients but
 /// presented a secret that client does not accept, or presented none where it requires one.
 ///
-/// Amazon Cognito answers it `400` with the `invalid_client` code of RFC 6749 §5.2 and
-/// `invalid_client_secret` as the `error_description` — the description names WHICH of the
-/// credential's halves was not accepted, which is what a client branches on beside the code,
-/// and the status is the one the specification gives for a client that authenticated "via the
-/// `Authorization` request header field" OR in the request body alike.
-fn client_authentication_refused() -> RtResponse {
-    described_error(400, INVALID_CLIENT, INVALID_CLIENT_SECRET_DESCRIPTION)
+/// RECORDED behaviour: the code is the `invalid_client` of RFC 6749 §5.2, and the STATUS and
+/// the `error_description` are the ones the endpoint that refused it answers — the token
+/// endpoint answers `400` with [`INVALID_CLIENT_SECRET_DESCRIPTION`], which names WHICH half
+/// of the credential was not accepted, and the revocation endpoint answers the `401` §5.2
+/// gives a client whose authentication failed (RFC 7009 §2.2.1 defers to it) with
+/// [`INVALID_CLIENT_CREDENTIALS_DESCRIPTION`], which names the pair without saying which half
+/// it was. Both are per ENDPOINT rather than per request, so neither turns on how the
+/// credential was presented.
+fn client_authentication_refused(endpoint: Endpoint) -> RtResponse {
+    let (status, description) = match endpoint {
+        Endpoint::Revoke => (401, INVALID_CLIENT_CREDENTIALS_DESCRIPTION),
+        Endpoint::Token | Endpoint::UserInfo => (400, INVALID_CLIENT_SECRET_DESCRIPTION),
+    };
+    described_error(status, INVALID_CLIENT, description)
 }
 
 /// One JSON answer of these endpoints.
@@ -893,8 +937,14 @@ fn answered_json(status: u16, document: ::serde_json::Value) -> RtResponse {
     response
 }
 
-/// The `error_description` a refused app-client authentication carries
-/// ([`client_authentication_refused`]).
+/// The `error_description` a refused app-client authentication carries at the REVOCATION
+/// endpoint ([`client_authentication_refused`]): fixed text that reports the credential pair
+/// the request failed on without saying which half of it was wrong, and quotes nothing of the
+/// request.
+const INVALID_CLIENT_CREDENTIALS_DESCRIPTION: &str = "Invalid client credentials in request";
+
+/// The `error_description` the TOKEN endpoint carries for the same refusal: fixed text naming
+/// the half of the credential that was not accepted.
 const INVALID_CLIENT_SECRET_DESCRIPTION: &str = "invalid_client_secret";
 
 /// One refusal of these endpoints carrying the `error_description` that says WHICH part of
