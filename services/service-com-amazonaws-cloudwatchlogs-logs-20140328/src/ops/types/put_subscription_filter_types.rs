@@ -17,11 +17,12 @@ pub struct PutSubscriptionFilterInput {
     pub log_group_name: String,
     pub filter_name: String,
     pub filter_pattern: String,
-    pub destination_arn: String,
+    pub destination_arn: Option<String>,
     pub role_arn: Option<String>,
     pub distribution: Option<String>,
     pub apply_on_transformed_logs: bool,
     pub field_selection_criteria: Option<String>,
     pub emit_system_fields: Option<Vec<String>>,
+    pub otlp_destination: Option<OtlpDestinationConfiguration>,
 }
 

@@ -78,13 +78,12 @@ pub struct ImportStatistics {
     pub bytes_imported: Option<i64>,
 }
 
-// `suffixPath` carries `skip_validation` because the live service's lower bound for it is
-// ZERO, not the one the model snapshot declares: an EMPTY suffix path is the documented way
-// to write delivered objects at the destination's root, and the service stores and reports it.
-// The published bound is applied by the writers of this structure
-// (`crate::state::delivery_suffix_path_refusal`), so a path past its maximum is still refused
-// with the clause the boundary walk would have stated; every other member of this shape is
-// still validated at the boundary.
+// `suffixPath` carries `skip_validation`: the live service's lower bound for an object
+// layout's prefix is ZERO characters — the EMPTY prefix is the configuration that writes
+// delivered objects at the destination's root, which the service accepts and reports back —
+// while the snapshot declares `@length(min: 1)`. Only the maximum bounds it, applied in
+// `crate::state::delivery_suffix_path_refusal`. Every other member is still validated at the
+// boundary.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.cloudwatchlogs#S3DeliveryConfiguration",
     skip_validation = ["suffixPath"]
@@ -147,13 +146,11 @@ pub struct DestinationConfiguration {
     pub lookup_table_configuration: Option<LookupTableConfiguration>,
 }
 
-// `roleArn` carries `skip_validation` because the role of a DESTINATION is not reported at the
-// position the model nests it in: the service binds the destinations a scheduled-query write
-// states to a list of auth configurations and reports a violation of one at the element member
-// that holds it, and it holds the role to the published IAM-role-ARN class the model declares no
-// expression for as well as to the length floor it does declare — both in one refusal. The whole
-// rule is `crate::state::destination_role_arn_refusal`, applied by the writers of this structure;
-// every other member of this shape is still validated at the boundary.
+// `roleArn` carries `skip_validation`: the service reports a violation of a destination's role
+// at another position than the model nests it at, and holds the value to the published role
+// class as well as to the length floor its shape declares, so the whole reading is made in
+// `crate::state::scheduled_query_rules::destination_role_arn_refusal`. Every other member is
+// still validated at the boundary.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.cloudwatchlogs#S3Configuration",
     skip_validation = ["roleArn"]
@@ -166,10 +163,12 @@ pub struct S3Configuration {
     pub kms_key_id: Option<String>,
 }
 
-// `roleArn` carries `skip_validation` for the reason given on [`S3Configuration`]: a
-// destination's role is reported at the auth-configuration element that holds it and is held to
-// the published IAM-role-ARN class, which `crate::state::destination_role_arn_refusal` owns for
-// every destination a scheduled-query write states.
+// `roleArn` carries `skip_validation` for the reason given on
+// `crate::ops::types::S3Configuration`: a destination's role is reported at another position
+// than the model nests it at and is held to the published role class as well as to the length
+// floor its shape declares, so the whole reading is made in
+// `crate::state::scheduled_query_rules::destination_role_arn_refusal`. Every other member is
+// still validated at the boundary.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.cloudwatchlogs#LookupTableConfiguration",
     skip_validation = ["roleArn"]
@@ -268,13 +267,11 @@ pub struct IndexPolicy {
     pub source: Option<String>,
 }
 
-// `metricNamespace` is the member whose character class this service judges itself: the live
-// validator bounds only its FIRST character, so the snapshot's class would refuse a namespace
-// the service stores and admit the empty one it refuses
-// (`crate::service::published_member_classes::PUBLISHED_CLASSES`, which the handler judges the
-// member against). `skip_validation` drops only this member's constraint traits, so
-// `crate::ops::put_metric_filter` applies the published class and the member's own `@length`
-// bounds; every other member of this shape is still validated at the boundary.
+// `metricNamespace` carries `skip_validation`: the class the live service holds a metric
+// namespace to is not the snapshot's and neither contains the other
+// (`crate::service::published_member_classes`), so the member is judged by the published class
+// in `crate::ops::put_metric_filter` instead. Every other member is still validated at the
+// boundary.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.cloudwatchlogs#MetricTransformation",
     skip_validation = ["metricNamespace"]
@@ -306,6 +303,46 @@ pub struct ResourcePolicy {
     pub policy_scope: Option<String>,
     pub resource_arn: Option<String>,
     pub revision_id: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#OtlpDestinationConfiguration")]
+#[derive(Debug, Clone)]
+pub struct OtlpDestinationConfiguration {
+    pub endpoint: Option<String>,
+    pub logs_endpoint: Option<String>,
+    pub traces_endpoint: Option<String>,
+    pub max_payload_size_in_bytes: Option<i32>,
+    pub headers: Option<std::collections::HashMap<String, String>>,
+    pub authentication: HttpAuthentication,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.cloudwatchlogs#HttpAuthentication")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum HttpAuthentication {
+    apiKey(ApiKeyAuthentication),
+    bearerToken(BearerTokenAuthentication),
+    httpBasic(HttpBasicAuthentication),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#ApiKeyAuthentication")]
+#[derive(Debug, Clone, Default)]
+pub struct ApiKeyAuthentication {
+    pub header_name: String,
+    pub secret_arn: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#BearerTokenAuthentication")]
+#[derive(Debug, Clone, Default)]
+pub struct BearerTokenAuthentication {
+    pub secret_arn: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#HttpBasicAuthentication")]
+#[derive(Debug, Clone, Default)]
+pub struct HttpBasicAuthentication {
+    pub username: String,
+    pub secret_arn: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#Policy")]
@@ -380,8 +417,8 @@ pub struct CSV {
     pub destination: Option<String>,
 }
 
-// Declared from this crate's overlay model rather than from the snapshot: the wire carries
-// the `overwriteIfExists` switch of a `dateTimeConverter` processor, which the snapshot's
+// Declared from this crate's overlay model rather than from the snapshot: a stored
+// `dateTimeConverter` carries the `overwriteIfExists` switch, which the snapshot's
 // `DateTimeConverter` does not declare (see `smithy-model/LOCAL-ADDITIONS.md`).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.cloudwatchlogs#DateTimeConverter",
@@ -389,7 +426,6 @@ pub struct CSV {
 )]
 #[derive(Debug, Clone, Default)]
 pub struct DateTimeConverter {
-    pub overwrite_if_exists: bool,
     pub source: String,
     pub target: String,
     pub target_format: Option<String>,
@@ -397,6 +433,7 @@ pub struct DateTimeConverter {
     pub source_timezone: Option<String>,
     pub target_timezone: Option<String>,
     pub locale: Option<String>,
+    pub overwrite_if_exists: bool,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#DeleteKeys")]

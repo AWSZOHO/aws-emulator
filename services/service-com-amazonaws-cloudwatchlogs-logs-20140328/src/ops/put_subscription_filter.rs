@@ -3,6 +3,19 @@
 //! @op PutSubscriptionFilter
 //! Implemented: creates or updates the subscription filter `filterName` names on the
 //! log group in the shared store, so `DescribeSubscriptionFilters` reports it back.
+//! A filter names ONE destination: "you must specify exactly one of `destinationArn` and
+//! `otlpDestination`", so a put naming both or neither is refused with
+//! `InvalidParameterException` in this service's own sentence for that pair
+//! ([`crate::state::parameter_pairs`]) and nothing is stored. A filter configured with
+//! an OTLP endpoint is written to under no role of the caller's and emits no system fields of
+//! its own — "when you specify otlpDestination, don't specify roleArn or emitSystemFields" —
+//! so a put naming either beside it is refused as the member that endpoint disables
+//! ([`crate::state::parameter_pairs::disabled_by`]); its endpoint configuration is stored as
+//! stated, secrets named by ARN only, and read back by `DescribeSubscriptionFilters`, while
+//! `destinationArn`, `roleArn` and `distribution` are absent from such a filter. The OTLP
+//! endpoint itself is a host outside this emulator, so nothing is delivered or test-delivered
+//! to it: everything below about validating and writing to a destination is about the
+//! `destinationArn` a filter names.
 //! A put against a logical destination this account holds is first AUTHORIZED against
 //! that destination's access policy — the only thing that authorizes one
 //! ([`crate::state::subscription_destination_refusal`]) — and refused with
@@ -109,23 +122,25 @@
 //!   log-group level or account-level transformer, and you specify true, the subscription
 //!   filter will be applied on the transformed version of the log events instead of the
 //!   original ingested log events.
-//! * `destinationArn` (DestinationArn, len 1..) **required** — The ARN of the destination to
-//!   deliver matching log events to. Currently, the supported destinations are: An Amazon
-//!   Kinesis stream belonging to the same account as the subscription filter, for
-//!   same-account delivery. A logical destination (specified using an ARN) belonging to a
-//!   different account, for cross-account delivery. If you're setting up a cross-account
-//!   subscription, the destination must have an IAM policy associated with it. The IAM policy
-//!   must allow the sender to send logs to the destination. For more information, see
+//! * `destinationArn` (DestinationArn, len 1..) — The ARN of the destination to deliver
+//!   matching log events to. You must specify exactly one of destinationArn and
+//!   otlpDestination. The supported destinations for destinationArn are: An Amazon Kinesis
+//!   stream belonging to the same account as the subscription filter, for same-account
+//!   delivery. A logical destination (specified using an ARN) belonging to a different
+//!   account, for cross-account delivery. If you're setting up a cross-account subscription,
+//!   the destination must have an IAM policy associated with it. The IAM policy must allow
+//!   the sender to send logs to the destination. For more information, see
 //!   PutDestinationPolicy. A Kinesis Data Firehose delivery stream belonging to the same
 //!   account as the subscription filter, for same-account delivery. A Lambda function …
 //! * `distribution` (Distribution, one of: ByLogStream | Random) — The method used to
 //!   distribute log data to the destination. By default, log data is grouped by log stream,
 //!   but the grouping can be set to random for a more even distribution. This property is
-//!   only applicable when the destination is an Amazon Kinesis data stream.
+//!   only applicable when the destination is an Amazon Kinesis data stream. It is ignored
+//!   with otlpDestination.
 //! * `emitSystemFields` (EmitSystemFields) — A list of system fields to include in the log
 //!   events sent to the subscription destination. Valid values are @aws.account, @aws.region,
 //!   and @source.log. These fields provide source information for centralized log data in the
-//!   forwarded payload.
+//!   forwarded payload. Don't specify emitSystemFields with otlpDestination.
 //! * `fieldSelectionCriteria` (FieldSelectionCriteria, len 0..2000) — A filter expression
 //!   that specifies which log events should be processed by this subscription filter based on
 //!   system fields such as source account and source region. Uses selection criteria syntax
@@ -140,6 +155,11 @@
 //!   subscribing to a filtered stream of log events.
 //! * `logGroupName` (LogGroupName, len 1..512, pattern ^[\.\-_/#A-Za-z0-9]+$) **required** —
 //!   The name of the log group.
+//! * `otlpDestination` (OtlpDestinationConfiguration) — The configuration for delivering
+//!   matching log events to an HTTPS endpoint that accepts OpenTelemetry Protocol (OTLP)
+//!   data, such as a third-party observability platform. You must specify exactly one of
+//!   destinationArn and otlpDestination. When you specify otlpDestination, don't specify
+//!   roleArn or emitSystemFields. The request fails if you do. distribution doesn't apply.
 //! * `roleArn` (RoleArn, len 1..) — The ARN of an IAM role that grants CloudWatch Logs
 //!   permissions to deliver ingested log events to the destination stream. You don't need to
 //!   provide the ARN when you are working with a logical destination for cross-account
@@ -147,6 +167,8 @@
 //!
 //! ## Errors
 //!
+//! * `AccessDeniedException` (HTTP 400) — You don't have sufficient permissions to perform
+//!   this action.
 //! * `InvalidOperationException` (HTTP 400) — The operation is not valid on the specified
 //!   resource.
 //! * `InvalidParameterException` (HTTP 400) — A parameter is specified incorrectly.
@@ -156,6 +178,13 @@
 //!   resource were in conflict.
 //! * `ResourceNotFoundException` (HTTP 400) — The specified resource does not exist.
 //! * `ServiceUnavailableException` (HTTP 500) — The service cannot complete the request.
+//! * `ThrottlingException` (HTTP 400) — The request was throttled because of quota limits.
+
+/// The two members that name a subscription filter's destination, as the service names them
+/// in a refusal about the pair ([`crate::state::parameter_pairs`]): their wire spellings, which
+/// is how `PutSubscriptionFilter` states the rule relating them.
+const DESTINATION_ARN_MEMBER: &str = "destinationArn";
+const OTLP_DESTINATION_MEMBER: &str = "otlpDestination";
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -193,12 +222,14 @@ impl ::aws_smithy_schema::serde::SerializableStruct for PutSubscriptionFilterOut
 #[smithy_macros::operation_error("com.amazonaws.cloudwatchlogs#PutSubscriptionFilter")]
 #[derive(Debug)]
 pub enum PutSubscriptionFilterErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     InvalidOperationException(InvalidOperationException),
     InvalidParameterException(InvalidParameterException),
     LimitExceededException(LimitExceededException),
     OperationAbortedException(OperationAbortedException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceUnavailableException(ServiceUnavailableException),
+    ThrottlingException(ThrottlingException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -262,13 +293,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service ([`crate::state::delivery_role`]). What the answer decides is applied
         // inside the configuration step, in the place the service answers it: after
         // everything about the request itself, and before anything is stored.
-        let unassumable_role = match input.role_arn.as_deref() {
-            Some(role_arn) => {
+        // A filter that names an OTLP endpoint rather than a destination ARN is written to
+        // under no role at all ("don't specify roleArn"), so none of the questions below is
+        // asked of a request that names no `destinationArn`.
+        let unassumable_role = match (input.role_arn.as_deref(), input.destination_arn.as_deref()) {
+            (Some(role_arn), Some(destination_arn)) => {
                 crate::state::delivery_role::unassumable_role_message(
                     ctx,
                     &region,
                     role_arn,
-                    &input.destination_arn,
+                    destination_arn,
                     // The resource the assume is made FOR is the log group whose events the
                     // filter delivers, which a trust document narrowing the assume to it names
                     // by either of the two ARN forms one log group carries
@@ -281,7 +315,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .await
             }
-            None => None,
+            _ => None,
         };
         // A LAMBDA destination carries no role: a function is invoked rather than written to
         // under one, so what admits the delivery is the function's own resource-based policy,
@@ -290,13 +324,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::lambda_destination`]), and what the answer decides is applied inside
         // the configuration step — after everything about the request itself, and before
         // anything is stored.
-        let unpermitted_destination = crate::state::lambda_destination::refusal_for(
-            ctx,
-            &region,
-            &input.destination_arn,
-            &crate::state::log_group_arn(&region, &input.log_group_name, false),
-        )
-        .await;
+        let unpermitted_destination = match input.destination_arn.as_deref() {
+            Some(destination_arn) => {
+                crate::state::lambda_destination::refusal_for(
+                    ctx,
+                    &region,
+                    destination_arn,
+                    &crate::state::log_group_arn(&region, &input.log_group_name, false),
+                )
+                .await
+            }
+            None => None,
+        };
         // A STREAM destination is validated at configuration time by the record the put writes
         // to it ([`crate::state::subscription_delivery::health_check`]), so whether that stream is
         // one the record could be put on at all — held by the service that owns it, and in the
@@ -307,25 +346,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is gone before the call is made. What the answer decides is applied inside the
         // configuration step, in the place the service answers it: after everything about the
         // request itself, and before anything is stored.
-        let (physical_destination, delivery_role) = crate::state::service_state(&*self.engine)
-            .map(|state| {
-                let store = state.lock();
-                (
-                    crate::state::subscription_delivery::physical_destination_arn(
-                        &store,
-                        &input.destination_arn,
-                    ),
-                    // The role a delivery through the stored filter would be made under, which
-                    // for a logical destination is the role that destination carries rather than
-                    // the filter's own.
-                    crate::state::subscription_delivery::delivery_role(
-                        &store,
-                        &input.destination_arn,
-                        input.role_arn.as_deref(),
-                    ),
-                )
-            })
-            .unwrap_or((None, None));
+        let (physical_destination, delivery_role) = match input.destination_arn.as_deref() {
+            Some(configured) => crate::state::service_state(&*self.engine)
+                .map(|state| {
+                    let store = state.lock();
+                    (
+                        crate::state::subscription_delivery::physical_destination_arn(
+                            &store, configured,
+                        ),
+                        // The role a delivery through the stored filter would be made under,
+                        // which for a logical destination is the role that destination carries
+                        // rather than the filter's own.
+                        crate::state::subscription_delivery::delivery_role(
+                            &store,
+                            configured,
+                            input.role_arn.as_deref(),
+                        ),
+                    )
+                })
+                .unwrap_or((None, None)),
+            None => (None, None),
+        };
         let unusable_destination = match physical_destination.as_deref() {
             Some(destination_arn) => {
                 crate::state::subscription_delivery::unusable_destination_message(
@@ -423,11 +464,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutSubscriptionFi
             )
         };
 
+        // "You must specify exactly one of destinationArn and otlpDestination": the two are
+        // alternative destinations for the same filter, so a put naming BOTH is the exclusive
+        // pair this service words one way and a put naming NEITHER is the pair one of which is
+        // required, each in the service's own sentence for that class
+        // ([`crate::state::parameter_pairs`]).
+        match (
+            input.destination_arn.is_some(),
+            input.otlp_destination.is_some(),
+        ) {
+            (true, false) | (false, true) => {}
+            (true, true) => {
+                return Err(invalid(crate::state::parameter_pairs::mutually_exclusive(
+                    DESTINATION_ARN_MEMBER,
+                    OTLP_DESTINATION_MEMBER,
+                )))
+            }
+            (false, false) => {
+                return Err(invalid(crate::state::parameter_pairs::either_required(
+                    DESTINATION_ARN_MEMBER,
+                    OTLP_DESTINATION_MEMBER,
+                )))
+            }
+        }
+
+        // A filter delivering to an OTLP endpoint is written to under no role and carries no
+        // system fields of its own: "When you specify otlpDestination, don't specify roleArn
+        // or emitSystemFields. The request fails if you do." That is one member DISABLED BY
+        // another the request also provided, which this service words one way
+        // ([`crate::state::parameter_pairs::disabled_by`]), naming the member the endpoint
+        // takes away.
+        if input.otlp_destination.is_some() {
+            let disabled = [
+                input.role_arn.is_some().then_some("roleArn"),
+                input
+                    .emit_system_fields
+                    .is_some()
+                    .then_some("emitSystemFields"),
+            ]
+            .into_iter()
+            .flatten()
+            .next();
+            if let Some(member) = disabled {
+                return Err(invalid(crate::state::parameter_pairs::disabled_by(
+                    OTLP_DESTINATION_MEMBER,
+                    member,
+                    OTLP_DESTINATION_MEMBER,
+                )));
+            }
+        }
+
         // A member this operation parses as an ARN and was handed something that is not
         // one is refused before anything is looked up, with the service's
         // validation-error message naming the member and the value it could not parse.
         for (member, value) in [
-            ("destinationArn", Some(input.destination_arn.as_str())),
+            ("destinationArn", input.destination_arn.as_deref()),
             ("roleArn", input.role_arn.as_deref()),
         ] {
             if let Some(message) =
@@ -437,6 +528,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutSubscriptionFi
             }
         }
 
+        // Everything below this point is about the RESOURCE a `destinationArn` names, so a
+        // filter configured with an OTLP endpoint instead is asked none of it.
+        //
         // "To perform a PutSubscriptionFilter operation for any destination except a
         // Lambda function, you must also have the iam:PassRole permission": a delivery to
         // one of the vendors CloudWatch Logs reaches by assuming a role is made under the
@@ -453,55 +547,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutSubscriptionFi
         // ARN of a role-assumed vendor naming a resource this operation delivers to nothing
         // in — another of this service's own resources, say — is refused for the missing
         // role rather than for the resource the ARN names.
-        if input.role_arn.is_none() {
-            if let Some(vendor) =
-                crate::state::subscription_role_required_vendor(&input.destination_arn)
-            {
-                return Err(invalid(crate::state::destination_role_required_message(
-                    vendor,
+        if let Some(destination_arn) = input.destination_arn.as_deref() {
+            if input.role_arn.is_none() {
+                if let Some(vendor) =
+                    crate::state::subscription_role_required_vendor(destination_arn)
+                {
+                    return Err(invalid(crate::state::destination_role_required_message(
+                        vendor,
+                    )));
+                }
+            }
+
+            // The destination has to be one of the kinds this operation documents as
+            // supported; the `logs` one is a logical destination created with
+            // `PutDestination`, not a log group. The ARN parses, so this is a refusal of the
+            // resource it names, not of its form.
+            if !crate::state::is_subscription_destination_arn(destination_arn) {
+                return Err(invalid(format!(
+                    "destinationArn must be the ARN of a {} resource",
+                    crate::state::SUBSCRIPTION_DESTINATIONS
+                        .iter()
+                        .map(|(service, _)| *service)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 )));
             }
-        }
 
-        // The destination has to be one of the kinds this operation documents as
-        // supported; the `logs` one is a logical destination created with
-        // `PutDestination`, not a log group. The ARN parses, so this is a refusal of the
-        // resource it names, not of its form.
-        if !crate::state::is_subscription_destination_arn(&input.destination_arn) {
-            return Err(invalid(format!(
-                "destinationArn must be the ARN of a {} resource",
-                crate::state::SUBSCRIPTION_DESTINATIONS
-                    .iter()
-                    .map(|(service, _)| *service)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )));
-        }
+            // A subscription filter delivers to a destination in the Region that holds the log
+            // group it is attached to, so a destination elsewhere is a delivery this filter
+            // could never make: it is refused here, and nothing of the filter is stored
+            // ([`crate::state::cross_region_destination_message`]). The Region the log group
+            // is in is the one this request was made in, which is the Region its own ARN
+            // carries ([`crate::state::log_group_arn`]).
+            if let Some(message) =
+                crate::state::cross_region_destination_message(region, destination_arn)
+            {
+                return Err(invalid(message.to_string()));
+            }
 
-        // A subscription filter delivers to a destination in the Region that holds the log
-        // group it is attached to, so a destination elsewhere is a delivery this filter could
-        // never make: it is refused here, and nothing of the filter is stored
-        // ([`crate::state::cross_region_destination_message`]). The Region the log group is in
-        // is the one this request was made in, which is the Region its own ARN carries
-        // ([`crate::state::log_group_arn`]).
-        if let Some(message) =
-            crate::state::cross_region_destination_message(region, &input.destination_arn)
-        {
-            return Err(invalid(message.to_string()));
-        }
-
-        // A logical destination is authorized by the ACCESS POLICY attached to it and by
-        // nothing else: "Through an access policy, a destination controls what is written to
-        // it. By default, PutDestination does not set any access policy with the
-        // destination, which means a cross-account user cannot call PutSubscriptionFilter
-        // against this destination" (`PutDestination`). So a put against a destination this
-        // account holds that carries no policy — or whose policy leaves this caller
-        // ungranted — is refused as unauthorized, before the filter is created, and nothing
-        // of it is stored ([`crate::state::subscription_destination_refusal`]).
-        if let Some(message) =
-            crate::state::subscription_destination_refusal(&store, &input.destination_arn)
-        {
-            return Err(PutSubscriptionFilterError::access_denied(message));
+            // A logical destination is authorized by the ACCESS POLICY attached to it and by
+            // nothing else: "Through an access policy, a destination controls what is written
+            // to it. By default, PutDestination does not set any access policy with the
+            // destination, which means a cross-account user cannot call PutSubscriptionFilter
+            // against this destination" (`PutDestination`). So a put against a destination
+            // this account holds that carries no policy — or whose policy leaves this caller
+            // ungranted — is refused as unauthorized, before the filter is created, and
+            // nothing of it is stored ([`crate::state::subscription_destination_refusal`]).
+            if let Some(message) =
+                crate::state::subscription_destination_refusal(&store, destination_arn)
+            {
+                return Err(PutSubscriptionFilterError::access_denied(message));
+            }
         }
 
         // The filter pattern is READ at configuration time, so a pattern the service cannot
@@ -625,10 +721,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutSubscriptionFi
                 role_arn: input.role_arn,
                 // "By default, log data is grouped by log stream": a put that names no
                 // distribution configures the filter with the documented default, which
-                // is what a read of it reports.
-                distribution: input
-                    .distribution
-                    .unwrap_or_else(|| crate::state::DEFAULT_DISTRIBUTION.to_string()),
+                // is what a read of it reports. A filter delivering to an OTLP endpoint is
+                // grouped by nothing — "distribution doesn't apply" to it — so it carries
+                // none and a read of it reports none.
+                distribution: input.otlp_destination.is_none().then(|| {
+                    input
+                        .distribution
+                        .unwrap_or_else(|| crate::state::DEFAULT_DISTRIBUTION.to_string())
+                }),
+                otlp_destination: input.otlp_destination,
                 apply_on_transformed_logs: input.apply_on_transformed_logs,
                 // An EMPTY criteria selects on nothing, so it is the same request as one that
                 // omits the member — the same reading `PutMetricFilter` gives the criteria it
@@ -647,13 +748,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutSubscriptionFi
 
         // The destination the stored filter now names is the one the health check is
         // written to, resolved through the store the same way an ingested batch's
-        // deliveries are.
-        Ok(crate::state::subscription_delivery::health_check(
-            &store,
-            &log_group_name,
-            &filter_name,
-            &destination_arn,
-            role_arn.as_deref(),
-        ))
+        // deliveries are. A filter configured with an OTLP endpoint is checked by a test
+        // record sent to that endpoint, which is a host outside this emulator: nothing is
+        // written for it here.
+        Ok(match destination_arn.as_deref() {
+            Some(destination_arn) => crate::state::subscription_delivery::health_check(
+                &store,
+                &log_group_name,
+                &filter_name,
+                destination_arn,
+                role_arn.as_deref(),
+            ),
+            None => None,
+        })
     }
 }

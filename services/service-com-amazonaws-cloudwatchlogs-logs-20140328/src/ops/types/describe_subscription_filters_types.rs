@@ -40,5 +40,6 @@ pub struct SubscriptionFilter {
     pub creation_time: Option<i64>,
     pub field_selection_criteria: Option<String>,
     pub emit_system_fields: Option<Vec<String>>,
+    pub otlp_destination: Option<OtlpDestinationConfiguration>,
 }
 

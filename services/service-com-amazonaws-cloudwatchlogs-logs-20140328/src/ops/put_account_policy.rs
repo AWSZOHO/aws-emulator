@@ -151,12 +151,15 @@
 //!
 //! ## Errors
 //!
+//! * `AccessDeniedException` (HTTP 400) — You don't have sufficient permissions to perform
+//!   this action.
 //! * `InvalidParameterException` (HTTP 400) — A parameter is specified incorrectly.
 //! * `LimitExceededException` (HTTP 400) — You have reached the maximum number of resources
 //!   that can be created.
 //! * `OperationAbortedException` (HTTP 400) — Multiple concurrent requests to update the same
 //!   resource were in conflict.
 //! * `ServiceUnavailableException` (HTTP 500) — The service cannot complete the request.
+//! * `ThrottlingException` (HTTP 400) — The request was throttled because of quota limits.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -175,10 +178,12 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-201
 #[smithy_macros::operation_error("com.amazonaws.cloudwatchlogs#PutAccountPolicy")]
 #[derive(Debug)]
 pub enum PutAccountPolicyErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     InvalidParameterException(InvalidParameterException),
     LimitExceededException(LimitExceededException),
     OperationAbortedException(OperationAbortedException),
     ServiceUnavailableException(ServiceUnavailableException),
+    ThrottlingException(ThrottlingException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it

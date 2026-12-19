@@ -551,7 +551,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Input:** `policyName` (string, required), `policyDocument` (string, required), `policyType` (PolicyType, one of: DATA_PROTECTION_POLICY | FIELD_INDEX_POLICY | METRIC_EXTRACTION_POLICY | RETENTION_POLICY | SUBSCRIPTION_FILTER_POLICY | TRANSFORMER_POLICY, required), `scope` (Scope, one of: ALL), `selectionCriteria` (string), `dryRun` (boolean, default false, required)
 - **Output:** `accountPolicy` (AccountPolicy), `dryRunResult` (DryRunResult)
-- **Errors:** `InvalidParameterException (HTTP 400)`, `LimitExceededException (HTTP 400)`, `OperationAbortedException (HTTP 400)`, `ServiceUnavailableException (HTTP 500)`
+- **Errors:** `AccessDeniedException (HTTP 400)`, `InvalidParameterException (HTTP 400)`, `LimitExceededException (HTTP 400)`, `OperationAbortedException (HTTP 400)`, `ServiceUnavailableException (HTTP 500)`, `ThrottlingException (HTTP 400)`
 
 ## PutBearerTokenAuthentication
 
@@ -651,9 +651,9 @@ contents — read that shape in the model above when you need its own members.
 
 ## PutSubscriptionFilter
 
-- **Input:** `logGroupName` (string, len 1..512, pattern ^[\.\-_/#A-Za-z0-9]+$, required), `filterName` (string, len 1..512, pattern ^[^:*]*$, required), `filterPattern` (string, len 0..1024, required), `destinationArn` (string, len 1.., required), `roleArn` (string, len 1..), `distribution` (Distribution, one of: ByLogStream | Random), `applyOnTransformedLogs` (boolean, default false, required), `fieldSelectionCriteria` (string, len 0..2000), `emitSystemFields` (list<string>)
+- **Input:** `logGroupName` (string, len 1..512, pattern ^[\.\-_/#A-Za-z0-9]+$, required), `filterName` (string, len 1..512, pattern ^[^:*]*$, required), `filterPattern` (string, len 0..1024, required), `destinationArn` (string, len 1..), `roleArn` (string, len 1..), `distribution` (Distribution, one of: ByLogStream | Random), `applyOnTransformedLogs` (boolean, default false, required), `fieldSelectionCriteria` (string, len 0..2000), `emitSystemFields` (list<string>), `otlpDestination` (OtlpDestinationConfiguration)
 - **Output:** (no members)
-- **Errors:** `InvalidOperationException (HTTP 400)`, `InvalidParameterException (HTTP 400)`, `LimitExceededException (HTTP 400)`, `OperationAbortedException (HTTP 400)`, `ResourceNotFoundException (HTTP 400)`, `ServiceUnavailableException (HTTP 500)`
+- **Errors:** `AccessDeniedException (HTTP 400)`, `InvalidOperationException (HTTP 400)`, `InvalidParameterException (HTTP 400)`, `LimitExceededException (HTTP 400)`, `OperationAbortedException (HTTP 400)`, `ResourceNotFoundException (HTTP 400)`, `ServiceUnavailableException (HTTP 500)`, `ThrottlingException (HTTP 400)`
 
 ## PutSyslogConfiguration
 

@@ -297,12 +297,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // is stored on.
                         log_group_name: Some(group.name.clone()),
                         filter_pattern: Some(filter.filter_pattern.clone()),
-                        destination_arn: Some(filter.destination_arn.clone()),
+                        destination_arn: filter.destination_arn.clone(),
                         role_arn: filter.role_arn.clone(),
-                        // Never absent: a filter put without a `distribution` carries
-                        // the documented default, so a client reads back the grouping it
-                        // is configured with.
-                        distribution: Some(filter.distribution.clone()),
+                        // Never absent for a filter configured with a destination ARN: a put
+                        // without a `distribution` carries the documented default, so a
+                        // client reads back the grouping it is configured with. A filter
+                        // delivering to an OTLP endpoint reports none, together with no
+                        // `destinationArn` and no `roleArn`.
+                        distribution: filter.distribution.clone(),
                         apply_on_transformed_logs: filter.apply_on_transformed_logs,
                         creation_time: Some(filter.creation_time_ms),
                         // "Returns the fieldSelectionCriteria value if it was specified
@@ -310,6 +312,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // was not. The same for `emitSystemFields`.
                         field_selection_criteria: filter.field_selection_criteria.clone(),
                         emit_system_fields: filter.emit_system_fields.clone(),
+                        // "Present only for subscription filters created with
+                        // otlpDestination", as the put stored it — the secrets its
+                        // authentication names are ARNs, so nothing secret is reported.
+                        otlp_destination: filter.otlp_destination.clone(),
                     })
                     .collect(),
             ),

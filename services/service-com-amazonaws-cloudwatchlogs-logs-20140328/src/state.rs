@@ -3256,12 +3256,22 @@ pub struct QueryDefinitionRecord {
 pub struct SubscriptionFilterRecord {
     pub filter_name: String,
     pub filter_pattern: String,
-    pub destination_arn: String,
+    /// The destination the filter delivers to, for a filter configured with one: "You must
+    /// specify exactly one of destinationArn and otlpDestination", so this is absent for a
+    /// filter that delivers to an OTLP endpoint and [`Self::otlp_destination`] carries that
+    /// endpoint instead.
+    pub destination_arn: Option<String>,
     pub role_arn: Option<String>,
-    /// How log data is spread over the destination. Never absent: a put that names no
-    /// `distribution` gets the documented default ([`DEFAULT_DISTRIBUTION`]), so a
-    /// client reads back the grouping the filter is actually configured with.
-    pub distribution: String,
+    /// How log data is spread over the destination. Never absent for a filter configured
+    /// with a `destinationArn`: a put that names no `distribution` gets the documented
+    /// default ([`DEFAULT_DISTRIBUTION`]), so a client reads back the grouping the filter is
+    /// actually configured with. Absent for a filter delivering to an OTLP endpoint, which
+    /// "distribution doesn't apply" to.
+    pub distribution: Option<String>,
+    /// The OTLP endpoint this filter delivers to, for a filter configured with one. The
+    /// configuration is stored as the put stated it, secrets named by ARN only, which is how
+    /// a read reports it back.
+    pub otlp_destination: Option<crate::ops::types::OtlpDestinationConfiguration>,
     pub apply_on_transformed_logs: bool,
     pub field_selection_criteria: Option<String>,
     pub emit_system_fields: Option<Vec<String>>,

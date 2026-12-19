@@ -1104,7 +1104,13 @@ pub fn deliveries(
         if matched.is_empty() {
             continue;
         }
-        let Some(destination_arn) = physical_destination(store, &filter.destination_arn) else {
+        // A filter that delivers to an OTLP endpoint delivers to a host outside this
+        // emulator, so nothing is written for it here; a filter with a destination ARN is
+        // resolved to the physical resource a delivery reaches.
+        let Some(configured_destination_arn) = filter.destination_arn.as_deref() else {
+            continue;
+        };
+        let Some(destination_arn) = physical_destination(store, configured_destination_arn) else {
             continue;
         };
         let Some(destination_type) = destination_type(&destination_arn) else {
@@ -1122,7 +1128,9 @@ pub fn deliveries(
             // The model's `Distribution` has two values, so a filter that is not grouped
             // by log stream is the one that spreads: each envelope's first event's id is
             // unique to that envelope, so no two of them share a key.
-            let partition_key = if filter.distribution == super::DEFAULT_DISTRIBUTION {
+            let partition_key = if filter.distribution.as_deref()
+                == Some(super::DEFAULT_DISTRIBUTION)
+            {
                 log_stream_name.to_string()
             } else {
                 chunk
@@ -1134,7 +1142,11 @@ pub fn deliveries(
                 filter_name: filter.filter_name.clone(),
                 destination_arn: destination_arn.clone(),
                 destination_type: destination_type.to_string(),
-                role_arn: delivery_role(store, &filter.destination_arn, filter.role_arn.as_deref()),
+                role_arn: delivery_role(
+                    store,
+                    configured_destination_arn,
+                    filter.role_arn.as_deref(),
+                ),
                 forwarded_log_events: chunk.len(),
                 partition_key,
                 payload: gzip(&body),
@@ -1172,9 +1184,12 @@ fn account_level_filter(
     Some(super::SubscriptionFilterRecord {
         filter_name: policy.policy_name.clone(),
         filter_pattern: configured.filter_pattern,
-        destination_arn: configured.destination_arn,
+        destination_arn: Some(configured.destination_arn),
         role_arn: configured.role_arn,
-        distribution: configured.distribution,
+        distribution: Some(configured.distribution),
+        // An account-level policy configures a destination ARN and nothing else, so no
+        // policy configures an OTLP endpoint.
+        otlp_destination: None,
         // The attributes an account-level policy's document names are the four
         // `PutAccountPolicy$policyDocument` lists for one, so nothing in it configures the
         // members a log-group-level put states beyond them.
