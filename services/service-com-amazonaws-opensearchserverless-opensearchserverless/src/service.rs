@@ -22,16 +22,15 @@
 //! - `override_operation` — EDITED HERE so EVERY modelled operation is served behind
 //!   [`authorization::Gated`]: the key and the handler stay the generated table's, but IAM's
 //!   decision about the action the request names is taken before the operation reads or
-//!   writes anything. The three operations whose input carries a
-//!   `CollectionName` are then served through [`CollectionNameRefusal`] so a `@pattern`
-//!   refusal of a collection name reports the class this service's own name validator
-//!   reports. See
-//!   "How this service reports a @pattern".
+//!   writes anything. A permitted request is then served through
+//!   [`stated_refusal::StatedRefusal`], so a refusal of that operation's own constraints
+//!   quotes the value the request carried and is worded for the operation that was refused.
+//!   See "How this service reports a @pattern".
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. This service restates two things there: a `@pattern`
 //!   clause names the regex without the trait's anchors, and the clauses of ONE member
-//!   are stated with that member's expression ahead of its bounds
-//!   ([`stated_violations`]). See the inline note on that method for how to reword.
+//!   are stated in the order this endpoint holds them in ([`stated_violations`]). See the
+//!   inline note on that method for how to reword.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -51,30 +50,32 @@
 //! # The order this service states a member's clauses in
 //!
 //! A member that breaks SEVERAL of its requirements is refused with one clause per broken
-//! requirement, and this endpoint states the EXPRESSION the value had to match ahead of the
-//! bounds on it — the expression is the shape of the value and a length bound is a measure of
-//! it — with the members themselves left where the validating walk found them. The order is
-//! the tree's one derivation of it
-//! (`service_common::validation_message::in_pattern_first_order`), applied in
-//! [`stated_violations`] after the clauses are reworded and before the envelope is rendered,
-//! so only the ORDER changes: every clause, its member path and its requirement stay the
-//! framework's.
+//! requirement, and WHICH of them comes first is a fact about the POSITION — the operation and
+//! the member path a clause names — rather than about the constraint classes, the shape or the
+//! value: most of this endpoint's recorded refusals state a member's EXPRESSION clause ahead of
+//! the bounds on it, and the positions `clause_order` lists are recorded the other way round,
+//! for the very same shape at the same member name. That module owns which positions those are
+//! and nothing else; the expression-first order itself is the tree's one derivation of it
+//! (`service_common::validation_message::in_pattern_first_order`) and the other order is the
+//! one the validating walk collected. It is applied in [`stated_violations`], after the
+//! clauses are reworded and the values they quote restored and before the envelope is
+//! rendered, so only the ORDER changes: every clause, its member path and its requirement stay
+//! the framework's.
 //!
-//! Which member a violation belongs to is `(operation, member path)`: `CollectionName`,
-//! `CollectionGroupName` and `PolicyName` all declare the SAME trait and all sit at the
-//! member path `name`, so the path alone cannot tell a collection name from a policy
+//! Which member a violation belongs to is `(operation, member path)` for a second reason too:
+//! `CollectionName`, `CollectionGroupName` and `PolicyName` all declare the SAME trait and all
+//! sit at the member path `name`, so the path alone cannot tell a collection name from a policy
 //! name. The operation is not reachable at the framework's refusal seam —
-//! [`Service::override_refusal`] is handed the violations alone — so the operations whose
-//! input carries a `CollectionName` are served through [`CollectionNameRefusal`], which
-//! has the operation in scope as `O::NAME`. Every other operation keeps the framework's
-//! own sequence and is reworded through `override_refusal`.
+//! [`Service::override_refusal`] is handed the violations alone — so every operation is
+//! served through [`stated_refusal::StatedRefusal`], which has the operation in scope as
+//! `O::NAME` and the REQUEST in hand; `override_refusal` states the same clauses, in this
+//! endpoint's own order, for a refusal that reaches the framework's seam anyway.
 //!
-//! Two costs of serving those operations this way are deliberate: the wrapper reads the
-//! request a second time (the framework's own `deserialize_input` + `constraints::validate`,
-//! which the generated `run` then repeats), and a refusal it answers itself is not counted
-//! in the framework's per-operation telemetry. It answers ONLY the refusal whose clause the
-//! operation changes — every other request, refused or served, goes to the generated
-//! `ErasedOperation::run` untouched.
+//! Two costs of serving the operations that way are deliberate: EVERY request is read twice
+//! (the framework's own `deserialize_input` + `constraints::validate` here, which the generated
+//! `run` then repeats), and a refusal the wrapper answers itself is not counted in the
+//! framework's per-operation telemetry. A request it does not refuse is served by the
+//! generated `ErasedOperation::run` untouched.
 //!
 //! The model-derived half of this service — its identity, wire protocol, routing
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
@@ -99,10 +100,9 @@
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::{envelope, Violation, ViolationKind};
-use aws_smithy_schema_server::{constraints, ProtocolError};
 use smithy_server_runtime::{
-    http, BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext,
-    OperationRoutingTable, Refusal, Refused, Service,
+    http, BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
+    Refused, Service,
 };
 use std::sync::Arc;
 
@@ -118,11 +118,21 @@ pub mod authorization;
 /// take it into account.
 pub mod collection_rest;
 
+/// WHICH positions of this endpoint state a member's bound clause before the expression
+/// clause beside it, and which state the expression first: the one fact about a refusal's
+/// clause ORDER that is not derivable from the model.
+mod clause_order;
+
+/// One modelled operation served with its boundary refusals stated this endpoint's way: the
+/// value a clause quotes restored to the bytes the request carried, and the clause worded for
+/// the operation that was refused. Wired in [`Service::override_operation`], behind the gate.
+pub mod stated_refusal;
+
 /// The wire error code a boundary refusal carries, which is also this service's own
 /// modelled `ValidationException` (`smithy_query(query="shape", shape="ValidationException")`:
 /// "Thrown when the HTTP request contains invalid input or is missing required input").
 /// Rewording a refusal must not change it: a client branches on the code.
-const VALIDATION_EXCEPTION: &str = "ValidationException";
+pub(crate) const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// A boundary violation as this service STATES it when the operation is not known: a
 /// `@pattern` failure reports the trait's regex without its anchors.
@@ -217,14 +227,16 @@ fn is_collection_name(operation: &str, path: &str) -> bool {
 
 /// Every violation of ONE refusal as this service STATES it: each clause reworded for the
 /// operation ([`as_reported_by`], or [`as_reported`] where the seam holds no operation), then
-/// the clauses of each member put in the order this endpoint states them — the expression the
-/// value had to match ahead of the bounds on it, with the members left where the validating
-/// walk found them.
+/// the clauses of each member put in the order this endpoint states that POSITION in
+/// (`clause_order`), with the members left where the validating walk found them.
 ///
-/// The order is the tree's one derivation of it
-/// (`service_common::validation_message::in_pattern_first_order`); only the order changes, so
-/// a clause stated here cannot drift from the clause the framework words.
-fn stated_violations(operation: Option<&str>, violations: &[Violation]) -> Vec<Violation> {
+/// Only the order changes, so a clause stated here cannot drift from the clause the framework
+/// words; the rewording happens first, because what a clause states is decided before where it
+/// is stated.
+pub(crate) fn stated_violations(
+    operation: Option<&str>,
+    violations: &[Violation],
+) -> Vec<Violation> {
     let reworded: Vec<Violation> = violations
         .iter()
         .map(|violation| match operation {
@@ -232,10 +244,7 @@ fn stated_violations(operation: Option<&str>, violations: &[Violation]) -> Vec<V
             None => as_reported(violation),
         })
         .collect();
-    ::service_common::validation_message::in_pattern_first_order(&reworded)
-        .into_iter()
-        .cloned()
-        .collect()
+    clause_order::in_stated_clause_order(operation, &reworded)
 }
 
 /// A boundary violation of `operation` as this service STATES it: [`as_reported`], plus the
@@ -253,95 +262,6 @@ fn as_reported_by(operation: &str, violation: &Violation) -> Violation {
         kind: ViolationKind::Pattern(COLLECTION_NAME_REPORTED_PATTERN.to_string()),
         ..stated
     }
-}
-
-/// One modelled operation, served with the constraint refusals whose clause depends on
-/// WHICH operation was refused stated this service's way.
-///
-/// The violations come from the framework's own deserializer and constraint walk, so not
-/// one modelled constraint is restated here, and the response comes from the framework's
-/// own refusal renderer, so the status, the envelope and the error code are the ones the
-/// generated sequence would have answered with. What the wrapper adds is the single fact
-/// that sequence's refusal seam cannot see: the operation, which a per-operation wrapper
-/// has as `O::NAME`.
-struct CollectionNameRefusal<O> {
-    operation: O,
-}
-
-impl<O> CollectionNameRefusal<O> {
-    /// Wrap one operation, already constructed from the shared engine.
-    fn new(operation: O) -> Self {
-        Self { operation }
-    }
-}
-
-impl<O> ErasedOperation for CollectionNameRefusal<O>
-where
-    O: Operation + ErasedOperation,
-{
-    fn run<'r>(
-        &'r self,
-        svc: &'r dyn Service,
-        req: &'r RtRequest,
-        ctx: &'r OperationContext<'r>,
-    ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // Computed before the await: `&dyn ErasedServiceDefinition` is not `Sync` and
-            // this future is, so nothing read off the definition may cross one.
-            if let Some(refusal) = operation_stated_refusal::<O>(svc, req) {
-                return refusal;
-            }
-            self.operation.run(svc, req, ctx).await
-        })
-    }
-
-    /// The wrapped operation's modelled auth schemes: wrapping an operation must not
-    /// change which schemes sign it.
-    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        self.operation.auth_schemes()
-    }
-}
-
-/// `O`'s refusal of `req` when the clause it states depends on the operation, else `None`
-/// so the generated sequence serves the request as it always does.
-///
-/// `None` covers every request this wrapper has no reason to answer: one the model accepts,
-/// one the codec cannot read at all (a serialization failure is not a refusal, and the
-/// framework words it per protocol), and one whose violations read the same with the
-/// operation known as without it — a `@length` bound, an absent member, or a `@pattern` on
-/// any member but a collection name.
-fn operation_stated_refusal<O: Operation>(
-    svc: &dyn Service,
-    req: &RtRequest,
-) -> Option<RtResponse> {
-    let definition = svc.definition();
-    // The protocol the generated sequence would read this request with: the author's
-    // override when there is one, else the model-derived protocol.
-    let protocol = svc
-        .override_protocol()
-        .unwrap_or_else(|| definition.protocol());
-    let mut deserializer = protocol.deserialize_input(req, O::INPUT_SCHEMA).ok()?;
-    let input = <O::Input as DeserializableStruct>::deserialize(&mut *deserializer).ok()?;
-    drop(deserializer);
-
-    let violations = constraints::validate(&input, O::INPUT_SCHEMA);
-    let stated = stated_violations(Some(O::NAME), &violations);
-    // Nothing for this wrapper to answer when knowing the operation changes no clause: the
-    // request then goes to the generated sequence, whose refusal seam states the very same
-    // violations through `override_refusal` — the same rewording and the same clause order,
-    // minus the one fact only an operation-scoped wrapper has.
-    if stated == stated_violations(None, &violations) {
-        return None;
-    }
-    let chosen = Refused {
-        code: VALIDATION_EXCEPTION.to_string(),
-        message: envelope(&stated)?,
-    };
-    Some(definition.refusal_response(
-        ProtocolError::Invalid(violations),
-        Some(chosen),
-        req,
-    ))
 }
 
 /// The `com-amazonaws-opensearchserverless-opensearchserverless` emulated service: the generated [`ServiceDefinition`] plus
@@ -366,12 +286,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     credentialed_data_plane: CredentialedDataPlane<Eng>,
     /// EVERY modelled operation of this service behind [`authorization::Gated`], so IAM's
     /// decision about the action is taken before the operation reads or writes anything.
-    /// The three operations named in [`COLLECTION_NAME_MEMBERS`] are served, once IAM
-    /// permits the call, through [`CollectionNameRefusal`] — the wrapper the request would
-    /// have reached without the gate — and every other one through the generated table's own
-    /// operation. Keyed by the routing key the protocol resolves, which is the key the
-    /// generated table uses, and built from the SAME shared engine, so a wrapped operation
-    /// reads and writes the one store.
+    /// Every one of them is then served, once IAM permits the call, through
+    /// [`stated_refusal::StatedRefusal`] — which refuses the request the operation's own
+    /// constraints refuse, stating each clause this endpoint's way, and hands every other
+    /// request to the operation it holds. Keyed by the routing key the protocol resolves,
+    /// which is the key the generated table uses, and every operation in it is built from the
+    /// SAME shared engine, so a wrapped operation reads and writes the one store.
     gated: OperationRoutingTable,
 }
 
@@ -402,26 +322,12 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// operation out would serve an unauthorized caller the very resources the policy withholds.
 fn gated_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingTable {
     let mut table = OperationRoutingTable::new();
-    /// Judge one operation per line, served from the generated routing table once IAM
-    /// permits the call, and keyed by its operation shape name — the routing key
-    /// `ServerHttpProtocol::routing_key` resolves and the generated table is keyed by.
+    /// Judge one operation per line, served — once IAM permits the call — through the
+    /// wrapper that states its refusals this endpoint's way, which hands every request it
+    /// does not refuse to the operation it holds, built from the shared engine. Keyed by its
+    /// operation shape name: the routing key `ServerHttpProtocol::routing_key` resolves and
+    /// the generated table is keyed by.
     macro_rules! gated {
-        ($($module:ident :: $operation:ident),+ $(,)?) => {
-            $(
-                table.add_operation(
-                    <crate::ops::$module::$operation<Eng> as Operation>::NAME,
-                    Box::new(authorization::Gated::<
-                        crate::ops::$module::$operation<Eng>,
-                        Eng,
-                    >::new(Arc::clone(engine))) as Box<dyn ErasedOperation>,
-                );
-            )+
-        };
-    }
-    /// The same, for the operations whose input carries a `CollectionName`: a permitted
-    /// request is served through [`CollectionNameRefusal`], so a `@pattern` refusal of a
-    /// collection name still reports the class this service's own name validator reports.
-    macro_rules! gated_stating_a_collection_name {
         ($($module:ident :: $operation:ident),+ $(,)?) => {
             $(
                 table.add_operation(
@@ -431,7 +337,7 @@ fn gated_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutin
                         Eng,
                     >::serving(
                         Arc::clone(engine),
-                        Box::new(CollectionNameRefusal::new(
+                        Box::new(stated_refusal::StatedRefusal::of(
                             crate::ops::$module::$operation::new(Arc::clone(engine)),
                         )) as Box<dyn ErasedOperation>,
                     )) as Box<dyn ErasedOperation>,
@@ -440,12 +346,14 @@ fn gated_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutin
         };
     }
     gated!(
+        batch_get_collection::BatchGetCollection,
         batch_get_collection_group::BatchGetCollectionGroup,
         batch_get_effective_lifecycle_policy::BatchGetEffectiveLifecyclePolicy,
         batch_get_lifecycle_policy::BatchGetLifecyclePolicy,
         batch_get_vpc_endpoint::BatchGetVpcEndpoint,
         cancel_ingestion_job::CancelIngestionJob,
         create_access_policy::CreateAccessPolicy,
+        create_collection::CreateCollection,
         create_collection_group::CreateCollectionGroup,
         create_index::CreateIndex,
         create_ingestion_job::CreateIngestionJob,
@@ -473,6 +381,7 @@ fn gated_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutin
         get_security_policy::GetSecurityPolicy,
         list_access_policies::ListAccessPolicies,
         list_collection_groups::ListCollectionGroups,
+        list_collections::ListCollections,
         list_ingestion_jobs::ListIngestionJobs,
         list_ingestion_streams::ListIngestionStreams,
         list_lifecycle_policies::ListLifecyclePolicies,
@@ -491,11 +400,6 @@ fn gated_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutin
         update_security_config::UpdateSecurityConfig,
         update_security_policy::UpdateSecurityPolicy,
         update_vpc_endpoint::UpdateVpcEndpoint,
-    );
-    gated_stating_a_collection_name!(
-        batch_get_collection::BatchGetCollection,
-        create_collection::CreateCollection,
-        list_collections::ListCollections,
     );
     table
 }
@@ -593,9 +497,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // and the operation it names is the one served — wrapped in
         // [`authorization::Gated`], so IAM's decision about the action is taken BEFORE the
         // handler runs as AWS takes it ahead of the service, and then in
-        // [`CollectionNameRefusal`] for the operations whose input carries a
-        // `CollectionName`, so a `@pattern` refusal of a collection name reports the class
-        // this service's name validator reports rather than the member's trait. Every
+        // [`stated_refusal::StatedRefusal`], which states a refusal of that operation's own
+        // constraints this endpoint's way — the value a clause quotes restored to the bytes
+        // the request carried, a collection name's expression reported as the class this
+        // service's name validator reports, and that position's own clause order. Every
         // operation this service publishes is in that table; a key the model does not name
         // resolves to `None` here, so the router's routing-error path is untouched.
         //
@@ -618,10 +523,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this service
         // reword it. This service restates two things: a `@pattern` clause names the regex
         // without the trait's anchors, the way the aoss endpoint does (see
-        // [`as_reported`]), and one member's clauses run expression-first (see
-        // [`stated_violations`]). Everything else — the envelope, the error code, the
-        // members' own order — stays the framework's, and a refusal this service states
-        // exactly as the framework does keeps the framework's own wording by answering
+        // [`as_reported`]), and one member's clauses run in the order recorded for that
+        // position (see [`stated_violations`]). Everything else — the envelope, the error
+        // code, the members' own order — stays the framework's, and a refusal this service
+        // states exactly as the framework does keeps the framework's own wording by answering
         // `None`.
         let Refusal::Invalid(violations) = refusal else {
             return None;

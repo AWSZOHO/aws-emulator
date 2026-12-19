@@ -9,18 +9,23 @@
 //! and this service's refusal wording all take part, exactly as they do for an SDK client.
 //! The harness is the one `collection_lifecycle` owns; nothing is rebuilt here.
 //!
-//! The rule under test: when one member breaks SEVERAL of its requirements, the aggregated
-//! `ValidationException` message states that member's EXPRESSION clause ahead of the bounds
-//! on it, with the members themselves left in the order the validating walk found them —
-//! everything else about the refusal (the status, the error code, the count, each clause's
-//! own words) unchanged.
+//! The rule under test: when one member breaks SEVERAL of its requirements, WHICH clause the
+//! aggregated `ValidationException` message states first is a fact about the POSITION — the
+//! operation and the member path a clause names — and not about the constraint classes, the
+//! shape or the value. `CancelIngestionJob`'s `collectionId` and `UpdateCollectionGroup`'s
+//! `id` are recorded stating the bound clause the validating walk collected first, while
+//! `GetIngestionJob`'s and `ListIngestionJobs`' `collectionId` — the same `CollectionId`
+//! shape, at the same member name, with the same two requirements and a value of the same
+//! length — are recorded stating the EXPRESSION clause first, which every position but those
+//! two is stated in. Everything else about the refusal (the status, the error code, the
+//! count, each clause's own words, the order of the MEMBERS) is unchanged.
 //!
-//! The table spans what the rule generalises over: four constrained shapes (`CollectionId`,
-//! `CollectionName`, `IngestionJobId`, `PolicyVersion`), a floor and a ceiling as the bound
-//! the expression precedes, a direct member and a list element, a member reached through
-//! this service's own operation-scoped refusal wrapper and one reached through the
-//! framework's seam, two members of ONE request, and a member that broke only one
-//! requirement — not the one request the issue quoted.
+//! The table spans what the rule generalises over: both orders; four constrained shapes
+//! (`CollectionId`, `CollectionGroupId`, `CollectionName`, `IngestionJobId`, `PolicyVersion`);
+//! a floor and a ceiling as the bound beside the expression, so the bound CLASS is shown not
+//! to decide it; the same member path on an operation stated each way; two members of ONE
+//! request stated in different orders, so the operation is shown not to decide it on its own;
+//! a direct member and a list element; and a member that broke only one requirement.
 
 use serde_json::{json, Value};
 
@@ -34,7 +39,8 @@ const EMPTY_RULES: &str = r#"{"Rules":[]}"#;
 const GOOD_JOB_ID: &str = "abcdefghij0123456789";
 
 /// A `CollectionId` the model accepts (`@length(min: 3, max: 40)`, `^[a-z0-9]{3,40}$`), so a
-/// row that refuses another member is refused on that member alone.
+/// row that refuses another member is refused on that member alone. `CollectionGroupId`
+/// declares the same bounds and the same expression.
 const GOOD_COLLECTION_ID: &str = "abc123";
 
 /// One clause of the aggregated message, as the framework words it: the quoted value, the
@@ -78,7 +84,7 @@ struct Row {
 }
 
 #[tokio::test]
-async fn a_members_expression_clause_is_stated_before_its_bound_clauses() {
+async fn a_members_clauses_are_stated_in_the_order_recorded_for_that_position() {
     let router = emulator();
 
     // The stored policy the `policyVersion` row updates; its own name is well inside
@@ -95,8 +101,11 @@ async fn a_members_expression_clause_is_stated_before_its_bound_clauses() {
     );
 
     // 41 lowercase alphanumerics: one past `CollectionId`'s ceiling, which its anchored
-    // `^[a-z0-9]{3,40}$` therefore also refuses.
+    // `^[a-z0-9]{3,40}$` therefore also refuses. Two of them, differing only in their
+    // characters, so a row stated expression-first and one stated bound-first carry values
+    // of the same length and the same character class.
     let over_long_id = format!("zq0{}", "a".repeat(38));
+    let other_over_long_id = "c".repeat(41);
     // 19 lowercase letters: one short of `IngestionJobId`'s floor, which its own expression
     // admits — so that member states a single clause.
     let short_job_id = "a".repeat(19);
@@ -121,12 +130,54 @@ async fn a_members_expression_clause_is_stated_before_its_bound_clauses() {
             ],
         },
         Row {
-            case: "the same two requirements on a write operation's collection id",
+            // The same shape, the same member name and the same two requirements as the row
+            // above, at the position recorded the other way round.
+            case: "the collection id of the write recorded bound-first, past the ceiling",
+            operation: "CancelIngestionJob",
+            request: json!({
+                "collectionId": other_over_long_id,
+                "ingestionJobId": GOOD_JOB_ID,
+            }),
+            clauses: vec![
+                clause(&other_over_long_id, "collectionId", &at_most(40)),
+                clause(
+                    &other_over_long_id,
+                    "collectionId",
+                    &expression("[a-z0-9]{3,40}"),
+                ),
+            ],
+        },
+        Row {
+            // The bound CLASS does not decide the order: the same position below its FLOOR
+            // is stated bound-first too.
+            case: "the same position below the floor instead of past the ceiling",
             operation: "CancelIngestionJob",
             request: json!({ "collectionId": "Z0", "ingestionJobId": GOOD_JOB_ID }),
             clauses: vec![
-                clause("Z0", "collectionId", &expression("[a-z0-9]{3,40}")),
                 clause("Z0", "collectionId", &at_least(3)),
+                clause("Z0", "collectionId", &expression("[a-z0-9]{3,40}")),
+            ],
+        },
+        Row {
+            // Nor does the OPERATION on its own: the other member of the very same request
+            // is stated expression-first.
+            case: "two members of one request, each in its own recorded order",
+            operation: "CancelIngestionJob",
+            request: json!({ "collectionId": "Z0", "ingestionJobId": "JOB" }),
+            clauses: vec![
+                clause("Z0", "collectionId", &at_least(3)),
+                clause("Z0", "collectionId", &expression("[a-z0-9]{3,40}")),
+                clause("JOB", "ingestionJobId", &expression("[a-z0-9]+")),
+                clause("JOB", "ingestionJobId", &at_least(20)),
+            ],
+        },
+        Row {
+            case: "a collection group id past the ceiling, recorded bound-first",
+            operation: "UpdateCollectionGroup",
+            request: json!({ "id": "q".repeat(41) }),
+            clauses: vec![
+                clause(&"q".repeat(41), "id", &at_most(40)),
+                clause(&"q".repeat(41), "id", &expression("[a-z0-9]{3,40}")),
             ],
         },
         Row {
@@ -139,7 +190,7 @@ async fn a_members_expression_clause_is_stated_before_its_bound_clauses() {
             ],
         },
         Row {
-            case: "two members of one request, each breaking both of its requirements",
+            case: "two members of one request, both stated expression-first",
             operation: "GetIngestionJob",
             request: json!({ "collectionId": "zq", "ingestionJobId": "JOB" }),
             clauses: vec![
@@ -213,25 +264,15 @@ async fn a_members_expression_clause_is_stated_before_its_bound_clauses() {
             "case {case:?}: expected the clauses in the order {clauses:?}, got {stated:?}"
         );
 
-        // The expression clause of each member precedes that member's bounds, stated as a
-        // position rather than as text, so a reordering that happened to read alike still
-        // fails here.
-        for member in ["collectionId", "ingestionJobId", "name", "policyVersion"] {
-            let at_member = |needle: &str| {
-                stated
-                    .match_indices(&format!("at '{member}' failed to satisfy constraint: {needle}"))
-                    .map(|(index, _)| index)
-                    .next()
+        // Each clause's position is asserted as a position and not only as text, so a
+        // reordering that happened to read alike still fails here.
+        let mut from = 0;
+        for expected in &clauses {
+            let at = stated[from..].find(expected.as_str()).map(|at| at + from);
+            let Some(at) = at else {
+                panic!("case {case:?}: expected the clause {expected:?} after byte {from} of {stated:?}");
             };
-            let pattern_at = at_member("Member must satisfy regular expression pattern:");
-            let length_at = at_member("Member must have length");
-            if let (Some(pattern_at), Some(length_at)) = (pattern_at, length_at) {
-                assert!(
-                    pattern_at < length_at,
-                    "case {case:?}: expected {member}'s expression clause before its length \
-                     clause, got {stated:?}"
-                );
-            }
+            from = at + expected.len();
         }
     }
 }
