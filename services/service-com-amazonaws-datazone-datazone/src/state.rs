@@ -230,6 +230,13 @@ pub use asset_types::*;
 mod managed_asset_types;
 pub use managed_asset_types::*;
 
+/// Which API families a domain serves at all, decided by the `DomainVersion` it was created
+/// at. A concern of its own, so it lives in its own module beside this one; everything it
+/// declares is re-exported here, so a handler reaches it as `crate::state::…` like the rest
+/// of the store.
+mod domain_versions;
+pub use domain_versions::*;
+
 /// The span the emulator takes to finish a lifecycle step it reports as in progress (a
 /// listing being published becoming `ACTIVE`), and the span a domain a delete has reported
 /// `DELETED` is still readable for before its record is reaped.

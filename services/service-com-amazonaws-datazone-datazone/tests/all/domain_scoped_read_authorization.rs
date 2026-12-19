@@ -32,7 +32,7 @@
 //! The harness (`Emulator`, `Answer`) is the one every suite in this crate drives the
 //! service with.
 
-use crate::harness::{Emulator, SETTLED};
+use crate::harness::{with_domain_version_v2, Emulator, SETTLED};
 use serde_json::json;
 
 /// Domain identifiers no domain in the store carries, each satisfying `DomainId`'s
@@ -175,7 +175,10 @@ fn unstored_resource_reads() -> Vec<Read> {
 /// Create a domain with one of every resource the reads address, through the same HTTP
 /// surface a client uses.
 async fn served(dz: &Emulator, domain_name: &str) -> Served {
-    let created = dz.create_domain(json!({ "name": domain_name })).await;
+    // At the version that serves the account-pool family one of the reads addresses.
+    let created = dz
+        .create_domain(with_domain_version_v2(json!({ "name": domain_name })))
+        .await;
     assert_eq!(
         created.status, 201,
         "creating domain {domain_name:?}: expected 201, got {} {:?}",

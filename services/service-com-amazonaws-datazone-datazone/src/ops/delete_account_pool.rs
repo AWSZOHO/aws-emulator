@@ -141,7 +141,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         use crate::state::{
-            not_permitted_message, now_ms, ResourceKind, DOMAIN_STATUS_DELETED,
+            not_permitted_message, now_ms, ResourceKind,
+            API_NOT_SUPPORTED_FOR_DOMAIN_VERSION_MESSAGE, DOMAIN_STATUS_DELETED,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -162,6 +163,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: not_permitted_message(Self::NAME),
                 },
             )
+            .into());
+        }
+
+        // Account pools are a capability of the newer domain version only, so on a domain
+        // of any other version this whole API family is unavailable: the delete is refused
+        // for the domain's VERSION — and removes nothing — rather than reported as a pool
+        // the domain does not hold.
+        if store.refuses_v2_only_api(&input.domain_identifier) {
+            return Err(DeleteAccountPoolErrorModeled::ValidationException(ValidationException {
+                message: API_NOT_SUPPORTED_FOR_DOMAIN_VERSION_MESSAGE.to_string(),
+            })
             .into());
         }
 

@@ -14,7 +14,7 @@
 //! Every case drives the service over HTTP and reads the id off the response body, so an
 //! id minted anywhere other than the one mint this service shares would still be caught.
 
-use crate::harness::{accounts, Emulator};
+use crate::harness::{accounts, with_domain_version_v2, Emulator};
 use serde_json::{json, Value};
 
 /// How many characters a generated DataZone resource id has. Recorded behaviour: every
@@ -116,8 +116,11 @@ const SCHEMA_COLUMNS: [&str; 2] = ["order_id", "region"];
 async fn every_generated_resource_id_is_a_fourteen_character_lowercase_body() {
     let dz = Emulator::new();
 
-    // Row 1 and 2: a domain id, and the root domain unit id minted beside it.
-    let created_domain = dz.create_domain(json!({ "name": "id-shape-domain" })).await;
+    // Row 1 and 2: a domain id, and the root domain unit id minted beside it. The domain
+    // is created at the version that serves the account-pool family of row 9.
+    let created_domain = dz
+        .create_domain(with_domain_version_v2(json!({ "name": "id-shape-domain" })))
+        .await;
     let domain = minted_from("CreateDomain.id", &created_domain, 201, "id");
     let root_unit = minted_from(
         "CreateDomain.rootDomainUnitId",

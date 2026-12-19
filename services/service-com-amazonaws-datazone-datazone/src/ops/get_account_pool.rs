@@ -161,7 +161,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        use crate::state::{date_time, now_ms};
+        use crate::state::{date_time, now_ms, API_NOT_SUPPORTED_FOR_DOMAIN_VERSION_MESSAGE};
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetAccountPoolErrorModeled::InternalServerException(InternalServerException {
@@ -182,6 +182,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: crate::state::not_permitted_message(Self::NAME),
                 },
             )
+            .into());
+        }
+
+        // Account pools are a capability of the newer domain version only, so on a domain
+        // of any other version this whole API family is unavailable — reading a pool
+        // included: the request is refused for the domain's VERSION rather than answered as
+        // a pool the domain does not hold.
+        if store.refuses_v2_only_api(&input.domain_identifier) {
+            return Err(GetAccountPoolErrorModeled::ValidationException(ValidationException {
+                message: API_NOT_SUPPORTED_FOR_DOMAIN_VERSION_MESSAGE.to_string(),
+            })
             .into());
         }
 

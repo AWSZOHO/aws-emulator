@@ -240,7 +240,7 @@ fn assert_members(label: &str, source: &str, answer: &Value, expected: &Map<Stri
 #[tokio::test]
 async fn an_update_patches_the_stored_pool_and_is_reported_by_get() {
     let dz = Emulator::new();
-    let domain = dz.available_domain("update-account-pool").await;
+    let domain = dz.available_v2_domain("update-account-pool").await;
 
     for case in patch_cases() {
         let (id, created) = create_pool(&dz, &domain, case.label, case.create.clone()).await;
@@ -329,7 +329,7 @@ async fn an_update_patches_the_stored_pool_and_is_reported_by_get() {
 #[tokio::test]
 async fn an_update_touches_only_the_pool_it_names() {
     let dz = Emulator::new();
-    let domain = dz.available_domain("update-account-pool-isolation").await;
+    let domain = dz.available_v2_domain("update-account-pool-isolation").await;
 
     // Three pools of the same domain, so a patch of one is checked against the others.
     let mut pools: Vec<(String, Value)> = Vec::new();
@@ -396,9 +396,9 @@ async fn an_update_touches_only_the_pool_it_names() {
 #[tokio::test]
 async fn an_update_needs_a_domain_and_a_pool_the_store_holds() {
     let dz = Emulator::new();
-    let domain = dz.available_domain("update-account-pool-prerequisites").await;
+    let domain = dz.available_v2_domain("update-account-pool-prerequisites").await;
     let elsewhere = dz
-        .available_domain("update-account-pool-other-domain")
+        .available_v2_domain("update-account-pool-other-domain")
         .await;
     let (pool, _) = create_pool(&dz, &domain, "prerequisites", static_pool()).await;
 
@@ -484,7 +484,7 @@ async fn an_update_needs_a_domain_and_a_pool_the_store_holds() {
 #[tokio::test]
 async fn a_patch_outside_a_modelled_constraint_is_refused_and_stores_nothing() {
     let dz = Emulator::new();
-    let domain = dz.available_domain("update-account-pool-constraints").await;
+    let domain = dz.available_v2_domain("update-account-pool-constraints").await;
     let (pool, created) = create_pool(&dz, &domain, "constraints", handler_pool()).await;
     let stored = merged(&created, &json!({}));
 
@@ -639,7 +639,7 @@ fn epoch_seconds(answer: &Value, member: &str, label: &str) -> f64 {
 #[tokio::test]
 async fn successive_updates_accumulate_and_every_reader_reports_the_patched_pool() {
     let dz = Emulator::new();
-    let domain = dz.available_domain("update-account-pool-successive").await;
+    let domain = dz.available_v2_domain("update-account-pool-successive").await;
     let (pool, created) = create_pool(&dz, &domain, "successive", static_pool()).await;
 
     // One pool patched step after step: each step is applied to the pool as the step

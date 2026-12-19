@@ -26,7 +26,7 @@
 //!    hold — one nothing created, one of another domain, one an earlier delete removed —
 //!    is refused as not found, and a domain this store serves none of denies the call.
 
-use crate::harness::{accounts, Emulator};
+use crate::harness::{accounts, with_domain_version_v2, Emulator};
 use serde_json::{json, Value};
 // The one `ResolutionStrategy` member as the service stores it, so a drift between the
 // constant and the value on the wire fails here.
@@ -140,8 +140,13 @@ fn pool_cases() -> Vec<PoolCase> {
 
 /// An available domain plus the `rootDomainUnitId` it reports: a new pool must belong
 /// to that unit, so the test needs both.
+///
+/// The domain is created at the version that serves the account-pool API family
+/// ([`with_domain_version_v2`]), which is a prerequisite of every case here.
 async fn available_domain_with_root(dz: &Emulator, name: &str) -> (String, String) {
-    let created = dz.create_domain(json!({ "name": name })).await;
+    let created = dz
+        .create_domain(with_domain_version_v2(json!({ "name": name })))
+        .await;
     assert_eq!(
         created.status, 201,
         "creating domain {name:?}: expected 201, got {} {:?}",
@@ -392,7 +397,9 @@ async fn an_account_pool_needs_a_domain_that_exists_and_is_available() {
     // A domain that is NOT available cannot take a pool: it is reported in a non-terminal
     // status, so the request conflicts with that status.
     let unsettled = dz
-        .create_domain(json!({ "name": "pool-domain-being-deleted" }))
+        .create_domain(with_domain_version_v2(
+            json!({ "name": "pool-domain-being-deleted" }),
+        ))
         .await;
     assert_eq!(
         unsettled.status, 201,

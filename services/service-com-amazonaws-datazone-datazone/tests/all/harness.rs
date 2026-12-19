@@ -103,6 +103,22 @@ pub(crate) fn with_domain_execution_role(mut body: Value) -> Value {
     body
 }
 
+/// `body` as a `CreateDomain` request for a domain at the version that serves the API
+/// families the older version does not — the account pools a V2 domain resolves accounts
+/// from.
+///
+/// A create that names no `domainVersion` gets the older one
+/// (`crate::state`'s `DEFAULT_DOMAIN_VERSION`), so a suite driving one of those families has
+/// to state the version its domain is created at.
+pub(crate) fn with_domain_version_v2(mut body: Value) -> Value {
+    if let Some(object) = body.as_object_mut() {
+        object.entry("domainVersion").or_insert_with(|| {
+            json!(service_com_amazonaws_datazone_datazone::state::DOMAIN_VERSION_V2)
+        });
+    }
+    body
+}
+
 /// `count` distinct accounts for an account pool's `accountSource`, each with one supported
 /// region: the account ids are twelve digits (`AwsAccountId`, `^\d{12}$`) built from the
 /// index.
@@ -351,6 +367,22 @@ impl Emulator {
     /// precondition every project case needs.
     pub(crate) async fn available_domain(&self, name: &str) -> String {
         let created = self.create_domain(json!({ "name": name })).await;
+        assert_eq!(
+            created.status, 201,
+            "creating domain {name:?}: expected 201, got {} {:?}",
+            created.status, created.body
+        );
+        let id = created.s("id");
+        self.await_domain_status(&id, "AVAILABLE").await;
+        id
+    }
+
+    /// [`Self::available_domain`] for a domain at the version that serves the account-pool
+    /// API family ([`with_domain_version_v2`]).
+    pub(crate) async fn available_v2_domain(&self, name: &str) -> String {
+        let created = self
+            .create_domain(with_domain_version_v2(json!({ "name": name })))
+            .await;
         assert_eq!(
             created.status, 201,
             "creating domain {name:?}: expected 201, got {} {:?}",

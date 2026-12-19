@@ -177,18 +177,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             caller_user_id, date_time, now_ms, validate_account_source, AccountPool,
-            DOMAIN_STATUS_AVAILABLE, MAX_ACCOUNT_POOLS_PER_DOMAIN,
+            API_NOT_SUPPORTED_FOR_DOMAIN_VERSION_MESSAGE, DOMAIN_STATUS_AVAILABLE,
+            MAX_ACCOUNT_POOLS_PER_DOMAIN,
         };
-
-        // The constraints the model declares INSIDE the `AccountSource` union: the
-        // boundary validator does not walk a union's active member, so they are checked
-        // here. The refusal names the member and its constraint, never the value sent.
-        if let Err(message) = validate_account_source(&input.account_source) {
-            return Err(
-                CreateAccountPoolErrorModeled::ValidationException(ValidationException { message })
-                    .into(),
-            );
-        }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateAccountPoolErrorModeled::InternalServerException(InternalServerException {
@@ -209,6 +200,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+
+        // Account pools are a capability of the newer domain version only, so on a domain
+        // of any other version this whole API family is unavailable: the call is refused
+        // for the domain's VERSION — before the body's own members are examined and before
+        // anything is stored — rather than minting a pool the domain cannot host.
+        if store.refuses_v2_only_api(&input.domain_identifier) {
+            return Err(CreateAccountPoolErrorModeled::ValidationException(ValidationException {
+                message: API_NOT_SUPPORTED_FOR_DOMAIN_VERSION_MESSAGE.to_string(),
+            })
+            .into());
+        }
+
+        // The constraints the model declares INSIDE the `AccountSource` union: the
+        // boundary validator does not walk a union's active member, so they are checked
+        // here. The refusal names the member and its constraint, never the value sent.
+        if let Err(message) = validate_account_source(&input.account_source) {
+            return Err(
+                CreateAccountPoolErrorModeled::ValidationException(ValidationException { message })
+                    .into(),
+            );
         }
 
         // The pool is created IN a domain, and the check above read this same store

@@ -37,7 +37,7 @@
 //! The harness (`Emulator`, `Answer`) is the one every suite in this crate drives the
 //! service with.
 
-use crate::harness::{Answer, Emulator};
+use crate::harness::{with_domain_version_v2, Answer, Emulator};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
@@ -327,7 +327,10 @@ async fn poll_until_domain_is_gone(dz: &Emulator, domain: &str) {
 /// Create a domain with a resource for every listing, through the same HTTP surface a
 /// client uses.
 async fn served(dz: &Emulator, domain_name: &str) -> Served {
-    let created = dz.create_domain(json!({ "name": domain_name })).await;
+    // At the version that serves the account-pool family one of the listings addresses.
+    let created = dz
+        .create_domain(with_domain_version_v2(json!({ "name": domain_name })))
+        .await;
     assert_eq!(
         created.status, 201,
         "creating domain {domain_name:?}: expected 201, got {} {:?}",

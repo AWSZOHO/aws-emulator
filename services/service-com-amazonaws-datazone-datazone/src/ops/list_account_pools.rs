@@ -175,7 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         use crate::state::{
             decode_page_token, encode_page_token, name_sort_key, now_ms, AccountPool,
-            SORT_FIELD_NAME, SORT_ORDER_DESCENDING,
+            API_NOT_SUPPORTED_FOR_DOMAIN_VERSION_MESSAGE, SORT_FIELD_NAME, SORT_ORDER_DESCENDING,
         };
         use std::collections::BTreeMap;
 
@@ -200,6 +200,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: crate::state::not_permitted_message(Self::NAME),
                 },
             )
+            .into());
+        }
+
+        // Account pools are a capability of the newer domain version only, so on a domain
+        // of any other version this whole API family is unavailable — reading it included:
+        // the listing is refused for the domain's VERSION rather than answered as a domain
+        // with no pools.
+        if store.refuses_v2_only_api(&input.domain_identifier) {
+            return Err(ListAccountPoolsErrorModeled::ValidationException(ValidationException {
+                message: API_NOT_SUPPORTED_FOR_DOMAIN_VERSION_MESSAGE.to_string(),
+            })
             .into());
         }
 

@@ -171,21 +171,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        use crate::state::{caller_user_id, date_time, now_ms, validate_account_source};
-
-        // The constraints the model declares INSIDE the `AccountSource` union: the
-        // boundary validator does not walk a union's active member, so an
-        // `accountSource` the request carries is checked here by the same rule
-        // `CreateAccountPool` applies. The refusal names the member and its constraint,
-        // never the value sent.
-        if let Some(account_source) = input.account_source.as_ref() {
-            if let Err(message) = validate_account_source(account_source) {
-                return Err(UpdateAccountPoolErrorModeled::ValidationException(
-                    ValidationException { message },
-                )
-                .into());
-            }
-        }
+        use crate::state::{
+            caller_user_id, date_time, now_ms, validate_account_source,
+            API_NOT_SUPPORTED_FOR_DOMAIN_VERSION_MESSAGE,
+        };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateAccountPoolErrorModeled::InternalServerException(InternalServerException {
@@ -206,6 +195,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+
+        // Account pools are a capability of the newer domain version only, so on a domain
+        // of any other version this whole API family is unavailable: the call is refused
+        // for the domain's VERSION — before the body's own members are examined and before
+        // anything is written — rather than updating a pool the domain cannot host.
+        if store.refuses_v2_only_api(&input.domain_identifier) {
+            return Err(UpdateAccountPoolErrorModeled::ValidationException(ValidationException {
+                message: API_NOT_SUPPORTED_FOR_DOMAIN_VERSION_MESSAGE.to_string(),
+            })
+            .into());
+        }
+
+        // The constraints the model declares INSIDE the `AccountSource` union: the
+        // boundary validator does not walk a union's active member, so an
+        // `accountSource` the request carries is checked here by the same rule
+        // `CreateAccountPool` applies. The refusal names the member and its constraint,
+        // never the value sent.
+        if let Some(account_source) = input.account_source.as_ref() {
+            if let Err(message) = validate_account_source(account_source) {
+                return Err(UpdateAccountPoolErrorModeled::ValidationException(
+                    ValidationException { message },
+                )
+                .into());
+            }
         }
 
         // The documented prerequisites, read under the same lock the write takes: a
