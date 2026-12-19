@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListLambdaFunctions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListLambdaFunctions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListLambdaFunctions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The AWS Lambda functions one instance is allowed to use, one page at a time: the ARNs
+//! `AssociateLambdaFunction` recorded on the instance its `InstanceId` names, in ascending
+//! ARN order — the key this page's cursor is cut on — with the cursor of the next page when
+//! records remain beyond it.
+//!
+//! Reporting only: every ARN is the one a stored record carries, so reading the set changes
+//! nothing a later caller sees, and an instance that has associated nothing reports the
+//! empty page. An `InstanceId` the account does not hold is this service's own 404, and a
+//! cursor this service never issued is the parameter it cannot act on (HTTP 400).
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +156,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListLambdaFunctions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListLambdaFunctionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListLambdaFunctions"))
+        let _ = ctx;
+        // The whole request is read BEFORE any state is resolved, so a request this service
+        // cannot act on is answered as the client-input fault it is whatever the store holds:
+        // the instance-plane path label by the one rule every operation addressing an instance
+        // applies (`crate::state::instance_label_refusal`).
+        if let Some(refusal) = crate::state::instance_label_refusal(&input.instance_id) {
+            return Err(ListLambdaFunctionsErrorModeled::InvalidRequestException(refusal).into());
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListLambdaFunctionsErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+
+        // A cursor this service never issued names no position in the scan, so it is refused as
+        // the parameter this operation cannot act on rather than read as a restart from the
+        // beginning: the modelled `InvalidParameterException` (HTTP 400) in the one sentence
+        // every paginated operation of this service states for that cause.
+        let cursor = match input.next_token.as_deref() {
+            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
+                ListLambdaFunctionsErrorModeled::InvalidParameterException(
+                    crate::state::invalid_next_token(),
+                )
+            })?),
+            None => None,
+        };
+
+        let store = state.lock();
+        // A function record hangs off an instance, so there is nothing to enumerate until that
+        // instance exists — including an identifier that named one until a delete retired it.
+        // Connect states ONE not-found sentence for a resource inside an instance
+        // (`crate::state::resource_not_found`), quoting nothing the request carried.
+        let instance = store.instances.get(&input.instance_id).ok_or_else(|| {
+            ListLambdaFunctionsErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+        // Reporting only: every ARN is projected from what the associate stored, so reading the
+        // set changes nothing a later caller sees.
+        let entries = instance.lambda_function_entries();
+        drop(store);
+
+        let (lambda_functions, next_token) = crate::state::paginate(
+            entries,
+            cursor.as_deref(),
+            input.max_results,
+            crate::state::LIST_LAMBDA_FUNCTIONS_DEFAULT_PAGE_SIZE,
+        );
+
+        Ok(ListLambdaFunctionsOutput {
+            // Always serialized, so an instance holding no function — and a page beyond the
+            // last one — is reported as the empty list rather than as an absent member.
+            lambda_functions: Some(lambda_functions),
+            next_token,
+        })
     }
 }

@@ -89,6 +89,16 @@ pub use integration_target::{
     GET_FUNCTION_CONFIGURATION_ACTION, INTEGRATION_FUNCTION_ACTIONS, INVOKE_FUNCTION_ACTION,
 };
 
+/// The AWS Lambda functions an instance is allowed to use: the record
+/// `AssociateLambdaFunction` writes and the page `ListLambdaFunctions` reports off it. Its
+/// own file because it is one concern of its own, and it is re-exported so a handler reaches
+/// it through `crate::state` like everything else here.
+mod lambda_functions;
+pub use lambda_functions::{
+    LambdaFunctionRecord, FUNCTION_ARN_PARAMETER, LAMBDA_FUNCTIONS_PER_INSTANCE_QUOTA,
+    LIST_LAMBDA_FUNCTIONS_DEFAULT_PAGE_SIZE,
+};
+
 /// The prompts of an instance: the record a create writes, the shapes a reader projects it
 /// to, and the one reading of the Amazon S3 location a prompt's audio file lives at. Its own
 /// file because it is one concern of its own, and it is re-exported so a handler reaches it
@@ -1318,6 +1328,11 @@ pub struct InstanceRecord {
     /// integration-association id — the records `CreateIntegrationAssociation` writes.
     /// Bounded by [`INTEGRATION_ASSOCIATIONS_PER_INSTANCE_QUOTA`].
     pub integration_associations: BTreeMap<String, IntegrationAssociationRecord>,
+    /// The AWS Lambda functions this instance is allowed to use, keyed by function ARN —
+    /// the records `AssociateLambdaFunction` writes and `ListLambdaFunctions` pages over
+    /// (see [`Self::lambda_function_entries`]). Bounded by
+    /// [`LAMBDA_FUNCTIONS_PER_INSTANCE_QUOTA`].
+    pub lambda_functions: BTreeMap<String, LambdaFunctionRecord>,
     /// This instance's test-case executions, keyed by execution id — the records
     /// `StartTestCaseExecution` (a scaffold of its own) writes and
     /// `ListTestCaseExecutions` pages over (see
@@ -1387,6 +1402,7 @@ impl InstanceRecord {
             attached_files_configurations: BTreeMap::new(),
             instance_attributes: BTreeMap::new(),
             integration_associations: BTreeMap::new(),
+            lambda_functions: BTreeMap::new(),
             test_case_executions: BTreeMap::new(),
             data_tables: BTreeMap::new(),
             prompts: BTreeMap::new(),

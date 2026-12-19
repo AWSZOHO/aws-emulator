@@ -11,7 +11,13 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#ListLambdaFunctionsRequest")]
+// `skip_validation` names the path label, for the reason
+// `crate::ops::types::associate_lambda_function_types` gives: this operation refuses it
+// itself, with its own modelled `InvalidRequestException`.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#ListLambdaFunctionsRequest",
+    skip_validation = ["InstanceId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListLambdaFunctionsInput {
     pub instance_id: String,

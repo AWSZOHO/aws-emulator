@@ -1,15 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateLambdaFunction
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateLambdaFunction`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AssociateLambdaFunction::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lets one instance use one AWS Lambda function: the function is recorded on the instance
+//! its `InstanceId` names, which is what `ListLambdaFunctions` reports off and what a flow
+//! of that instance may invoke.
+//!
+//! A `FunctionArn` that names no Lambda function names no function to allow, so it is the
+//! parameter this service cannot accept (HTTP 400) whatever the account holds; an
+//! `InstanceId` the account does not hold is this service's own 404; a function the
+//! instance already holds is the modelled 409, except where the request REPEATS the call
+//! that associated it (the same `@idempotencyToken` for the same function), which reports
+//! that association again; and an instance already holding as many functions as the store
+//! keeps is the modelled 402.
+//!
+//! The function itself is resolved against LAMBDA before anything is stored, because the
+//! operation exists so the instance can USE that function: a function Lambda states it does
+//! not hold is a 404 — in the sentence this service states for a resource of ANOTHER service
+//! a request referenced, not the one it states for a resource of its own — with nothing
+//! persisted, and a function it does hold is granted every action the service takes on an
+//! instance's function, one statement each for the service principal Amazon Connect uses it
+//! as, scoped both to the account that owns this instance and to this instance's ARN, so the
+//! instance can really use it afterwards. Both halves of that hop live in this crate's
+//! `state::integration_target` module, which every reference this service holds to a Lambda
+//! function is resolved through.
 //!
 //! ## Shape of an operation
 //!
@@ -177,18 +191,238 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateLambdaFunction` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateLambdaFunctionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // The whole request is read BEFORE any state is resolved: a member the service cannot
+        // accept is a client-input fault, so it is answered as one whatever the store happens
+        // to hold. Resolving first would report a missing resource for a request that was
+        // never valid, and would mask which member was wrong.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateLambdaFunction"))
+        // The instance-plane path label first, in this service's own words (`skip_validation`
+        // in `super::types::associate_lambda_function_types` keeps the boundary from refusing
+        // it with an error this operation does not model).
+        if let Some(refusal) = crate::state::instance_label_refusal(&input.instance_id) {
+            return Err(
+                AssociateLambdaFunctionErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+        // Then the function the request names. `FunctionArn` is "the Amazon Resource Name
+        // (ARN) for the Lambda function being associated", so a value that names no Lambda
+        // function names no function to allow: the parameter is not one this service accepts,
+        // whatever this account holds. The form is read by the same reader every other
+        // function reference of this service is read by
+        // (`crate::state::integration_function`), so an ARN of a function version is a
+        // function and an ARN of any other resource is not.
+        if crate::state::integration_function(&input.function_arn).is_none() {
+            return Err(
+                AssociateLambdaFunctionErrorModeled::InvalidParameterException(
+                    crate::state::invalid_parameter(crate::state::FUNCTION_ARN_PARAMETER),
+                )
+                .into(),
+            );
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+        let region = crate::state::request_region(ctx.parts());
+        // An empty token is no token: the member is `@idempotencyToken`, and a value carrying
+        // nothing identifies no earlier call to be the retry of.
+        let client_token = input.client_token.clone().filter(|token| !token.is_empty());
+
+        // The instance is resolved, a retry reported, a conflict and the bound refused and the
+        // grant's identifier minted under the lock; the guard is then RELEASED, because what
+        // follows asks Lambda about the function and no lock of this store is held across that
+        // call. Every check made here is made AGAIN when the record is written, so what is
+        // decided here is never the only decision.
+        let (grant_id, instance_arn) = {
+            let mut store = state.lock();
+            let instance = store
+                .instances
+                .get(&input.instance_id)
+                .ok_or_else(instance_not_found)?;
+
+            // `ClientToken` is `@idempotencyToken`: the call that carried it already
+            // associated this function, so the retry — the same token naming the same
+            // function — reports that association rather than conflicting with itself.
+            if let Some(token) = client_token.as_deref() {
+                if instance
+                    .lambda_function_associated_with_token(token, &input.function_arn)
+                    .is_some()
+                {
+                    return Ok(AssociateLambdaFunctionOutput);
+                }
+            }
+            // An instance holds one record per function, so a function it already holds is
+            // not being associated for the first time.
+            if instance.lambda_functions.contains_key(&input.function_arn) {
+                return Err(already_associated(&input.function_arn, &input.instance_id));
+            }
+            // The store is bounded: a record is kept until a caller disassociates it, so an
+            // associate that would grow this instance's map past the bound is refused.
+            if instance.lambda_functions.len()
+                >= crate::state::LAMBDA_FUNCTIONS_PER_INSTANCE_QUOTA
+            {
+                return Err(functions_quota_exceeded());
+            }
+
+            let instance_arn = instance.arn.clone();
+            // Minted once the request is known to be one this instance can take. Identifiers
+            // need not be contiguous: a refused associate simply leaves its id unused.
+            (store.mint_resource_id(), instance_arn)
+        };
+
+        // The operation exists so the instance can USE the function, so the function has to
+        // be there and the instance has to end up able to invoke it.
+        let mut granted = false;
+        match crate::state::function_answer(ctx, &region, &input.function_arn).await {
+            // Lambda stated it holds no such function: there is nothing to allow, and nothing
+            // is persisted.
+            crate::state::FunctionAnswer::NoSuchFunction => return Err(function_not_found()),
+            crate::state::FunctionAnswer::Held => {
+                // The whole grant, or none of it: the helper takes back any statement it
+                // wrote when a later one is refused.
+                if !crate::state::grant_instance_invoke(
+                    ctx,
+                    &region,
+                    &input.function_arn,
+                    &grant_id,
+                    &instance_arn,
+                )
+                .await
+                {
+                    // The function is there but the grant was not written, so the instance
+                    // could not invoke it: nothing is stored and no success is reported.
+                    return Err(grant_not_written());
+                }
+                granted = true;
+            }
+            // Lambda said nothing about the function — there is none mounted beside this
+            // service to ask — so the function is judged against nothing and the reference is
+            // stored as it stands.
+            crate::state::FunctionAnswer::Unanswered => {}
+        }
+
+        let record = crate::state::LambdaFunctionRecord {
+            function_arn: input.function_arn.clone(),
+            grant_id: grant_id.clone(),
+            client_token,
+        };
+
+        // The write, under the lock the hop above was not allowed to hold: the instance and
+        // what it already holds are read as they are NOW, so the checks the first pass made
+        // are made AGAIN here. Deciding them only once would let two associates racing on the
+        // same function both be stored, which is the one record per function this service
+        // keeps.
+        let refusal = {
+            let mut store = state.lock();
+            match store.instances.get_mut(&input.instance_id) {
+                None => Some(instance_not_found()),
+                Some(instance) => {
+                    if instance.lambda_functions.contains_key(&input.function_arn) {
+                        Some(already_associated(&input.function_arn, &input.instance_id))
+                    } else if instance.lambda_functions.len()
+                        >= crate::state::LAMBDA_FUNCTIONS_PER_INSTANCE_QUOTA
+                    {
+                        Some(functions_quota_exceeded())
+                    } else {
+                        instance
+                            .lambda_functions
+                            .insert(input.function_arn.clone(), record);
+                        None
+                    }
+                }
+            }
+        };
+        if let Some(refusal) = refusal {
+            // The record was not stored, so the grant made for it is taken back: a refused
+            // associate leaves nothing behind on the function either.
+            if granted {
+                crate::state::revoke_instance_invoke(
+                    ctx,
+                    &region,
+                    &input.function_arn,
+                    &grant_id,
+                )
+                .await;
+            }
+            return Err(refusal);
+        }
+
+        Ok(AssociateLambdaFunctionOutput)
     }
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) an `InstanceId` that resolved to no
+/// instance is refused with: this service's fixed not-found sentence, as every operation
+/// whose addressed resource lives INSIDE an instance words it
+/// ([`crate::state::resource_not_found`]).
+fn instance_not_found() -> AssociateLambdaFunctionError {
+    AssociateLambdaFunctionErrorModeled::ResourceNotFoundException(
+        crate::state::resource_not_found(),
+    )
+    .into()
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) a `FunctionArn` whose function LAMBDA
+/// states it does not hold is refused with: the sentence this service states for a resource
+/// of another service a request referenced
+/// ([`crate::state::referenced_resource_not_found`]), which is not the sentence it states for
+/// a resource of its own.
+fn function_not_found() -> AssociateLambdaFunctionError {
+    AssociateLambdaFunctionErrorModeled::ResourceNotFoundException(
+        crate::state::referenced_resource_not_found(),
+    )
+    .into()
+}
+
+/// The modelled `ResourceConflictException` (HTTP 409) a function this instance already holds
+/// is refused with, naming the function and the instance that already holds it.
+///
+/// One function, so both passes over the store — the one before the function is resolved and
+/// the one that writes the record — refuse the same cause in the same words.
+fn already_associated(function_arn: &str, instance_id: &str) -> AssociateLambdaFunctionError {
+    AssociateLambdaFunctionErrorModeled::ResourceConflictException(ResourceConflictException {
+        message: Some(format!(
+            "The Lambda function {function_arn} is already associated with instance \
+             {instance_id}"
+        )),
+    })
+    .into()
+}
+
+/// The modelled `ServiceQuotaExceededException` (HTTP 402) an instance already holding as
+/// many functions as the store keeps is refused with; the sentence names the bound it is
+/// about.
+fn functions_quota_exceeded() -> AssociateLambdaFunctionError {
+    AssociateLambdaFunctionErrorModeled::ServiceQuotaExceededException(
+        ServiceQuotaExceededException {
+            message: Some(format!(
+                "The maximum number of Lambda functions ({}) for this instance has been \
+                 reached; disassociate a function before associating another",
+                crate::state::LAMBDA_FUNCTIONS_PER_INSTANCE_QUOTA
+            )),
+            // The modelled `reason` union carries only an attached-file reason, which this
+            // bound is not one of.
+            reason: None,
+        },
+    )
+    .into()
+}
+
+/// The modelled `InternalServiceException` (HTTP 500) for a function Lambda holds that it
+/// would not write the instance's grant on: the function is there, but the instance cannot
+/// use it, which is not the success this operation reports.
+fn grant_not_written() -> AssociateLambdaFunctionError {
+    AssociateLambdaFunctionErrorModeled::InternalServiceException(InternalServiceException {
+        message: Some(
+            "the function could not be granted this instance's invocation".to_string(),
+        ),
+    })
+    .into()
+}
+
+/// The modelled `InternalServiceException` (HTTP 500) for an engine that does not carry this
+/// service's store at all.
+fn store_unavailable() -> AssociateLambdaFunctionError {
+    AssociateLambdaFunctionErrorModeled::InternalServiceException(InternalServiceException {
+        message: Some("the Amazon Connect store is unavailable".to_string()),
+    })
+    .into()
 }

@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateLambdaFunction
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateLambdaFunction`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateLambdaFunction::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Takes one AWS Lambda function back off one instance: the record
+//! `AssociateLambdaFunction` wrote is dropped, so `ListLambdaFunctions` no longer reports it
+//! and no flow of that instance may invoke it any more.
+//!
+//! The resource this operation ADDRESSES is the instance (the function travels as a query
+//! parameter), so an `InstanceId` the account does not hold is this service's own 404 and a
+//! function the instance does not hold is not: dropping a function that is not there leaves
+//! the instance in exactly the state the request asked for, which is what makes a removal
+//! idempotent. A `FunctionArn` that names no Lambda function is read the way the associate
+//! reads it — the parameter this service cannot accept (HTTP 400) — so one member is not read
+//! two ways by the two halves of one plane.
+//!
+//! The grant the associate left on the function is taken back here, because it was written
+//! for a record that is now gone. Lambda's answer is not the caller's business — the record is
+//! removed either way — so a function Lambda no longer holds does not turn this removal into a
+//! failure. The hop into Lambda lives in this crate's `state::integration_target` module.
 //!
 //! ## Shape of an operation
 //!
@@ -173,18 +181,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateLambdaFunction` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateLambdaFunctionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateLambdaFunction"))
+        // The whole request is read BEFORE any state is resolved, so a request this service
+        // cannot act on is answered as the client-input fault it is whatever the store holds:
+        // the instance-plane path label first (`crate::state::instance_label_refusal`), then
+        // the function the request names, by the reader the associate reads it with.
+        if let Some(refusal) = crate::state::instance_label_refusal(&input.instance_id) {
+            return Err(
+                DisassociateLambdaFunctionErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+        if crate::state::integration_function(&input.function_arn).is_none() {
+            return Err(
+                DisassociateLambdaFunctionErrorModeled::InvalidParameterException(
+                    crate::state::invalid_parameter(crate::state::FUNCTION_ARN_PARAMETER),
+                )
+                .into(),
+            );
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+        let region = crate::state::request_region(ctx.parts());
+
+        // The record is removed under the lock; the guard is then RELEASED, because taking the
+        // grant back asks Lambda and no lock of this store is held across that call.
+        let removed = {
+            let mut store = state.lock();
+            // The instance is the resource this operation addresses, so an identifier the
+            // account does not hold is the one refusal here. Connect states ONE not-found
+            // sentence for a resource of its own (`crate::state::resource_not_found`), quoting
+            // nothing the request carried.
+            let instance = store
+                .instances
+                .get_mut(&input.instance_id)
+                .ok_or_else(instance_not_found)?;
+            // A function the instance does not hold is not a refusal: the instance already
+            // holds no record of it, which is the state the request asked for.
+            instance.lambda_functions.remove(&input.function_arn)
+        };
+
+        // The record was what the function's grant was written for, so a record that is gone
+        // leaves no grant on it: every statement the associate wrote carries that record's own
+        // identifier, which is what is taken back here.
+        if let Some(removed) = removed {
+            crate::state::revoke_instance_invoke(
+                ctx,
+                &region,
+                &removed.function_arn,
+                &removed.grant_id,
+            )
+            .await;
+        }
+
+        Ok(DisassociateLambdaFunctionOutput)
     }
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) an `InstanceId` that resolved to no
+/// instance is refused with: this service's fixed not-found sentence, as every operation whose
+/// addressed resource lives INSIDE an instance words it
+/// ([`crate::state::resource_not_found`]).
+fn instance_not_found() -> DisassociateLambdaFunctionError {
+    DisassociateLambdaFunctionErrorModeled::ResourceNotFoundException(
+        crate::state::resource_not_found(),
+    )
+    .into()
+}
+
+/// The modelled `InternalServiceException` (HTTP 500) for an engine that does not carry this
+/// service's store at all.
+fn store_unavailable() -> DisassociateLambdaFunctionError {
+    DisassociateLambdaFunctionErrorModeled::InternalServiceException(InternalServiceException {
+        message: Some("the Amazon Connect store is unavailable".to_string()),
+    })
+    .into()
 }

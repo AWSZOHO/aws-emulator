@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#AssociateLambdaFunctionRequest")]
+// `skip_validation` names the path label: this operation refuses it itself, in this
+// service's own words and with its OWN modelled `InvalidRequestException`
+// (`crate::state::instance_label_refusal`), so the boundary validator must not refuse it
+// with a framework `ValidationException` this operation does not model first.
+// `skip_validation` drops only that member's constraint traits; every other member of this
+// shape is still validated at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#AssociateLambdaFunctionRequest",
+    skip_validation = ["InstanceId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct AssociateLambdaFunctionInput {
     pub instance_id: String,
