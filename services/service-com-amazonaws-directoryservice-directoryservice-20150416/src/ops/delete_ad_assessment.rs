@@ -2,16 +2,21 @@
 
 //! @op DeleteADAssessment
 //!
-//! Deletes one stored directory assessment: resolves the `AssessmentId` against
-//! [`crate::state`], removes the record — "all associated data", so the configuration
-//! and status go with it — and answers with the id it removed, freeing one slot of the
-//! account's CUSTOMER assessment quota.
+//! Deletes one stored directory assessment: removes the record the `AssessmentId` names from
+//! [`crate::state`] — "all associated data", so the configuration and status go with it —
+//! and answers with the id the request named, freeing one slot of the account's CUSTOMER
+//! assessment quota.
 //!
-//! Two rules from this operation's own documentation: "You cannot delete
-//! system-initiated assessments", which is refused with the modelled
-//! `UnsupportedOperationException`, and "you can delete customer-created assessments
-//! even if they are in progress", so a record whose clock-owed status transition has
-//! not fallen due yet is deleted like any other.
+//! The delete is TOLERANT of an id the account holds no assessment for: there is nothing to
+//! remove, so it answers the id back rather than refusing, and a teardown that runs twice
+//! converges. Absence is reported by the READS (`DescribeADAssessment`, `ListADAssessments`),
+//! which neither name nor describe an assessment nothing started.
+//!
+//! One rule from this operation's own documentation refuses a record the store DOES hold:
+//! "You cannot delete system-initiated assessments", answered with the modelled
+//! `UnsupportedOperationException`. The other, "you can delete customer-created assessments
+//! even if they are in progress", is why a record whose clock-owed status transition has not
+//! fallen due yet is deleted like any other.
 //!
 //! ## Shape of an operation
 //!
@@ -156,39 +161,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.advance_clock(::std::time::SystemTime::now());
 
-        let assessment = store.assessments.get(&input.assessment_id).ok_or_else(|| {
-            DeleteADAssessmentErrorModeled::EntityDoesNotExistException(crate::state::refusal(
-                crate::state::no_such_assessment(&input.assessment_id),
-            ))
-        })?;
+        // The delete is TOLERANT of an absent record: Directory Service answers an
+        // assessment id the account never started with the id echoed back rather than with a
+        // refusal, so a teardown that runs twice — or a reconciler deleting what may already
+        // be gone — converges. The reads are what report absence: `DescribeADAssessment` on
+        // the same id still refuses it, before and after this call.
+        let held = store.assessments.get(&input.assessment_id);
 
         // "You cannot delete system-initiated assessments" — decided from the stored
         // record's own `ReportType`, so it holds for every assessment the service ever
-        // creates for itself, not only for the ones this operation was called with.
-        if assessment.report_type != crate::state::ASSESSMENT_REPORT_TYPE_CUSTOMER {
-            return Err(
-                DeleteADAssessmentErrorModeled::UnsupportedOperationException(
-                    crate::state::refusal(format!(
-                        "Directory assessment {id} is {report_type}-initiated and cannot be \
-                         deleted",
-                        id = assessment.assessment_id,
-                        report_type = assessment.report_type
-                    )),
-                )
-                .into(),
-            );
+        // creates for itself, not only for the ones this operation was called with. It can
+        // only be decided for a record the store HOLDS; there is no report type to read for
+        // an id it holds none for.
+        if let Some(assessment) = held {
+            if assessment.report_type != crate::state::ASSESSMENT_REPORT_TYPE_CUSTOMER {
+                return Err(
+                    DeleteADAssessmentErrorModeled::UnsupportedOperationException(
+                        crate::state::refusal(format!(
+                            "Directory assessment {id} is {report_type}-initiated and cannot \
+                             be deleted",
+                            id = assessment.assessment_id,
+                            report_type = assessment.report_type
+                        )),
+                    )
+                    .into(),
+                );
+            }
         }
 
         // "You can delete customer-created assessments even if they are in progress",
-        // so a record whose status transition is still owed needs no further check. The
-        // id is taken from the REMOVED record, so the answer cannot name an assessment
-        // the store still holds.
-        let removed = store
-            .assessments
-            .remove(&input.assessment_id)
-            .ok_or_else(crate::state::state_unavailable)?;
+        // so a record whose status transition is still owed needs no further check. A record
+        // the store holds leaves it here, freeing one slot of the account's CUSTOMER quota;
+        // for an id it holds none for there is nothing to remove and nothing changes.
+        store.assessments.remove(&input.assessment_id);
+        // The id the answer carries is the one the request named, which for a record that was
+        // held is the id it was keyed by: the output member is "the unique identifier of the
+        // deleted directory assessment", and after this call the store holds no assessment
+        // under it either way.
         Ok(DeleteADAssessmentOutput {
-            assessment_id: Some(removed.assessment_id),
+            assessment_id: Some(input.assessment_id),
         })
     }
 }

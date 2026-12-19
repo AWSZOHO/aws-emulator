@@ -79,13 +79,16 @@ pub const RADIUS_SHARED_SECRET_REQUIRED: &str =
 /// The `ClientException` diagnostic a disable is refused with when the directory carries no
 /// RADIUS configuration to withdraw.
 ///
-/// The mirror of [`radius_already_enabled`], worded from the request the same way: the act
-/// the call could not perform, the fact that refused it and the directory the request named,
-/// in the same class the enable's own refusal is answered in. [`refusal`] appends the request
-/// id, once.
+/// Directory Service's own sentence for that refusal, whose only variable part is the
+/// directory the request named: it states the act it cannot perform, the fact that refuses it
+/// and that directory, and closes with a full stop. `ClientException` is this family's
+/// catch-all class, so the SENTENCE is the only thing that tells a caller there is no
+/// configuration to withdraw — an "ensure RADIUS off" step reads it to converge — which is
+/// why its fixed text is the service's wording rather than one worded here. [`refusal`]
+/// appends the request id, once.
 #[must_use]
 pub fn radius_not_enabled(directory_id: &str) -> String {
-    format!("Could not disable radius as it is not enabled for directory: {directory_id}")
+    format!("Cannot disable as radius is not enabled for directory {directory_id}.")
 }
 
 /// One directory's RADIUS configuration.

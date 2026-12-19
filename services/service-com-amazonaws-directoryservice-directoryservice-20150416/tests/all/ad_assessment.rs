@@ -15,8 +15,9 @@
 //! and in whether a security group was given; the exactly-one-input rule over every
 //! combination of the two mutually exclusive members; the clock-owed status transition
 //! over both input forms; pagination over a table of page sizes spanning 1, several,
-//! exactly the record count and past it; the delete over an in-flight and a settled
-//! record; and the account quota at its published bound and one past it.
+//! exactly the record count and past it; the delete over an in-flight record, a settled one,
+//! a record the service started for itself and an id the account never started at all; and
+//! the account quota at its published bound and one past it.
 //!
 //! The suite closes on the operation an assessment EXISTS for: `CreateHybridAD`, which
 //! "creates a hybrid directory that connects your self-managed Active Directory (AD)
@@ -725,27 +726,66 @@ async fn deleting_an_assessment_removes_it_from_the_inventory() {
         "after the delete"
     );
 
-    // A second delete of the same id, and a delete of an id that never existed, are
-    // both reported rather than silently accepted.
-    for case in [middle.as_str(), "da-abcdefabcdefabcdef"] {
-        refused(
+    // A second delete of the same id, and a delete of an id that never existed, are both
+    // ACCEPTED with the id echoed back: the delete is tolerant of an absent record, so an
+    // idempotent teardown converges. Each leaves the inventory as it found it.
+    for (case, id) in [
+        ("a repeated delete of the same id", middle.as_str()),
+        ("an id the account never started", "da-abcdefabcdefabcdef"),
+    ] {
+        let answer = ok(
             &router,
             "DeleteADAssessment",
-            json!({ "AssessmentId": case }),
+            json!({ "AssessmentId": id }),
+            case,
+        )
+        .await;
+        assert_eq!(
+            answer["AssessmentId"],
+            json!(id),
+            "case {case:?}: expected the requested id echoed back, got {answer}"
+        );
+        // The reads are what report absence, before and after such a delete.
+        refused(
+            &router,
+            "DescribeADAssessment",
+            json!({ "AssessmentId": id }),
             "EntityDoesNotExistException",
             case,
         )
         .await;
+        let still: Vec<String> = list_all(&router, case)
+            .await
+            .iter()
+            .map(|summary| string(summary, "AssessmentId", case))
+            .collect();
+        assert_eq!(
+            still,
+            vec![first.clone(), last.clone()],
+            "case {case:?}: expected the inventory untouched, got {still:?}"
+        );
     }
 
-    // A settled assessment deletes the same way an in-flight one does.
-    tokio::time::sleep(PAST_ONE_SPAN).await;
-    let settled = describe(&router, &last, "a settled assessment").await;
+    // A settled assessment deletes the same way an in-flight one does. The terminal status is
+    // waited for as the CONDITION a client's waiter polls for, rather than for a span of time,
+    // so no case's outcome depends on how fast the host runs.
+    let case = "a settled assessment";
+    let settled = crate::harness::poll_until_reported(
+        case,
+        "the assessment run to settle",
+        crate::harness::POLL_DEADLINE,
+        || async {
+            describe(&router, &last, case).await["Status"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        },
+        |status: &String| status != STATUS_IN_PROGRESS,
+    )
+    .await;
     assert_eq!(
-        settled["Status"],
-        json!(STATUS_FAILED),
-        "case {:?}: expected the terminal status before the delete, got {settled}",
-        "a settled assessment"
+        settled, STATUS_FAILED,
+        "case {case:?}: expected the terminal status before the delete, got {settled:?}"
     );
     ok(
         &router,
@@ -765,6 +805,200 @@ async fn deleting_an_assessment_removes_it_from_the_inventory() {
         "case {:?}: expected only the undeleted assessment, got {left:?}",
         "after both deletes"
     );
+}
+
+/// Seed an assessment Directory Service started for ITSELF — a `SYSTEM` one, whose delete
+/// this operation refuses — and answer its id.
+///
+/// The seeded record is the CUSTOMER one above with its `ReportType` moved, so the only
+/// difference between the two rows below is the member the refusal is decided from.
+fn system_assessment(engine: &engine::InMemoryEngine) -> String {
+    let assessment_id = successful_assessment(
+        engine,
+        Some("system-started.example.com"),
+        &["10.9.2.10", "10.9.3.10"],
+        &["i-0a1b2c3d", "i-1a2b3c4d"],
+        "vpc-0a1b2c3d",
+        &["subnet-0a1b2c3d", "subnet-1a2b3c4d"],
+    );
+    let store = state::service_state(engine).expect("this service's store");
+    let mut store = store.lock();
+    store
+        .assessments
+        .get_mut(&assessment_id)
+        .expect("the seeded assessment")
+        .report_type = REPORT_TYPE_SYSTEM.to_string();
+    assessment_id
+}
+
+/// RULE: the assessment delete is TOLERANT of an absent record — a well-formed `AssessmentId`
+/// the account holds no assessment for is answered 200 with that id echoed back, leaving the
+/// inventory exactly as it was — so deleting what may already be gone converges; a record the
+/// store does hold is removed the same way, unless it is system-initiated ("You cannot delete
+/// system-initiated assessments"), which stays and is refused with the modelled
+/// `UnsupportedOperationException`; and a value outside the modelled `AssessmentId` pattern
+/// is refused by validation before either.
+///
+/// The rows differ along what the rule generalises over: whether the store holds a record for
+/// the id, how the record got there (started through the operation, started by the service),
+/// how many times the delete is repeated, and whether the id is of the modelled form at all.
+#[tokio::test]
+async fn the_delete_accepts_an_id_the_account_holds_no_assessment_for() {
+    let (router, engine) = service_with_its_store();
+
+    let held = start(
+        &router,
+        json!({
+            "AssessmentConfiguration": configuration(
+                "delete-tolerance.example.com",
+                ["10.9.0.10", "10.9.1.10"],
+                ["i-0a1b2c3d", "mi-1a2b3c4d"],
+            )
+        }),
+        "a record the account started",
+    )
+    .await;
+    let system = system_assessment(&engine);
+
+    // (case, the id the delete names, the modelled error code it is refused with — none for a
+    // row the delete must serve).
+    let rows: Vec<(String, String, Option<&str>)> = vec![
+        (
+            "a well-formed id the account never started".to_string(),
+            ABSENT_ASSESSMENT_IDS[0].to_string(),
+            None,
+        ),
+        (
+            "that same never-started id again".to_string(),
+            ABSENT_ASSESSMENT_IDS[0].to_string(),
+            None,
+        ),
+        (
+            "another never-started id, at the top of the id space".to_string(),
+            ABSENT_ASSESSMENT_IDS[1].to_string(),
+            None,
+        ),
+        (
+            "a third, at the bottom of it".to_string(),
+            ABSENT_ASSESSMENT_IDS[2].to_string(),
+            None,
+        ),
+        (
+            "a record the account started".to_string(),
+            held.clone(),
+            None,
+        ),
+        (
+            "that record again, once it is gone".to_string(),
+            held.clone(),
+            None,
+        ),
+        (
+            "a system-initiated record".to_string(),
+            system.clone(),
+            Some("UnsupportedOperationException"),
+        ),
+        (
+            "that system-initiated record again".to_string(),
+            system.clone(),
+            Some("UnsupportedOperationException"),
+        ),
+    ];
+
+    for (case, assessment_id, refused_with) in &rows {
+        let case = case.as_str();
+        match refused_with {
+            None => {
+                let answer = ok(
+                    &router,
+                    "DeleteADAssessment",
+                    json!({ "AssessmentId": assessment_id }),
+                    case,
+                )
+                .await;
+                assert_eq!(
+                    answer["AssessmentId"],
+                    json!(assessment_id),
+                    "case {case:?}: expected the requested id echoed back, got {answer}"
+                );
+                // Nothing the store still holds answers to that id afterwards.
+                refused(
+                    &router,
+                    "DescribeADAssessment",
+                    json!({ "AssessmentId": assessment_id }),
+                    "EntityDoesNotExistException",
+                    case,
+                )
+                .await;
+            }
+            Some(code) => {
+                refused(
+                    &router,
+                    "DeleteADAssessment",
+                    json!({ "AssessmentId": assessment_id }),
+                    code,
+                    case,
+                )
+                .await;
+                // The refusal removed nothing: the record is still reported.
+                let described = describe(&router, assessment_id, case).await;
+                assert_eq!(
+                    described["ReportType"],
+                    json!(REPORT_TYPE_SYSTEM),
+                    "case {case:?}: expected the refused record to stay, got {described}"
+                );
+            }
+        }
+    }
+
+    // Exactly the record no delete could remove is left: the absent ids never added one, and
+    // the started one is gone.
+    let left: Vec<String> = list_all(&router, "after every delete")
+        .await
+        .iter()
+        .map(|summary| string(summary, "AssessmentId", "after every delete"))
+        .collect();
+    assert_eq!(
+        left,
+        vec![system],
+        "case {:?}: expected only the system-initiated record to be left, got {left:?}",
+        "after every delete"
+    );
+
+    // A value the modelled pattern does not admit is refused ahead of all of that, by
+    // validation — the pattern is `AssessmentId`'s own
+    // (`smithy_query(query="shape",shape="AssessmentId")`): one hex digit short, one too
+    // many, a non-hex digit, an upper-case digit and the wrong prefix.
+    for value in [
+        "da-0123456789abcdef0",
+        "da-0123456789abcdef012",
+        "da-0123456789abcdef0z",
+        "da-0123456789ABCDEF01",
+        "assessment-0123456789abcdef01",
+    ] {
+        let (status, parsed) = call(
+            &router,
+            "DeleteADAssessment",
+            json!({ "AssessmentId": value }),
+        )
+        .await;
+        assert_eq!(
+            (status, parsed["__type"].as_str().unwrap_or_default()),
+            (400, "ValidationException"),
+            "case {value:?}: expected the boundary's validation envelope, got {status} \
+             with {parsed}"
+        );
+        let stated = parsed["message"].as_str().unwrap_or_default();
+        assert_eq!(
+            stated,
+            format!(
+                "1 validation error detected: Value '{value}' at 'assessmentId' failed to \
+                 satisfy constraint: Member must satisfy regular expression pattern: \
+                 ^da-[0-9a-f]{{18}}$"
+            ),
+            "case {value:?}: expected the pattern clause, got {stated:?}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -764,6 +764,112 @@ async fn settled_in_service(
     }
 }
 
+/// RULE: the rules of that group are STORED rules of the owner of security groups, not a
+/// listing this service composes — the owner reports each of them on its own, every inbound one
+/// sourced from the directory VPC's block — so the AWS-authored baseline is something a client
+/// can manage: revoking ONE of those rules takes exactly that rule away and leaves every other
+/// rule of the group standing.
+#[tokio::test]
+async fn the_authored_rules_are_stored_rules_a_client_can_read_one_by_one_and_revoke() {
+    let network = network().await;
+    let router = &network.router;
+    let ec2 = ec2_client(&EmbeddedEmulator::from_router(router.clone()));
+    let case = "revoking the LDAP rule of a Managed Microsoft AD's group";
+
+    let subnets = vec![network.client[0].clone(), network.client[1].clone()];
+    let directory_id = create_in(
+        router,
+        Kind::MicrosoftAd,
+        "storedrules.example.com",
+        &subnets[0].vpc,
+        &subnets,
+        case,
+    )
+    .await;
+    let group_id = string(
+        &described_in_service(router, &directory_id, case).await[Kind::MicrosoftAd.placement()],
+        "SecurityGroupId",
+        case,
+    );
+    let expected_block = block_of_vpc(&ec2, &vpc_of(&ec2, &subnets[0].id).await).await;
+
+    // Each authored permission is a rule the owner holds of its own, reported one by one by the
+    // operation a client diffing or revoking that baseline reads.
+    let stored = ec2
+        .describe_security_group_rules()
+        .filters(
+            ::aws_sdk_ec2::types::Filter::builder()
+                .name("group-id")
+                .values(&group_id)
+                .build(),
+        )
+        .send()
+        .await
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: EC2 must report the rules of {group_id}: {error:?}")
+        });
+    let rules = stored.security_group_rules();
+    let inbound: Vec<&::aws_sdk_ec2::types::SecurityGroupRule> = rules
+        .iter()
+        .filter(|rule| rule.is_egress() == Some(false))
+        .collect();
+    assert_eq!(
+        inbound.len(),
+        DOCUMENTED_CONTROLLER_INGRESS.len(),
+        "case {case:?}: expected one stored inbound rule per authored permission, got {rules:?}"
+    );
+    for rule in &inbound {
+        assert_eq!(
+            rule.cidr_ipv4(),
+            Some(expected_block.as_str()),
+            "case {case:?}: expected every stored inbound rule of {group_id} to carry the \
+             directory VPC's own block ({expected_block}), got {rule:?}"
+        );
+    }
+
+    // One rule of that set, revoked the way a client manages its own — by protocol, port range
+    // and source, which is what the group has to be holding for the revoke to find it.
+    let before = protocol_ports(group_reported_by_ec2(&ec2, &group_id, case).await.ip_permissions());
+    let revoked = ec2
+        .revoke_security_group_ingress()
+        .group_id(&group_id)
+        .ip_permissions(
+            ::aws_sdk_ec2::types::IpPermission::builder()
+                .ip_protocol("tcp")
+                .from_port(389)
+                .to_port(389)
+                .ip_ranges(
+                    ::aws_sdk_ec2::types::IpRange::builder()
+                        .cidr_ip(&expected_block)
+                        .build(),
+                )
+                .build(),
+        )
+        .send()
+        .await
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: the revoke of an authored rule must be served: {error:?}")
+        });
+    assert_eq!(
+        revoked.r#return(),
+        Some(true),
+        "case {case:?}: expected the revoke to report the rule taken away, got {revoked:?}"
+    );
+
+    let after = protocol_ports(group_reported_by_ec2(&ec2, &group_id, case).await.ip_permissions());
+    let taken: Vec<&(String, i32, i32)> = before.iter().filter(|rule| !after.contains(rule)).collect();
+    assert_eq!(
+        taken,
+        vec![&("tcp".to_string(), 389, 389)],
+        "case {case:?}: expected exactly the revoked LDAP rule to be gone, got {taken:?}"
+    );
+    assert_eq!(
+        after.len(),
+        before.len() - 1,
+        "case {case:?}: expected every other rule of the group to stand, got {after:?}"
+    );
+}
+
 /// RULE: the security group provisioned for a directory's servers is authored REACHABLE — it
 /// carries the inbound rules of the directory protocol traffic those servers answer, every one
 /// of them sourced from the block of the VPC the servers were placed in rather than from a

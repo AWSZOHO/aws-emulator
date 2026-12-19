@@ -3171,16 +3171,23 @@ impl Directory {
     /// with, or — where the create named none — the default that member's own documentation
     /// states, "IPv4 or IPv6 based on the provided subnet capabilities".
     ///
+    /// That documented default names the two SINGLE-family values and nothing else, so the
+    /// default is one of them: [`NETWORK_TYPE_IPV4`] for a placement with IPv4 capability and
+    /// [`NETWORK_TYPE_IPV6`] only for one that is IPv6-only. [`NETWORK_TYPE_DUAL_STACK`] is a
+    /// setting a directory reaches only because a request ASKED for it — a create that names
+    /// it, or a `NETWORK` `UpdateDirectorySetup` that moves the directory to it — and is
+    /// never read off a placement, so a caller can still tell a dual-stack directory from a
+    /// single-family one sitting in dual-capable subnets.
+    ///
     /// A subnet's capability is which address families its blocks are of, which is a fact of
     /// the account's network rather than of the request: the create read it off the service
     /// that owns subnets and kept it with the placement ([`SubnetNetwork::carries_ipv6`]),
-    /// so the default is reported from the network the directory was really placed in —
-    /// [`NETWORK_TYPE_DUAL_STACK`] where those subnets carry both families,
-    /// [`NETWORK_TYPE_IPV6`] where they carry IPv6 alone and [`NETWORK_TYPE_IPV4`] where
-    /// they carry IPv4 alone. A directory whose placement resolved to no subnet at all
-    /// reports none: there is no capability to read, and nothing is invented for it.
-    /// THE one place that member is derived, so every operation that reports a directory
-    /// reports the same network type.
+    /// so the default is reported from the network the directory was really placed in. A
+    /// directory whose placement resolved to no subnet at all reports none: there is no
+    /// capability to read, and nothing is invented for it.
+    /// THE one place that member is derived ([`directory_network::default_network_type`] is
+    /// the default rule itself), so every operation that reports a directory reports the
+    /// same network type.
     fn reported_network_type(&self) -> Option<String> {
         if let Some(requested) = self.network_type.clone() {
             return Some(requested);
@@ -3193,12 +3200,7 @@ impl Directory {
             .subnet_networks
             .values()
             .any(|network| network.cidr_block.is_some());
-        match (carries_ipv4, carries_ipv6) {
-            (true, true) => Some(NETWORK_TYPE_DUAL_STACK.to_string()),
-            (false, true) => Some(NETWORK_TYPE_IPV6.to_string()),
-            (true, false) => Some(NETWORK_TYPE_IPV4.to_string()),
-            (false, false) => None,
-        }
+        directory_network::default_network_type(carries_ipv4, carries_ipv6).map(str::to_string)
     }
 
     /// This directory's Regions as the modelled `RegionsInfo`.

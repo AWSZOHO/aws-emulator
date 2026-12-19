@@ -1632,9 +1632,10 @@ fn radius_already_enabled_message(directory_id: &str) -> String {
     )
 }
 
-/// The diagnostic a disable with nothing to withdraw is refused with.
+/// The diagnostic a disable with nothing to withdraw is refused with: Directory Service's own
+/// sentence, whose only variable part is the directory the request named.
 fn radius_not_enabled_message(directory_id: &str) -> String {
-    format!("Could not disable radius as it is not enabled for directory: {directory_id}")
+    format!("Cannot disable as radius is not enabled for directory {directory_id}.")
 }
 
 /// The RADIUS status `directory_id` reports, or the empty string while it reports none.

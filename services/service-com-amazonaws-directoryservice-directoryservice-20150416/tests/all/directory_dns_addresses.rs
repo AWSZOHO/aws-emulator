@@ -826,9 +826,11 @@ async fn associate_ipv6(ec2: &::aws_sdk_ec2::Client, vpc: &str, subnet_id: &str)
 
 /// RULE: a directory reports the `NetworkType` its create was called with, and where the
 /// create named none it reports the default that member's own documentation states — "the
-/// default value is IPv4 or IPv6 based on the provided subnet capabilities" — read from the
-/// address families the subnets its servers were placed in really carry, as the owner of
-/// subnets reports them. A directory placed in no subnet at all reports none.
+/// default value is IPv4 or IPv6 based on the provided subnet capabilities" — which is one of
+/// the two SINGLE-family values, read from the address families the subnets its servers were
+/// placed in really carry, as the owner of subnets reports them: IPv4 wherever those subnets
+/// have IPv4 capability, even when they carry IPv6 as well. A directory placed in no subnet
+/// at all reports none.
 ///
 /// The rows differ along what the rule generalises over: the create operation and directory
 /// type, whether the request names a network type itself, and what the chosen subnets carry
@@ -915,7 +917,8 @@ async fn the_network_type_a_directory_reports_follows_the_subnets_it_was_placed_
     }
 
     // The account now gives ONE of those subnets an IPv6 block too, through EC2 itself, so
-    // the pair carries both families.
+    // the pair carries both families — which still defaults to the single-family IPv4: the
+    // dual value is a setting a request asks for, not one read off a placement.
     let ec2 = ec2_client(&EmbeddedEmulator::from_router(router.clone()));
     let case = "a Managed Microsoft AD in subnets carrying both families";
     let ipv6_block = associate_ipv6(&ec2, &network.vpc, &ipv4_only[0].id).await;
@@ -934,9 +937,16 @@ async fn the_network_type_a_directory_reports_follows_the_subnets_it_was_placed_
     let described = describe_one(router, &directory_id, case).await;
     assert_eq!(
         described["NetworkType"].as_str(),
-        Some("Dual-stack"),
-        "case {case:?}: expected the default to follow the subnets' capabilities, got \
-         {described}"
+        Some("IPv4"),
+        "case {case:?}: expected the documented default to be the SINGLE-family value the \
+         placement's IPv4 capability gives, never the dual one, got {described}"
+    );
+    assert!(
+        described["DnsIpv6Addrs"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "case {case:?}: expected a directory of the default network type to publish no IPv6 \
+         DNS addresses, got {described}"
     );
     // And the directory created in the same subnets BEFORE the association still reports
     // what they carried then: the capability is read off the owner of subnets when the

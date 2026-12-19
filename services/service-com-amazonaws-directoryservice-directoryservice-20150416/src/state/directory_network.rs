@@ -67,6 +67,28 @@ pub struct SubnetNetwork {
     pub vpc_id: Option<String>,
 }
 
+/// The `NetworkType` a directory whose create named none reports, from which address
+/// families the subnets its servers were placed in carry.
+///
+/// `NetworkType`'s own documentation states the default: "The default value is IPv4 or IPv6
+/// based on the provided subnet capabilities". It names the two SINGLE-family values and
+/// nothing else, so a placement with IPv4 capability defaults to [`super::NETWORK_TYPE_IPV4`]
+/// — whether or not those subnets ALSO carry IPv6 — and only an IPv6-only placement defaults
+/// to [`super::NETWORK_TYPE_IPV6`]. [`super::NETWORK_TYPE_DUAL_STACK`] is never a default: a
+/// directory carries it only because a request asked for it, at the create or through a
+/// `NETWORK` `UpdateDirectorySetup`, which is what makes that upgrade observable at all.
+///
+/// `None` where the placement resolved to no subnet: there is no capability to read, and
+/// nothing is invented for it.
+#[must_use]
+pub fn default_network_type(carries_ipv4: bool, carries_ipv6: bool) -> Option<&'static str> {
+    match (carries_ipv4, carries_ipv6) {
+        (true, _) => Some(super::NETWORK_TYPE_IPV4),
+        (false, true) => Some(super::NETWORK_TYPE_IPV6),
+        (false, false) => None,
+    }
+}
+
 /// How many addresses at the START of a subnet's CIDR block carry no server of the account.
 ///
 /// From AWS's own addressing rules for a VPC subnet: the first four addresses and the last
@@ -124,4 +146,37 @@ pub fn server_address(cidr_block: &str, ordinal: u32) -> Option<String> {
         return None;
     }
     Some(::std::net::Ipv4Addr::from(address).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{NETWORK_TYPE_DUAL_STACK, NETWORK_TYPE_IPV4, NETWORK_TYPE_IPV6};
+
+    /// RULE: where a create names no `NetworkType`, the directory's network type is the
+    /// SINGLE-family default read from the capabilities of the subnets its servers were
+    /// placed in — IPv4 wherever those subnets have IPv4 capability, IPv6 only where they are
+    /// IPv6-only — and never the dual value, which only a request that asks for it reaches.
+    #[test]
+    fn the_default_network_type_is_single_family_whatever_the_subnets_carry() {
+        // (case, IPv4 capability, IPv6 capability, the default that placement reports)
+        let rows = [
+            ("subnets carrying IPv4 alone", true, false, Some(NETWORK_TYPE_IPV4)),
+            ("subnets carrying both families", true, true, Some(NETWORK_TYPE_IPV4)),
+            ("subnets carrying IPv6 alone", false, true, Some(NETWORK_TYPE_IPV6)),
+            ("a placement that resolved to no subnet", false, false, None),
+        ];
+        for (case, carries_ipv4, carries_ipv6, expected) in rows {
+            let reported = default_network_type(carries_ipv4, carries_ipv6);
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected the default {expected:?}, got {reported:?}"
+            );
+            assert!(
+                reported != Some(NETWORK_TYPE_DUAL_STACK),
+                "case {case:?}: expected no placement to default to \
+                 {NETWORK_TYPE_DUAL_STACK}, got {reported:?}"
+            );
+        }
+    }
 }
