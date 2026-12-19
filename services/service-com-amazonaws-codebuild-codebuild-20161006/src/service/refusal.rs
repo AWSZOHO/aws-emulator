@@ -1951,6 +1951,100 @@ mod tests {
         }
     }
 
+    /// RULE: where the MODEL bounds only how LONG a value may be while the DOMAIN the value
+    /// has to belong to is this service's own, the empty value the constraint walk brings is
+    /// stated by that member's own rule — this service's sentence for the domain, which is
+    /// wholly fixed text for the domains it words that way — rather than by the length
+    /// envelope, so a caller is pointed at the domain rather than at a bound whose repair
+    /// (padding the value) would not make the value valid.
+    ///
+    /// Driven over the WHOLE table rather than for one member, so a member added to it is
+    /// covered without another edit here, and each element of a list is driven at the INDEX the
+    /// walk reports it on. The envelope rows span the ways the sentence is NOT claimed: the
+    /// restrictions arriving on the configuration one start call overrides (whose recorded
+    /// refusal is the constraint report stated at the list), a list of identifiers of a kind no
+    /// rule of this service judges, a member no entry keys at all, and a keyed member outside
+    /// any served request — plus, for every member in the table, a value that is not empty.
+    #[test]
+    fn every_service_judged_members_empty_value_is_stated_by_its_own_rule() {
+        let element = format!(".{COLLECTION_STEP}");
+        for (input_shape, path, rule) in SERVICE_JUDGED_MEMBERS {
+            let input = input_shape.map(|shape| {
+                super::super::INPUT_SCHEMAS
+                    .iter()
+                    .copied()
+                    .find(|input| input.shape_id().shape_name() == shape)
+                    .unwrap_or_else(|| {
+                        panic!("case {shape}/{path}: this service validates no such input")
+                    })
+            });
+            // The walk reports an ELEMENT of a list at the index it sat on, which
+            // `member_path_of` resolves back to the list's member; a scalar member is reported
+            // at the member itself.
+            let reported = match path.strip_suffix(element.as_str()) {
+                Some(collection) => format!("{collection}.1.{COLLECTION_STEP}"),
+                None => path.to_string(),
+            };
+
+            let violation = length_violation(&reported, ViolationKind::MinLength(1), Some(""));
+            let stated = codebuild_sentence(&violation, input);
+            assert_eq!(
+                stated,
+                rule(""),
+                "case {input_shape:?}/{path}: expected the sentence of the rule judging that \
+                 member, got {stated:?}"
+            );
+            assert!(
+                stated.is_some(),
+                "case {input_shape:?}/{path}: expected a sentence of this service's own rather \
+                 than the constraint envelope, got {stated:?}"
+            );
+
+            // A value that is NOT empty is no violation of this rule: the walk brings only the
+            // empty one here, and every other value the rule rejects is refused by the handler
+            // that owns the member.
+            let non_empty = length_violation(&reported, ViolationKind::MinLength(2), Some("x"));
+            let stated = codebuild_sentence(&non_empty, input);
+            assert_eq!(
+                stated, None,
+                "case {input_shape:?}/{path}: a value that is not empty keeps the envelope, got \
+                 {stated:?}"
+            );
+        }
+
+        // (case, the path the walk reported, the input being served)
+        let envelope: [(&str, &str, Option<&'static Schema>); 4] = [
+            (
+                "the restrictions on the configuration one start call overrides",
+                "buildBatchConfigOverride.restrictions.computeTypesAllowed.1.member",
+                Some(crate::ops::types::START_BUILD_BATCH_INPUT_SCHEMA),
+            ),
+            (
+                "a list of identifiers of a kind no rule of this service judges",
+                "ids.1.member",
+                Some(crate::ops::types::BATCH_GET_SANDBOXES_INPUT_SCHEMA),
+            ),
+            (
+                "a member no entry of the table keys",
+                "sourceVersion",
+                Some(crate::ops::types::CREATE_PROJECT_INPUT_SCHEMA),
+            ),
+            (
+                "a member keyed to an input, outside any served request",
+                "ids.1.member",
+                None,
+            ),
+        ];
+        for (case, path, input) in envelope {
+            let violation = length_violation(path, ViolationKind::MinLength(1), Some(""));
+            let stated = codebuild_sentence(&violation, input);
+            assert_eq!(
+                stated, None,
+                "case {case:?}: expected the constraint envelope, got {stated:?}"
+            );
+        }
+    }
+
     /// RULE: the sort-key sentence names the member the value arrived on and quotes the value
     /// exactly as the request wrote it.
     ///
