@@ -2895,7 +2895,7 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
         let record = AssessmentRecord {
             arn: assessment_arn(region, &id),
             id,
-            framework_id: format!("{framework}@{ASSESSMENT_FRAMEWORK_VERSION}"),
+            framework_id: versioned_framework_id(framework),
             framework: framework.to_string(),
             delivery_option_id: submitted_delivery_option_id(option).map(str::to_string),
             entity_id: Some(entity_id.to_string()),
@@ -3883,6 +3883,20 @@ pub fn assessment_framework(framework_id: &str) -> Option<&'static str> {
         .iter()
         .copied()
         .find(|published| *published == framework)
+}
+
+/// The `FrameworkId` an assessment performed against `framework` reports: the
+/// versioned `frameworkId@version` form `DescribeAssessmentResponse$FrameworkId`
+/// states ("frameworkId@version (for example, AMISecurity@1.0)"), at the version
+/// this catalog evaluates ([`ASSESSMENT_FRAMEWORK_VERSION`]).
+///
+/// This is the one place that decision is made, so every assessment this service
+/// records reports its framework the same way however the assessment came into
+/// being — started by a caller or produced by applying a change set — and
+/// [`assessment_framework`], the direction that reads such a value back into a
+/// framework, reads exactly what this wrote.
+pub fn versioned_framework_id(framework: &str) -> String {
+    format!("{framework}@{ASSESSMENT_FRAMEWORK_VERSION}")
 }
 
 /// Whether `framework_id` names a framework this catalog assesses against —

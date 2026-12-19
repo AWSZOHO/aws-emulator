@@ -417,10 +417,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let record = crate::state::AssessmentRecord {
             arn: crate::state::assessment_arn(&region, &id),
             id: id.clone(),
-            framework_id: format!(
-                "{framework}@{}",
-                crate::state::ASSESSMENT_FRAMEWORK_VERSION
-            ),
+            framework_id: crate::state::versioned_framework_id(framework),
             framework: framework.to_string(),
             delivery_option_id,
             // The target of this assessment is the ENTITY the request named; no
