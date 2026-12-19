@@ -7,8 +7,10 @@
 //! The pair the request addresses — a `PositionResourceType` and an identifier of that kind
 //! — is resolved in the store that kind owns, so an identifier the account does not hold
 //! under it (one a delete has removed, one belonging to the other kind) is refused with this
-//! API's own 404 and nothing is written. The payload is recorded ON the resolved record, so
-//! `GetResourcePosition` reports back exactly what was recorded and a deleted resource takes
+//! API's own 404 and nothing is written. What is recorded ON the resolved record is the
+//! GeoJSON document the submitted payload stands for — the caller's own geometry carrying the
+//! properties every held position states — so `GetResourcePosition` reports back a complete
+//! document after a first write and after an overwrite alike, and a deleted resource takes
 //! its position with it. The rule and the refusal wording live beside the records, in
 //! `crate::state`'s positions module.
 //!
@@ -190,7 +192,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.set_resource_position(
                 &input.resource_type,
                 &input.resource_identifier,
-                payload,
+                &payload,
             )
         };
         if !resolved {

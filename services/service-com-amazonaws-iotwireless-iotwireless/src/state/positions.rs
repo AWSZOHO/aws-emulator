@@ -19,15 +19,19 @@
 //! than to the kind of resource it could not resolve.
 //!
 //! The position itself is an attribute OF the resolved resource: an update writes it on the
-//! record and the reader reports what that record holds. A read answers only a position the
-//! store HOLDS, so a resource nothing has located yet is refused the same way as one that is
-//! not there — the service reports no payload a caller never recorded. A call carrying a
-//! payload of no bytes names no position at all, so it records none.
+//! record and the reader reports what that record holds. A resource the store HOLDS that
+//! nothing has located yet carries no position, which is a resource reported with no position
+//! rather than a resource that is not there — the refusal is about the resource, never about
+//! what it carries. A call carrying a payload of no bytes names no position at all, so it
+//! records none.
 //!
-//! At most one payload is held per stored resource and each is bounded by
-//! [`MAX_GEO_JSON_PAYLOAD_BYTES`], so this store stays bounded by the device and gateway
-//! ceilings the creates already enforce. Nothing here reads outside this service's store or
-//! can panic on a request value.
+//! What a recorded position IS — the document held for the payload an update submitted — is
+//! [`super::position_document`]'s.
+//!
+//! At most one document is held per stored resource and each is bounded by the payload the
+//! update carried ([`MAX_GEO_JSON_PAYLOAD_BYTES`]) plus the fixed properties a held position
+//! states, so this store stays bounded by the device and gateway ceilings the creates already
+//! enforce. Nothing here reads outside this service's store or can panic on a request value.
 
 use super::*;
 
@@ -77,7 +81,7 @@ pub const POSITION_RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource not found.";
 
 /// The `ResourceNotFoundException` body a position call refuses a pair it cannot resolve
 /// with: a resource the account does not hold under the `PositionResourceType` the request
-/// named, or one it holds that carries no position.
+/// named.
 ///
 /// The sentence is [`POSITION_RESOURCE_NOT_FOUND_MESSAGE`], one wholly fixed text, and the
 /// two optional members REPORT the resource the lookup could not resolve: `ResourceId` the
@@ -119,14 +123,13 @@ impl ComAmazonawsIotwirelessIotwirelessState {
         }
     }
 
-    /// The position payload `resource_type`/`resource_identifier` holds, or `None` when the
+    /// The position document `resource_type`/`resource_identifier` holds, or `None` when the
     /// account holds no such resource or nothing has recorded a position on it.
     ///
-    /// One answer for both, because a read reports only a position the store holds: a pair
-    /// that resolves to no payload is refused whether the resource is absent or merely
-    /// unlocated. The write side tells the two apart through
-    /// [`Self::holds_position_resource`], so an update is refused only for a resource that
-    /// is not there.
+    /// The two cases are told apart by [`Self::holds_position_resource`], which is what
+    /// decides the refusal: a read of a resource the store holds answers the position it
+    /// carries — nothing at all for one nothing has located — and only a pair that names no
+    /// resource is refused.
     #[must_use]
     pub fn resource_position(
         &self,
@@ -151,15 +154,18 @@ impl ComAmazonawsIotwirelessIotwirelessState {
     /// record it on.
     ///
     /// A `false` writes nothing, which is what lets the update answer the modelled 404 from
-    /// one lookup. The payload is stored as the request submitted it, byte for byte, so the
-    /// reader reports back exactly the geometry the caller recorded; a caller that named no
-    /// position never reaches here, so no resource is left holding an empty one.
+    /// one lookup. What is recorded is the DOCUMENT the submitted payload stands for
+    /// ([`recorded_position_document`]) — the caller's own geometry with the properties every
+    /// held position carries — so an overwrite leaves a complete document behind exactly as
+    /// the first write did, and the instant such a write is stamped with is the one it
+    /// happened at ([`creation_instant`]). A caller that named no position never reaches
+    /// here, so no resource is left holding an empty one.
     #[must_use]
     pub fn set_resource_position(
         &mut self,
         resource_type: &str,
         resource_identifier: &str,
-        payload: Vec<u8>,
+        payload: &[u8],
     ) -> bool {
         let slot = match resource_type {
             "WirelessDevice" => self
@@ -174,7 +180,7 @@ impl ComAmazonawsIotwirelessIotwirelessState {
         };
         match slot {
             Some(position) => {
-                *position = Some(payload);
+                *position = Some(recorded_position_document(payload, creation_instant()));
                 true
             }
             None => false,

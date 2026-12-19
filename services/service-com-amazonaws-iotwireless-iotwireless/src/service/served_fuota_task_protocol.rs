@@ -93,8 +93,11 @@ pub fn served_success_body(operation: &str, body: &[u8]) -> Option<Vec<u8>> {
 
 /// The wrapper this service hands back from `Service::override_operation`: it serves the
 /// routed operation, reports the member the recorded wire carries on a success
-/// ([`served_success_body`]), and answers a refusal the framework rendered in the envelope of
-/// the stack fronting the request ([`super::refusal_envelope::with_refusal_envelope`]).
+/// ([`served_success_body`]), labels a position payload with the media type this service
+/// labels one with and frames it as the body it is
+/// ([`super::position_payload_media_type`], [`super::position_payload_framing`]), and answers
+/// a refusal the framework rendered in the envelope of the stack fronting the request
+/// ([`super::refusal_envelope::with_refusal_envelope`]).
 ///
 /// A `static` so the reference that seam returns outlives the call, and one value for the
 /// whole process because the wrapper holds nothing per service but that one function.
@@ -104,7 +107,9 @@ pub static SERVED_RESPONSE: RestatedRefusalOperation =
 /// `resp` as this service answers it, for a response to `req`, with `withheld` the words
 /// `Service::override_refusal` stated for the stack that withholds the rejected value.
 ///
-/// The two halves cannot collide: the member is written onto a SUCCESS body alone, and the
+/// The four cannot collide: the member is written onto a SUCCESS body alone, the media type a
+/// position payload is labelled with is one HEADER of the position read's response, the
+/// framing drops the empty envelope of a position read that carries no document, and the
 /// envelope is restated on a FAILURE the framework's own refusal renderer wrote.
 #[must_use]
 pub fn with_served_response(
@@ -114,6 +119,8 @@ pub fn with_served_response(
 ) -> RtResponse {
     let operation = served_operation().unwrap_or_default();
     let served = with_rewritten_success_body(resp, |body| served_success_body(&operation, body));
+    let served = super::position_payload_framing::framed(&operation, served);
+    let served = super::position_payload_media_type::announced(&operation, served);
     super::refusal_envelope::with_refusal_envelope(req, served, withheld)
 }
 

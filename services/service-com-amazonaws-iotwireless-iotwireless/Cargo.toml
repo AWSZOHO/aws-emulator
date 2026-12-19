@@ -32,6 +32,10 @@ uuid = { version = "1", features = ["v4"] }
 # refusal, which `service.rs` states this service's two refusal envelopes over, and the
 # one reading of the resource path a request addresses (`src/service/refusal_*.rs`).
 service-common = { path = "../common" }
+# Reads the instant a position's GeoJSON `timestamp` property names (RFC 3339, with any
+# offset) rather than re-deriving calendar arithmetic; already in the lockfile, declared the
+# way every other service crate that needs a calendar declares it.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

@@ -60,6 +60,8 @@
 
 pub mod alternative_members;
 pub mod enforced_ceilings;
+pub mod position_payload_framing;
+pub mod position_payload_media_type;
 pub mod refusal_envelope;
 pub mod refusal_wording;
 pub mod served_fuota_task_protocol;
@@ -149,11 +151,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // wrapper (`service_common::restated_refusal`), which delegates to that same table
         // entry and then answers what it rendered: a success carrying the member the recorded
         // wire carries and this model snapshot declares nowhere
-        // ([`served_fuota_task_protocol`]), and a refusal the framework rendered in the
-        // envelope of the stack fronting the resource tree it addressed
-        // ([`refusal_envelope`]). The routing stays the model's: a request the table cannot
-        // serve is declined here, so the framework answers it as the unroutable request it
-        // is.
+        // ([`served_fuota_task_protocol`]), a position payload labelled the media type this
+        // service labels one with and framed as the body it is
+        // ([`position_payload_media_type`], [`position_payload_framing`]), and a refusal the
+        // framework rendered in the envelope of the stack fronting the resource tree it
+        // addressed ([`refusal_envelope`]). The routing stays the model's: a request the table
+        // cannot serve is declined here, so the framework answers it as the unroutable request
+        // it is.
         service_common::restated_refusal::routes(&self.entry, req)
             .then_some(&served_fuota_task_protocol::SERVED_RESPONSE as _)
     }

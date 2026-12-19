@@ -6,9 +6,9 @@
 //!
 //! The pair the request addresses is resolved exactly as `UpdateResourcePosition` resolves
 //! it — in the store the named `PositionResourceType` owns — so an identifier that store
-//! does not hold is refused with the pair's own 404. A read answers only a position the
-//! service holds: a resource nothing has located yet holds none, so that read is refused
-//! too rather than reporting a payload the caller never recorded. The rule and the refusal
+//! does not hold is refused with the pair's own 404. The refusal is about the RESOURCE: one
+//! the store holds that nothing has located yet is answered, with no payload, because a
+//! resource with no position is not a resource that is not there. The rule and the refusal
 //! wording live beside the records, in `crate::state`'s positions module.
 //!
 //! ## Shape of an operation
@@ -166,13 +166,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let store = state.lock();
-        // A read answers only with a position the service HOLDS: the position is an
-        // attribute of a resource, so a pair that names no recorded position — the account
-        // holds no such resource under that kind, or holds one nothing has located yet — is
-        // refused with the modelled 404, worded the way this operation pair words it, rather
-        // than reporting a payload the caller never recorded.
-        let Some(payload) = store.resource_position(&input.resource_type, &input.resource_identifier)
-        else {
+        // The modelled 404 is about the RESOURCE the pair addresses: it is resolved in the
+        // store the named `PositionResourceType` owns, so an identifier that store does not
+        // hold — one a delete removed, one belonging to the other kind — is refused the way
+        // this operation pair words it. A resource the store DOES hold is answered whether or
+        // not anything has located it: "no position recorded" is a resource reported with no
+        // position, which is what a caller asking whether one has been set reads.
+        if !store.holds_position_resource(&input.resource_type, &input.resource_identifier) {
             return Err(GetResourcePositionErrorModeled::ResourceNotFoundException(
                 crate::state::position_resource_not_found(
                     &input.resource_type,
@@ -180,10 +180,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
             .into());
-        };
+        }
 
         Ok(GetResourcePositionOutput {
-            geo_json_payload: Some(payload.to_vec()),
+            // The payload IS the response's body (`GeoJsonPayload` is bound `@httpPayload`),
+            // so a resource carrying no position answers a body with no GeoJSON document in
+            // it rather than one the caller never recorded.
+            geo_json_payload: store
+                .resource_position(&input.resource_type, &input.resource_identifier)
+                .map(<[u8]>::to_vec),
         })
     }
 }

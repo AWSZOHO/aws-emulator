@@ -41,6 +41,12 @@ pub use things::*;
 /// one is.
 mod positions;
 pub use positions::*;
+/// What a recorded position IS: the GeoJSON document this service holds for one, the
+/// properties every held position carries, and the form it reports the position's instant
+/// in. One concern, so the module above holds which resource a position call addresses and
+/// this one holds what locating it records.
+mod position_document;
+pub use position_document::*;
 /// The instants this service stamps a resource with, and the form it renders one in.
 mod instants;
 /// The form an identifier this service mints has, and the refusal of a request that

@@ -10,10 +10,14 @@
 //! request:
 //!
 //! * a position recorded against a resource is persisted ON that resource and reported back
-//!   byte for byte by its reader, over a table of payloads and for BOTH resource kinds, with
-//!   the last write winning;
-//! * a resource the account holds that nothing has located reports NO payload rather than
-//!   one it never carried;
+//!   as a GeoJSON DOCUMENT — the geometry the update submitted, plus the properties every
+//!   held position carries (both accuracies and the instant the position is for) — over a
+//!   table of payloads and for BOTH resource kinds, with the last write winning and an
+//!   overwrite leaving a document as complete as the first write did;
+//! * that document is announced as the JSON it is, not as an opaque download;
+//! * a resource the account holds that nothing has located is REPORTED, with no position in
+//!   the answer, rather than refused: the 404 is about the resource, not about what it
+//!   carries;
 //! * the pair a position call addresses — a `PositionResourceType` and an identifier of that
 //!   kind — is resolved only in the store that kind owns, so an identifier that store does
 //!   not hold is refused with the position pair's OWN `ResourceNotFoundException` sentence
@@ -67,28 +71,50 @@ const GATEWAY_RECORD_NOT_FOUND: &str = "Wireless Gateway doesn't exist";
 const ABSENT_ID: &str = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
 const OTHER_ABSENT_ID: &str = "7b1e9c52-88aa-4c1b-8bb1-3d4e5f607182";
 
+/// The media type a position document is announced as.
+const POSITION_MEDIA_TYPE: &str = "application/json";
+
+/// The GeoJSON members a held position's own attributes are stated under.
+const PROPERTIES: &str = "properties";
+const HORIZONTAL_ACCURACY: &str = "horizontalAccuracy";
+const VERTICAL_ACCURACY: &str = "verticalAccuracy";
+const TIMESTAMP: &str = "timestamp";
+
+/// The accuracy a position the caller SPECIFIED carries, which is what a read reports
+/// whatever the update stated under those members. Source: `smithy_query(query="doc",
+/// shape="Accuracy")` — "A value of '0.0' value indicates that position data is available.
+/// This data corresponds to the position information that you specified instead of the
+/// position computed by solver."
+const SPECIFIED_ACCURACY: i64 = 0;
+
 /// The path both position operations address a resource on.
 /// Source: `smithy_query(query="operation", operation="UpdateResourcePosition")`.
 fn position_uri(resource_type: &str, resource_identifier: &str) -> String {
     format!("/resource-positions/{resource_identifier}?resourceType={resource_type}")
 }
 
-/// Dispatch one call and return its status plus the RAW response body.
+/// Dispatch one call and return its status, the media type it announced and the RAW response
+/// body.
 ///
 /// `GeoJsonPayload` is an `@httpPayload` blob, so the position travels as the body's own
-/// bytes in both directions: the shared `call` helper parses the body into JSON, which
-/// cannot answer whether what came back is byte for byte what went in.
+/// bytes in both directions: the shared `call` helper parses the body into JSON and discards
+/// the headers, neither of which can answer what a client reading the document sees.
 async fn call_raw(
     router: &MultiServiceRouter,
     method: Method,
     uri: &str,
     body: Option<Value>,
-) -> (StatusCode, Bytes) {
+) -> (StatusCode, Option<String>, Bytes) {
     let response = router
         .dispatch(request_signed_for(Some(REGION), method, uri, body))
         .await;
     let status = response.status();
-    (status, response.into_body())
+    let media_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .map(ToString::to_string);
+    (status, media_type, response.into_body())
 }
 
 /// The bytes a request body carries on the wire, which is what the service stores for a blob
@@ -113,12 +139,13 @@ async fn update_position(
     .await
 }
 
-/// Read one resource's position back as the bytes the reader answers with.
+/// Read one resource's position back: the status, the media type announced and the body's own
+/// bytes.
 async fn get_position(
     router: &MultiServiceRouter,
     resource_type: &str,
     resource_identifier: &str,
-) -> (StatusCode, Bytes) {
+) -> (StatusCode, Option<String>, Bytes) {
     call_raw(
         router,
         Method::GET,
@@ -287,36 +314,112 @@ fn payload_of_exactly(total: usize) -> Value {
     })
 }
 
-/// Assert `resource_type`/`identifier` reports exactly `expected` as its position.
+/// Whether `text` is an instant in the printed DATE form a position's timestamp is reported
+/// in: `EEE MMM dd HH:mm:ss zzz yyyy` — the weekday and month English abbreviations that form
+/// names, a zero-padded day, a 24-hour time, the zone and a four-digit year.
+fn is_printed_date(text: &str) -> bool {
+    /// The weekday abbreviations the form's `EEE` field takes.
+    const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    /// The month abbreviations its `MMM` field takes.
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let fields: Vec<&str> = text.split(' ').collect();
+    let [weekday, month, day, time, zone, year] = fields[..] else {
+        return false;
+    };
+    let digits = |field: &str, width: usize| {
+        field.len() == width && field.chars().all(|c| c.is_ascii_digit())
+    };
+    let time_of_day = time.len() == 8
+        && time
+            .split(':')
+            .enumerate()
+            .all(|(index, field)| index < 3 && digits(field, 2));
+    WEEKDAYS.contains(&weekday)
+        && MONTHS.contains(&month)
+        && digits(day, 2)
+        && time_of_day
+        && !zone.is_empty()
+        && digits(year, 4)
+}
+
+/// Assert `resource_type`/`identifier` reports the position `submitted` recorded: a GeoJSON
+/// document announced as JSON, carrying the members the update submitted and the properties
+/// every held position states.
 async fn assert_reports_position(
     router: &MultiServiceRouter,
     case: &str,
     resource_type: &str,
     identifier: &str,
-    expected: &[u8],
+    submitted: &Value,
 ) {
-    let (status, body) = get_position(router, resource_type, identifier).await;
+    let (status, media_type, body) = get_position(router, resource_type, identifier).await;
+    let answered = String::from_utf8_lossy(&body).to_string();
     assert_eq!(
         status,
         StatusCode::OK,
         "case {case:?}: expected 200 reading {resource_type} {identifier} back, got {status} \
-         {:?}",
-        String::from_utf8_lossy(&body)
+         {answered:?}"
     );
     assert_eq!(
-        body.as_ref(),
-        expected,
-        "case {case:?}: expected the stored payload {:?}, got {:?}",
-        String::from_utf8_lossy(expected),
-        String::from_utf8_lossy(&body)
+        media_type.as_deref(),
+        Some(POSITION_MEDIA_TYPE),
+        "case {case:?}: expected the document announced as {POSITION_MEDIA_TYPE:?}, got \
+         {media_type:?}"
+    );
+    let document: Value = serde_json::from_slice(&body)
+        .unwrap_or_else(|_| panic!("case {case:?}: the answered document must be JSON, got {answered:?}"));
+
+    // Every member the update submitted beside the properties is held as submitted.
+    let submitted_members = submitted
+        .as_object()
+        .unwrap_or_else(|| panic!("case {case:?}: the submitted payload must be an object"));
+    for (member, value) in submitted_members {
+        if member == PROPERTIES {
+            continue;
+        }
+        assert_eq!(
+            &document[member], value,
+            "case {case:?}: expected {member} held as submitted, got {document}"
+        );
+    }
+
+    // The properties the service states: both accuracies — the one a caller-specified
+    // position carries — and an instant in the printed date form.
+    let properties = document.get(PROPERTIES).unwrap_or_else(|| {
+        panic!("case {case:?}: expected a properties object, got {document}")
+    });
+    let stated = submitted.get(PROPERTIES);
+    for accuracy in [HORIZONTAL_ACCURACY, VERTICAL_ACCURACY] {
+        assert_eq!(
+            properties[accuracy].as_i64(),
+            Some(SPECIFIED_ACCURACY),
+            "case {case:?}: expected {accuracy} {SPECIFIED_ACCURACY}, got {document}"
+        );
+    }
+    // Any other property the update stated is held too.
+    for (member, value) in stated.and_then(Value::as_object).into_iter().flatten() {
+        if member == TIMESTAMP || member == HORIZONTAL_ACCURACY || member == VERTICAL_ACCURACY {
+            continue;
+        }
+        assert_eq!(
+            &properties[member], value,
+            "case {case:?}: expected the stated property {member} held, got {document}"
+        );
+    }
+    let timestamp = properties[TIMESTAMP].as_str().unwrap_or_default();
+    assert!(
+        is_printed_date(timestamp),
+        "case {case:?}: expected a printed date timestamp, got {timestamp:?} in {document}"
     );
 }
 
 /// A recorded position is persisted on the resource it was recorded against and reported
-/// back byte for byte, for every modelled resource kind and over the whole payload table,
-/// with a later update replacing what the resource held.
+/// back as a complete GeoJSON document, for every modelled resource kind and over the whole
+/// payload table, with a later update replacing what the resource held.
 #[tokio::test]
-async fn a_recorded_position_is_reported_back_byte_for_byte() {
+async fn a_recorded_position_is_reported_back_as_a_geojson_document() {
     let resources = seed_one_of_each_kind().await;
     let payloads = position_payloads();
 
@@ -346,22 +449,17 @@ async fn a_recorded_position_is_reported_back_byte_for_byte() {
                 "case {case:?}: expected 204 from the update, got {status} {answered}"
             );
             // Each row overwrites the one before it, so a read after it reports the LAST
-            // payload recorded and never an earlier one.
-            assert_reports_position(
-                &resources.router,
-                &case,
-                resource_type,
-                identifier,
-                &payload_bytes(payload),
-            )
-            .await;
+            // payload recorded and never an earlier one — and the document an overwrite
+            // leaves behind is as complete as the first write's.
+            assert_reports_position(&resources.router, &case, resource_type, identifier, payload)
+                .await;
         }
     }
 
     // The two kinds hold their own positions: the last payload recorded against each is
     // still the one its reader answers with, so one resource's update did not reach the
     // other's record.
-    let last = payload_bytes(&payloads.last().expect("a payload table row").1);
+    let last = payloads.last().expect("a payload table row").1.clone();
     for resource_type in POSITION_RESOURCE_TYPES {
         assert_reports_position(
             &resources.router,
@@ -374,21 +472,23 @@ async fn a_recorded_position_is_reported_back_byte_for_byte() {
     }
 }
 
-/// A resource the account HOLDS that nothing has located yet holds no position, so its read
-/// is refused rather than answered with a payload nobody recorded — while a request that
-/// names no payload is accepted on it and leaves it unlocated.
+/// A resource the account HOLDS that nothing has located yet is REPORTED, with no position in
+/// the answer rather than one nobody recorded and rather than the refusal reserved for a
+/// resource that is not there — while a request that names no payload is accepted on it and
+/// leaves it unlocated.
 #[tokio::test]
-async fn an_unlocated_resource_holds_no_position() {
+async fn an_unlocated_resource_is_reported_with_no_position() {
     let resources = seed_one_of_each_kind().await;
 
     for resource_type in POSITION_RESOURCE_TYPES {
         let identifier = resources.identifier(resource_type).to_string();
-        let unlocated = Refusal {
-            case: format!("a live {resource_type} nothing has located"),
+        assert_reports_no_position(
+            &resources.router,
+            &format!("a live {resource_type} nothing has located"),
             resource_type,
-            resource_identifier: identifier.clone(),
-        };
-        assert_read_refused(&resources.router, &unlocated).await;
+            &identifier,
+        )
+        .await;
 
         // A call that carries no payload names no new position, so it changes nothing: the
         // resource is still one the account holds, and still one nothing has located.
@@ -400,7 +500,13 @@ async fn an_unlocated_resource_holds_no_position() {
             "case {resource_type:?}: expected 204 from a payload-less update, got {status} \
              {answered}"
         );
-        assert_read_refused(&resources.router, &unlocated).await;
+        assert_reports_no_position(
+            &resources.router,
+            &format!("a payload-less update leaves a {resource_type} unlocated"),
+            resource_type,
+            &identifier,
+        )
+        .await;
 
         // Once a position IS recorded, a payload-less update leaves that one as it was.
         let recorded = json!({ "type": "Point", "coordinates": [0.0, 0.0] });
@@ -429,9 +535,131 @@ async fn an_unlocated_resource_holds_no_position() {
             &format!("{resource_type}, a payload-less update keeps the recorded position"),
             resource_type,
             &identifier,
-            &payload_bytes(&recorded),
+            &recorded,
         )
         .await;
+    }
+}
+
+/// Assert `resource_type`/`identifier` is reported with NO position: a 200 whose body
+/// carries no bytes at all, because the payload IS the body.
+async fn assert_reports_no_position(
+    router: &MultiServiceRouter,
+    case: &str,
+    resource_type: &str,
+    identifier: &str,
+) {
+    let (status, _, body) = get_position(router, resource_type, identifier).await;
+    let answered = String::from_utf8_lossy(&body).to_string();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "case {case:?}: expected 200, got {status} {answered:?}"
+    );
+    assert!(
+        body.is_empty(),
+        "case {case:?}: expected no position in the answer, got {answered:?}"
+    );
+}
+
+/// The properties a held position states, over the values an update can name them with: both
+/// accuracies are the one a position the caller SPECIFIED carries, whatever the update stated
+/// under them, and the instant is the one the update named — printed as a date — or the one
+/// the position was recorded at.
+#[tokio::test]
+async fn the_stated_properties_are_the_accuracies_and_the_instant() {
+    let resources = seed_one_of_each_kind().await;
+
+    // (case, the properties the update states, the timestamp read back — `None` where it is
+    // the recording instant, which is a per-run value and is asserted by its form alone). The
+    // printed form of an instant the update names is the Java `Date` layout
+    // `EEE MMM dd HH:mm:ss zzz yyyy`, worked out by hand here so the suite pins the rendering
+    // rather than echoing the implementation's.
+    let rows: &[(&str, Value, Option<&str>)] = &[
+        (
+            "properties naming neither accuracy nor an instant",
+            json!({}),
+            None,
+        ),
+        (
+            "an instant on a winter day",
+            json!({ "timestamp": "2018-11-30T18:35:24Z" }),
+            Some("Fri Nov 30 18:35:24 UTC 2018"),
+        ),
+        (
+            "an instant at midnight on a leap day, with both accuracies stated",
+            json!({
+                "timestamp": "2020-02-29T00:00:00Z",
+                "horizontalAccuracy": 12,
+                "verticalAccuracy": 4,
+            }),
+            Some("Sat Feb 29 00:00:00 UTC 2020"),
+        ),
+        (
+            "an instant stated at an offset, with one accuracy stated",
+            json!({ "timestamp": "2021-07-04T12:00:00+02:00", "horizontalAccuracy": 7 }),
+            Some("Sun Jul 04 10:00:00 UTC 2021"),
+        ),
+        (
+            "an instant with a sub-second fraction",
+            json!({ "timestamp": "2026-01-02T03:04:05.750Z" }),
+            Some("Fri Jan 02 03:04:05 UTC 2026"),
+        ),
+    ];
+
+    for resource_type in POSITION_RESOURCE_TYPES {
+        let identifier = resources.identifier(resource_type);
+        for (case, properties, printed) in rows {
+            let case = format!("{resource_type}, {case}");
+            let payload = json!({
+                "type": "Feature",
+                "geometry": { "type": "Point", "coordinates": [8.5417, 47.3769] },
+                "properties": properties.clone(),
+            });
+            let (status, answered) =
+                update_position(&resources.router, resource_type, identifier, Some(payload)).await;
+            assert_eq!(
+                status,
+                StatusCode::NO_CONTENT,
+                "case {case:?}: expected 204 from the update, got {status} {answered}"
+            );
+
+            let (status, media_type, body) =
+                get_position(&resources.router, resource_type, identifier).await;
+            let document: Value = serde_json::from_slice(&body).unwrap_or_else(|_| {
+                panic!(
+                    "case {case:?}: expected a JSON document, got {status} {:?}",
+                    String::from_utf8_lossy(&body)
+                )
+            });
+            assert_eq!(
+                (status, media_type.as_deref()),
+                (StatusCode::OK, Some(POSITION_MEDIA_TYPE)),
+                "case {case:?}: expected a 200 announced as {POSITION_MEDIA_TYPE:?}, got \
+                 {status} {media_type:?}"
+            );
+            let stated = &document[PROPERTIES];
+            assert_eq!(
+                (
+                    stated[HORIZONTAL_ACCURACY].as_i64(),
+                    stated[VERTICAL_ACCURACY].as_i64()
+                ),
+                (Some(SPECIFIED_ACCURACY), Some(SPECIFIED_ACCURACY)),
+                "case {case:?}: expected both accuracies {SPECIFIED_ACCURACY}, got {document}"
+            );
+            let timestamp = stated[TIMESTAMP].as_str().unwrap_or_default();
+            match printed {
+                Some(expected) => assert_eq!(
+                    timestamp, *expected,
+                    "case {case:?}: expected the timestamp {expected:?}, got {document}"
+                ),
+                // The recording instant is the clock's, so only its FORM is a requirement.
+                None => assert!(
+                    is_printed_date(timestamp),
+                    "case {case:?}: expected a printed date timestamp, got {document}"
+                ),
+            }
+        }
     }
 }
 
@@ -612,14 +840,13 @@ async fn a_pair_the_store_does_not_hold_is_refused_with_this_apis_own_wording() 
 
     // Every refusal above wrote nothing: each live resource still reports the position it
     // was given, under its own kind.
-    let expected = payload_bytes(&kept);
     for resource_type in POSITION_RESOURCE_TYPES {
         assert_reports_position(
             router,
             &format!("{resource_type} after the refusals"),
             resource_type,
             resources.identifier(resource_type),
-            &expected,
+            &kept,
         )
         .await;
     }
@@ -644,7 +871,7 @@ async fn a_payload_past_the_bound_is_refused_and_records_nothing() {
             largest_bytes.len()
         );
         let (status, answered) =
-            update_position(router, resource_type, identifier, Some(largest)).await;
+            update_position(router, resource_type, identifier, Some(largest.clone())).await;
         assert_eq!(
             status,
             StatusCode::NO_CONTENT,
@@ -656,7 +883,7 @@ async fn a_payload_past_the_bound_is_refused_and_records_nothing() {
             &format!("{resource_type}, a payload at the bound"),
             resource_type,
             identifier,
-            &largest_bytes,
+            &largest,
         )
         .await;
 
@@ -689,7 +916,7 @@ async fn a_payload_past_the_bound_is_refused_and_records_nothing() {
             &format!("{resource_type}, after the refused oversize payload"),
             resource_type,
             identifier,
-            &largest_bytes,
+            &largest,
         )
         .await;
     }
