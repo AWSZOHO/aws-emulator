@@ -836,6 +836,23 @@ pub fn provided_report_group_absent_message(report_group_arn: &str) -> String {
 /// its wire name.
 pub const INVALID_CONTINUATION_TOKEN_MESSAGE: &str = "Invalid continuation token specified.";
 
+/// Why `token` cannot open a page of the listing a request asked for, as the message the
+/// modelled `InvalidInputException` carries — or `None` when it can.
+///
+/// The ONE rule a continuation token is judged by, so one token gets one sentence whichever
+/// layer sees it. The EMPTY token is the whole of what is decided here, because a token is
+/// opaque: every non-empty one is judged by [`page`], which refuses a token naming no entry of
+/// the listing with the very same sentence, while an empty one opens no page of any listing at
+/// all — so it is a bad token wherever a request carries one, including before any handler
+/// runs, where the model bounds the member below (`ListProjectsInput$nextToken` and
+/// `ListSharedProjectsInput$nextToken` target `NonEmptyString`). A length bound is not what a
+/// caller must repair: no longer token the service did not hand out opens a page either.
+pub fn continuation_token_violation(token: &str) -> Option<String> {
+    token
+        .is_empty()
+        .then(|| INVALID_CONTINUATION_TOKEN_MESSAGE.to_string())
+}
+
 /// What CodeBuild states as the reason no resource-based policy is attached to the ARN
 /// a request names, carried by the modelled `ResourceNotFoundException`.
 ///
@@ -862,6 +879,34 @@ pub const RESOURCE_ARN_NOT_FOUND_MESSAGE: &str = "Resource ARN does not exist";
 /// member at fault rather than quoting the value the request sent, so the sentence is
 /// the same for every rejected value.
 pub const INVALID_RESOURCE_ARN_MESSAGE: &str = "Resource ARN is invalid";
+
+/// Why `value` cannot be the ARN of a resource a resource-based policy is attached to, as the
+/// message the modelled `InvalidInputException` carries — or `None` when it can.
+///
+/// The ONE rule the resource-policy operations ask of the member they address a resource by
+/// (`PutResourcePolicy`, `GetResourcePolicy` and `DeleteResourcePolicy` each type `resourceArn`
+/// only as `NonEmptyString`), so one value gets one sentence whichever layer sees it: the
+/// constraint walk brings the empty value here before any handler runs, and the handler asks
+/// the same question of every other value.
+///
+/// Its clauses are asked in the order an ARN is read: a region field that cannot be a Region at
+/// all is the first one at fault ([`arn_region_violation`]), and only then is the resource
+/// behind it read — a value naming neither of the two kinds a policy can be attached to
+/// ([`PolicyTarget::of_arn`]) is no resource ARN ([`INVALID_RESOURCE_ARN_MESSAGE`]). The empty
+/// value names no resource in any form, so it is reported as an ARN that is not one rather than
+/// as a value too short to be one: padding it would not make it valid.
+///
+/// The SYNTAX question only, under [`report_arn_violation`]'s rule: a well-formed ARN this
+/// account holds no resource under stays the store's answer
+/// ([`RESOURCE_ARN_NOT_FOUND_MESSAGE`]).
+pub fn resource_arn_violation(value: &str) -> Option<String> {
+    if let Some(stated) = arn_region_violation(value) {
+        return Some(stated);
+    }
+    PolicyTarget::of_arn(value)
+        .is_none()
+        .then(|| INVALID_RESOURCE_ARN_MESSAGE.to_string())
+}
 
 /// What CodeBuild states as the reason a resource policy is not a policy document,
 /// carried by the modelled `InvalidInputException`. Fixed text, for the same reason

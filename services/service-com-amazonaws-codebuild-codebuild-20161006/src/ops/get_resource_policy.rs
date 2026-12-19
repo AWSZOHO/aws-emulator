@@ -154,26 +154,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let _ = ctx;
 
-        // `resourceArn` is typed only `NonEmptyString`, so the ARN is parsed before the
-        // store is read, the way `crate::ops::put_resource_policy` parses the ARN it
-        // writes against: a value that is not the ARN of a resource this service
-        // attaches a policy to is a malformed input rather than a missing one.
-        // The ARN's own FIELDS are read first, and in order: a region field that cannot
-        // be a Region is the first one at fault, so it is what the refusal names (see
-        // `crate::state::arn_region_violation`) and the resource behind it is never read.
-        if let Some(message) = crate::state::arn_region_violation(&input.resource_arn) {
+        // `resourceArn` is typed only `NonEmptyString`, so the ARN is judged by this
+        // service's own rule for that member before the store is read
+        // (`crate::state::resource_arn_violation`, the same rule the constraint walk's
+        // refusal of an empty value is worded by): a value that is not the ARN of a resource
+        // this service attaches a policy to is a malformed input rather than a missing one.
+        if let Some(message) = crate::state::resource_arn_violation(&input.resource_arn) {
             return Err(GetResourcePolicyErrorModeled::InvalidInputException(
                 InvalidInputException {
                     message: Some(message),
-                },
-            )
-            .into());
-        }
-
-        if crate::state::PolicyTarget::of_arn(&input.resource_arn).is_none() {
-            return Err(GetResourcePolicyErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(crate::state::INVALID_RESOURCE_ARN_MESSAGE.to_string()),
                 },
             )
             .into());

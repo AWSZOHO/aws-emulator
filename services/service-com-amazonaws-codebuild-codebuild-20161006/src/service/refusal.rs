@@ -187,10 +187,13 @@ fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> 
             Some(TOO_MANY_TAGS_MESSAGE.to_string())
         }
         // A wait CodeBuild times out — how long a build may RUN, or how long it may sit
-        // QUEUED — outside the window the model pins on the member that states it.
+        // QUEUED — outside the window the model pins on the member that states it; and, at
+        // the one other numeric member this service words itself, a PAGE SIZE outside the
+        // range the model pins on it.
         ViolationKind::MinValue(_) | ViolationKind::MaxValue(_) => timeout_windows()
             .get(&path)
-            .map(|(wait, window)| stated_window(wait, window)),
+            .map(|(wait, window)| stated_window(wait, window))
+            .or_else(|| page_size_sentence(&path, violation, input)),
         // A resource NAME carrying a character the model's `@pattern` for that kind of
         // name does not allow: CodeBuild states the character set itself. Keyed to the
         // PATTERN rather than to a member name, so a project's name is refused the same
@@ -356,6 +359,23 @@ const ARN_MEMBER: &str = "arn";
 /// kind of work the id names differs per operation.
 const ID_MEMBER: &str = "id";
 
+/// The name the model gives the member that carries the ARN of the resource a resource-based
+/// policy is attached to, on every operation of this service that reads or writes one
+/// (`PutResourcePolicy`, `GetResourcePolicy`, `DeleteResourcePolicy`) — and on no other input,
+/// so an entry keyed to it names no input shape: the value is the ARN of a shared resource
+/// wherever this service declares the member.
+const RESOURCE_ARN_MEMBER: &str = "resourceArn";
+
+/// The name the model gives the member that carries the continuation token a paginated
+/// request resumes at.
+///
+/// Every paginated operation of this service names it `nextToken`, so an entry keyed to it
+/// names no input shape either: the value is an opaque token this service handed the caller
+/// wherever the member appears. Only the inputs whose token the model bounds below
+/// (`ListProjects`, `ListSharedProjects`, each targeting `NonEmptyString`) can be refused for
+/// it before a handler runs; on the rest the same rule is reached through the listing itself.
+const CONTINUATION_TOKEN_MEMBER: &str = "nextToken";
+
 /// What CodeBuild states as the reason a request addressing ONE project carries no project
 /// identifier, carried by the modelled `InvalidInputException`.
 ///
@@ -398,6 +418,18 @@ const EMPTY_BUILD_ID_LIST_MESSAGE: &str = "The input build ID list cannot be emp
 /// naming the KIND of list, with nothing of the request interpolated. Recorded behaviour.
 const EMPTY_PROJECT_NAME_LIST_MESSAGE: &str = "The input project name list cannot be empty.";
 
+/// What CodeBuild states as the reason a batch request names no report to report on, worded
+/// the same way and for the same reason as [`EMPTY_BUILD_ID_LIST_MESSAGE`]: fixed text naming
+/// the KIND of list — the resource the list addresses, spelled as the member spells it — with
+/// nothing of the request interpolated. Recorded behaviour.
+const EMPTY_REPORT_ARN_LIST_MESSAGE: &str = "The input report arn list cannot be empty.";
+
+/// What CodeBuild states as the reason a batch request names no report GROUP to report on,
+/// under [`EMPTY_REPORT_ARN_LIST_MESSAGE`]'s rule for the other resource the report operations
+/// address by ARN. Recorded behaviour.
+const EMPTY_REPORT_GROUP_ARN_LIST_MESSAGE: &str =
+    "The input report group arn list cannot be empty.";
+
 /// The sentence CodeBuild states for an input list of resource identifiers a request left
 /// empty or omitted, keyed by the INPUT SHAPE the list belongs to and the member that
 /// carries it — the two halves of that member's own shape id
@@ -412,12 +444,11 @@ const EMPTY_PROJECT_NAME_LIST_MESSAGE: &str = "The input project name list canno
 /// which `every_stated_empty_list_is_a_list_the_model_bounds_below` pins — so an entry
 /// cannot claim a sentence for a list the model lets a request leave empty.
 ///
-/// The lists whose sentence is NOT recorded — the fleet names, the report and report-group
-/// ARNs, the command-execution ids — keep the shared constraint envelope naming the member
-/// and the constraint it failed: CodeBuild words those refusals somewhere, but not in words
-/// this emulator has seen, and a sentence guessed for one list is a sentence no client
-/// matches.
-const EMPTY_IDENTIFIER_LIST_SENTENCES: [(&str, &str, &str); 3] = [
+/// The lists whose sentence is NOT recorded — the fleet names, the command-execution ids —
+/// keep the shared constraint envelope naming the member and the constraint it failed:
+/// CodeBuild words those refusals somewhere, but not in words this emulator has seen, and a
+/// sentence guessed for one list is a sentence no client matches.
+const EMPTY_IDENTIFIER_LIST_SENTENCES: [(&str, &str, &str); 5] = [
     (
         "BatchDeleteBuildsInput",
         BUILD_ID_LIST_MEMBER,
@@ -433,11 +464,29 @@ const EMPTY_IDENTIFIER_LIST_SENTENCES: [(&str, &str, &str); 3] = [
         "names",
         EMPTY_PROJECT_NAME_LIST_MESSAGE,
     ),
+    (
+        "BatchGetReportsInput",
+        REPORT_ARN_LIST_MEMBER,
+        EMPTY_REPORT_ARN_LIST_MESSAGE,
+    ),
+    (
+        "BatchGetReportGroupsInput",
+        REPORT_GROUP_ARN_LIST_MEMBER,
+        EMPTY_REPORT_GROUP_ARN_LIST_MESSAGE,
+    ),
 ];
 
 /// The name the model gives the member that carries a list of BUILD ids, on both operations
 /// that take one (`BatchGetBuilds` and `BatchDeleteBuilds`, each targeting `BuildIds`).
 const BUILD_ID_LIST_MEMBER: &str = "ids";
+
+/// The name the model gives the member that carries a list of REPORT ARNs, on the one
+/// operation that takes one (`BatchGetReports`, targeting `ReportArns`).
+const REPORT_ARN_LIST_MEMBER: &str = "reportArns";
+
+/// The name the model gives the member that carries a list of REPORT GROUP ARNs, on the one
+/// operation that takes one (`BatchGetReportGroups`, targeting `ReportGroupArns`).
+const REPORT_GROUP_ARN_LIST_MEMBER: &str = "reportGroupArns";
 
 /// One member of this service's inputs whose VALUE the service judges itself: the input shape
 /// the member belongs to where its name alone does not say what the value is, the validation
@@ -456,13 +505,15 @@ type ServiceJudgedMember = (Option<&'static str>, &'static str, fn(&str) -> Opti
 /// repair (padding the value) would not make it valid.
 ///
 /// An entry's input shape is `None` where the member's name identifies the value on every
-/// input of this service that declares it, and `Some(shape)` where it does not: `name` carries
-/// a project's name on the project operations and a fleet's or a report group's elsewhere, and
-/// `names` is a list of project names on one operation and of fleet names on another
-/// (`super::served_operation` says how the input in hand is known). Where the MODEL itself
-/// constrains the value instead — `CreateProjectInput$name` targets `ProjectName`, which
-/// carries the `@pattern` and the `@length` — the walk's own refusal stands, worded by the
-/// rules keyed to those traits.
+/// input of this service that declares it — the ARN a resource policy is attached to, the
+/// continuation token a listing resumes at — and `Some(shape)` where it does not: `name`
+/// carries a project's name on the project operations and a fleet's or a report group's
+/// elsewhere, `names` is a list of project names on one operation and of fleet names on
+/// another, and `ids` is a list of BUILD ids on two operations and of BATCH BUILD ids on a
+/// third (`super::served_operation` says how the input in hand is known). Where the MODEL
+/// itself constrains the value instead — `CreateProjectInput$name` targets `ProjectName`,
+/// which carries the `@pattern` and the `@length` — the walk's own refusal stands, worded by
+/// the rules keyed to those traits.
 ///
 /// A member whose rule the service applies to one ELEMENT of a list is here only where that
 /// list's own sentence is recorded. The compute types a batch build may be restricted to are
@@ -474,7 +525,7 @@ type ServiceJudgedMember = (Option<&'static str>, &'static str, fn(&str) -> Opti
 /// constraint report stated at the list ([`stated_clause_text`]) — recorded behaviour of
 /// each, which is why the entry is keyed to the member path that names the stored
 /// configuration rather than to the restrictions wherever they arrive.
-const SERVICE_JUDGED_MEMBERS: [ServiceJudgedMember; 16] = [
+const SERVICE_JUDGED_MEMBERS: [ServiceJudgedMember; 22] = [
     (
         None,
         "buildBatchConfig.restrictions.computeTypesAllowed.member",
@@ -485,6 +536,26 @@ const SERVICE_JUDGED_MEMBERS: [ServiceJudgedMember; 16] = [
         Some("BatchGetBuildBatchesInput"),
         "ids.member",
         crate::state::build_batch_id_violation,
+    ),
+    (
+        Some("BatchDeleteBuildsInput"),
+        "ids.member",
+        crate::state::build_id_violation,
+    ),
+    (
+        Some("BatchGetBuildsInput"),
+        "ids.member",
+        crate::state::build_id_violation,
+    ),
+    (
+        Some("StopBuildInput"),
+        ID_MEMBER,
+        crate::state::build_id_violation,
+    ),
+    (
+        Some("RetryBuildInput"),
+        ID_MEMBER,
+        crate::state::build_id_violation,
     ),
     (
         Some("DeleteBuildBatchInput"),
@@ -527,6 +598,16 @@ const SERVICE_JUDGED_MEMBERS: [ServiceJudgedMember; 16] = [
         crate::state::report_group_arn_violation,
     ),
     (None, "serviceRole", crate::state::service_role_violation),
+    (
+        None,
+        RESOURCE_ARN_MEMBER,
+        crate::state::resource_arn_violation,
+    ),
+    (
+        None,
+        CONTINUATION_TOKEN_MEMBER,
+        crate::state::continuation_token_violation,
+    ),
     (
         None,
         PROJECT_IDENTIFIER_PATH,
@@ -622,6 +703,70 @@ fn invalid_sort_key_message(member: &str, submitted: &str) -> String {
     format!("Invalid {member} type specified: {submitted}")
 }
 
+/// The sentence CodeBuild states for the PAGE SIZE a request asked for, when that size is
+/// outside the range the model pins on the member and the request is one whose page size
+/// CodeBuild's own validator judges.
+///
+/// `None` for every other violation, which keeps the shared constraint envelope: a bound
+/// broken at another member, a request judged at the front door instead
+/// ([`ENVELOPED_PAGE_SIZES`]), and a refusal carrying no value to quote back.
+fn page_size_sentence(
+    path: &str,
+    violation: &Violation,
+    input: Option<&'static Schema>,
+) -> Option<String> {
+    if path != PAGE_SIZE_PATH || !states_page_size(input) {
+        return None;
+    }
+    violation
+        .value
+        .as_deref()
+        .map(|submitted| invalid_page_size_message(PAGE_SIZE_PATH, submitted))
+}
+
+/// What CodeBuild states as the reason a request asked for a page of a size it does not
+/// serve, carried by the modelled `InvalidInputException`.
+///
+/// Worded as [`invalid_sort_key_message`] is: the prefix is fixed and names the MEMBER the
+/// value arrived on, and the trailing token is that value, taken from the request exactly as
+/// sent — so the number a client reads back is the one it asked for, at either end of the
+/// range. Recorded behaviour — the model states no message for the error.
+fn invalid_page_size_message(member: &str, submitted: &str) -> String {
+    format!("Invalid {member} specified: {submitted}")
+}
+
+/// The validation path of the input member that carries the SIZE of the page a request asks
+/// for.
+///
+/// Every operation of this service that takes one names it `maxResults` and types it with the
+/// one page-size shape the model declares (`PageSize`, `@range(min: 1, max: 100)`), so a
+/// range violation at this path is a request that asked for a page this service does not
+/// serve, whichever operation it was sent to.
+const PAGE_SIZE_PATH: &str = "maxResults";
+
+/// The requests whose refused PAGE SIZE is reported through the shared constraint envelope
+/// rather than with CodeBuild's own sentence, keyed as [`ENVELOPED_SORT_ORDERS`] is: the input
+/// shape and the member that carries it.
+///
+/// One entry, and it is the same input that keeps the envelope for its sort direction: the
+/// read that reports the code coverage of ONE report is the request of this service recorded
+/// behaviour shows judged at the front door, which refuses every member of it by naming the
+/// member, quoting the value and stating the model's bound — while the listings' own validator
+/// refuses a page size with the sentence above. Nothing of the model tells the two members
+/// apart, both being the same type under the same name, so this is keyed to the input.
+const ENVELOPED_PAGE_SIZES: [(&str, &str); 1] =
+    [("DescribeCodeCoveragesInput", PAGE_SIZE_PATH)];
+
+/// Whether a refused page size of the input being served is one CodeBuild states its own
+/// sentence for, which is every request but the ones refused with the envelope instead
+/// ([`ENVELOPED_PAGE_SIZES`]).
+fn states_page_size(input: Option<&'static Schema>) -> bool {
+    let shape = input.map(|input| input.shape_id().shape_name());
+    !ENVELOPED_PAGE_SIZES
+        .iter()
+        .any(|(input_shape, member)| Some(*input_shape) == shape && *member == PAGE_SIZE_PATH)
+}
+
 /// What CodeBuild states as the reason a batch-build listing was asked to filter on a state
 /// no build reaches, carried by the modelled `InvalidInputException`.
 ///
@@ -693,8 +838,12 @@ const SORT_KEY_PATH: &str = "sortBy";
 /// constraint envelope — naming the member, quoting the list the request sent and stating
 /// the model's bound — rather than with this sentence, so the sandbox operations keep that
 /// envelope.
-const IDENTIFIER_LIST_PATHS: [&str; 4] =
-    ["ids", "names", "reportGroupArns", "reportArns"];
+const IDENTIFIER_LIST_PATHS: [&str; 4] = [
+    BUILD_ID_LIST_MEMBER,
+    "names",
+    REPORT_GROUP_ARN_LIST_MEMBER,
+    REPORT_ARN_LIST_MEMBER,
+];
 
 /// The validation path of the input member that carries the TAGS a request sets on a resource.
 ///
@@ -1815,6 +1964,116 @@ mod tests {
                 stated,
                 format!("Invalid sortBy type specified: {submitted}"),
                 "case {submitted:?}: expected CodeBuild's sort-key sentence, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE applied to the whole model: every input member a page-size sentence can be stated
+    /// for is a numeric member the MODEL bounds with a `@range` — so the sentence cannot be
+    /// claimed for a member that carries something else, and an input the model gains a page
+    /// size on is covered without another edit here.
+    #[test]
+    fn every_page_size_member_is_one_the_model_bounds() {
+        let sized: Vec<(&str, &'static Schema)> = super::super::INPUT_SCHEMAS
+            .iter()
+            .filter_map(|input| {
+                let member = input
+                    .members()
+                    .iter()
+                    .copied()
+                    .find(|member| member.member_name() == Some(PAGE_SIZE_PATH))?;
+                Some((input.shape_id().shape_name(), member))
+            })
+            .collect();
+        assert!(
+            !sized.is_empty(),
+            "expected this service's inputs to declare the member {PAGE_SIZE_PATH:?}"
+        );
+        for (shape, member) in sized {
+            assert_eq!(
+                member.shape_type(),
+                ShapeType::Integer,
+                "case {shape}${PAGE_SIZE_PATH}: expected an integer, got {:?}",
+                member.shape_type()
+            );
+            assert!(
+                range_of(member).is_some(),
+                "case {shape}${PAGE_SIZE_PATH}: expected a member the model bounds with a range"
+            );
+        }
+    }
+
+    /// RULE: a page size outside the range the model pins on it is refused with CodeBuild's own
+    /// sentence, which names the member and quotes the size the request asked for — while the
+    /// one read whose refusals are recorded as the front door's keeps the shared envelope, and a
+    /// bound broken at another member keeps the wording of the rule it broke.
+    ///
+    /// The rows differ along what the rule generalises over: which bound was left and by how
+    /// much, which operation's input the violation was found against (including none at all),
+    /// and a neighbouring numeric rule.
+    #[test]
+    fn a_page_size_is_refused_either_in_codebuilds_words_or_in_the_envelope() {
+        // (case, the violation as the walk found it, the input it was found against, the
+        // sentence expected)
+        let rows: [(&str, Violation, Option<&'static Schema>, Option<&str>); 5] = [
+            (
+                "past the ceiling on a listing",
+                length_violation(
+                    PAGE_SIZE_PATH,
+                    ViolationKind::MaxValue("100".to_string()),
+                    Some("101"),
+                ),
+                Some(crate::ops::types::LIST_SHARED_REPORT_GROUPS_INPUT_SCHEMA),
+                Some("Invalid maxResults specified: 101"),
+            ),
+            (
+                "below the floor on another listing",
+                length_violation(
+                    PAGE_SIZE_PATH,
+                    ViolationKind::MinValue("1".to_string()),
+                    Some("0"),
+                ),
+                Some(crate::ops::types::LIST_REPORT_GROUPS_INPUT_SCHEMA),
+                Some("Invalid maxResults specified: 0"),
+            ),
+            (
+                "far past the ceiling outside any served operation",
+                length_violation(
+                    PAGE_SIZE_PATH,
+                    ViolationKind::MaxValue("100".to_string()),
+                    Some("1000"),
+                ),
+                None,
+                Some("Invalid maxResults specified: 1000"),
+            ),
+            (
+                "the read judged at the front door",
+                length_violation(
+                    PAGE_SIZE_PATH,
+                    ViolationKind::MaxValue("100".to_string()),
+                    Some("101"),
+                ),
+                Some(crate::ops::types::DESCRIBE_CODE_COVERAGES_INPUT_SCHEMA),
+                None,
+            ),
+            (
+                "another numeric member's own window",
+                length_violation(
+                    "timeoutInMinutes",
+                    ViolationKind::MaxValue("2160".to_string()),
+                    Some("3000"),
+                ),
+                Some(crate::ops::types::CREATE_PROJECT_INPUT_SCHEMA),
+                Some("Invalid timeout. Should be between 5 minutes and 36 hours"),
+            ),
+        ];
+
+        for (case, violation, input, expected) in rows {
+            let stated = codebuild_sentence(&violation, input);
+            assert_eq!(
+                stated.as_deref(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
             );
         }
     }

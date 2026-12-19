@@ -249,6 +249,29 @@ pub fn build_batch_store_id(entry: &str) -> &str {
 /// required-member check.
 pub const BUILD_IDENTIFIER_REQUIRED_MESSAGE: &str = "Build ID or ARN is required";
 
+/// What CodeBuild states as the reason a value handed to it where a BUILD's id belongs is
+/// empty, carried by the modelled `InvalidInputException`.
+///
+/// Fixed text that names the KIND of value that was empty rather than the member path or the
+/// bound it broke, the sibling of [`EMPTY_BUILD_BATCH_ID_MESSAGE`] for the other kind of work
+/// a project runs — and it names the resource the way [`BUILD_IDENTIFIER_REQUIRED_MESSAGE`]
+/// names it. Recorded behaviour — the model states no message for the error.
+pub const EMPTY_BUILD_ID_MESSAGE: &str = "Build ID cannot be empty";
+
+/// Why `id` cannot be a build's identifier, as the message the modelled
+/// `InvalidInputException` carries — or `None` when it can.
+///
+/// [`build_batch_id_violation`]'s rule for the other kind of work a project runs: the EMPTY
+/// value is the whole of it, because a build is addressed by its id OR its ARN and whether a
+/// non-empty value is one is a question each operation answers for itself — the operations
+/// that act on ONE build hold it to the form ([`build_identifier_violation`]), while the batch
+/// read reports an id it cannot resolve in its not-found half. An empty value is neither: it
+/// addresses no build in any form, so it is refused wherever a request carries one.
+pub fn build_id_violation(id: &str) -> Option<String> {
+    id.is_empty().then(|| EMPTY_BUILD_ID_MESSAGE.to_string())
+}
+
+
 /// What CodeBuild states as the reason a request that addresses ONE batch build carries no
 /// identifier at all, carried by the modelled `InvalidInputException`.
 ///
