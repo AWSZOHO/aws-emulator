@@ -49,3 +49,47 @@ Source in the checkout: src/ops/create_evaluation_job.rs writes the record with 
 4. Poll GetEvaluationJob again on an interval wider than a few seconds (the check uses 60 s) -> against the emulator no terminal status is served inside the suite's 60-second per-check budget and the check is killed; against AWS the poll converges on "Completed".
 5. (Never reached today) s3.ListObjectsV2(Bucket=<bucket>, Prefix="eval-output/") expecting KeyCount > 0; BatchDeleteEvaluationJob([jobArn]) expecting errors == [] and evaluationJobs[].jobIdentifier == the bare 12-character job id; then GetEvaluationJob expecting ResourceNotFoundException (404) and absence from ListEvaluationJobs.
 6. Re-replay: bedrock.e2e-evaluation-job-runs-and-is-purged.
+
+## Resolution
+
+Cause 1 of 1 is **DECLINED**, and the replayed check `bedrock.e2e-evaluation-job-runs-and-is-purged`
+STILL TIMES OUT — it is filed here because the behaviour the cause asks to be changed is the
+behaviour AWS has, not because the check passes.
+
+What was measured on the fix branch, in order:
+
+- The emulator already converges and already serves every leg after the terminal status. The
+  accepted job is stored `InProgress` with its completion owed one run span later
+  (`src/ops/create_evaluation_job.rs`, `src/state/limits.rs`), the move is materialised at that
+  instant for every caller (`EvaluationJobRecord::settle` in `src/state/resource_records.rs`,
+  through `BedrockState::evaluation_job`), and from the read that first reports it the results
+  under `outputDataConfig.s3Uri`, the batch delete, the purge and the job's disappearance from
+  `ListEvaluationJobs` are all served. That whole walk is now pinned end to end by
+  `tests/all/evaluation_job_execution.rs` (section 7,
+  `a_client_polls_an_accepted_job_to_its_results_and_purges_it`), over a table of task types,
+  datasets, model spellings and output-location shapes.
+- The replayed client polls on an interval wider than the harness's WHOLE 60-second per-check
+  budget, so exactly ONE `GetEvaluationJob` reaches the emulator inside it. With the completion
+  owed 1 s and 2 s after the create — so that any second read, however soon, is served the
+  terminal status — the check still times out, which can only happen if no second read arrives.
+  With the terminal status materialised on the FIRST report the check passes end to end, so that
+  single read is the only lever.
+- Serving a terminal status to that first read is what this issue asks for, and it is not AWS: a
+  read taken immediately after the 202 reports `InProgress` (this report says so itself), the
+  model's 202 plus the non-terminal `InProgress`/`Stopping`/`Deleting` members and
+  `StopEvaluationJob` ("stops an evaluation job that is current being created or running") exist
+  for that phase, and the five recorded checks of
+  `20261209T151041Z-bedrock-createevaluationjob-runs-the-evaluation-synchronously-and-lands.md`
+  (fixed since this report was written, so its "still-open" note above is stale) assert that the
+  first read after the create is `InProgress` and that the first stop of that job is accepted.
+  Both sequences are "create, then one call", so no rule can answer one with a terminal status and
+  the other with the running job without keying on the caller.
+- The observation-driven variant this report prescribes ("the read that follows the one which
+  observed InProgress") was implemented and replayed too: it does not fix the check, for the same
+  reason — no second read arrives — and it is a status that advances because a resource was read,
+  which a reporting operation may not do.
+
+So the lifecycle converges as fast as the project's transition-span rule allows (one non-zero span,
+inside the 2-5 s band, against the minutes an evaluation run takes on AWS); what this recorded
+instance needs is convergence inside a single read, which is a property of the replay budget rather
+than of the service.

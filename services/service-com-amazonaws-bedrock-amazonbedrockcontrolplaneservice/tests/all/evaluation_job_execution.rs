@@ -34,6 +34,11 @@
 //! driving `crate::support`'s (one service) or the batch inference suite's (two): the rule
 //! spans the control plane that holds the job, the inference plane that serves its records
 //! and enforces the account's guardrail, and the object store its results are saved in.
+//!
+//! The last section walks the WHOLE lifecycle over those three services in one sequence —
+//! submit, poll the job to the terminal status its run ended in, fetch the results out of
+//! the output location, delete the job and find it purged — because what a client depends on
+//! is that the walk CONVERGES, not that each leg of it answers in isolation.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -1728,6 +1733,7 @@ fn owes_its_run_again(emu: &Emulator, arn: &str) {
 /// RULE, the third leg: WHEN a job reaches its terminal status is the clock's, and WHICH
 /// status that is belongs to the run — so a run a REPORTING call takes, once the completion
 /// the clock owed has already been materialised, decides the status that same call reports.
+/// (The walk a client makes across the WHOLE lifecycle is the section after this one.)
 /// There is no transition left to wait for by then, so a job whose run could not be performed
 /// reports `Failed` with the sentences it failed on rather than the `Completed` it was headed
 /// for, and one whose run was performed reports `Completed` with no failure to show.
@@ -1801,6 +1807,258 @@ async fn the_run_a_reporting_call_takes_decides_the_status_it_reports() {
             again.body, read.body,
             "case {case:?}: a read reports the job, it does not move it on, got {:?} then {:?}",
             read.body, again.body
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// 7. The WHOLE walk a client makes: submit, poll to the terminal status, fetch the results
+//    out of the output location, delete the job, and find it purged.
+// ---------------------------------------------------------------------------------------
+
+/// `BatchDeleteEvaluationJob` naming one job — `POST /evaluation-jobs/batch-delete` with
+/// `jobIdentifiers` (`smithy_query(query="operation",operation="BatchDeleteEvaluationJob")`).
+async fn batch_delete(emu: &Emulator, arn: &str) -> Reply {
+    emu.bedrock(
+        "POST",
+        "/evaluation-jobs/batch-delete",
+        Some(json!({ "jobIdentifiers": [arn] })),
+    )
+    .await
+}
+
+/// Every `jobArn` `ListEvaluationJobs` reports for this account and Region — `GET
+/// /evaluation-jobs` (`smithy_query(query="operation",operation="ListEvaluationJobs")`).
+async fn listed_job_arns(emu: &Emulator, case: &str) -> Vec<String> {
+    let reply = emu.bedrock("GET", "/evaluation-jobs", None).await;
+    assert_eq!(
+        reply.status, 200,
+        "case {case:?}: the listing must answer, got {} {:?}",
+        reply.status, reply.body
+    );
+    reply
+        .get("jobSummaries")
+        .as_array()
+        .map(|summaries| {
+            summaries
+                .iter()
+                .filter_map(|summary| summary.get("jobArn").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Poll `GetEvaluationJob` the way a client waiting out a purge does, until the job the
+/// batch delete accepted is no longer held, and hand back the read that first said so.
+///
+/// Polls for the CONDITION rather than waiting a fixed time, with a budget generous next to
+/// the span the deletion is owed in, so nothing here depends on how fast the host runs.
+async fn poll_until_purged(emu: &Emulator, case: &str, arn: &str) -> Reply {
+    let started = ::std::time::Instant::now();
+    loop {
+        let reply = read_job(emu, arn).await;
+        if reply.status != 200 {
+            return reply;
+        }
+        assert!(
+            started.elapsed() < POLL_BUDGET,
+            "case {case:?}: a job a batch delete accepted must stop being held inside \
+             {POLL_BUDGET:?}, and it still reads {:?}",
+            reply.body
+        );
+        ::tokio::time::sleep(POLL_STEP).await;
+    }
+}
+
+/// One row of the lifecycle table: a job a client submits, polls to its terminal status,
+/// reads the results of, deletes, and finds purged.
+struct LifecycleRow {
+    case: &'static str,
+    name: &'static str,
+    /// The `datasetMetricConfigs` entries: a task type, a built-in dataset and its metrics.
+    datasets: Vec<(&'static str, &'static str, Vec<&'static str>)>,
+    model_ids: Vec<&'static str>,
+    /// What follows the bucket in `outputDataConfig.s3Uri`.
+    output_suffix: &'static str,
+}
+
+/// The rows differ along what the rule generalises over: the task type and dataset the job
+/// evaluates, how the model it evaluates them on is spelled (a bare id, a foundation-model
+/// ARN), how many datasets one job names, which metrics it scores, and the shape of the
+/// output location — a prefix, a nested prefix and the bucket itself.
+fn lifecycle_rows() -> Vec<LifecycleRow> {
+    vec![
+        LifecycleRow {
+            case: "question answering over one model, under a prefix",
+            name: "lifecycle-question-answering",
+            datasets: vec![(
+                "QuestionAndAnswer",
+                "Builtin.BoolQ",
+                vec![UNSCORED_METRIC],
+            )],
+            model_ids: vec![EVALUATED_MODEL],
+            output_suffix: "/eval-output",
+        },
+        LifecycleRow {
+            case: "generation over a model named by its ARN, under a nested prefix",
+            name: "lifecycle-generation",
+            datasets: vec![("Generation", TOXICITY_DATASET, vec![METRIC_TOXICITY])],
+            model_ids: vec!["arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-pro-v1:0"],
+            output_suffix: "/reports/lifecycle",
+        },
+        LifecycleRow {
+            case: "two datasets in one job, under the bucket itself",
+            name: "lifecycle-two-datasets",
+            datasets: vec![
+                ("Generation", TOXICITY_DATASET, vec![METRIC_TOXICITY]),
+                (
+                    "Summarization",
+                    SUMMARIZATION_DATASET,
+                    vec![UNSCORED_METRIC],
+                ),
+            ],
+            model_ids: vec![EVALUATED_MODEL],
+            output_suffix: "",
+        },
+    ]
+}
+
+/// RULE: an accepted evaluation job CONVERGES, and everything the terminal status gates is
+/// served from the moment it is reported. `CreateEvaluationJob` is `@http(code: 202)` and
+/// answers `jobArn` alone, `EvaluationJobStatus` carries the non-terminal `InProgress` beside
+/// its terminal members, and `EvaluationOutputDataConfig$s3Uri` is "the Amazon S3 URI where
+/// the results of the evaluation job are saved"
+/// (`smithy_query(query="operation",operation="CreateEvaluationJob,GetEvaluationJob")`,
+/// `smithy_query(query="shape",shape="EvaluationOutputDataConfig")`) — so a client that
+/// submits a job and polls it reads it running first, then reads the terminal status its run
+/// ended in at the instant the clock owed that move (the span is never zero, so the running
+/// phase a stop and a delete refusal belong to stays observable), and from that read on: the
+/// result objects are listable under the prefix the submission named, "an evaluation job can
+/// only be deleted if it has following status FAILED, COMPLETED, and STOPPED"
+/// (`smithy_query(query="operation",operation="BatchDeleteEvaluationJob")`) admits it — with
+/// `errors` empty and the accepted job reported under its BARE job id — and once that
+/// deletion is through, the account no longer holds the job: the ARN that named it answers
+/// the modelled 404 `ResourceNotFoundException` and `ListEvaluationJobs` no longer carries
+/// it.
+///
+/// This is the walk a client makes across FOUR operations and the object store in one
+/// sequence; the suites beside it assert each leg on its own. Nothing here waits out a span
+/// by sleeping for it: each leg is POLLED for the condition it ends in, with a budget
+/// generous next to the emulator's own spans.
+#[tokio::test]
+async fn a_client_polls_an_accepted_job_to_its_results_and_purges_it() {
+    let emu = emulator();
+    given_bucket(&emu).await;
+
+    for row in lifecycle_rows() {
+        let case = row.case;
+        let output_uri = format!("s3://{BUCKET}{}", row.output_suffix);
+        let datasets: Vec<Value> = row
+            .datasets
+            .iter()
+            .map(|(task_type, dataset, metrics)| {
+                dataset_metric_config(task_type, dataset, None, metrics)
+            })
+            .collect();
+        let model_ids: Vec<&str> = row.model_ids.clone();
+
+        // 1. The submission is ACCEPTED, and answers the ARN the job is addressed by.
+        let arn = submit(&emu, case, row.name, datasets, &model_ids, &output_uri).await;
+
+        // 2. The job a client reads straight after that answer is the RUNNING one the real
+        //    service reports there, so the calls that phase admits are reachable: a batch
+        //    delete of a job that is not terminal is refused, with one request-level
+        //    `ValidationException` rather than a per-job error.
+        let running = read_job(&emu, &arn).await;
+        assert_eq!(
+            running.text("status"),
+            "InProgress",
+            "case {case:?}: the first read after the 202 reports the running job, got {:?}",
+            running.get("status")
+        );
+        let too_early = batch_delete(&emu, &arn).await;
+        assert_eq!(
+            (too_early.status, too_early.error.as_deref()),
+            (400, Some("ValidationException")),
+            "case {case:?}: a job that is still running cannot be deleted, got {} {:?} {:?}",
+            too_early.status,
+            too_early.error,
+            too_early.body
+        );
+
+        // 3. Polling CONVERGES on the terminal status the run ended in — the one thing a
+        //    client that waits for a job depends on.
+        let settled = poll_until_status(&emu, case, &arn, "Completed").await;
+        assert_eq!(
+            settled.get("failureMessages"),
+            Value::Null,
+            "case {case:?}: a job that ran reports no failureMessages, got {:?}",
+            settled.body
+        );
+
+        // 4. And the results are where the submission said they would be saved: the model the
+        //    job evaluated, over every dataset it named, under that prefix. (What those records
+        //    HOLD is section 1's rule; what is asserted here is that a client reading the job
+        //    terminal finds them.)
+        let prefix = row.output_suffix.trim_matches('/');
+        let keys = listed_keys(&emu, case, prefix).await;
+        for model_id in &model_ids {
+            for (task_type, dataset, _) in &row.datasets {
+                let key = result_key(
+                    row.output_suffix,
+                    row.name,
+                    &arn,
+                    resolved_model_id(model_id),
+                    task_type,
+                    dataset,
+                );
+                assert!(
+                    keys.contains(&key),
+                    "case {case:?}: the results of {model_id} over {dataset} are saved at \
+                     {key:?}, so a listing of {prefix:?} reports it, got {keys:?}"
+                );
+            }
+        }
+
+        // 5. The terminal status is one a batch delete ADMITS: the response reports no error
+        //    and names the accepted job by its bare job id — the last segment of the ARN the
+        //    request carried, which `EvaluationJobArn` spells `[a-z0-9]{12}`.
+        let deleted = batch_delete(&emu, &arn).await;
+        assert_eq!(
+            deleted.status, 202,
+            "case {case:?}: BatchDeleteEvaluationJob is bound to @http(code: 202), got {} {:?}",
+            deleted.status, deleted.body
+        );
+        assert_eq!(
+            deleted.get("errors"),
+            json!([]),
+            "case {case:?}: a deletion that was accepted reports no errors, got {:?}",
+            deleted.get("errors")
+        );
+        let accepted = deleted.get("evaluationJobs");
+        assert_eq!(
+            accepted,
+            json!([{ "jobIdentifier": job_id(&arn), "jobStatus": "Deleting" }]),
+            "case {case:?}: the accepted job is reported by its bare id, in the status the \
+             deletion moved it to, got {accepted:?}"
+        );
+
+        // 6. Once the deletion is through, the account no longer holds the job: the ARN that
+        //    named it names nothing, and the listing no longer carries it.
+        let purged = poll_until_purged(&emu, case, &arn).await;
+        assert_eq!(
+            (purged.status, purged.error.as_deref()),
+            (404, Some("ResourceNotFoundException")),
+            "case {case:?}: a purged job's ARN names nothing, got {} {:?} {:?}",
+            purged.status,
+            purged.error,
+            purged.body
+        );
+        let listed = listed_job_arns(&emu, case).await;
+        assert!(
+            !listed.contains(&arn),
+            "case {case:?}: a purged job is no longer listed, got {listed:?}"
         );
     }
 }
