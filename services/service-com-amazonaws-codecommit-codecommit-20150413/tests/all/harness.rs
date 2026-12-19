@@ -138,6 +138,21 @@ pub(crate) async fn error_with_message(
     .await
 }
 
+/// The modelled error code an awsJson error body names, read off `__type`, which
+/// may be namespace-qualified — the ONE reading of that member the refusal suites
+/// share, for the suites that also look at WHICH other members the body carries and
+/// so cannot go through [`error_with_message`] (whose absent message reads as the
+/// empty string).
+///
+/// Panics when the body names no code at all, which is itself a divergence.
+pub(crate) fn code_of(body: &Value) -> String {
+    let named = crate::repository_lifecycle::string_at(body, "/__type");
+    match named.rsplit_once('#') {
+        Some((_, shape)) => shape.to_string(),
+        None => named,
+    }
+}
+
 /// `InvalidPullRequestIdException`'s message for a pull request id that is not one,
 /// as CodeCommit words it: the offending value named in the sentence, then the
 /// operation a caller lists the valid ids with.

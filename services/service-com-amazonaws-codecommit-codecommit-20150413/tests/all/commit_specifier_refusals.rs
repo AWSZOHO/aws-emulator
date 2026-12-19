@@ -27,8 +27,8 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{error_with_message, with_members};
-use crate::repository_lifecycle::{call, emulator, ok, string_at};
+use crate::harness::{code_of, error_with_message, with_members};
+use crate::repository_lifecycle::{call, emulator, ok};
 
 /// The HTTP status both refusals model.
 const CLIENT_ERROR_STATUS: u16 = 400;
@@ -37,15 +37,6 @@ const CLIENT_ERROR_STATUS: u16 = 400;
 /// no character, spelled out here rather than read from the crate so the suite states
 /// the requirement rather than echoing the implementation.
 const COMMIT_SPECIFIER_CANNOT_BE_EMPTY: &str = "Commit Specifier cannot be empty";
-
-/// The error code an awsJson error body names, which may be namespace-qualified.
-fn code_of(body: &Value) -> String {
-    let named = string_at(body, "/__type");
-    match named.rsplit_once('#') {
-        Some((_, shape)) => shape.to_string(),
-        None => named,
-    }
-}
 
 /// One override of a request body: the member `member` set to `value`, or removed
 /// when `value` is null ([`with_members`]). Built as a map rather than through the
@@ -58,10 +49,15 @@ fn override_of(member: &str, value: Value) -> Value {
 
 /// One operation that resolves a `@required` commit specifier: an otherwise valid
 /// request, and the specifier members it carries.
-struct Resolver {
-    operation: &'static str,
-    body: Value,
-    members: &'static [&'static str],
+///
+/// Shared with [`crate::required_member_refusal_classes`], which reads this same table
+/// as the catalog of the operations that take such a member and checks it against the
+/// model — one table, so the two suites cannot disagree about which operations those
+/// are.
+pub(crate) struct Resolver {
+    pub(crate) operation: &'static str,
+    pub(crate) body: Value,
+    pub(crate) members: &'static [&'static str],
 }
 
 /// The two sides a merge is evaluated between.
@@ -70,7 +66,7 @@ const BOTH_SIDES: &[&str] = &["sourceCommitSpecifier", "destinationCommitSpecifi
 /// Every operation that takes a `@required` commit specifier, with a request that is
 /// valid but for the member each row below changes. `repository` is a repository this
 /// account holds, so nothing but the specifier is at fault.
-fn resolvers(repository: &str) -> Vec<Resolver> {
+pub(crate) fn resolvers(repository: &str) -> Vec<Resolver> {
     let sides = json!({
         "repositoryName": repository,
         "sourceCommitSpecifier": "feature",

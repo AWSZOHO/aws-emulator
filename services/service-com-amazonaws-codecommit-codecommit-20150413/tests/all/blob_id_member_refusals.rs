@@ -29,7 +29,7 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::error_with_message;
+use crate::harness::{code_of, error_with_message};
 use crate::repository_lifecycle::{base64, call, emulator, ok, string_at};
 
 /// The HTTP status both refusals model (`errorKind: client`, `httpError: 400` on each
@@ -45,15 +45,6 @@ const WELL_FORMED_OBJECT_ID: &str = "0123456789abcdef0123456789abcdef01234567";
 /// requirement rather than echoing the implementation.
 fn invalid_blob_id(blob_id: &str) -> String {
     format!("{blob_id} is not a valid git object ID")
-}
-
-/// The error code an awsJson error body names, which may be namespace-qualified.
-fn code_of(body: &Value) -> String {
-    let named = string_at(body, "/__type");
-    match named.rsplit_once('#') {
-        Some((_, shape)) => shape.to_string(),
-        None => named,
-    }
 }
 
 /// A repository holding one file, answering the object name of its content — a blob
