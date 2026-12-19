@@ -497,6 +497,7 @@ async fn every_read_reports_its_records_instants_floored_to_the_millisecond() {
     let tracker_pair = vec![THE_LARGEST_REMAINDER, A_MICROSECOND_REMAINDER];
     let import_pair = vec![ONE_MILLISECOND, A_MICROSECOND_REMAINDER];
     let export_pair = vec![JUST_OVER_A_MILLISECOND, THE_LARGEST_REMAINDER];
+    let dataset_export_job = dataset_export_job_arn(REGION, SEEDED);
     let solution_pair = vec![A_MICROSECOND_REMAINDER, UNDER_A_MILLISECOND];
     let solution_update_pair = vec![THE_LARGEST_REMAINDER, JUST_OVER_A_MILLISECOND];
     let version_pair = vec![THE_LARGEST_REMAINDER, ONE_NANOSECOND];
@@ -538,7 +539,7 @@ async fn every_read_reports_its_records_instants_floored_to_the_millisecond() {
         (
             "DescribeDataset",
             "DescribeDataset",
-            json!({ "datasetArn": dataset }),
+            json!({ "datasetArn": &dataset }),
             // The dataset's own pair and its `latestDatasetUpdate`'s.
             [
                 dataset_pair,
@@ -573,7 +574,21 @@ async fn every_read_reports_its_records_instants_floored_to_the_millisecond() {
         (
             "DescribeDatasetExportJob",
             "DescribeDatasetExportJob",
-            json!({ "datasetExportJobArn": dataset_export_job_arn(REGION, SEEDED) }),
+            json!({ "datasetExportJobArn": dataset_export_job }),
+            export_pair.clone(),
+        ),
+        (
+            "ListDatasetExportJobs",
+            "ListDatasetExportJobs",
+            json!({}),
+            export_pair.clone(),
+        ),
+        // "Returns a list of dataset export jobs that use the given dataset": the same
+        // summary, reached through the listing's own filter rather than the whole account.
+        (
+            "ListDatasetExportJobs of a dataset",
+            "ListDatasetExportJobs",
+            json!({ "datasetArn": dataset }),
             export_pair,
         ),
         (
