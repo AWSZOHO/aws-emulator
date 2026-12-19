@@ -159,6 +159,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = crate::state::now_millis();
         let arn = input.arn.clone();
+        // The Region the export destination is configured in: the managed key an absent
+        // `encryptionKey` resolves to is an ARN in the caller's own Region and account,
+        // the way `CreateReportGroup` resolves it.
+        let region = crate::state::request_region(ctx.parts());
 
         // `arn` is typed `NonEmptyString`, so any non-empty text reaches this handler. A
         // value that is not a report group ARN of this service addresses no report group
@@ -227,7 +231,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // exactly as it was, `lastModified` included.
         let mut report_group = stored.report_group.clone();
         let stored_modified_millis = stored.last_modified_millis;
-        apply_update(&mut report_group, input);
+        apply_update(&mut report_group, input, &region);
 
         // The RESULTING configuration, not the request alone, is what has to be an
         // exportable one, so the one rule `crate::state` states for an export
@@ -293,7 +297,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///
 /// The input is DESTRUCTURED rather than read member by member, so a member the model
 /// gains later fails to compile here instead of being silently dropped.
-fn apply_update(report_group: &mut ReportGroup, input: UpdateReportGroupInput) {
+fn apply_update(report_group: &mut ReportGroup, input: UpdateReportGroupInput, region: &str) {
     let UpdateReportGroupInput {
         // The report group is identified by this ARN, which addresses the record being
         // changed and is not itself a setting of it.
@@ -304,7 +308,8 @@ fn apply_update(report_group: &mut ReportGroup, input: UpdateReportGroupInput) {
 
     replace(
         &mut report_group.export_config,
-        export_config.map(crate::state::effective_report_export_config),
+        export_config
+            .map(|config| crate::state::effective_report_export_config(config, region)),
     );
     replace(&mut report_group.tags, tags);
 }

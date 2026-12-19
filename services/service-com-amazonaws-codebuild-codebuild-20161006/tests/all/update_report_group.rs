@@ -166,10 +166,10 @@ async fn update_report_group_replaces_the_members_it_was_given_and_keeps_the_res
             json!({"exportConfig": {"exportConfigType": "NO_EXPORT"}}),
             json!({"exportConfig": {"exportConfigType": "NO_EXPORT"}}),
         ),
-        // A structure replaces WHOLE: the stored path, packaging and key are gone, because
-        // the destination the request carried declares none of them — and the owner of the
-        // replacement bucket is resolved the way the create resolves it, to the account
-        // that configured it.
+        // A structure replaces WHOLE: the stored path and owner are gone, because the
+        // destination the request carried declares none of them — and the members the
+        // service supplies (the owner of the replacement bucket, the packaging and the key)
+        // are resolved the way the create resolves them.
         (
             "an s3Destination replacing the stored one whole",
             "TEST",
@@ -182,6 +182,8 @@ async fn update_report_group_replaces_the_members_it_was_given_and_keeps_the_res
                 "s3Destination": {
                     "bucket": "replacement-bucket",
                     "bucketOwner": engine::EMULATOR_ACCOUNT_ID,
+                    "packaging": "NONE",
+                    "encryptionKey": state::default_encryption_key(REGION),
                 },
             }}),
         ),
@@ -204,6 +206,7 @@ async fn update_report_group_replaces_the_members_it_was_given_and_keeps_the_res
                     "bucketOwner": engine::EMULATOR_ACCOUNT_ID,
                     "path": "coverage/",
                     "packaging": "NONE",
+                    "encryptionKey": state::default_encryption_key(REGION),
                     "encryptionDisabled": true,
                 },
             }}),

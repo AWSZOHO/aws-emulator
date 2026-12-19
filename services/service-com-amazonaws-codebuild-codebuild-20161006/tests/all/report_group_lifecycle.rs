@@ -111,11 +111,12 @@ fn expected_arn(resource: &str) -> String {
     )
 }
 
-/// `export_config` as the SERVICE stores it: a destination that names a bucket but no
-/// owner is stored with the account that configured it as the owner
-/// (`S3ReportExportConfig$bucketOwner`, whose rule is
+/// `export_config` as the SERVICE stores it: a destination that names a bucket states the
+/// owner that configured it, the packaging its raw data is written in and the key that data
+/// is encrypted under, whichever of them the request left out
+/// (`S3ReportExportConfig$bucketOwner`, `$packaging`, `$encryptionKey`, whose rule is
 /// `crate::resolved_record_members`'s subject).
-fn with_resolved_owner(export_config: &Value) -> Value {
+fn with_resolved_destination(export_config: &Value) -> Value {
     let mut resolved = export_config.clone();
     let Some(destination) = resolved
         .get_mut("s3Destination")
@@ -127,6 +128,15 @@ fn with_resolved_owner(export_config: &Value) -> Value {
         destination.insert(
             "bucketOwner".to_string(),
             json!(engine::EMULATOR_ACCOUNT_ID),
+        );
+    }
+    if !destination.contains_key("packaging") {
+        destination.insert("packaging".to_string(), json!("NONE"));
+    }
+    if !destination.contains_key("encryptionKey") {
+        destination.insert(
+            "encryptionKey".to_string(),
+            json!(state::default_encryption_key(REGION)),
         );
     }
     resolved
@@ -267,7 +277,7 @@ async fn create_report_group_persists_every_member_it_was_given() {
         );
         assert_eq!(
             created["exportConfig"],
-            with_resolved_owner(&export_config),
+            with_resolved_destination(&export_config),
             "{case}: expected exportConfig {export_config}, got {created}"
         );
         assert_eq!(

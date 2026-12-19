@@ -16,12 +16,17 @@
 //!   default S3 build logs are encrypted", on a project's `logsConfig`;
 //! * a report group's `exportConfig.s3Destination.bucketOwner` — "The Amazon Web Services
 //!   account identifier of the owner of the Amazon S3 bucket", which for a bucket named
-//!   without an owner is the account that configured it.
+//!   without an owner is the account that configured it;
+//! * that same destination's `packaging` and `encryptionKey` — the form the raw data is
+//!   written in, "NONE ... the default if packaging is not specified", and the key it is
+//!   encrypted under, which for a destination naming none is the account's managed Amazon
+//!   S3 key in the Region the destination was configured in.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_codebuild_codebuild_20161006::state;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::project_build_lifecycle::{call, create_project, emulator, stored_project};
+use crate::project_build_lifecycle::{call, create_project, emulator, stored_project, REGION};
 use crate::read_response_shape::at;
 
 /// The batch deadline a project that states none is stored with: the ceiling of the window
@@ -240,6 +245,139 @@ async fn a_report_group_states_the_owner_of_its_export_bucket() {
         );
         assert_eq!(
             read["reportGroups"][0], created,
+            "case {case:?}: BatchGetReportGroups must report the stored record verbatim, got \
+             {read}"
+        );
+    }
+}
+
+/// RULE: the export destination a report group is configured with states the form its raw
+/// data is written in and the key that data is encrypted under — the values the request
+/// named, and otherwise the documented default packaging and the account's managed Amazon S3
+/// key in the Region the destination was configured in — and every report group a batch read
+/// names reports them, not only the one written last.
+///
+/// The rows differ along what the rule generalises over: each `ReportPackagingType` value
+/// (`smithy_query(query="shape",shape="ReportPackagingType")`: ZIP | NONE), whether the
+/// request names packaging or a key at all, whether it opts out of encryption, and whether
+/// the destination exports at all.
+#[tokio::test]
+async fn a_report_group_states_the_packaging_and_key_of_its_export_destination() {
+    let router = emulator();
+    let managed = state::default_encryption_key(REGION);
+    // (case, the `exportConfig` the request carries, the packaging and the key the record
+    // states)
+    let rows: Vec<(&str, Value, Value, Value)> = vec![
+        (
+            "a destination naming neither packaging nor a key",
+            json!({"exportConfigType": "S3", "s3Destination": {"bucket": "report-bucket"}}),
+            json!("NONE"),
+            json!(managed),
+        ),
+        (
+            "a destination packaging its raw data as a zip",
+            json!({
+                "exportConfigType": "S3",
+                "s3Destination": {"bucket": "report-bucket", "packaging": "ZIP"},
+            }),
+            json!("ZIP"),
+            json!(managed),
+        ),
+        (
+            "a destination naming the default packaging explicitly",
+            json!({
+                "exportConfigType": "S3",
+                "s3Destination": {"bucket": "report-bucket", "packaging": "NONE", "path": "runs"},
+            }),
+            json!("NONE"),
+            json!(managed),
+        ),
+        (
+            "a destination naming its own key",
+            json!({
+                "exportConfigType": "S3",
+                "s3Destination": {"bucket": "report-bucket", "encryptionKey": "alias/reports"},
+            }),
+            json!("NONE"),
+            json!("alias/reports"),
+        ),
+        (
+            // The key the destination is configured with is what the record states, whether
+            // or not the destination also opts out of encrypting what is written there:
+            // the two members answer different questions, and nothing ties the key to the
+            // flag.
+            "a destination that opts out of encryption",
+            json!({
+                "exportConfigType": "S3",
+                "s3Destination": {
+                    "bucket": "report-bucket",
+                    "packaging": "ZIP",
+                    "encryptionDisabled": true,
+                },
+            }),
+            json!("ZIP"),
+            json!(managed),
+        ),
+        (
+            "a configuration that exports nothing",
+            json!({"exportConfigType": "NO_EXPORT"}),
+            Value::Null,
+            Value::Null,
+        ),
+    ];
+
+    // Every group is created against ONE emulator, so the batch read below asks about all
+    // of them at once.
+    let mut created: Vec<(&str, String, Value, Value, Value)> = Vec::new();
+    for (index, (case, export_config, packaging, key)) in rows.into_iter().enumerate() {
+        let name = format!("export-packaging-{index:02}");
+        let record = create_report_group(&router, &name, export_config).await;
+        assert_eq!(
+            at(&record, "exportConfig.s3Destination.packaging"),
+            packaging,
+            "case {case:?} / CreateReportGroup: expected the packaging {packaging}, got {record}"
+        );
+        assert_eq!(
+            at(&record, "exportConfig.s3Destination.encryptionKey"),
+            key,
+            "case {case:?} / CreateReportGroup: expected the encryption key {key}, got {record}"
+        );
+        let arn = record["arn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a created report group carries an arn"))
+            .to_string();
+        created.push((case, arn, record, packaging, key));
+    }
+
+    // ONE read naming every group: the members are stated for each of them, and each record
+    // is the one the create persisted.
+    let arns: Vec<String> = created.iter().map(|(_, arn, ..)| arn.clone()).collect();
+    let (status, read) = call(
+        &router,
+        "BatchGetReportGroups",
+        json!({"reportGroupArns": arns}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "BatchGetReportGroups over every group: expected 200, got {status} with {read}"
+    );
+    for (position, (case, _, record, packaging, key)) in created.iter().enumerate() {
+        let reported = &read["reportGroups"][position];
+        assert_eq!(
+            at(reported, "exportConfig.s3Destination.packaging"),
+            *packaging,
+            "case {case:?} / BatchGetReportGroups: expected the packaging {packaging}, got \
+             {reported}"
+        );
+        assert_eq!(
+            at(reported, "exportConfig.s3Destination.encryptionKey"),
+            *key,
+            "case {case:?} / BatchGetReportGroups: expected the encryption key {key}, got \
+             {reported}"
+        );
+        assert_eq!(
+            reported, record,
             "case {case:?}: BatchGetReportGroups must report the stored record verbatim, got \
              {read}"
         );
