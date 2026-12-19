@@ -35,9 +35,9 @@ const JUNIT_SUITE: &str = "testsuite";
 const CLASSNAME_ATTRIBUTE: &str = "classname";
 /// The attribute every schema read here states a case's own name in, bar Visual Studio's.
 const NAME_ATTRIBUTE: &str = "name";
-/// The attribute a JUnit document states the message of a case's outcome in
-/// (`<failure message="...">`), and the element NUnit, TestNG and Visual Studio state the
-/// same message in.
+/// The attribute a JUnit document states the SUMMARY of a case's outcome in
+/// (`<failure message="...">`), and the element NUnit, TestNG and Visual Studio state a
+/// case's message in.
 const MESSAGE: &str = "message";
 /// See [`JUNIT_CASE`].
 const JUNIT_FAILURE: &str = "failure";
@@ -116,7 +116,8 @@ const CUCUMBER_ERROR_MESSAGE: &str = "error_message";
 /// case with none of them passed; the span is its `time`, in seconds. The case's identity is
 /// its own `name`, the `classname` the method lives on as the series it belongs to, and the
 /// `<testsuite>` it was stated inside; a case that did not pass carries the message its
-/// outcome element states.
+/// outcome element states — the element's own text, which is where a framework writes the
+/// failure body or stack trace ([`outcome_message`]).
 pub(super) fn junit(document: &str) -> Vec<TestResult> {
     read_xml(document, JUNIT_CASE, |case| {
         let outcome = [
@@ -346,11 +347,22 @@ fn enclosing<'a, 'input>(
         .find(|ancestor| ancestor.is_element() && ancestor.has_tag_name(element))
 }
 
-/// The message one outcome element states: its `message` attribute, and otherwise the text
-/// of the element itself — a JUnit `<failure message="..."/>` states the first, and a
-/// `<failure>stack trace</failure>` the second.
+/// The message one outcome element states: the TEXT the element holds, and otherwise its
+/// `message` attribute — a `<failure message="summary">stack trace</failure>` states the
+/// failure's body first, and a `<failure message="..."/>` holding no text the summary.
 fn outcome_message(outcome: ::roxmltree::Node<'_, '_>) -> Option<String> {
-    stated(outcome.attribute(MESSAGE)).or_else(|| stated(outcome.text()))
+    let held = held_text(outcome);
+    stated(Some(held.as_str())).or_else(|| stated(outcome.attribute(MESSAGE)))
+}
+
+/// Every piece of text `element` holds, in the order the document writes it, so a body
+/// written as several text or character-data sections reads as the one message it states.
+fn held_text(element: ::roxmltree::Node<'_, '_>) -> String {
+    element
+        .descendants()
+        .filter(::roxmltree::Node::is_text)
+        .filter_map(|node| node.text())
+        .collect()
 }
 
 /// The text of the first element named `element` ANYWHERE under `case`, which is where NUnit,
@@ -358,7 +370,7 @@ fn outcome_message(outcome: ::roxmltree::Node<'_, '_>) -> Option<String> {
 fn descendant_text(case: ::roxmltree::Node<'_, '_>, element: &str) -> Option<String> {
     case.descendants()
         .find(|node| node.is_element() && node.has_tag_name(element))
-        .and_then(|node| stated(node.text()))
+        .and_then(|node| stated(Some(held_text(node).as_str())))
 }
 
 /// A value a document STATED: trimmed, and `None` for one that states nothing — so a member
@@ -517,6 +529,117 @@ mod tests {
             "case \"cucumber\": a scenario's span is its steps' total in nanoseconds, \
              got {cucumber:?}"
         );
+    }
+
+    /// RULE: where a document states a case's outcome in an element that holds both a
+    /// summary attribute and a body, the message reported for the case is the element's own
+    /// TEXT — the failure body or stack trace — and the attribute is reported only for an
+    /// element holding no text at all.
+    ///
+    /// The rows differ along what the rule generalises over: which outcome element states the
+    /// message, whether the element holds text, an attribute or both, how the text is written
+    /// (plain, character data, several sections, text around a child element) and which
+    /// schema the document is in.
+    #[test]
+    fn an_outcome_states_its_message_as_the_text_it_holds() {
+        /// One row: the case, the cases the document holds, and the message each must carry.
+        type Row = (&'static str, Vec<TestResult>, Vec<Option<&'static str>>);
+        let rows: Vec<Row> = vec![
+            (
+                "a failure stating both a summary attribute and a body",
+                junit(
+                    "<testsuite><testcase name=\"a\"><failure message=\"summary\">\
+                     body text</failure></testcase></testsuite>",
+                ),
+                vec![Some("body text")],
+            ),
+            (
+                "an error stating both, and a skip stating only the attribute",
+                junit(
+                    "<testsuite><testcase name=\"a\"><error message=\"summary\">\
+                     stack trace</error></testcase>\
+                     <testcase name=\"b\"><skipped message=\"no runner\"/></testcase>\
+                     </testsuite>",
+                ),
+                vec![Some("stack trace"), Some("no runner")],
+            ),
+            (
+                "a failure whose body is character data",
+                junit(
+                    "<testsuite><testcase name=\"a\"><failure message=\"summary\">\
+                     <![CDATA[at pkg.C.m(C.java:1)]]></failure></testcase></testsuite>",
+                ),
+                vec![Some("at pkg.C.m(C.java:1)")],
+            ),
+            (
+                "a failure whose body is written in several sections",
+                junit(
+                    "<testsuite><testcase name=\"a\"><failure message=\"summary\">first \
+                     <![CDATA[second]]> third</failure></testcase></testsuite>",
+                ),
+                vec![Some("first second third")],
+            ),
+            (
+                "a failure whose body holds a child element",
+                junit(
+                    "<testsuite><testcase name=\"a\"><failure message=\"summary\">before\
+                     <detail>inner</detail>after</failure></testcase></testsuite>",
+                ),
+                vec![Some("beforeinnerafter")],
+            ),
+            (
+                "a failure holding nothing but whitespace, so only the attribute is stated",
+                junit(
+                    "<testsuite><testcase name=\"a\"><failure message=\"summary\">   \
+                     </failure></testcase></testsuite>",
+                ),
+                vec![Some("summary")],
+            ),
+            (
+                "a failure stating neither, and a case that simply passed",
+                junit(
+                    "<testsuite><testcase name=\"a\"><failure/></testcase>\
+                     <testcase name=\"b\"/></testsuite>",
+                ),
+                vec![None, None],
+            ),
+            (
+                "NUnit 3, whose failure states the message in a child element",
+                nunit(
+                    "<test-run><test-case name=\"a\" result=\"Failed\"><failure>\
+                     <message><![CDATA[no match]]></message>\
+                     <stack-trace>at N.C.m()</stack-trace></failure></test-case></test-run>",
+                ),
+                vec![Some("no match")],
+            ),
+            (
+                "TestNG, whose exception states the message in a child element",
+                testng(
+                    "<testng-results><suite><test><class name=\"C\">\
+                     <test-method status=\"FAIL\" name=\"a\"><exception>\
+                     <message>assertion failed</message></exception></test-method>\
+                     </class></test></suite></testng-results>",
+                ),
+                vec![Some("assertion failed")],
+            ),
+            (
+                "Visual Studio, whose error info states the message in a child element",
+                visual_studio(
+                    "<TestRun><Results><UnitTestResult testName=\"a\" outcome=\"Failed\">\
+                     <Output><ErrorInfo><Message><![CDATA[v blew up]]></Message></ErrorInfo>\
+                     </Output></UnitTestResult></Results></TestRun>",
+                ),
+                vec![Some("v blew up")],
+            ),
+        ];
+        for (case, read, expected) in rows {
+            let messages: Vec<Option<&str>> =
+                read.iter().map(|it| it.message.as_deref()).collect();
+            assert_eq!(
+                messages, expected,
+                "case {case:?}: expected the messages {expected:?}, got {read:?}"
+            );
+        }
     }
 
     /// RULE: a file that is not the document it was declared to be holds no case to read, so

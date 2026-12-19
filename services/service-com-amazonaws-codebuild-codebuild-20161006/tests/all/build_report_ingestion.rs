@@ -49,6 +49,11 @@ const EXPIRY_SECONDS: i64 = 30 * 24 * 60 * 60;
 /// The file a case's buildspec writes its results into.
 const RESULTS_FILE: &str = "results-file.xml";
 
+/// WHERE a build's commands run, which CodeBuild publishes to them as `CODEBUILD_SRC_DIR`:
+/// the path [`RESULTS_FILE`] is written under, and so the start of the raw data path a case
+/// read from that file reports.
+const SOURCE_DIRECTORY: &str = "/codebuild/output/src/src";
+
 /// One buildspec command line, as a YAML double-quoted scalar: the documents written below
 /// carry the double quotes an XML attribute and a JSON member are written with, so the
 /// command is quoted in the one YAML form that escapes them.
@@ -809,7 +814,10 @@ fn with_report_members(expected: &Value, report_arn: &str, report: &Value) -> Va
     let mut case = expected.clone();
     if let Value::Object(members) = &mut case {
         members.insert("reportArn".to_string(), json!(report_arn));
-        members.insert("testRawDataPath".to_string(), json!(RESULTS_FILE));
+        members.insert(
+            "testRawDataPath".to_string(),
+            json!(format!("{SOURCE_DIRECTORY}/{RESULTS_FILE}")),
+        );
         members.insert("expired".to_string(), report["expired"].clone());
     }
     case
@@ -897,6 +905,36 @@ async fn a_build_reports_the_reports_it_minted_and_each_of_their_cases() {
                     "status": "FAILED",
                     "durationInNanoSeconds": 0,
                     "message": "the stack trace",
+                }),
+            ],
+        ),
+        (
+            "JUnit XML whose failure and error state both a summary attribute and a body",
+            Some("JUNITXML"),
+            "<testsuite name=\"s\">\
+             <testcase classname=\"pkg.Both\" name=\"f\" time=\"1.5\">\
+             <failure message=\"right side failed\">AssertionError: 1 != 2 at \
+             pkg.Both.f(Both.java:42)</failure></testcase>\
+             <testcase classname=\"pkg.Both\" name=\"x\">\
+             <error message=\"it blew up\">RuntimeException at pkg.Both.x(Both.java:7)</error>\
+             </testcase></testsuite>",
+            "FAILED",
+            vec![
+                json!({
+                    "name": "f",
+                    "prefix": "pkg.Both",
+                    "testSuiteName": "s",
+                    "status": "FAILED",
+                    "durationInNanoSeconds": 1_500_000_000i64,
+                    "message": "AssertionError: 1 != 2 at pkg.Both.f(Both.java:42)",
+                }),
+                json!({
+                    "name": "x",
+                    "prefix": "pkg.Both",
+                    "testSuiteName": "s",
+                    "status": "ERROR",
+                    "durationInNanoSeconds": 0,
+                    "message": "RuntimeException at pkg.Both.x(Both.java:7)",
                 }),
             ],
         ),
@@ -1419,4 +1457,106 @@ async fn a_trend_is_derived_from_the_data_the_builds_produced() {
         }),
         "a trend over DURATION must accumulate the spans the cases took, got {trend}"
     );
+}
+
+/// RULE: a case reports the raw data file it was read from as the path that file HAS in the
+/// build environment — the directory the build's commands run in, and the path the build
+/// produced the file at under it — and the message it reports is the text the case's outcome
+/// element holds, the attribute being the summary a failure that holds no text states.
+///
+/// The rows differ along what the rule generalises over: where in the working tree the build
+/// writes the file, whether the section shortens the stored path with a `base-directory`, and
+/// whether the failure states its body, its summary attribute, or both.
+#[tokio::test]
+async fn a_case_reports_the_path_of_its_file_and_the_body_of_its_failure() {
+    let router = emulator();
+
+    /// One row: the case, the directory the build writes the file in (empty for the working
+    /// tree's own), what the section declares as its `files`, the `base-directory` it
+    /// declares, the failure element the document states, and the message the case must
+    /// report.
+    type Row = (
+        &'static str,
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        &'static str,
+        &'static str,
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "a file in a subdirectory, whose failure states both a body and a summary",
+            "results",
+            "results/junit-out.xml",
+            None,
+            "<failure message=\"the summary\">AssertionError at pkg.C.c(C.java:9)</failure>",
+            "AssertionError at pkg.C.c(C.java:9)",
+        ),
+        (
+            "a file in the working tree itself, whose failure states only its body",
+            "",
+            "junit-out.xml",
+            None,
+            "<failure>Traceback: pkg/c.py line 3</failure>",
+            "Traceback: pkg/c.py line 3",
+        ),
+        (
+            "a section whose base directory shortens the path it stores the file under",
+            "results",
+            "junit-out.xml",
+            Some("results"),
+            "<failure message=\"the summary\"/>",
+            "the summary",
+        ),
+    ];
+
+    for (index, (case, directory, files, base_directory, failure, message)) in
+        rows.iter().enumerate()
+    {
+        let group = format!("raw-data-path-{index}");
+        let group_arn = create_group(&router, &group, TYPE_TEST).await;
+        let written = if directory.is_empty() {
+            "junit-out.xml".to_string()
+        } else {
+            format!("{directory}/junit-out.xml")
+        };
+        let document = format!(
+            "<testsuite name=\"s\"><testcase classname=\"pkg.C\" name=\"c\" time=\"1\">\
+             {failure}</testcase></testsuite>"
+        );
+        let mut commands = String::new();
+        if !directory.is_empty() {
+            commands.push_str(&command_line(&format!("mkdir -p {directory}")));
+        }
+        commands.push_str(&command_line(&format!("echo '{document}' > {written}")));
+        let base_line = base_directory
+            .map(|base| format!("    base-directory: {base}\n"))
+            .unwrap_or_default();
+        let spec = format!(
+            "version: 0.2\nphases:\n  build:\n    commands:\n{commands}reports:\n  \
+             \"{group_arn}\":\n    files:\n      - \"{files}\"\n{base_line}    \
+             file-format: JUNITXML\n"
+        );
+        let project = format!("raw-data-path-proj-{index}");
+        create_project(&router, &project, source_with(&spec)).await;
+        let build = settled_build(&router, &project, json!({})).await;
+        let report_arn = build["reportArns"][0]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the build must mint a report, got {build}"))
+            .to_string();
+
+        let (cases, response) = described(&router, &report_arn, json!({})).await;
+        let read = cases.first().cloned().unwrap_or(Value::Null);
+        assert_eq!(
+            read["testRawDataPath"],
+            json!(format!("{SOURCE_DIRECTORY}/{written}")),
+            "case {case:?}: expected the path the file has in the build environment, \
+             got {response}"
+        );
+        assert_eq!(
+            read["message"],
+            json!(message),
+            "case {case:?}: expected the message {message:?}, got {response}"
+        );
+    }
 }

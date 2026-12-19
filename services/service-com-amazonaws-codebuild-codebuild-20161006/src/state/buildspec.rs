@@ -1230,7 +1230,7 @@ fn effective_image(build: &Build) -> &str {
 ///
 /// A record that carries no environment at all names no compute type, and is the environment
 /// every compute type but Lambda's gets: a storage the build's commands write throughout.
-fn build_environment(build: &Build) -> super::build_shell::BuildEnvironment {
+pub(super) fn build_environment(build: &Build) -> super::build_shell::BuildEnvironment {
     super::build_shell::BuildEnvironment::of(
         build
             .environment

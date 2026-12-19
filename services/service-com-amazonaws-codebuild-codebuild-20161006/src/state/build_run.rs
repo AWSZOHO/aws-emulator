@@ -632,7 +632,14 @@ async fn perform<Eng: Send + Sync + 'static>(
     // exactly as for one that passed. A build that never got a specification declared no
     // report at all.
     let reports = run.spec.as_ref().map_or_else(Vec::new, |spec| {
-        super::report_runs(&spec.reports, &run.produced)
+        super::report_runs(
+            &spec.reports,
+            &run.produced,
+            // Where those files are: the directory the build's compute type runs its
+            // commands in, which is what makes the path a run reports for a file it read the
+            // path that file has in the build environment.
+            super::buildspec::build_environment(&claimed.build).source_directory,
+        )
     });
 
     // Nothing is put anywhere for a build that never reached its own finishing work.

@@ -290,6 +290,36 @@ pub fn declared_files(
     declaration: &ArtifactDeclaration,
     produced: &[(String, String)],
 ) -> Vec<(String, String)> {
+    selection(declaration, produced)
+        .into_iter()
+        .map(|(_, stored, contents)| (stored.to_string(), contents.to_string()))
+        .collect()
+}
+
+/// The same files [`declared_files`] names out of `produced`, each with the path it was
+/// PRODUCED at in the working tree rather than the path it is stored under at a destination.
+///
+/// What a selection stores a file under is where the destination keeps it, which a
+/// `base-directory` and `discard-paths` shorten; where the file itself IS in the build's
+/// working tree is the path the build produced it at, which is what a reader of the file
+/// reports as the file it read ([`super::build_reports`]).
+#[must_use]
+pub fn declared_files_at_source(
+    declaration: &ArtifactDeclaration,
+    produced: &[(String, String)],
+) -> Vec<(String, String)> {
+    selection(declaration, produced)
+        .into_iter()
+        .map(|(path, _, contents)| (path.to_string(), contents.to_string()))
+        .collect()
+}
+
+/// The files `declaration` names out of `produced`, each as the path it was produced at, the
+/// path it is stored under at the destination and its contents.
+fn selection<'a>(
+    declaration: &ArtifactDeclaration,
+    produced: &'a [(String, String)],
+) -> Vec<(&'a str, &'a str, &'a str)> {
     let mut matchers = ::globset::GlobSetBuilder::new();
     let mut directories: Vec<String> = Vec::new();
     for pattern in &declaration.files {
@@ -311,7 +341,7 @@ pub fn declared_files(
         return Vec::new();
     };
     let base = declaration.base_directory.as_deref().unwrap_or_default();
-    let mut selected: Vec<(String, String)> = Vec::new();
+    let mut selected: Vec<(&'a str, &'a str, &'a str)> = Vec::new();
     for (path, contents) in produced {
         // Under the base directory, the path the patterns are matched against — and the
         // path the file is stored under — is relative to it.
@@ -335,7 +365,7 @@ pub fn declared_files(
         } else {
             relative
         };
-        selected.push((stored.to_string(), contents.clone()));
+        selected.push((path.as_str(), stored, contents.as_str()));
     }
     selected
 }

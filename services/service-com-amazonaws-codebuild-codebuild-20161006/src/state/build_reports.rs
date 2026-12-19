@@ -21,23 +21,26 @@
 //!
 //! Which files of the tree a section declares is the same selection a buildspec's `artifacts`
 //! section makes — `files` patterns under a `base-directory`, with `discard-paths` — so it is
-//! made by the same reading ([`super::declared_files`]).
+//! made by the same reading ([`super::declared_files_at_source`]), taking each file where it
+//! IS in the build's working tree.
 //!
 //! # What one run costs
 //!
 //! The files are caller-supplied documents, so every step that reads them is bounded: the
 //! working tree they come out of holds what `::service_common::posix_shell_volume`'s limits
 //! allow and no more, the files one run is read from are bounded by [`MAX_REPORT_FILES`], the
-//! test cases it is counted from by [`MAX_TEST_CASES`], and the runs the store retains by
-//! [`MAX_REPORTS`]. Each document is read by this workspace's XML and JSON readers rather
+//! test cases it is counted from by [`MAX_TEST_CASES`], the runs one build mints by
+//! [`MAX_REPORT_RUNS_PER_BUILD`] and the runs the store retains by [`MAX_REPORTS`]. Each
+//! document is read by this workspace's XML and JSON readers rather
 //! than by a parser written here.
 
 use std::collections::{BTreeMap, HashMap};
 
 use super::{
-    datetime, declared_files, is_arn, report_arn, report_group_arn, report_group_name_from_arn,
-    ArtifactDeclaration, ComAmazonawsCodebuildCodebuild20161006State as CodeBuildState,
-    StoredReportGroup, MAX_REPORT_GROUPS, REPORT_GROUP_ACTIVE_STATUS,
+    datetime, declared_files_at_source, is_arn, report_arn, report_group_arn,
+    report_group_name_from_arn, ArtifactDeclaration,
+    ComAmazonawsCodebuildCodebuild20161006State as CodeBuildState, StoredReportGroup,
+    MAX_REPORT_GROUPS, REPORT_GROUP_ACTIVE_STATUS,
 };
 use crate::ops::types::{
     CodeCoverage, CodeCoverageReportSummary, Report, ReportExportConfig, ReportGroup, TestCase,
@@ -109,6 +112,16 @@ const MAX_COVERAGE_FILES: usize = 5_000;
 /// caller deletes, so the store needs a ceiling at that growth site. Past this, the oldest
 /// run goes — the one an operation that analyses "the most recent reports" would reach last.
 pub const MAX_REPORTS: usize = 10_000;
+
+/// Report runs ONE build mints, which is how many `reports` sections of its buildspec are
+/// read.
+///
+/// CHOSEN, not an AWS limit: the sections are declared by a buildspec the build's own caller
+/// supplied, and each one selects and reads the working tree's files for itself
+/// ([`MAX_REPORT_FILES`], [`MAX_TEST_CASES`]), so the number of sections is bounded here too —
+/// otherwise one buildspec's sections multiply every bound below them. A section past this is
+/// not read, exactly as a file past [`MAX_REPORT_FILES`] is not.
+const MAX_REPORT_RUNS_PER_BUILD: usize = 100;
 
 /// The `file-format` a `reports` section declares its files are in.
 ///
@@ -307,13 +320,20 @@ pub(super) fn duration_nanos_of_seconds(stated: Option<&str>) -> i64 {
 /// One run per declared group, in the order the groups sort — a section whose declared
 /// `file-format` names no format a report is read from declares a run nothing can be read
 /// for, so none is minted for it.
+///
+/// `source_directory` is the directory of the build environment the files were produced in,
+/// which is what makes the path a run reports for one of them the path that file HAS in that
+/// environment ([`read_run`]).
 #[must_use]
 pub fn report_runs(
     declared: &BTreeMap<String, ReportDeclaration>,
     produced: &[(String, String)],
+    source_directory: &str,
 ) -> Vec<ReportRun> {
     let mut runs = Vec::new();
-    for (group, declaration) in declared {
+    // A build mints as many runs as its buildspec declared sections, bounded: see
+    // [`MAX_REPORT_RUNS_PER_BUILD`].
+    for (group, declaration) in declared.iter().take(MAX_REPORT_RUNS_PER_BUILD) {
         let Some(format) = ReportFormat::declared(declaration.file_format.as_deref()) else {
             ::tracing::debug!(
                 %group,
@@ -322,14 +342,28 @@ pub fn report_runs(
             );
             continue;
         };
-        let files = declared_files(&declaration.files, produced);
-        runs.push(read_run(group, format, &files));
+        // The files are read where they ARE in the build's working tree, rather than under
+        // the path a destination would store them at: a run reports the file it read.
+        let files = declared_files_at_source(&declaration.files, produced);
+        runs.push(read_run(group, format, &files, source_directory));
+    }
+    if declared.len() > MAX_REPORT_RUNS_PER_BUILD {
+        ::tracing::debug!(
+            declared = declared.len(),
+            read = MAX_REPORT_RUNS_PER_BUILD,
+            "a buildspec declared more report groups than one build's runs are read from"
+        );
     }
     runs
 }
 
 /// What ONE declared group's `files` came to, read in `format`.
-fn read_run(group: &str, format: ReportFormat, files: &[(String, String)]) -> ReportRun {
+fn read_run(
+    group: &str,
+    format: ReportFormat,
+    files: &[(String, String)],
+    source_directory: &str,
+) -> ReportRun {
     let report_type = format.report_type();
     let mut run = ReportRun {
         declared_group: group.to_string(),
@@ -350,9 +384,11 @@ fn read_run(group: &str, format: ReportFormat, files: &[(String, String)]) -> Re
         for (path, contents) in read_from {
             let mut held = test_cases(format, contents);
             // The file a case was read from is the raw data of the run, which is what the
-            // case reports as its own `testRawDataPath`.
+            // case reports as its own `testRawDataPath` — the path that file HAS in the
+            // build environment it was produced in, so the path is the absolute one a
+            // command of that build would name it by.
             for case in &mut held {
-                case.raw_data_path = Some(path.clone());
+                case.raw_data_path = Some(path_in_environment(source_directory, path));
             }
             if cases.len() + held.len() > MAX_TEST_CASES {
                 held.truncate(MAX_TEST_CASES.saturating_sub(cases.len()));
@@ -414,6 +450,20 @@ fn read_run(group: &str, format: ReportFormat, files: &[(String, String)]) -> Re
         })
         .collect();
     run
+}
+
+/// The path a file of the build's working tree HAS in the build environment: the path the
+/// build produced it at, under the directory that environment runs the build's commands in.
+///
+/// The tree keys a file by the path relative to that directory — the path a command of the
+/// build names it by — so the path of the file itself is the directory and that path
+/// together. A caller that states no directory leaves the path as the tree keys it.
+fn path_in_environment(source_directory: &str, path: &str) -> String {
+    let directory = source_directory.trim_end_matches('/');
+    if directory.is_empty() {
+        return path.to_string();
+    }
+    format!("{directory}/{}", path.trim_start_matches('/'))
 }
 
 /// The test cases one file holds, in the format it was declared in.
@@ -978,6 +1028,10 @@ pub fn page_of_code_coverages(
 mod tests {
     use super::*;
 
+    /// The directory a build environment runs the build's commands in, as the environment
+    /// the files below were produced in states it (`super::super::build_shell`).
+    const SOURCE_DIRECTORY: &str = "/codebuild/output/src/src";
+
     /// A section declaring `files` and a `file-format`.
     fn declaration(files: &[&str], file_format: Option<&str>) -> ReportDeclaration {
         ReportDeclaration {
@@ -1075,7 +1129,7 @@ mod tests {
             ),
         ]);
 
-        let runs = report_runs(&declared, &produced);
+        let runs = report_runs(&declared, &produced, SOURCE_DIRECTORY);
         let read: BTreeMap<&str, &str> = runs
             .iter()
             .map(|run| (run.declared_group.as_str(), run.status))
@@ -1157,5 +1211,114 @@ mod tests {
             coverage.test_summary.is_none() && mixed.code_coverage_summary.is_none(),
             "a run carries only the summary of the kind of report it is"
         );
+    }
+
+    /// RULE: the report runs ONE build mints are bounded, so a buildspec's own sections
+    /// cannot multiply the bounds each run's reading holds to.
+    #[test]
+    fn a_build_mints_no_more_runs_than_its_bound() {
+        let produced: Vec<(String, String)> = vec![(
+            "junit-out.xml".to_string(),
+            "<testsuite><testcase name=\"a\"/></testsuite>".to_string(),
+        )];
+        let declared: BTreeMap<String, ReportDeclaration> = (0..MAX_REPORT_RUNS_PER_BUILD + 5)
+            .map(|at| (format!("group-{at:04}"), declaration(&["junit-out.xml"], None)))
+            .collect();
+        let runs = report_runs(&declared, &produced, SOURCE_DIRECTORY);
+        assert_eq!(
+            runs.len(),
+            MAX_REPORT_RUNS_PER_BUILD,
+            "a build declaring {} groups mints the runs its bound allows, got {}",
+            declared.len(),
+            runs.len()
+        );
+    }
+
+    /// RULE: the raw data path a case reports is the path the file it was read from HAS in
+    /// the build environment — the directory that environment runs the build's commands in,
+    /// and the path the build produced the file at under it — whatever the section's own
+    /// selection would store that file under at a destination.
+    ///
+    /// The rows differ along what the rule generalises over: the directory the environment
+    /// runs in, whether the file was produced in a subdirectory of it, and whether the
+    /// section shortens the stored path with a `base-directory` or `discard-paths`.
+    #[test]
+    fn a_case_reports_the_path_its_file_has_in_the_build_environment() {
+        let document = "<testsuite><testcase name=\"a\"/></testsuite>";
+        let produced: Vec<(String, String)> = [
+            ("junit-out.xml", document),
+            ("results/junit-out.xml", document),
+        ]
+        .into_iter()
+        .map(|(path, contents)| (path.to_string(), contents.to_string()))
+        .collect();
+
+        // (case, the directory the environment runs in, the section, the path each case of
+        // the run must report)
+        let rows: Vec<(&str, &str, ReportDeclaration, &str)> = vec![
+            (
+                "a file produced in the directory itself",
+                SOURCE_DIRECTORY,
+                declaration(&["junit-out.xml"], None),
+                "/codebuild/output/src/src/junit-out.xml",
+            ),
+            (
+                "a file produced in a subdirectory of it",
+                SOURCE_DIRECTORY,
+                declaration(&["results/junit-out.xml"], None),
+                "/codebuild/output/src/src/results/junit-out.xml",
+            ),
+            (
+                "a section whose base directory shortens the stored path",
+                SOURCE_DIRECTORY,
+                ReportDeclaration {
+                    files: ArtifactDeclaration {
+                        files: vec!["junit-out.xml".to_string()],
+                        base_directory: Some("results".to_string()),
+                        ..ArtifactDeclaration::default()
+                    },
+                    file_format: None,
+                },
+                "/codebuild/output/src/src/results/junit-out.xml",
+            ),
+            (
+                "a section that discards the paths of what it selects",
+                SOURCE_DIRECTORY,
+                ReportDeclaration {
+                    files: ArtifactDeclaration {
+                        files: vec!["results/junit-out.xml".to_string()],
+                        discard_paths: true,
+                        ..ArtifactDeclaration::default()
+                    },
+                    file_format: None,
+                },
+                "/codebuild/output/src/src/results/junit-out.xml",
+            ),
+            (
+                "an environment that runs the build under another directory",
+                "/tmp/codebuild/output/src/src",
+                declaration(&["results/junit-out.xml"], None),
+                "/tmp/codebuild/output/src/src/results/junit-out.xml",
+            ),
+        ];
+
+        for (case, directory, section, expected) in rows {
+            let declared = BTreeMap::from([("group".to_string(), section)]);
+            let runs = report_runs(&declared, &produced, directory);
+            let paths: Vec<Option<String>> = runs
+                .first()
+                .map(|run| {
+                    run.test_cases
+                        .iter()
+                        .map(|read| read.raw_data_path.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            assert_eq!(
+                paths,
+                vec![Some(expected.to_string())],
+                "case {case:?}: expected the case to report {expected:?}, got {paths:?}"
+            );
+        }
     }
 }
