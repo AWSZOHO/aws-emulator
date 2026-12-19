@@ -42,3 +42,28 @@ Smithy consulted: UpdateEnvironment input (ApplicationName/EnvironmentName/Envir
 3. eb.update_environment(EnvironmentName=<env>, OptionSettings=[...]) -> 200. Read the response's CNAME: it is '<prefix>.eba-<generated-id>.<region>.elasticbeanstalk.com'.
 4. From a client of the emulator, HTTP GET http://<that CNAME>/ : the host is not one the emulator serves, so the request never reaches it (resolves off-box / egress refusal), even though the update succeeded.
 5. Re-replay the wire corpus and confirm elasticbeanstalk-environment-update-configuration-and-operations-role#task#22 passes.
+
+## Resolution
+
+FIXED. `UpdateEnvironment` no longer announces a host in the zone Amazon Web Services serves: the
+`EnvironmentDescription` it answers with is composed in the one place every operation reporting an
+environment composes it (`src/state.rs`, `environment_description!`), whose `CNAME` is the address
+THIS EMULATOR answers the name the environment carries at — the `host:port` of the socket opened for
+that name, and the address derived from the prefix in its Region where the engine vends no listener
+(`src/state/published_addresses.rs`). That publication landed with the sibling
+`DescribeEnvironments` cluster of this same fixture
+(`20261212T165726Z-elasticbeanstalk-describeenvironments-publishes-a-cname-on-a-host.md`), which
+`UpdateEnvironment` shares, so the step's `CNAME` divergence was already closed by the time this
+report was worked; nothing in the code path mints the `elasticbeanstalk.com` name for this member
+any more — that name is reported only for a FREE prefix, by `CheckDNSAvailability`.
+
+Pinned by
+`services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/tests/all/updated_environment_cname_names_an_own_host.rs`,
+which drives `UpdateEnvironment` over the wire for each way an environment comes to carry the name it
+announces — a stated prefix, a generated prefix, and each side of a `SwapEnvironmentCNAMEs` — and
+holds the announced value to being a host of this machine, never the name that prefix forms in the
+zone Amazon Web Services serves, and one a dial is answered on for that environment.
+
+The same fixture's `EndpointURL` member is a DIFFERENT cause, owned by the open report
+`20261217T001832Z-elasticbeanstalk-environmentdescription-endpointurl-is-published-as-a-loopback-host.md`,
+and is untouched here.
