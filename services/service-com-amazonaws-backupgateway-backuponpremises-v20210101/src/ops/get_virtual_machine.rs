@@ -64,7 +64,13 @@
 //! ## Errors
 //!
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
-//!   wasn't found.
+//!   wasn't found: the refusal for a well-formed `ResourceArn` the store holds no virtual
+//!   machine under, whether no inventory ever reported one under that id or the hypervisor
+//!   that reported it is gone. Answered at HTTP 400 — not the 404 the shape declares — with
+//!   `ErrorCode` [`crate::state::VIRTUAL_MACHINE_NOT_FOUND`] and the fixed sentence
+//!   [`crate::state::VIRTUAL_MACHINE_NOT_FOUND_MESSAGE`], which carries no part of the
+//!   request: all three parts are read off [`crate::state::MissingResource`], the one place
+//!   this service chooses how it refuses an ARN it holds no record under.
 //! * `ValidationException` (HTTP 400) — the service-common validation refusal, answered for
 //!   a `ResourceArn` that identifies no virtual machine of this endpoint at all: one whose
 //!   region segment is not this endpoint's, or whose resource type is not a virtual machine.

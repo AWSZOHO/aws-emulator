@@ -65,7 +65,12 @@
 //!   supported. No condition this handler decides establishes it — no path of it constructs
 //!   the shape — so this operation never answers it.
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
-//!   wasn't found.
+//!   wasn't found: the refusal for a well-formed `GatewayArn` the store holds no gateway
+//!   under, whether it was never created or has been deleted. Answered at HTTP 400 — not the
+//!   404 the shape declares — with `ErrorCode` [`crate::state::GATEWAY_NOT_FOUND`] and the
+//!   fixed sentence [`crate::state::GATEWAY_NOT_FOUND_MESSAGE`], which carries no part of
+//!   the request: all three parts are read off [`crate::state::MissingResource`], the one
+//!   place this service chooses how it refuses an ARN it holds no record under.
 //! * `ValidationException` (HTTP 400) — the service-common validation refusal, answered for
 //!   a `GatewayArn` that identifies no gateway of this endpoint at all: one whose region
 //!   segment is not this endpoint's, or whose resource type is not a gateway. `ErrorCode`

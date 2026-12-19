@@ -65,7 +65,13 @@
 //!   supported. No condition this handler decides establishes it — no path of it constructs
 //!   the shape — so this operation never answers it.
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
-//!   wasn't found.
+//!   wasn't found: the refusal for a well-formed `HypervisorArn` the store holds no
+//!   hypervisor under, whether none was ever imported or the record has been deleted.
+//!   Answered at HTTP 400 — not the 404 the shape declares — with `ErrorCode`
+//!   [`crate::state::HYPERVISOR_NOT_FOUND`] and the fixed sentence
+//!   [`crate::state::HYPERVISOR_NOT_FOUND_MESSAGE`], which carries no part of the request:
+//!   all three parts are read off [`crate::state::MissingResource`], the one place this
+//!   service chooses how it refuses an ARN it holds no record under.
 //! * `ValidationException` (HTTP 400) — the service-common validation refusal, answered for
 //!   a `HypervisorArn` that identifies no hypervisor of this endpoint at all: one whose
 //!   region segment is not this endpoint's, or whose resource type is not a hypervisor.

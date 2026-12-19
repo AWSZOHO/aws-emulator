@@ -69,7 +69,13 @@
 //! ## Errors
 //!
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
-//!   wasn't found.
+//!   wasn't found: answered for a well-formed `HypervisorArn` the store holds no hypervisor
+//!   under, with `ErrorCode` [`crate::state::HYPERVISOR_NOT_FOUND`], and for a hypervisor
+//!   this store DOES hold that carries no property mappings — there is no mappings resource
+//!   to report — with `ErrorCode` [`crate::state::MAPPINGS_NOT_FOUND`]. Both are answered at
+//!   HTTP 400, not the 404 the shape declares: the status, the `ErrorCode` naming WHICH
+//!   resource is missing and the fixed sentence are read off
+//!   [`crate::state::MissingResource`], the one place this service chooses that refusal.
 //! * `ValidationException` (HTTP 400) — the service-common validation refusal, answered for
 //!   a `HypervisorArn` that identifies no hypervisor of this endpoint at all: one whose
 //!   region segment is not this endpoint's, or whose resource type is not a hypervisor.

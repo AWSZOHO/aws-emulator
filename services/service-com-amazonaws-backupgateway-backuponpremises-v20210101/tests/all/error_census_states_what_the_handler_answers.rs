@@ -54,7 +54,7 @@ use crate::validation_census_names_every_cause::{
 
 /// The file names under `src/ops/`, one per operation of this service: everything but the
 /// module declarations (`mod.rs`) and the shapes (`types/`).
-fn operation_sources() -> Vec<String> {
+pub(crate) fn operation_sources() -> Vec<String> {
     let mut sources: Vec<String> = fs::read_dir(ops_dir())
         .expect("the operations directory must be readable")
         .map(|entry| entry.expect("an operations directory entry must be readable").path())
@@ -70,7 +70,7 @@ fn operation_sources() -> Vec<String> {
 /// The error shape one census entry is about, read off the bullet that opens it
 /// (`` * `ShapeName` (HTTP nnn) — … ``); `None` for the prose an entry carries before the
 /// first bullet.
-fn census_shape(entry: &str) -> Option<&str> {
+pub(crate) fn census_shape(entry: &str) -> Option<&str> {
     entry.strip_prefix("* `")?.split('`').next()
 }
 
@@ -78,7 +78,7 @@ fn census_shape(entry: &str) -> Option<&str> {
 ///
 /// The crate words that several ways ("so this operation never answers it", "this shape is
 /// not answered here"), so what is looked for is the statement and not one spelling of it.
-fn states_it_is_not_answered(entry: &str) -> bool {
+pub(crate) fn states_it_is_not_answered(entry: &str) -> bool {
     let entry = entry.to_lowercase();
     ["never answer", "not answered", "does not answer", "cannot answer"]
         .iter()
@@ -86,7 +86,7 @@ fn states_it_is_not_answered(entry: &str) -> bool {
 }
 
 /// The one census entry of `source` that is about `shape`.
-fn census_entry_for(source: &str, shape: &str) -> String {
+pub(crate) fn census_entry_for(source: &str, shape: &str) -> String {
     let census = error_census(source);
     let mut matching = census
         .iter()
