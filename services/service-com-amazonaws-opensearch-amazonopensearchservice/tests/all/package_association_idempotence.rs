@@ -38,10 +38,13 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    concurrent_package_operation, DOMAIN_PACKAGE_STATUS_ACTIVE, DOMAIN_PACKAGE_STATUS_ASSOCIATING,
+    concurrent_package_operation, package_already_in_desired_state, DOMAIN_PACKAGE_STATUS_ACTIVE,
+    DOMAIN_PACKAGE_STATUS_ASSOCIATING,
 };
 
-use super::domain_lifecycle::{create_baseline, error_code, Answer, Emulator, PREFIX};
+use super::domain_lifecycle::{
+    create_baseline, error_code, string_member, Answer, Emulator, PREFIX,
+};
 use super::package_association_state::{available_package, in_place, listed_for_package};
 use super::package_associations::{member, stored_status, KEY_ACCESS_ROLE_ARN, PACKAGE_TYPES};
 
@@ -186,20 +189,38 @@ async fn an_associate_that_asks_for_the_state_already_in_place_changes_nothing()
             in_place(&emulator, &domain, &held, &case).await;
             let settled = listed_for(&emulator, &domain, &held, &case).await;
 
-            // The identical call, now that the domain IS what it asks for: whichever of the
-            // two made it, the association is reported in the status it already reached.
+            // The identical call, now that the domain IS what it asks for. What that earns
+            // belongs to the call: the single-package associate refuses it as the conflict
+            // it is, and the batch reports the association in the status it already reached.
             let again = associate(&emulator, way, &domain, &[entry.clone()]).await;
-            let repeat = reported(&again, way, &case);
-            assert_eq!(
-                member(&repeat[0], "DomainPackageStatus", &case),
-                DOMAIN_PACKAGE_STATUS_ACTIVE,
-                "case {case}: a repeat reports the association as it stands, got {repeat:?}"
-            );
-            assert_eq!(
-                member(&repeat[0], "PackageVersion", &case),
-                member(&settled, "PackageVersion", &case),
-                "case {case}: a repeat reports the version in place, got {repeat:?}"
-            );
+            if *way == "AssociatePackage" {
+                assert_eq!(
+                    (again.status, error_code(&again)),
+                    (409, "ConflictException".to_string()),
+                    "case {case}: expected 409 ConflictException for a repeat, got {} with {:?}",
+                    again.status,
+                    again.body
+                );
+                assert_eq!(
+                    string_member(&again.body, "message", &case),
+                    package_already_in_desired_state().message.unwrap_or_default(),
+                    "case {case}: expected the service's own sentence for a request that asks \
+                     for a state already reached, got {:?}",
+                    again.body
+                );
+            } else {
+                let repeat = reported(&again, way, &case);
+                assert_eq!(
+                    member(&repeat[0], "DomainPackageStatus", &case),
+                    DOMAIN_PACKAGE_STATUS_ACTIVE,
+                    "case {case}: a repeat reports the association as it stands, got {repeat:?}"
+                );
+                assert_eq!(
+                    member(&repeat[0], "PackageVersion", &case),
+                    member(&settled, "PackageVersion", &case),
+                    "case {case}: a repeat reports the version in place, got {repeat:?}"
+                );
+            }
             // NOTHING was written: the record a later reader sees is the one the first call
             // left, down to the instant its status last moved.
             let after = listed_for(&emulator, &domain, &held, &case).await;
@@ -374,18 +395,35 @@ async fn a_change_in_flight_refuses_the_same_client_s_next_call_with_the_concurr
             );
         }
 
-        // Once the change has landed, the identical call for the package already in place is
-        // SERVED — it asks for no change, so the association is reported as it stands — and
-        // the one for the other package makes its association: the refusal above was the
-        // change in flight, not either request.
+        // Once the change has landed, the identical call for the package already in place
+        // asks for no change — which the single-package call refuses as a conflict and the
+        // batch reports as it stands — and the one for the other package makes its
+        // association: the refusal above was the change in flight, not either request.
         in_place(&emulator, &domain, &held, &case).await;
         let repeat = associate(&emulator, way, &domain, &[json!({ "PackageID": held })]).await;
-        let settled = reported(&repeat, way, &case);
-        assert_eq!(
-            member(&settled[0], "DomainPackageStatus", &case),
-            DOMAIN_PACKAGE_STATUS_ACTIVE,
-            "case {case}: the repeat of a settled association is served, got {settled:?}"
-        );
+        if *way == "AssociatePackage" {
+            assert_eq!(
+                (repeat.status, error_code(&repeat)),
+                (409, "ConflictException".to_string()),
+                "case {case}: the repeat of a settled association is refused by the \
+                 single-package call, got {} with {:?}",
+                repeat.status,
+                repeat.body
+            );
+            assert_eq!(
+                string_member(&repeat.body, "message", &case),
+                package_already_in_desired_state().message.unwrap_or_default(),
+                "case {case}: expected the sentence for a state already reached, got {:?}",
+                repeat.body
+            );
+        } else {
+            let settled = reported(&repeat, way, &case);
+            assert_eq!(
+                member(&settled[0], "DomainPackageStatus", &case),
+                DOMAIN_PACKAGE_STATUS_ACTIVE,
+                "case {case}: the repeat of a settled association is served, got {settled:?}"
+            );
+        }
         let accepted = associate(&emulator, way, &domain, &[json!({ "PackageID": other })]).await;
         let made = reported(&accepted, way, &case);
         assert_eq!(

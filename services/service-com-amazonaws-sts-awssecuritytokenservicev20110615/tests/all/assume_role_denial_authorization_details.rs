@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What an `AssumeRole` this service will not perform SAYS: the refusal sentence, closed by the
-//! pointer at the DETAIL of the decision that refused it.
+//! What an `AssumeRole` this service will not perform SAYS: the refusal sentence, and nothing
+//! after it.
 //!
 //! RULE: an assume refused on the policies in force — the documents in force on the caller and
-//! the trust policy of the role the request named — is a DECISION, and the refusal states it
-//! twice: once in the sentence naming the principal, the action and the role, and once in the
-//! pointer at the record of that decision, which names an authorization id minted for that one
-//! refused request. The clause names that id twice, in the console address of the detail and
-//! again after the API to read it from, and the SAME id in both: "supported services include an
-//! authorization ID in the access denied error message. Pass that ID to this operation to
-//! retrieve the details" (`GetRequestAuthorizationDetails`), so the id is how a caller gets from
-//! a refusal to WHICH document withheld the call.
+//! the trust policy of the role the request named — is answered with HTTP 403 `AccessDenied`
+//! whose whole message is the one sentence naming the principal that signed, the action it asked
+//! to perform and the ARN the request addressed. This service states nothing further: no reason
+//! clause saying WHICH document withheld the call, and no pointer at a record of the decision,
+//! so a caller reads the same sentence whichever document decided it and whichever credential it
+//! signed with.
 //!
 //! The rows differ along what the rule generalises over: WHICH role the assume was refused on —
 //! a service-linked role, whose trust admits only the service it is linked to; a role of the
@@ -23,10 +21,14 @@
 //! IAM is mounted beside this service on one shared engine, as the router mounts them: every
 //! role, its trust policy and its document are written through IAM's own operations, so each
 //! decision reads what those calls stored.
+//!
+//! IAM is mounted beside this service on one shared engine, as the router mounts them: every
+//! role, its trust policy and its document are written through IAM's own operations, so each
+//! decision reads what those calls stored.
 
 use super::sts_sessions::{
-    authorization_id, call, denial_pointing_at_its_detail, element, emulator_account,
-    emulator_with_iam, member, query, LONG_TERM_KEY,
+    call, denial_sentence_alone, element, emulator_account, emulator_with_iam, member, query,
+    LONG_TERM_KEY,
 };
 
 /// IAM's awsQuery API version and signing name, for the setup calls.
@@ -103,7 +105,7 @@ async fn assume(
 
 /// RULE: see the module docs.
 #[tokio::test]
-async fn a_refused_assume_points_at_the_detail_of_the_decision_that_refused_it() {
+async fn a_refused_assume_states_its_sentence_alone() {
     let (router, _engine) = emulator_with_iam();
     let case = "the roles an assume of this account is refused on";
     let account = emulator_account();
@@ -250,7 +252,6 @@ async fn a_refused_assume_points_at_the_detail_of_the_decision_that_refused_it()
         ),
     ];
 
-    let mut minted: Vec<String> = Vec::new();
     for (case, signing_key, principal, target_arn) in rows {
         let (status, body) = assume(&router, signing_key, &target_arn, "chained").await;
         assert_eq!(
@@ -265,31 +266,19 @@ async fn a_refused_assume_points_at_the_detail_of_the_decision_that_refused_it()
         let message = member(case, &body, "Message");
         assert_eq!(
             message,
-            denial_pointing_at_its_detail(
+            denial_sentence_alone(
                 &format!(
                     "User: {principal} is not authorized to perform: sts:AssumeRole on resource: \
                      {target_arn}"
                 ),
                 &message,
             ),
-            "case {case:?}: expected the refusal to name the principal, the action and the role, \
-             and to close with the pointer at the detail of its decision, got {message:?}"
+            "case {case:?}: expected the refusal to name the principal, the action and the role \
+             and to close there, got {message:?}"
         );
         assert!(
             element(&body, "AccessKeyId").is_none(),
             "case {case:?}: a refused assume must mint nothing, got {body}"
         );
-        let id = authorization_id(&message)
-            .unwrap_or_else(|| panic!("case {case:?}: no authorization id in {message:?}"));
-        minted.push(id);
     }
-
-    // Each refused request is pointed at a record of its own: the id names THAT decision, so no
-    // two refusals share one.
-    let distinct: ::std::collections::BTreeSet<&String> = minted.iter().collect();
-    assert_eq!(
-        distinct.len(),
-        minted.len(),
-        "expected every refusal to mint its own authorization id, got {minted:?}"
-    );
 }

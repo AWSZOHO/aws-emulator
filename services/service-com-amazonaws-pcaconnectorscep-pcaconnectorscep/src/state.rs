@@ -74,20 +74,17 @@ pub const TYPE_GENERAL_PURPOSE: &str = "GENERAL_PURPOSE";
 /// `ConnectorType` value of a connector created with an `IntuneConfiguration`.
 pub const TYPE_INTUNE: &str = "INTUNE";
 
-/// The resource KIND vocabulary this service's errors speak: the two kinds of resource it
-/// owns, as `ResourceType`'s own doc spells them ("can be either `Connector` or `Challenge`" —
-/// the same domain in each of the three error shapes that model that member, smithy_query:
-/// shapes ResourceNotFoundException, ConflictException, ServiceQuotaExceededException).
+/// The resource KIND vocabulary the CONFLICT and QUOTA errors of this service speak, and the
+/// NOT-FOUND of a call addressed AT one of its resources: the two kinds of resource it owns, as
+/// `ResourceType`'s own doc spells them ("can be either `Connector` or `Challenge`" —
+/// smithy_query: shapes ResourceNotFoundException, ConflictException,
+/// ServiceQuotaExceededException).
 ///
-/// Every refusal ABOUT a resource of this service reports the kind of that resource, whichever
-/// of the two it is: the kind a call was addressed at ([`resource_not_found`]), the kind of the
-/// resource a reused `ClientToken` already created, and the kind the exceeded quota counts
-/// (connectors per Region, challenges per connector). The one refusal that is not about a
-/// resource of this service — a create whose REFERENCE to another service's resource resolved
-/// to nothing — is about THAT resource, so it reports that resource's own type
-/// ([`RESOURCE_TYPE_CERTIFICATE_AUTHORITY`], the only such reference this service resolves).
-/// What the member never carries is the name of the request member the identifier arrived in:
-/// it is a resource type, and a parameter name is not one.
+/// A refusal about a resource of this service reports that resource's kind: the kind a read or
+/// a listing was addressed at ([`resource_not_found`]), the kind of the resource a reused
+/// `ClientToken` already created, and the kind the exceeded quota counts. A create that carries
+/// a REFERENCE to a resource in a member of its own body reports that member instead
+/// ([`NotFoundReference`]).
 ///
 /// Spelled from [`ResourceKind`], the type that holds that vocabulary, so the words a response
 /// carries and the values the builders accept have ONE source.
@@ -101,9 +98,9 @@ pub const RESOURCE_TYPE_CHALLENGE: &str = ResourceKind::Challenge.as_str();
 /// A kind is a type rather than a `&str` parameter because it is a closed vocabulary that
 /// reaches the wire: a builder handed one of these cannot be handed a word this service does
 /// not speak, and the `RESOURCE_TYPE_*` constants above are this type read as a string rather
-/// than a second spelling of it. What a 404's `ResourceType` carries is the type of the resource
-/// the refusal is ABOUT ([`NotFoundSubject`]), which is one of these kinds for every resource
-/// this service owns and the referenced resource's own type for one owned by another service.
+/// than a second spelling of it. What a 404 of a call that merely REFERENCES a resource carries
+/// is not one of these words but the member the reference arrived in
+/// ([`NotFoundReference`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResourceKind {
     /// A connector: the resource this service's connector ARNs name, and the subject of every
@@ -131,17 +128,14 @@ impl ::std::fmt::Display for ResourceKind {
     }
 }
 
-/// The resource type of the one resource of ANOTHER service this service resolves a reference
-/// to: the Amazon Web Services Private CA certificate authority a connector links, which
-/// `CreateConnector`'s `CertificateAuthorityArn` names.
-///
-/// That resource belongs to no kind of this service ([`ResourceKind`] holds the two that do), so
-/// a refusal about it reports the type the OWNING service's own ARNs spell it with — the
-/// `certificate-authority` resource segment of `arn:<partition>:acm-pca:<region>:<account>:…`,
-/// as an API spells a resource type. Spelled from [`NotFoundSubject`], the type that holds the
-/// words a 404 of this service can be about, for the same single-source reason the
-/// `RESOURCE_TYPE_*` kinds above are spelled from [`ResourceKind`].
-pub const RESOURCE_TYPE_CERTIFICATE_AUTHORITY: &str = NotFoundSubject::CertificateAuthority.as_str();
+/// The word a 404 of this service names when a create carried the reference it could not
+/// resolve in one of its own members: the member's name ([`NotFoundReference`]).
+pub const NOT_FOUND_CERTIFICATE_AUTHORITY_ARN: &str =
+    NotFoundReference::CertificateAuthorityArn.as_str();
+
+/// See [`NOT_FOUND_CERTIFICATE_AUTHORITY_ARN`]: the member `CreateChallenge` carries its
+/// connector reference in.
+pub const NOT_FOUND_CONNECTOR_ARN: &str = NotFoundReference::ConnectorArn.as_str();
 
 /// `ValidationExceptionReason` for a call that names a connector whose status does not
 /// allow it (smithy_query: shape ValidationExceptionReason).
@@ -986,8 +980,8 @@ pub fn private_ca_failure_reason(
 /// Decided by the ARN's own shape: a challenge ARN is its connector's ARN plus the challenge
 /// segment ([`connector_arn_of_challenge`]), so anything without that segment names a
 /// connector. Read where a refusal's sentence has to name the kind of the resource an ARN
-/// addresses ([`tags_cannot_be_changed_message`]); the kind an ERROR discriminates on is the
-/// one its builder was handed ([`resource_not_found`]), not one inferred here.
+/// addresses ([`tags_cannot_be_changed_message`]); the word a 404 names is the REFERENCE its
+/// builder was handed ([`resource_not_found`]), not one inferred here.
 pub fn resource_type_of(resource_arn: &str) -> ResourceKind {
     if connector_arn_of_challenge(resource_arn).is_some() {
         ResourceKind::Challenge
@@ -996,38 +990,39 @@ pub fn resource_type_of(resource_arn: &str) -> ResourceKind {
     }
 }
 
-/// The TYPE of the resource a `ResourceNotFoundException` of this service is about: the one word
-/// its `Message` opens with and its `ResourceType` carries ([`not_found`]), which is the type of
-/// the very resource its `ResourceId` identifies ("The identifier of the Amazon Web Services
-/// resource", that member's own doc).
+/// The REFERENCE a `ResourceNotFoundException` of this service names when the call carried
+/// the identifier in one of its own input MEMBERS: that member's name, which is the one word
+/// such a refusal's `Message` opens with and its `ResourceType` carries
+/// ([`reference_not_found`]).
 ///
-/// The variants are the services a missing resource can belong to, and this type is the only way
-/// into that member, so a word that is no resource type at all — the name of the request member
-/// the identifier arrived in, say — is unrepresentable rather than merely unwritten.
+/// RECORDED, and the counterpart of [`ResourceKind`]: a call ADDRESSED AT a resource of this
+/// service names that resource's KIND (`Connector was not found: <arn>.`), while a create that
+/// merely REFERENCES one from a member of its body names the MEMBER — `ConnectorArn was not
+/// found: <arn>.` for the challenge create, `CertificateAuthorityArn was not found: <arn>.` for
+/// the connector create — so a caller is told which value of its request to fix. The variants
+/// are the references the two creates carry, and this type is the only way into that member for
+/// them, so a word no request member of this API spells is unrepresentable rather than merely
+/// unwritten.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NotFoundSubject {
-    /// A resource of THIS service, named by its kind: the two words that member's own doc states
-    /// ("can be either `Connector` or `Challenge`"). The resource a call was addressed at, and
-    /// the connector a create was handed a reference to, are both of them.
-    Resource(ResourceKind),
-    /// The certificate authority an `acm-pca` ARN names: a resource of Amazon Web Services
-    /// Private CA rather than of this service, named by the resource type that service's own ARNs
-    /// spell it with, since the refusal identifies that resource and no resource of this service
-    /// is missing.
-    CertificateAuthority,
+pub enum NotFoundReference {
+    /// The member `CreateChallenge` carries the connector it mints a password under in.
+    ConnectorArn,
+    /// The member `CreateConnector` carries the certificate authority it links in: a resource of
+    /// Amazon Web Services Private CA rather than of this service.
+    CertificateAuthorityArn,
 }
 
-impl NotFoundSubject {
-    /// The word this resource type is spelled with on the wire.
+impl NotFoundReference {
+    /// The word this reference is spelled with on the wire.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Resource(kind) => kind.as_str(),
-            Self::CertificateAuthority => "CertificateAuthority",
+            Self::ConnectorArn => "ConnectorArn",
+            Self::CertificateAuthorityArn => "CertificateAuthorityArn",
         }
     }
 }
 
-impl ::std::fmt::Display for NotFoundSubject {
+impl ::std::fmt::Display for NotFoundReference {
     fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         formatter.write_str(self.as_str())
     }
@@ -1040,19 +1035,18 @@ impl ::std::fmt::Display for NotFoundSubject {
 /// ResourceNotFoundException), and the `Message` is not free text: it is the word the refusal
 /// NAMES, the fixed words `" was not found: "`, the `ResourceId`, and a terminating `.`.
 ///
-/// The word the sentence opens with and the word `ResourceType` carries are the SAME word — the
-/// TYPE of the resource that was not found ([`NotFoundSubject`]) — so a client that parses the
-/// `Message` and one that branches on the field are told the same thing. WHICH word that is
-/// follows from the resource alone, never from the call that reached it: the kind of a resource
-/// of this service, whether a call was addressed AT it or merely referenced it
-/// ([`resource_not_found`]), and the referenced resource's own type for one belonging to another
-/// service ([`certificate_authority_not_found`]).
+/// The word the sentence opens with and the word `ResourceType` carries are the SAME word, so a
+/// client that parses the `Message` and one that branches on the field are told the same thing.
+/// WHICH word it is follows from HOW the call reached the resource: a call ADDRESSED AT a
+/// resource of this service names that resource's kind ([`resource_not_found`]), and a create
+/// that carries a reference to one in a member of its own body names that member
+/// ([`reference_not_found`], which the referenced certificate authority
+/// ([`certificate_authority_not_found`]) is named through as well).
 ///
 /// The `ResourceId` is the ARN that resolved to nothing and the sentence's other half either
 /// way, so the two facts a caller needs to fix the request are readable out of the fields and
 /// out of the sentence alike.
-fn not_found(subject: NotFoundSubject, resource_id: &str) -> ResourceNotFoundException {
-    let word = subject.as_str();
+fn not_found(word: &str, resource_id: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: format!("{word} was not found: {resource_id}."),
         resource_id: resource_id.to_string(),
@@ -1060,32 +1054,41 @@ fn not_found(subject: NotFoundSubject, resource_id: &str) -> ResourceNotFoundExc
     }
 }
 
-/// The refusal an ARN this service holds nothing under is answered with, wherever that ARN
-/// arrived: the KIND of the resource that is missing both opens the sentence and discriminates
-/// the error.
+/// The refusal a call ADDRESSED AT a resource of this service answers for an ARN this endpoint
+/// holds nothing under: the KIND of the resource it was asked about both opens the sentence and
+/// discriminates the error.
 ///
-/// Every read of this service names its resource in its own path or query, and the create of a
-/// challenge is handed its connector as a reference in its body; either way the resource that was
-/// not found is a resource of this service, so either way the refusal reports that resource's
-/// kind. How the call reached the resource changes nothing about what the missing resource IS.
+/// Every read of this service, and the listing of a connector's challenges, names its subject in
+/// its own path or query: the call is about that resource, so the refusal reports what that
+/// resource IS. A create that merely REFERENCES a resource from a member of its body reports
+/// the member instead ([`reference_not_found`]).
 pub fn resource_not_found(
     resource_kind: ResourceKind,
     resource_id: &str,
 ) -> ResourceNotFoundException {
-    not_found(NotFoundSubject::Resource(resource_kind), resource_id)
+    not_found(resource_kind.as_str(), resource_id)
+}
+
+/// The refusal a create answers for a REFERENCE one of its own members carried that this
+/// endpoint resolves nothing for: the MEMBER that carried it both opens the sentence and
+/// discriminates the error ([`NotFoundReference`]).
+pub fn reference_not_found(
+    reference: NotFoundReference,
+    resource_id: &str,
+) -> ResourceNotFoundException {
+    not_found(reference.as_str(), resource_id)
 }
 
 /// The `ResourceNotFoundException` answered for a `CertificateAuthorityArn` that Amazon Web
 /// Services Private CA holds no certificate authority under: that ARN as `ResourceId`, and the
-/// type of the resource it identifies ([`RESOURCE_TYPE_CERTIFICATE_AUTHORITY`]) both as the word
-/// the `Message` opens with and as the `ResourceType`.
+/// member it arrived in ([`NOT_FOUND_CERTIFICATE_AUTHORITY_ARN`]) both as the word the `Message`
+/// opens with and as the `ResourceType`.
 ///
-/// The one reference this service resolves against another service, and so the one refusal of
-/// this service that is about a resource no kind of its own covers: nothing of this service is
-/// missing, the resource the caller named is, and what a refusal reports is the type of the
-/// resource that was not found — never the parameter it arrived in, which is no resource type.
+/// The one reference this service resolves against another service, worded as the reference to
+/// its own resource a create carries is: the member that carried the identifier is what the
+/// refusal names.
 pub fn certificate_authority_not_found(resource_arn: &str) -> ResourceNotFoundException {
-    not_found(NotFoundSubject::CertificateAuthority, resource_arn)
+    reference_not_found(NotFoundReference::CertificateAuthorityArn, resource_arn)
 }
 
 /// The opening of every sentence this service refuses a PRECONDITION with: a request whose

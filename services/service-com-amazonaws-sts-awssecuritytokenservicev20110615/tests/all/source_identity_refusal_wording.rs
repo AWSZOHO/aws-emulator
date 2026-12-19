@@ -21,7 +21,7 @@
 //! source identity of its own, and WHICH operator the clause is written under.
 
 use super::sts_sessions::{
-    call, denial_pointing_at_its_detail, element, emulator, emulator_account, member, seed_role,
+    call, denial_sentence_alone, element, emulator, emulator_account, member, seed_role,
 };
 
 /// The source identity the FIRST session of every chain here carries.
@@ -61,9 +61,9 @@ fn policy(statements: &[String]) -> String {
 
 /// The refusal STS words for a caller that may not perform `action` on `resource`: the
 /// sentence, closed by the pointer at the detail of the decision that refused it, whose
-/// per-request id is read back out of `message` ([`denial_pointing_at_its_detail`]).
+/// per-request id is read back out of `message` ([`denial_sentence_alone`]).
 fn not_authorized(principal: &str, action: &str, resource: &str, message: &str) -> String {
-    denial_pointing_at_its_detail(
+    denial_sentence_alone(
         &format!(
             "User: {principal} is not authorized to perform: {action} on resource: {resource}"
         ),

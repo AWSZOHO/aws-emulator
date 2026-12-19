@@ -181,12 +181,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The NAME is judged before anything is resolved, wherever a member carries one:
-        // a value no Config rule name can be written with names no rule this account
-        // could hold either ([`crate::state::config_rule_name_refusal`]).
-        if let Some(message) = crate::state::config_rule_name_refusal(&input.config_rule_name) {
-            return Err(crate::scaffolded::Scaffolded::validation(message));
-        }
+        // The `ConfigRuleName` is NOT judged for its form here: this call resolves the
+        // rule's REMEDIATION CONFIGURATION, and recorded behaviour answers a value it holds
+        // none for — an ARN sent where the name belongs included — with the precondition the
+        // model documents for a rule without one
+        // (`NoSuchRemediationConfigurationException`, below) rather than with the character
+        // rule the operations that judge a name before their lookup state
+        // (`crate::state::config_rule_name_refusal`, which those keep).
         // `ctx` carries the request's Region and the in-process callback the remediation
         // acts over; the execution itself is recorded in this service's own state.
         let region = crate::state::request_region(ctx);

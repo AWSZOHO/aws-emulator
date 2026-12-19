@@ -5,21 +5,18 @@
 //! afterwards.
 //!
 //! The rule under test: **every call of this service whose input declares the idempotency token
-//! (`ClientToken`, `@idempotencyToken`) is served only WITH it: a request that states the member
-//! not at all is refused `400` `InvalidInputException` / "ClientToken is required", and mints,
-//! rotates and changes nothing. The refusal is read from the REQUEST alone, so it is answered
-//! before the resource the request names is resolved — a create on a bus that does not exist,
-//! stating no token, is that parameter refusal and not the not-found.**
+//! (`ClientToken`, `@idempotencyToken`) is served WITHOUT it: the member is optional, so a
+//! request that states it not at all mints the resource, rotates the credential, and is
+//! idempotent on nothing — there is no token for a later retry to be matched against. Nothing
+//! about the member is read before the resource the request names is resolved, so a create on a
+//! bus that does not exist is that bus's not-found.**
 //!
-//! Where the rule comes from: recorded behaviour of this service. Each of these calls either
-//! provisions a resource under a name it then owns (the creates of a bus, of an EventSource and of
-//! a subscriber) or replaces a credential (the rotation of a webhook credential), so a caller whose
-//! request timed out has to be able to repeat it without minting a second resource or rotating
-//! twice — which is what the token is for, and what a code-generated client sends on every such
-//! call ("The SDK generates one automatically when the field is omitted",
-//! `smithy_query(query="shape", shape="CreateEventBusRequest")`). The member is still held to its
-//! OWN constraints while it IS stated: a value its `@length` 1..64 and `@pattern` exclude earns
-//! AWS's constraint envelope (`crate::idempotency_token_value_boundary`).
+//! Where the rule comes from: recorded behaviour of this service, and the member's own trait —
+//! `@idempotencyToken` means "the SDK generates one automatically when the field is omitted"
+//! (`smithy_query(query="shape", shape="CreateEventBusRequest")`), which is a CLIENT-side
+//! default and no requirement on the request. The member is still held to its OWN constraints
+//! while it IS stated: a value its `@length` 1..64 and `@pattern` exclude earns AWS's constraint
+//! envelope (`crate::idempotency_token_value_boundary`).
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -29,12 +26,13 @@
 //! * what the request carries BESIDE the member: nothing but the members the model requires, each
 //!   optional member the shape declares (a description, tags, a storage configuration at each
 //!   published bound of its retention period) and the published bounds of the resource name — each
-//!   row refused, because the payload is no part of the decision;
-//! * what a refused call left behind: nothing, which the resource's own listing reports;
-//! * what the refusal OUTRANKS: the resource the request names. A tokenless create on a bus that
-//!   does not exist is the parameter refusal, not the not-found;
+//!   row served, because the payload is no part of the decision;
+//! * what a served call left behind: the resource it asked for, which the resource's own listing
+//!   reports;
+//! * what a tokenless call does NOT outrank: the resource the request names. A tokenless create
+//!   on a bus that does not exist is that bus's not-found;
 //! * what the rule does NOT reach: a call whose input declares no such member, which is served
-//!   without one.
+//!   without one just the same.
 //!
 //! Nothing here waits on the wall clock: the one wait is for a bus to REPORT `ACTIVE`, polled
 //! for that CONDITION under a generous deadline by the shared harness.
@@ -56,18 +54,14 @@ use eventsv2::ops::types::{CreateEventBusInput, ListEventBusesInput,
 
 use crate::modelled_input_refusal::{
     assert_refused, bus_names, create_bus, create_source, create_subscriber, rendered,
-    source_names, subscriber_names, unminted_arn, Wire, INVALID_INPUT_EXCEPTION, REGION,
+    source_names, subscriber_names, unminted_arn, Wire, REGION, RESOURCE_NOT_FOUND_EXCEPTION,
     WHOLE_PAGE,
 };
 use crate::webhook_event_source::{static_token, webhook, Webhooks};
 
-/// The status this service's input refusal is served on: `InvalidInputException`'s own
-/// `@httpError(400)`.
-const INVALID_INPUT_STATUS: u16 = 400;
-
-/// The whole `Message` such a refusal carries, as a LITERAL: the wire text is what is under test,
-/// so re-wording the constant in `src/state` cannot keep this suite green.
-const CLIENT_TOKEN_REQUIRED: &str = "ClientToken is required";
+/// The status this service's not-found is served on: `ResourceNotFoundException`'s own
+/// `@httpError(404)`.
+const RESOURCE_NOT_FOUND_STATUS: u16 = 404;
 
 /// The published `@length` maximum of `EventBusName`.
 /// Source: `smithy_query(query="operation", operation="CreateEventBus")` — `Name` is
@@ -171,89 +165,56 @@ async fn the_calls_that_take_the_member_are_the_ones_the_model_declares_it_on() 
 // The rule, over every create that takes the member
 // ---------------------------------------------------------------------------
 
-/// Every create whose input declares the member is REFUSED when the request states it not at all
-/// — and each one mints nothing, which the resource's own listing reports.
+/// Every create whose input declares the member is SERVED when the request states it not at all
+/// — and each one mints what it asked for, which the resource's own listing reports.
 #[tokio::test]
-async fn every_create_that_takes_the_idempotency_token_is_refused_without_one() {
+async fn every_create_that_takes_the_idempotency_token_is_served_without_one() {
     let wire = Wire::new();
     let host = wire
         .active_bus("the bus the creates address", "token-rule-host-bus")
         .await;
 
     let case = "a bus create stating the member not at all";
-    let (status, body) = wire
-        .call::<CreateEventBus<InMemoryEngine>>(&create_bus("tokenless-bus", None))
-        .await;
-    assert_refused(
-        case,
-        status,
-        &body,
-        INVALID_INPUT_STATUS,
-        INVALID_INPUT_EXCEPTION,
-        Some(CLIENT_TOKEN_REQUIRED),
-    );
-
-    let case = "an event-source create stating the member not at all";
-    let (status, body) = wire
-        .call::<CreateEventSource<InMemoryEngine>>(&create_source("tokenless-source", &host, None))
-        .await;
-    assert_refused(
-        case,
-        status,
-        &body,
-        INVALID_INPUT_STATUS,
-        INVALID_INPUT_EXCEPTION,
-        Some(CLIENT_TOKEN_REQUIRED),
-    );
-
-    let case = "a subscriber create stating the member not at all";
-    let (status, body) = wire
-        .call::<CreateSubscriber<InMemoryEngine>>(&create_subscriber(
-            "tokenless-subscriber",
-            &host,
-            None,
-        ))
-        .await;
-    assert_refused(
-        case,
-        status,
-        &body,
-        INVALID_INPUT_STATUS,
-        INVALID_INPUT_EXCEPTION,
-        Some(CLIENT_TOKEN_REQUIRED),
-    );
-
-    // Nothing any of the refused creates asked for is in the store.
-    let case = "what the tokenless creates left behind";
-    let buses = bus_names(&wire, case).await;
-    assert!(
-        !buses.contains(&"tokenless-bus".to_string()),
-        "case {case:?}: a refused create must mint no bus, got {buses:?}"
-    );
-    let sources = source_names(&wire, case, &host).await;
-    assert!(
-        !sources.contains(&"tokenless-source".to_string()),
-        "case {case:?}: a refused create must mint no event source, got {sources:?}"
-    );
-    let subscribers = subscriber_names(&wire, case, &host).await;
-    assert!(
-        !subscribers.contains(&"tokenless-subscriber".to_string()),
-        "case {case:?}: a refused create must mint no subscriber, got {subscribers:?}"
-    );
-
-    // And the same create, stating a token, is served: the refusals above are about the member
-    // and not about the operation.
     let served = wire
-        .ok::<CreateEventBus<InMemoryEngine>>(
-            "the same bus create stating a token",
-            &create_bus("tokenless-bus", Some("a-stated-token")),
-        )
+        .ok::<CreateEventBus<InMemoryEngine>>(case, &create_bus("tokenless-bus", None))
         .await;
     assert_eq!(
         served.name.as_deref(),
         Some("tokenless-bus"),
-        "case {case:?}: the create stating a token must report the name it asked for, got {:?}",
+        "case {case:?}: the create must report the name it asked for, got {:?}",
         served.name
+    );
+
+    let case = "an event-source create stating the member not at all";
+    wire.ok::<CreateEventSource<InMemoryEngine>>(
+        case,
+        &create_source("tokenless-source", &host, None),
+    )
+    .await;
+
+    let case = "a subscriber create stating the member not at all";
+    wire.ok::<CreateSubscriber<InMemoryEngine>>(
+        case,
+        &create_subscriber("tokenless-subscriber", &host, None),
+    )
+    .await;
+
+    // Everything the tokenless creates asked for is in the store.
+    let case = "what the tokenless creates left behind";
+    let buses = bus_names(&wire, case).await;
+    assert!(
+        buses.contains(&"tokenless-bus".to_string()),
+        "case {case:?}: a served create must mint its bus, got {buses:?}"
+    );
+    let sources = source_names(&wire, case, &host).await;
+    assert!(
+        sources.contains(&"tokenless-source".to_string()),
+        "case {case:?}: a served create must mint its event source, got {sources:?}"
+    );
+    let subscribers = subscriber_names(&wire, case, &host).await;
+    assert!(
+        subscribers.contains(&"tokenless-subscriber".to_string()),
+        "case {case:?}: a served create must mint its subscriber, got {subscribers:?}"
     );
 }
 
@@ -346,48 +307,17 @@ fn bus_rows() -> Vec<BusRow> {
     ]
 }
 
-/// The rule over the PAYLOAD: a bus create stating no token is refused whatever else it carries,
-/// and mints nothing — so the payload is no part of what decides the answer. The same request
-/// stating a token is served, which is what says the refusal is the member's.
+/// The rule over the PAYLOAD: a bus create stating no token is served whatever else it carries,
+/// and mints what it asked for — so the payload is no part of what decides the answer, and neither
+/// is the member.
 #[tokio::test]
-async fn a_bus_create_is_refused_without_the_member_whatever_else_it_carries() {
+async fn a_bus_create_is_served_without_the_member_whatever_else_it_carries() {
     let wire = Wire::new();
 
     for row in bus_rows() {
         let case = format!("a bus create carrying {} and no token", row.carries);
-        let (status, body) = wire
-            .call::<CreateEventBus<InMemoryEngine>>(&row.request(None))
-            .await;
-        assert_refused(
-            &case,
-            status,
-            &body,
-            INVALID_INPUT_STATUS,
-            INVALID_INPUT_EXCEPTION,
-            Some(CLIENT_TOKEN_REQUIRED),
-        );
-    }
-
-    // No row's bus is in the store: each refused create minted nothing at all.
-    let case = "what the tokenless creates left behind";
-    let held = bus_names(&wire, case).await;
-    for row in bus_rows() {
-        assert!(
-            !held.contains(&row.name),
-            "case {case:?}: the create carrying {} must mint no bus, got {held:?}",
-            row.carries
-        );
-    }
-
-    // The same requests, each stating a token, are served — and the one naming a retention period
-    // reports it, so nothing but the member was at fault.
-    for (index, row) in bus_rows().into_iter().enumerate() {
-        let case = format!("a bus create carrying {} and a token", row.carries);
         let served = wire
-            .ok::<CreateEventBus<InMemoryEngine>>(
-                &case,
-                &row.request(Some(format!("token-{index}"))),
-            )
+            .ok::<CreateEventBus<InMemoryEngine>>(&case, &row.request(None))
             .await;
         assert_eq!(
             served.name.as_ref(),
@@ -407,17 +337,27 @@ async fn a_bus_create_is_refused_without_the_member_whatever_else_it_carries() {
             );
         }
     }
+
+    // Every row's bus is in the store: each tokenless create minted the bus it named.
+    let case = "what the tokenless creates left behind";
+    let held = bus_names(&wire, case).await;
+    for row in bus_rows() {
+        assert!(
+            held.contains(&row.name),
+            "case {case:?}: the create carrying {} must mint its bus, got {held:?}",
+            row.carries
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
-// What the refusal OUTRANKS: the resource the request names
+// What a tokenless call does NOT outrank: the resource the request names
 // ---------------------------------------------------------------------------
 
-/// A create stating no token on a bus that does not exist is refused for the MEMBER: the
-/// parameter is read from the request alone, so it is answered before the bus it names is
-/// resolved.
+/// A create stating no token on a bus that does not exist is refused for THAT BUS: nothing about
+/// the member decides the call, so the answer is the bus's own not-found.
 #[tokio::test]
-async fn a_tokenless_create_is_refused_before_the_bus_it_names_is_resolved() {
+async fn a_tokenless_create_is_answered_by_the_bus_it_names() {
     let wire = Wire::new();
     let absent = absent_bus();
 
@@ -429,9 +369,9 @@ async fn a_tokenless_create_is_refused_before_the_bus_it_names_is_resolved() {
         case,
         status,
         &body,
-        INVALID_INPUT_STATUS,
-        INVALID_INPUT_EXCEPTION,
-        Some(CLIENT_TOKEN_REQUIRED),
+        RESOURCE_NOT_FOUND_STATUS,
+        RESOURCE_NOT_FOUND_EXCEPTION,
+        None,
     );
 
     let case = "a subscriber create stating no token, on a bus that does not exist";
@@ -446,9 +386,9 @@ async fn a_tokenless_create_is_refused_before_the_bus_it_names_is_resolved() {
         case,
         status,
         &body,
-        INVALID_INPUT_STATUS,
-        INVALID_INPUT_EXCEPTION,
-        Some(CLIENT_TOKEN_REQUIRED),
+        RESOURCE_NOT_FOUND_STATUS,
+        RESOURCE_NOT_FOUND_EXCEPTION,
+        None,
     );
 }
 
@@ -457,10 +397,10 @@ async fn a_tokenless_create_is_refused_before_the_bus_it_names_is_resolved() {
 // ---------------------------------------------------------------------------
 
 /// The one call that takes the member and mints no resource — the rotation of a webhook
-/// credential — is held to the same rule: a request stating the member not at all is refused, and
-/// the credential it would have rotated is left exactly as it was.
+/// credential — is held to the same rule: a request stating the member not at all is served, and
+/// really does replace the credential.
 #[tokio::test]
-async fn a_rotation_that_states_no_token_is_refused() {
+async fn a_rotation_that_states_no_token_is_served() {
     let wire = Webhooks::new();
     let case = "the webhook EventSource the rotation addresses";
     let (source_arn, secret_arn) = wire
@@ -473,29 +413,30 @@ async fn a_rotation_that_states_no_token_is_refused() {
 
     let case = "a rotation stating the member not at all";
     let before = wire.credential(case, &secret_arn).await;
-    let (status, body) = wire
-        .call::<RotateWebhookCredentials<InMemoryEngine>>(&RotateWebhookCredentialsInput {
-            event_source_arn: source_arn.clone(),
-            credential: None,
-            client_token: None,
-        })
+    let rotated = wire
+        .ok::<RotateWebhookCredentials<InMemoryEngine>>(
+            case,
+            &RotateWebhookCredentialsInput {
+                event_source_arn: source_arn.clone(),
+                credential: None,
+                client_token: None,
+            },
+        )
         .await;
-    assert_refused(
-        case,
-        status,
-        &body,
-        INVALID_INPUT_STATUS,
-        INVALID_INPUT_EXCEPTION,
-        Some(CLIENT_TOKEN_REQUIRED),
-    );
     assert_eq!(
+        rotated.secret_arn, secret_arn,
+        "case {case:?}: a rotation leaves the SecretArn unchanged, got {:?}",
+        rotated.secret_arn
+    );
+    assert_ne!(
         wire.credential(case, &secret_arn).await,
         before,
-        "case {case:?}: a refused rotation must leave the credential that was there"
+        "case {case:?}: a served rotation must replace the credential that was there"
     );
 
-    // The same rotation stating a token is served and really does replace the credential.
+    // And a rotation STATING a token is served just as well, replacing it again.
     let case = "the same rotation stating a token";
+    let before = wire.credential(case, &secret_arn).await;
     let rotated = wire
         .ok::<RotateWebhookCredentials<InMemoryEngine>>(
             case,

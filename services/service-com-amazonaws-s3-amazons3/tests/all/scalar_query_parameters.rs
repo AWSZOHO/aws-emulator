@@ -261,14 +261,17 @@ async fn an_object_page_bound_that_bounds_no_page_is_refused_by_naming_the_param
             );
         }
 
-        // An integer BELOW the bound a page of objects may be asked for. Every listing words
-        // it the same way and names the same argument — recorded behavior: the MODELLED
-        // member's name rather than the query parameter's, in a sentence that states the
-        // published bounds and no value.
-        let (argument, message) = (
-            "maxKeys",
-            "Argument maxKeys must be an integer between 0 and 2147483647",
-        );
+        // An integer BELOW the bound a page of objects may be asked for. The two surfaces word
+        // it differently — recorded behavior: the original listings name the QUERY parameter
+        // and say it cannot be negative, while the V2 listing names the MODELLED member in a
+        // sentence that states the published bounds. Neither states the value.
+        let (argument, message) = match listing.call {
+            "ListObjectsV2" => (
+                "maxKeys",
+                "Argument maxKeys must be an integer between 0 and 2147483647",
+            ),
+            _ => ("max-keys", "max-keys cannot be negative"),
+        };
         for (why, value) in [
             ("one below the minimum", "-1"),
             ("far below the minimum", "-1000"),

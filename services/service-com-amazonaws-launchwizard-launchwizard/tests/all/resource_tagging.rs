@@ -47,15 +47,14 @@ const INVALID_ARN_CODE: &str = "ValidationException";
 /// See [`INVALID_ARN_CODE`].
 const INVALID_ARN_MESSAGE: &str = "Invalid input resource arn";
 
-/// The error a parseable ARN that names no deployment is refused through: the modelled
-/// `ResourceNotFoundException` all three tagging operations declare
-/// (`smithy_query(query="operation", operation="TagResource")`: `errorKind: client`,
-/// `httpError: 404`), which `tagging_error_shapes` pins to the model.
-const NOT_FOUND_CODE: &str = "ResourceNotFoundException";
-/// The fixed message it carries: the ARN names a DEPLOYMENT, so the message is the one
-/// every deployment lookup of this service answers with. Read off the service crate so
+/// The error a parseable ARN that names no resource is refused through: the shared
+/// TAGGING layer's own `NotFoundException`, which this service's model declares no shape
+/// for (`tagging_layer_not_found` is the rule itself).
+const NOT_FOUND_CODE: &str = "NotFoundException";
+/// The fixed message it carries: the tagging layer words its refusals about "the
+/// resource", without naming the kind the ARN addressed. Read off the service crate so
 /// these rows and the handlers cannot drift apart.
-const NOT_FOUND_MESSAGE: &str = state::DEPLOYMENT_NOT_FOUND_MESSAGE;
+const NOT_FOUND_MESSAGE: &str = state::TAGGED_RESOURCE_NOT_FOUND_MESSAGE;
 
 /// Require the refusal `body` to carry exactly `expected`, so the two 400s a tagging
 /// call can answer — the ARN's and the tag set's — are told apart by what they say.

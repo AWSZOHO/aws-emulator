@@ -9,10 +9,9 @@
 //! about the resource and nothing of the request, whatever family the ARN names; the input
 //! member that carried the reference is reported in `invalidParameter`, which is the member
 //! the model declares for naming it. One condition, one sentence, with the attribution where
-//! the model puts it. What differs between families is the FRAMING in front of that
-//! sentence: the cluster-keyed families state it bare, and the REPLICATOR surface states it
-//! behind the `Invalid parameter <member>: ` framing it puts in front of every refusal it
-//! makes about a parameter of its own — naming that member in both places.
+//! the model puts it. No family frames that sentence: the `Invalid parameter <member>: `
+//! framing the replicator surface puts in front of what it refuses about a parameter's
+//! VALUE never appears on an absence, whichever surface answered.
 //!
 //! The rows span what the rule generalises over: the resource family the ARN names
 //! (cluster, replicator), the operation that resolves it (both cluster readers, both
@@ -36,14 +35,9 @@ const CLUSTER_ARN_MEMBER: &str = "clusterArn";
 /// The wire name of the member a REPLICATOR call carries its target's ARN in.
 const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
 
-/// The framing the REPLICATOR surface states what it refuses about a parameter of its own
-/// behind, which the cluster-keyed families' not-found messages never carry.
+/// The framing the REPLICATOR surface states what it refuses about a parameter's VALUE
+/// behind, which no family's not-found message carries.
 const PARAMETER_FAULT_FRAMING: &str = "Invalid parameter";
-
-/// The whole message a surface that frames the member at fault answers this condition with.
-fn framed_message(member: &str) -> String {
-    format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}")
-}
 
 /// The identifier form Amazon MSK assigns a resource: a UUID, then the ordinal of the
 /// resource within the registry.
@@ -105,7 +99,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: framed_message(REPLICATOR_ARN_MEMBER),
+            message: RESOURCE_NOT_FOUND.to_string(),
         });
         rows.push(Row {
             case: format!("DeleteReplicator on a replicator ARN of {region}"),
@@ -114,7 +108,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: framed_message(REPLICATOR_ARN_MEMBER),
+            message: RESOURCE_NOT_FOUND.to_string(),
         });
         // `UpdateReplicationInfo` is NOT a row: it addresses the replicator together
         // with the version quoted over it, so an ARN it resolves nothing under leaves
@@ -164,18 +158,15 @@ fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str, ex
          got {:?}",
         reply.error_message()
     );
-    assert_eq!(
-        reply.error_message().contains(PARAMETER_FAULT_FRAMING),
-        expected != RESOURCE_NOT_FOUND,
-        "case {case:?}: only the surface that frames the member at fault carries \
-         {PARAMETER_FAULT_FRAMING:?}, got {:?}",
+    assert!(
+        !reply.error_message().contains(PARAMETER_FAULT_FRAMING),
+        "case {case:?}: an absence is never framed by {PARAMETER_FAULT_FRAMING:?}, got {:?}",
         reply.error_message()
     );
 }
 
 /// RULE: one sentence for one condition, across the families and the operations that
-/// resolve a reference — the replicator surface's paths included, which state it behind
-/// their own framing of the member at fault.
+/// resolve a reference — the replicator surface's paths included.
 #[tokio::test]
 async fn every_family_words_an_unresolvable_reference_alike() {
     let emulator = Emulator::new();
@@ -263,7 +254,7 @@ async fn a_released_replicator_is_worded_like_one_never_minted() {
         "DescribeReplicator on a replicator this endpoint released",
         REPLICATOR_ARN_MEMBER,
         &held,
-        &framed_message(REPLICATOR_ARN_MEMBER),
+        RESOURCE_NOT_FOUND,
     );
 }
 

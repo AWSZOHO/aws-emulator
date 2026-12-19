@@ -15,10 +15,11 @@
 //! already has.
 //!
 //! A call whose association already IS what it asks for — that package's content, at the
-//! version this call would put there, under the terms it states — asks for no change, and
-//! is SERVED: the stored association is answered in the status it already rests in and
-//! nothing is written, exactly as the BATCH operation answers a member already in place.
-//! The ONE conflict either call meets is about the DOMAIN — a change to its associations
+//! version this call would put there, under the terms it states — asks for nothing this
+//! service will do, and is refused `409` `ConflictException` / "Package is already in desired
+//! state": this call acts on the ONE association it names, where the BATCH operation
+//! reconciles a SET and reports a member already in place as it stands.
+//! The OTHER conflict either call meets is about the DOMAIN — a change to its associations
 //! that has not landed yet ([`crate::state::concurrent_package_operation`]) — so a client
 //! that re-issues the call it was refused is served once that change settles.
 //!
@@ -103,8 +104,8 @@ use std::time::SystemTime;
 
 use crate::service::types_local::package_records_wire::AssociatePackageAnswer;
 use crate::state::{
-    domain_does_not_exist, domain_not_found, package_not_found, AssociationRefusal,
-    AssociationRequest,
+    domain_does_not_exist, domain_not_found, package_already_in_desired_state, package_not_found,
+    AssociationRefusal, AssociationRequest,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -228,10 +229,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .plan_package_association(&input.domain_name, &request, &BTreeSet::new())
             .map_err(refuse)?;
 
-        // The write is the store's one `put_package_association`, shared with the batch: a
-        // request the association it names already IS asks for nothing to be done, so that
-        // call writes nothing and answers with the stored record in the status it already
-        // rests in, and anything else is the change this call asked for.
+        // This call associates the ONE package it names, so a request naming an association
+        // the domain already has in exactly the state asked for — that package's content, at
+        // the version this call would put there, under the terms it states — asks for nothing
+        // this service will do, and is refused as the conflict it is. The BATCH call
+        // reconciles a SET instead and reports such a member as it stands.
+        if store.package_association_is_desired_state(&input.domain_name, &package, &request) {
+            return Err(AssociatePackageErrorModeled::ConflictException(
+                package_already_in_desired_state(),
+            )
+            .into());
+        }
+
+        // The write is the store's one `put_package_association`, shared with the batch: it
+        // puts the package on the domain at the version available now, under the terms this
+        // call states.
         let details = store
             .put_package_association(&input.domain_name, &package, &request, now)
             .ok_or_else(|| {

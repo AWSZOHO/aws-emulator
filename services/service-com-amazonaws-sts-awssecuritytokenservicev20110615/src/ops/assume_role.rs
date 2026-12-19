@@ -499,11 +499,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // documents, so a chained assume is decided against the calling role's policies as
         // well as the target role's trust policy (`caller_identity_denies`).
         let caller_documents = crate::state::caller_identity_documents(iam.as_ref(), &caller);
-        // How many session policy documents scope the CREDENTIAL this request was signed
-        // with, read in the same way and for the record a refusal files
-        // (`crate::state::caller_scope_document_count`).
-        let caller_scope_documents =
-            crate::state::caller_scope_document_count(iam.as_ref(), &caller);
 
         // A federated-user session may not assume a role at ALL, and the refusal names the
         // caller rather than the credential: "Roles may not be assumed by federated users"
@@ -667,41 +662,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .copied(),
         );
         // How this service words an assume it will not perform for its caller: the sentence
-        // naming the principal, the action and the role it was decided about, closed by the
-        // pointer at the DETAIL of that decision — the per-request authorization id its
-        // record is filed under, so a caller that reads the id out of the message and calls
-        // the API the message names is served the detail of this very decision
-        // (`crate::state::authorization_details`). `explicit_deny` says which of the two
-        // decisions it was: a statement about the request said `Deny`, or nothing admitted
-        // it. A refusal naming a role the account does not hold is worded exactly as one the
-        // trust policy withheld, because STS does not disclose non-existence.
-        let console_region = crate::state::authorization_details::console_region(ctx.parts());
-        let refused = |action: &str, explicit_deny: bool| -> Self::Error {
-            let sentence = not_authorized_message(
+        // naming the principal, the action and the role it was decided about, and nothing
+        // after it — this service states what it refused and never why, so the same sentence
+        // answers a statement that said `Deny` and a request nothing admitted. A refusal
+        // naming a role the account does not hold is worded exactly as one the trust policy
+        // withheld, because STS does not disclose non-existence.
+        let refused = |action: &str| -> Self::Error {
+            crate::scaffolded::Scaffolded::access_denied(not_authorized_message(
                 &caller.identity.arn,
                 action,
                 &input.role_arn,
-            );
-            let pointer = crate::state::authorization_details::pointer_at_the_detail(
-                iam.as_ref(),
-                &console_region,
-                &crate::state::authorization_details::DeniedAssume {
-                    principal: &caller.identity.arn,
-                    identity: caller.identity_policies_arn(),
-                    action,
-                    resource: &input.role_arn,
-                    context: &condition_context,
-                    explicit_deny,
-                    session_policies: caller_scope_documents,
-                },
-            );
-            crate::scaffolded::Scaffolded::access_denied(match pointer {
-                Some(pointer) => format!("{sentence}{pointer}"),
-                None => sentence,
-            })
+            ))
         };
         let Some(role) = role else {
-            return Err(refused(ASSUME_ROLE_ACTION, false));
+            return Err(refused(ASSUME_ROLE_ACTION));
         };
         // An explicit `Deny` in the documents in force on the CALLER refuses this mint
         // whatever the target role's trust policy says: a deny "overrides any allow" (AWS,
@@ -731,7 +705,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &published,
                 )
             {
-                return Err(refused(action, true));
+                return Err(refused(action));
             }
         }
         // Whether the trust policy makes its grant to this caller turn on the SOURCE IDENTITY
@@ -761,14 +735,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &condition_context,
             &published,
         ) {
-            return Err(refused(
-                if refused_source_identity {
-                    SET_SOURCE_IDENTITY_ACTION
-                } else {
-                    ASSUME_ROLE_ACTION
-                },
-                false,
-            ));
+            return Err(refused(if refused_source_identity {
+                SET_SOURCE_IDENTITY_ACTION
+            } else {
+                ASSUME_ROLE_ACTION
+            }));
         }
 
         // Carrying session tags is a SEPARATE grant: "an administrator must grant you the
@@ -787,7 +758,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &published,
             )
         {
-            return Err(refused(TAG_SESSION_ACTION, false));
+            return Err(refused(TAG_SESSION_ACTION));
         }
 
         // SETTING a source identity on the new session is what its own grant is about, and
@@ -820,7 +791,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 } else {
                     ASSUME_ROLE_ACTION
                 },
-                false,
             ));
         }
 

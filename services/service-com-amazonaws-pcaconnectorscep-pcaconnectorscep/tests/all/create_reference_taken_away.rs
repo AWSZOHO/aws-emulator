@@ -41,21 +41,16 @@ const OTHER_REGION: &str = "ap-southeast-2";
 /// The canonical emulator account id every ARN of this service carries.
 const ACCOUNT: &str = "000000000000";
 
-/// The two resource KINDS of this service, spelled from the member's own documentation
-/// (smithy_query: doc shape ResourceNotFoundException member ResourceType — "The resource type,
-/// which can be either `Connector` or `Challenge`") rather than read back out of the service, so
-/// a change to either side is a failure rather than a tautology.
+/// The two resource KINDS of this service, spelled from the conflict and quota errors' own
+/// documentation (smithy_query: doc shape ConflictException member ResourceType): the words a
+/// NOT-FOUND does not state.
 const KIND_CONNECTOR: &str = "Connector";
 const KIND_CHALLENGE: &str = "Challenge";
 const KINDS: &[&str] = &[KIND_CONNECTOR, KIND_CHALLENGE];
 
-/// The resource type of a certificate authority, as Amazon Web Services Private CA's own ARNs
-/// spell it (`arn:<partition>:acm-pca:<region>:<account>:certificate-authority/<id>`).
-const TYPE_CERTIFICATE_AUTHORITY: &str = "CertificateAuthority";
-
 /// The request members that carry the reference each create resolves, as the model spells them
-/// (smithy_query: operations CreateConnector, CreateChallenge). They are parameter names, so no
-/// refusal may report one as a resource type.
+/// (smithy_query: operations CreateConnector, CreateChallenge) — the words a 404 over one of them
+/// names.
 const MEMBER_CERTIFICATE_AUTHORITY_ARN: &str = "CertificateAuthorityArn";
 const MEMBER_CONNECTOR_ARN: &str = "ConnectorArn";
 const MEMBER_NAMES: &[&str] = &[MEMBER_CERTIFICATE_AUTHORITY_ARN, MEMBER_CONNECTOR_ARN];
@@ -149,9 +144,8 @@ async fn connector_count(router: &MultiServiceRouter, region: &str, case: &str) 
 }
 
 /// Assert `answer` is the refusal a create answers an unresolvable reference with: the modelled
-/// 404, the supplied ARN as `ResourceId`, and the resource `type` of the resource that ARN
-/// identifies both opening the sentence and carried as `ResourceType` — never the name of the
-/// request member the ARN arrived in, which is no resource type.
+/// 404, the supplied ARN as `ResourceId`, and the request MEMBER that ARN arrived in both opening
+/// the sentence and carried as `ResourceType`.
 fn assert_reference_not_found(answer: &Answer, case: &str, resource_type: &str, arn: &str) {
     assert_eq!(
         (answer.status, answer.error_type.as_str()),
@@ -173,20 +167,21 @@ fn assert_reference_not_found(answer: &Answer, case: &str, resource_type: &str, 
             answer.body["ResourceType"].as_str()
         ),
         (Some(arn), Some(resource_type)),
-        "case {case:?}: the refusal must carry the supplied ARN and the type of the resource it \
-         identifies, got {:?}",
+        "case {case:?}: the refusal must carry the supplied ARN and the member it arrived in, got \
+         {:?}",
         answer.body
     );
     let reported = answer.text("ResourceType");
     assert!(
-        !MEMBER_NAMES.contains(&reported.as_str()),
-        "case {case:?}: a create reports the type of the resource that was not found, not the \
-         request member its ARN arrived in ({MEMBER_NAMES:?}), got {reported:?}"
+        MEMBER_NAMES.contains(&reported.as_str()),
+        "case {case:?}: a create names the request member its ARN arrived in \
+         ({MEMBER_NAMES:?}), got {reported:?}"
     );
 }
 
-/// Assert a call ADDRESSED AT the connector `arn` reports the connector KIND, so the two
-/// standpoints over one ARN are told apart.
+/// Assert a call ADDRESSED AT the connector `arn` names the connector's KIND, so the two
+/// standpoints over one ARN are told apart: the create carries a reference and names the
+/// member, the read is about the resource and names what it is.
 async fn assert_read_reports_the_kind(
     router: &MultiServiceRouter,
     region: &str,
@@ -214,7 +209,7 @@ async fn assert_read_reports_the_kind(
             read.message().to_string()
         ),
         (Some(KIND_CONNECTOR), expected_message(KIND_CONNECTOR, arn)),
-        "case {case:?}: a read addressed at the connector reports its KIND, got {:?}",
+        "case {case:?}: a read addressed at the connector names its KIND, got {:?}",
         read.body
     );
 }
@@ -280,10 +275,10 @@ async fn create_connector_names_the_missing_ca_however_the_reference_stopped_res
             json!({ MEMBER_CERTIFICATE_AUTHORITY_ARN: arn }),
         )
         .await;
-        assert_reference_not_found(&refused, case, TYPE_CERTIFICATE_AUTHORITY, &arn);
+        assert_reference_not_found(&refused, case, MEMBER_CERTIFICATE_AUTHORITY_ARN, &arn);
         assert!(
             !KINDS.contains(&refused.text("ResourceType").as_str()),
-            "case {case:?}: the missing resource is Private CA's, so the refusal reports no kind \
+            "case {case:?}: a 404 names the reference that resolved to nothing, no resource kind \
              of this service ({KINDS:?}), got {:?}",
             refused.body
         );
@@ -381,15 +376,16 @@ async fn create_challenge_names_the_missing_connector_however_the_reference_stop
         };
 
         let refused = create_challenge(&router, region, &arn).await;
-        assert_reference_not_found(&refused, case, KIND_CONNECTOR, &arn);
+        assert_reference_not_found(&refused, case, MEMBER_CONNECTOR_ARN, &arn);
 
         // The same ARN, in the same store, handed to the call that IS addressed at that
-        // connector: one missing connector, so one resource type, however it was reached.
+        // connector: that one is about the resource, so it names the connector's KIND while the
+        // create names the member that carried its reference.
         assert_read_reports_the_kind(&router, region, case, &arn).await;
         assert_eq!(
             refused.body["ResourceType"],
-            json!(KIND_CONNECTOR),
-            "case {case:?}: the create must report the same kind the read reports, got {:?}",
+            json!(MEMBER_CONNECTOR_ARN),
+            "case {case:?}: the create must name the member its reference arrived in, got {:?}",
             refused.body
         );
 

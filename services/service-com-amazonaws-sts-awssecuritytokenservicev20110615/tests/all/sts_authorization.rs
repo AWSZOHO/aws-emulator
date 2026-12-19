@@ -29,7 +29,7 @@ use service_com_amazonaws_iam_awsidentitymanagementv20100508 as iam;
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615 as sts;
 
 use super::sts_sessions::{
-    call, denial_pointing_at_its_detail, element, emulator, emulator_account, member, now_secs,
+    call, denial_sentence_alone, element, emulator, emulator_account, member, now_secs,
     seed_role, LONG_TERM_KEY,
 };
 
@@ -289,7 +289,7 @@ async fn a_role_is_assumed_only_when_the_account_holds_it_and_its_trust_policy_a
             let message = member(case, &body, "Message");
             assert_eq!(
                 message,
-                denial_pointing_at_its_detail(
+                denial_sentence_alone(
                     &format!(
                         "User: {caller_arn} is not authorized to perform: sts:AssumeRole on \
                          resource: {requested}"

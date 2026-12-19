@@ -18,8 +18,8 @@
 //!    between a stream's capacity mode and its record distribution strategy is one such;
 //! 4. a value the modelled member it is bound to could not be read from is a SERIALIZATION
 //!    fault, not a constraint violation, and the two halves of its sentence are WHAT the body
-//!    carried at that member — the literal it spelled, single-quoted — and the runtime type
-//!    this front door reads the member's modelled type into; a value whose class fits the
+//!    carried at that member — for a JSON body, the CLASS of value — and the modelled type it
+//!    could not be read into, as the schema names it; a value whose class fits the
 //!    member but whose CONTENT is not the encoding the member's wire form is taken out of (the
 //!    base64 text a JSON body carries a blob as) is reported by that error code alone, with no
 //!    message member in the body at all.
@@ -365,17 +365,17 @@ async fn a_provisioned_create_naming_a_strategy_is_refused_with_fixed_text() {
 }
 
 /// RULE 4, first half: a body value the member it is bound to cannot be read from is refused
-/// `400 SerializationException` whose capitalized `Message` states the literal the body spelled
-/// for that member, single-quoted, and the runtime type this front door reads that member's
-/// modelled type into (`a ByteBuffer` for a blob, `a CharSequence` for a string).
+/// `400 SerializationException` whose capitalized `Message` states, for a JSON body, the CLASS
+/// of value that arrived and the member's modelled type as the schema names it
+/// (`NUMBER_VALUE can not be converted to a String`). The CBOR door words the same fault its
+/// own way, which `cbor_representation` is about.
 ///
 /// The rows differ along what the rule generalises over: the class the body carried (number,
 /// flag, text, array, object), the modelled type of the member (string, integer, blob), the
-/// operation, and — three times over — DIFFERENT values of one class at one member, which
-/// state DIFFERENT sentences because the value the request carried is the first half of the
-/// sentence.
+/// operation, and — twice over — DIFFERENT values of one class at one member, which state the
+/// SAME sentence because this door names the class and never the value.
 #[tokio::test]
-async fn an_unreadable_value_states_the_value_and_the_runtime_type() {
+async fn an_unreadable_value_states_the_class_and_the_modelled_type() {
     let emulator = Emulator::new();
 
     // (case, operation, body, the sentence)
@@ -384,75 +384,73 @@ async fn an_unreadable_value_states_the_value_and_the_runtime_type() {
             "a number at a string member",
             "DescribeStreamSummary",
             json!({ "StreamName": 12 }),
-            "'12' can not be converted to a CharSequence",
+            "NUMBER_VALUE can not be converted to a String",
         ),
         (
             "another number at the same member",
             "DescribeStreamSummary",
             json!({ "StreamName": -7 }),
-            "'-7' can not be converted to a CharSequence",
+            "NUMBER_VALUE can not be converted to a String",
         ),
         (
             "a fraction at the same member",
             "DescribeStreamSummary",
             json!({ "StreamName": 1.5 }),
-            "'1.5' can not be converted to a CharSequence",
+            "NUMBER_VALUE can not be converted to a String",
         ),
         (
             "a flag at a string member",
             "DescribeStreamSummary",
             json!({ "StreamName": true }),
-            "'true' can not be converted to a CharSequence",
+            "BOOLEAN_VALUE can not be converted to a String",
         ),
         (
             "the other flag at a string member",
             "DescribeStreamSummary",
             json!({ "StreamName": false }),
-            "'false' can not be converted to a CharSequence",
+            "BOOLEAN_VALUE can not be converted to a String",
         ),
         (
-            // An aggregate spells no single literal, so the form that arrived is stated by its
-            // class; the runtime type is named the same way whatever arrived.
             "an array at a string member",
             "DescribeStreamSummary",
             json!({ "StreamName": ["orders"] }),
-            "ARRAY_VALUE can not be converted to a CharSequence",
+            "ARRAY_VALUE can not be converted to a String",
         ),
         (
             "an object at a string member",
             "DescribeStreamSummary",
             json!({ "StreamName": { "name": "orders" } }),
-            "OBJECT_VALUE can not be converted to a CharSequence",
+            "OBJECT_VALUE can not be converted to a String",
         ),
         (
             "text at an integer member",
             "CreateStream",
             json!({ "StreamName": "counted", "ShardCount": "two" }),
-            "'two' can not be converted to an Integer",
+            "STRING_VALUE can not be converted to an Integer",
         ),
         (
             "other text at the same member",
             "CreateStream",
             json!({ "StreamName": "counted", "ShardCount": "a few" }),
-            "'a few' can not be converted to an Integer",
+            "STRING_VALUE can not be converted to an Integer",
         ),
         (
             "a flag at an integer member",
             "GetRecords",
             json!({ "ShardIterator": "any", "Limit": false }),
-            "'false' can not be converted to an Integer",
+            "BOOLEAN_VALUE can not be converted to an Integer",
         ),
         (
             "a number at a blob member",
             "PutRecord",
             json!({ "StreamName": "any", "PartitionKey": "key", "Data": 5 }),
-            "'5' can not be converted to a ByteBuffer",
+            "NUMBER_VALUE can not be converted to a Blob",
         ),
         (
             "another number at the blob member",
             "PutRecord",
             json!({ "StreamName": "any", "PartitionKey": "key", "Data": 0 }),
-            "'0' can not be converted to a ByteBuffer",
+            "NUMBER_VALUE can not be converted to a Blob",
         ),
     ];
 

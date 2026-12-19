@@ -5,11 +5,12 @@
 //!
 //! The rule under test: a failure mode an operation's own model declares an error shape
 //! for is answered THROUGH that shape, at that shape's modelled HTTP status — an input
-//! these operations cannot use through the modelled `ValidationException`, and a
-//! `resourceArn` that resolves no resource through the modelled
-//! `ResourceNotFoundException`, the same answer this service's own resource reads give
-//! for the same missing resource (the sibling `tagging_not_found_is_the_deployments`
-//! suite is about that answer's identity).
+//! these operations cannot use through the modelled `ValidationException` — EXCEPT where
+//! the shared tagging layer in front of the service answers in its own vocabulary: a
+//! `resourceArn` that resolves no resource is its `NotFoundException` at HTTP 404,
+//! which this service's model does not declare, rather than the
+//! `ResourceNotFoundException` this service's own resource reads give for the same
+//! missing deployment.
 //!
 //! Every assertion is made over a TABLE rather than one recorded call: the rows differ
 //! along the operation making the call (all three tagging APIs, each with its own HTTP
@@ -30,10 +31,16 @@ use crate::resource_tagging::{deployment_arn, deployment_to_tag, model, tags_pat
 /// The three operations this service's model binds to `/tags/{resourceArn}`.
 const TAGGING_OPERATIONS: [&str; 3] = ["ListTagsForResource", "TagResource", "UntagResource"];
 
-/// The error shape a lookup that resolves no resource is answered through — by this
-/// service's resource READS and, for the deployment a `resourceArn` names, by the tagging
-/// APIs too, which is what the rows below require of them.
+/// The error shape a lookup that resolves no resource is answered through by this
+/// service's resource READS.
 const NOT_FOUND: &str = "ResourceNotFoundException";
+/// The wire code the shared TAGGING layer answers the same condition with, which this
+/// service's model declares no shape for.
+const TAGGING_NOT_FOUND: &str = "NotFoundException";
+/// The status it carries, and what it says — about "the resource", because the tagging
+/// layer words its refusals without knowing the kind.
+const TAGGING_NOT_FOUND_STATUS: u16 = 404;
+const TAGGING_NOT_FOUND_MESSAGE: &str = "Resource was not found";
 /// The error shape an input the service cannot use is answered through.
 const VALIDATION: &str = "ValidationException";
 
@@ -267,7 +274,7 @@ async fn an_arn_that_cannot_be_parsed_is_the_modelled_validation_error() {
 }
 
 #[tokio::test]
-async fn an_absent_resource_is_the_modelled_not_found_the_reads_answer() {
+async fn an_absent_resource_is_the_tagging_layers_own_not_found() {
     let harness = Harness::new();
     // A different deployment exists: "not found" is about the resource the ARN names.
     let live = deployment_to_tag(&harness, "not-found-shape-neighbour").await;
@@ -295,21 +302,8 @@ async fn an_absent_resource_is_the_modelled_not_found_the_reads_answer() {
         );
 
         for operation in TAGGING_OPERATIONS {
-            let declared = declared_errors(&model, operation);
             let case = format!("{operation} with {label}");
             let reply = call(&harness, operation, &arn).await;
-            assert_modelled(
-                &case,
-                operation,
-                &declared,
-                &reply,
-                NOT_FOUND,
-                DEPLOYMENT_NOT_FOUND,
-                &id,
-            );
-            // One kind of missing resource, one answer: a client branching on the wire
-            // code and reading the message is told the same thing by a tagging call and by
-            // a deployment read.
             assert_eq!(
                 (
                     reply.status,
@@ -317,12 +311,28 @@ async fn an_absent_resource_is_the_modelled_not_found_the_reads_answer() {
                     error_message(&reply.body).as_str()
                 ),
                 (
-                    read.status,
-                    read.error_code.as_deref(),
-                    error_message(&read.body).as_str()
+                    TAGGING_NOT_FOUND_STATUS,
+                    Some(TAGGING_NOT_FOUND),
+                    TAGGING_NOT_FOUND_MESSAGE
                 ),
-                "case {case:?}: a tagging call must answer the deployment read's error \
-                 identity, got body {} against {}",
+                "case {case:?}: expected HTTP {TAGGING_NOT_FOUND_STATUS} {TAGGING_NOT_FOUND} \
+                 {TAGGING_NOT_FOUND_MESSAGE:?}, got body {}",
+                reply.body
+            );
+            assert!(
+                !error_message(&reply.body).contains(&id),
+                "case {case:?}: the message must not render the requested identifier {id:?}, \
+                 got body {}",
+                reply.body
+            );
+            // The two surfaces word this one condition DIFFERENTLY, because the tagging
+            // call is answered by the layer in front of the service and the read by the
+            // service itself.
+            assert_ne!(
+                reply.error_code.as_deref(),
+                read.error_code.as_deref(),
+                "case {case:?}: the tagging layer answers its own code, got body {} against \
+                 {}",
                 reply.body,
                 read.body
             );

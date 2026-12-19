@@ -430,17 +430,18 @@ async fn every_operation_refuses_an_arn_of_another_region() {
             case,
             "CreateChallenge",
             &connector_arn,
-            RESOURCE_TYPE_CONNECTOR,
+            state::NOT_FOUND_CONNECTOR_ARN,
         );
-        // The create was handed that ARN as a REFERENCE, and the reads above were addressed at
-        // it: the missing resource is the same connector either way, so both the sentence and
-        // the value a client branches on name that resource's KIND.
+        // The create was handed that ARN as a REFERENCE in a member of its own body, and the
+        // reads above were addressed at the connector: so the create names that MEMBER, in its
+        // sentence and in the value a client branches on, where the reads name the resource's
+        // kind.
         assert!(
             refused_create
                 .message()
-                .starts_with(&format!("{RESOURCE_TYPE_CONNECTOR} was not found: ")),
-            "case {case:?} on CreateChallenge: expected the sentence to name the type of the \
-             resource that was not found, got {:?}",
+                .starts_with(&format!("{} was not found: ", state::NOT_FOUND_CONNECTOR_ARN)),
+            "case {case:?} on CreateChallenge: expected the sentence to name the member the \
+             reference arrived in, got {:?}",
             refused_create.message()
         );
         harness::assert_tagging_not_found(

@@ -85,12 +85,6 @@ pub mod request_network;
 /// refused scope-down is stated with. One concern, one file.
 pub mod scoped_session;
 
-/// Where the AUTHORIZATION DETAIL of a refusal this service decided is filed, and the clause
-/// that points a refused caller at it. One concern, one file — it is the only thing in this
-/// service that hands a caller an authorization id, and the record behind that id lives in
-/// the store the service that SERVES it owns.
-pub mod authorization_details;
-
 /// `AssumeRole`'s default session length: "By default, the value is set to `3600`
 /// seconds." (`AssumeRoleRequest$DurationSeconds`, this service's model).
 pub const ASSUME_ROLE_DEFAULT_DURATION_SECONDS: i32 = 3600;
@@ -1672,34 +1666,6 @@ pub fn caller_identity_documents(
         .principal_policies(caller.identity_policies_arn())
         .map(|policies| policies.documents)
         .unwrap_or_default()
-}
-
-/// How many session policy DOCUMENTS scope what a request `caller` signs may do, as the
-/// documents read at this instant ([`session_scoping_documents`], the identity service's own
-/// resolution of a credential's scope: the inline document a mint passed, and the document of
-/// each managed session policy it named that the account holds).
-///
-/// What the record of a refused call reports as the session policies the decision was made
-/// against, which is a COUNT and not the documents themselves: a session policy has no ARN to
-/// address it by, so the record names it by the credential it scopes and nothing else.
-///
-/// A READ, and the count is copied out: the caller gives the IAM guard up again before it
-/// takes this service's session registry, so no handler holds the two at once.
-#[must_use]
-pub fn caller_scope_document_count(
-    iam: Option<&::engine::ServiceState<IamState>>,
-    caller: &Caller,
-) -> usize {
-    match iam {
-        Some(iam) => {
-            session_scoping_documents(Some(&iam.lock()), &caller.session_policies)
-                .documents
-                .len()
-        }
-        None => session_scoping_documents(None, &caller.session_policies)
-            .documents
-            .len(),
-    }
 }
 
 /// Whether the identity-based documents in force on the caller EXPLICITLY DENY `action` on

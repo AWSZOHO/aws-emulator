@@ -46,7 +46,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use sts::state::ComAmazonawsStsAwssecuritytokenservicev20110615State as StsState;
 
 use super::sts_sessions::{
-    call, denial_pointing_at_its_detail, element, emulator_account, emulator_with_iam, member,
+    call, denial_sentence_alone, element, emulator_account, emulator_with_iam, member,
     query, seed_demo_role, seed_role,
 };
 
@@ -498,7 +498,7 @@ async fn an_mfa_clause_in_a_trust_policy_decides_the_assume_for_every_caller() {
                 "case {case:?}: expected AccessDenied, got {code:?} in {body}"
             );
             let message = member(case, &body, "Message");
-            let expected = denial_pointing_at_its_detail(
+            let expected = denial_sentence_alone(
                 &format!(
                     "User: {user_arn} is not authorized to perform: sts:AssumeRole on resource: \
                      {role_arn}"

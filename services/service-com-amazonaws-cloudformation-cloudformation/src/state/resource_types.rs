@@ -1185,6 +1185,19 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::Macie::CustomDataIdentifier",
     "AWS::Macie::FindingsFilter",
     "AWS::Macie::Session",
+    // AWS Elemental MediaConnect. The flow and the entitlements, outputs, sources and VPC
+    // interfaces of one, and the bridges and gateways of a hybrid deployment: the types the
+    // CloudFormation resource and property type reference lists under
+    // `AWS::MediaConnect::`.
+    "AWS::MediaConnect::Bridge",
+    "AWS::MediaConnect::BridgeOutput",
+    "AWS::MediaConnect::BridgeSource",
+    "AWS::MediaConnect::Flow",
+    "AWS::MediaConnect::FlowEntitlement",
+    "AWS::MediaConnect::FlowOutput",
+    "AWS::MediaConnect::FlowSource",
+    "AWS::MediaConnect::FlowVpcInterface",
+    "AWS::MediaConnect::Gateway",
     // AWS Elemental MediaConvert, MediaLive and MediaPackage. The certificate association
     // is the trust between an ACM certificate and the account's MediaConvert service, made
     // in the owning service (`super::provisioner`).

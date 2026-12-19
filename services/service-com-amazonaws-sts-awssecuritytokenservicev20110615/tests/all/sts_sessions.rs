@@ -233,10 +233,6 @@ pub(crate) fn member(case: &str, body: &str, name: &str) -> String {
     element(body, name).unwrap_or_else(|| panic!("case {case:?}: no <{name}> in {body}"))
 }
 
-/// The Region whose console a refusal of these suites points at: the Region every call here
-/// is signed for ([`query`]).
-pub(crate) const DENIAL_CONSOLE_REGION: &str = "us-east-1";
-
 /// The authorization id the AUTHORIZATION-DETAILS pointer in `message` hands out, or `None`
 /// for a message that carries no pointer a caller could follow.
 ///
@@ -254,24 +250,16 @@ pub(crate) fn authorization_id(message: &str) -> Option<String> {
 }
 
 /// What a refusal this service decided on the policies in force reads as: `head` — the
-/// sentence naming the principal, the action and the resource — closed by the pointer at the
-/// detail of that decision, naming the id `message` itself handed out.
+/// sentence naming the principal, the action and the resource — and nothing after it.
 ///
-/// The id is minted per refused request, so no test can name it; what a test asserts is that
-/// the message is the head followed by the pointer naming ONE id, which this builds out of the
-/// id read back from the message through the tree's own wording of such a pointer. A message
-/// carrying no pointer is compared against the head and a sentinel, so the assertion fails and
-/// says what was missing.
-pub(crate) fn denial_pointing_at_its_detail(head: &str, message: &str) -> String {
+/// STS publishes no authorization id, so a message carrying the pointer clause at the record
+/// of a decision ([`authorization_id`] reads one back) is compared against the head plus a
+/// sentinel naming the id it handed out, so the assertion fails and says what was extra.
+pub(crate) fn denial_sentence_alone(head: &str, message: &str) -> String {
     match authorization_id(message) {
-        Some(id) => format!(
-            "{head}{}",
-            ::service_common::iam_authorization::authorization_details_pointer(
-                DENIAL_CONSOLE_REGION,
-                &id,
-            )
-        ),
-        None => format!("{head}<an authorization-details pointer naming one id twice>"),
+        Some(id) => format!("{head}<an authorization-details pointer naming {id}, which this \
+                             service does not publish>"),
+        None => head.to_string(),
     }
 }
 

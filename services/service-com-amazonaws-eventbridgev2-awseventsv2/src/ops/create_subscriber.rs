@@ -219,16 +219,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The idempotency token this call is served only WITH
-        // ([`crate::state::client_token_required`]). Read from the request alone, so it is
-        // answered before this service's store is reached and before the bus the request
-        // names is resolved.
-        if crate::state::idempotency_token_of(input.client_token.as_deref()).is_none() {
-            return Err(CreateSubscriberErrorModeled::InvalidInputException(
-                crate::state::client_token_required(),
-            )
-            .into());
-        }
         let Some(store) = crate::state::service_state(&*self.engine) else {
             return Err(CreateSubscriberErrorModeled::InternalException(
                 InternalException {

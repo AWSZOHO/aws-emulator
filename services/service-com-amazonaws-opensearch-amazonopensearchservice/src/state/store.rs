@@ -1179,9 +1179,11 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
     ///
     /// A request the domain's own state already satisfies — the package is on it at the
     /// version this call would put there, under the terms this call states — asks for no
-    /// change, and is SERVED: the one conflict such a call can meet is the one about the
-    /// domain above, and the write it leads to leaves the association it names exactly as
-    /// it is ([`Self::put_package_association`]).
+    /// change, and the write it leads to leaves the association exactly as it is
+    /// ([`Self::put_package_association`]). Whether such a request is SERVED or refused as
+    /// the conflict it is belongs to the operation: the batch reconciles a set and reports
+    /// the member as it stands, the single-package call refuses it
+    /// ([`Self::package_association_is_desired_state`]).
     pub fn plan_package_association(
         &self,
         domain_name: &str,
@@ -1264,6 +1266,29 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
         Ok(package)
     }
 
+    /// Whether the domain's association of `package` already IS the state `request` asks
+    /// for: that package's content, at the version the call would put on the domain, under
+    /// the prerequisites and the configuration the call states
+    /// ([`PackageAssociation::is_desired_state_of`]).
+    ///
+    /// A READ, taken before the write so the operation can decide what such a request
+    /// earns: the SINGLE-package associate refuses it as a conflict
+    /// ([`crate::state::package_already_in_desired_state`]) while the batch reports the
+    /// member as it stands, which is what makes one call reconcile a set and the other
+    /// act on one association.
+    #[must_use]
+    pub fn package_association_is_desired_state(
+        &self,
+        domain_name: &str,
+        package: &Package,
+        request: &AssociationRequest,
+    ) -> bool {
+        self.domains
+            .get(domain_name)
+            .and_then(|domain| domain.package_associations.get(&package.package_id))
+            .is_some_and(|held| held.is_desired_state_of(package, request))
+    }
+
     /// Make the association `request` asks for on `domain_name` and hand back the
     /// stored record as `DomainPackageDetails`.
     ///
@@ -1280,13 +1305,12 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
     /// version this call would put on the domain, under the terms this call states
     /// ([`PackageAssociation::is_desired_state_of`]) — asks for nothing to be done, so
     /// NOTHING is written: the stored record is reported in the status it is already in,
-    /// rather than being put through a transition it does not need. That is what makes
-    /// such a call idempotent — a client reconciling a desired set of associations sends
-    /// the whole set and has the members already in place reported back to it as they are,
-    /// while the members that are not get made. BOTH associate operations write through
-    /// here, so the single-package call is idempotent the same way: asking again for the
-    /// state a domain's association already has asks for no change rather than conflicting
-    /// with one.
+    /// rather than being put through a transition it does not need. That is what lets the
+    /// BATCH associate reconcile a desired set — a client sends the whole set and has the
+    /// members already in place reported back to it as they are, while the members that
+    /// are not get made. The SINGLE-package associate does not reach this call for such a
+    /// request at all: it acts on the ONE association it names, so it refuses it as the
+    /// conflict it is ([`Self::package_association_is_desired_state`]).
     pub fn put_package_association(
         &mut self,
         domain_name: &str,

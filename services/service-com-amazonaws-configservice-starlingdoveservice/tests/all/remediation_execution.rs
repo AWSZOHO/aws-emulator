@@ -266,6 +266,53 @@ async fn a_rule_with_no_remediation_configuration_is_refused_as_that() {
 }
 
 #[tokio::test]
+async fn a_name_no_rule_can_be_written_with_is_answered_by_the_remediation_lookup() {
+    // This call resolves the rule's REMEDIATION CONFIGURATION rather than judging the form
+    // of the name it was handed, so a value no Config rule name can be written with is
+    // answered exactly as a well-formed name this account holds no configuration for: the
+    // modelled `NoSuchRemediationConfigurationException`, quoting the value the request
+    // carried. The rows span the ways a value leaves the character set a rule name is
+    // written with — the ARN of a rule sent where its name belongs, a dotted value, a value
+    // carrying a space, and one padded on both sides.
+    let names = [
+        "arn:aws:config:us-west-2:000000000000:config-rule/config-rule-abc123",
+        "arn:aws-us-gov:config:us-gov-west-1:000000000000:config-rule/config-rule-0",
+        "norule.dotted",
+        "my rule",
+        "  padded  ",
+    ];
+
+    for name in names {
+        let emulator = Emulator::new();
+        with_recorder_and_channel(&emulator).await;
+        let (status, answered) = emulator
+            .call(
+                "StartRemediationExecution",
+                &start(name, &[(ACCOUNT, "000000000000")]),
+            )
+            .await;
+        assert_eq!(
+            (
+                status,
+                answered["__type"].as_str().unwrap_or_default(),
+                answered["message"].as_str().unwrap_or_default()
+            ),
+            (
+                400,
+                "NoSuchRemediationConfigurationException",
+                format!(
+                    "There is no applicable RemediationConfiguration setup for AWS Config rule \
+                     {name}"
+                )
+                .as_str()
+            ),
+            "case {name:?}: expected the remediation lookup's own refusal, got {status} with \
+             {answered}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_execution_moves_from_queued_through_running_to_succeeded() {
     let name = "moving-rule";
     let emulator = emulator_with_rule(name, true).await;

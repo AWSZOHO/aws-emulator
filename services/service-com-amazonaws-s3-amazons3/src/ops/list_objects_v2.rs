@@ -348,7 +348,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx.parts(),
             super::types::LIST_OBJECTS_V2_INPUT_SCHEMA,
         ) {
-            let (argument, message) = crate::state::max_keys_refusal(fault);
+            let (argument, message) =
+                crate::state::max_keys_refusal(crate::state::MaxKeysListing::V2, fault);
             return Err(crate::scaffolded::Scaffolded::invalid_argument(
                 argument,
                 Some(&value),

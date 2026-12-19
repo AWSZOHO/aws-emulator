@@ -1454,6 +1454,41 @@ pub fn deployment_id_in_arn(arn: &str) -> Option<&str> {
 /// sent back out of the error channel.
 pub const INVALID_RESOURCE_ARN_MESSAGE: &str = "Invalid input resource arn";
 
+/// The wire error code the resource-TAGGING operations answer a `resourceArn` they
+/// resolve nothing for with.
+///
+/// Those three operations are the shared tagging surface rather than Launch Wizard's own
+/// resource reads: they are served by the tagging layer in front of the service, and that
+/// layer reports an absent resource in its OWN vocabulary — `NotFoundException` at HTTP
+/// 404 — which this service's model does not declare, so the answer goes out through
+/// [`crate::scaffolded::Scaffolded::unmodeled`]. A client branches on the code, so the
+/// code the service answers is the one that goes on the wire rather than the modelled
+/// `ResourceNotFoundException` the deployment reads answer.
+pub const TAGGED_RESOURCE_NOT_FOUND_CODE: &str = "NotFoundException";
+
+/// The status that answer carries: the resource the ARN named is absent.
+pub const TAGGED_RESOURCE_NOT_FOUND_STATUS: u16 = 404;
+
+/// What it says: fixed and identifier-free, and about "the resource" rather than about a
+/// deployment, because the tagging layer words its refusals about whatever resource the
+/// ARN addressed without knowing the kind.
+pub const TAGGED_RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource was not found";
+
+/// The answer a tagging call whose `resourceArn` resolves no resource of this account
+/// gets: HTTP 404 [`TAGGED_RESOURCE_NOT_FOUND_CODE`] stating
+/// [`TAGGED_RESOURCE_NOT_FOUND_MESSAGE`].
+///
+/// ONE answer for one condition across the three tagging operations — the read of a
+/// resource's tags, the write and the removal — so a client matching the tagging surface's
+/// absence matches it whichever of them refused.
+pub fn tagged_resource_not_found<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::unmodeled(
+        TAGGED_RESOURCE_NOT_FOUND_CODE,
+        TAGGED_RESOURCE_NOT_FOUND_STATUS,
+        TAGGED_RESOURCE_NOT_FOUND_MESSAGE,
+    )
+}
+
 /// The wire error code a `dryRun` pre-flight is answered with when the caller holds
 /// the permissions the operation needs.
 ///

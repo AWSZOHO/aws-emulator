@@ -4,15 +4,13 @@
 //! names no resource, driven over HTTP through the same router the production emulator
 //! serves with.
 //!
-//! The rule under test: a failure mode an operation's own model declares an error shape
-//! for is answered THROUGH that shape, at that shape's modelled HTTP status — so a
-//! tagging call whose `resourceArn` resolves no deployment is answered with the modelled
-//! `ResourceNotFoundException` these operations declare, and not under a code of its own
-//! that no client built from this model can deserialise. The message it carries is the
-//! fixed one of the KIND of resource that is missing, which for a `resourceArn` naming a
-//! deployment is the deployment message (the sibling
-//! `tagging_not_found_is_the_deployments` suite is about that identity being the SAME one
-//! this service's deployment reads answer with).
+//! The rule under test: the three resource-tagging operations are served by the shared
+//! tagging layer in front of this service, and that layer reports a `resourceArn` it
+//! resolves nothing for in its OWN vocabulary — HTTP 404 with the wire code
+//! `NotFoundException` and the fixed sentence `Resource was not found` — rather than
+//! through the `ResourceNotFoundException` this service's model declares for its own
+//! resource reads. The message names no kind of resource and echoes nothing the caller
+//! sent.
 //!
 //! Every assertion runs over a TABLE whose rows differ along what the rule generalises
 //! over: the operation making the call (all three tagging APIs, each with its own HTTP
@@ -20,28 +18,29 @@
 //! (both hex cases, both extremes of the form, one that merely looks minted), and the
 //! payload the call carries beside the ARN (no payload, one tag, many tags, a tag whose
 //! own key or value the model would refuse). Nothing about the row may change the
-//! identity of the answer, because the resource is decided first. The status each row
-//! expects is read out of `smithy-model/` for the shape it expects, so no row can assert
-//! a status the model does not declare.
+//! identity of the answer, because the resource is decided first.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_launchwizard_launchwizard::state;
 
 use crate::deployment_update::error_message;
 use crate::harness::{Harness, Reply};
-use crate::resource_tagging::{deployment_arn, deployment_to_tag, model, tags_path, untag_path};
-use crate::tagging_error_shapes::declared_errors;
+use crate::resource_tagging::{deployment_arn, deployment_to_tag, tags_path, untag_path};
 
 /// The three operations this service's model binds to `/tags/{resourceArn}`.
 pub(crate) const TAGGING_OPERATIONS: [&str; 3] =
     ["ListTagsForResource", "TagResource", "UntagResource"];
 
-/// The modelled error shape a lookup that resolves no resource is answered through, on
-/// every operation of this service that resolves one — the tagging operations included
-/// (`smithy_query(query="operation", operation="TagResource")` lists it with
-/// `errorKind: client`, `httpError: 404`). The status comes from the model per operation
-/// rather than being restated here (see [`declared_errors`]).
-pub(crate) const NOT_FOUND: &str = "ResourceNotFoundException";
+/// The wire code the shared tagging layer answers an absent resource with, which this
+/// service's model declares no shape for — written out here rather than imported, so an
+/// assertion cannot agree with a constant that is wrong.
+pub(crate) const NOT_FOUND: &str = "NotFoundException";
+
+/// The status that answer carries.
+pub(crate) const NOT_FOUND_STATUS: u16 = 404;
+
+/// And the whole sentence it states.
+pub(crate) const NOT_FOUND_MESSAGE: &str = "Resource was not found";
 
 /// `resourceArn`s that PARSE as a Launch Wizard deployment ARN but name no deployment,
 /// each labelled by the form of the id it carries. A `deploymentId` is minted as a
@@ -130,40 +129,17 @@ pub(crate) async fn call(
     }
 }
 
-/// Require `reply` to be the modelled not-found of `operation`: the wire code of the
-/// shape its model declares for a resource that resolves to nothing, the status the model
-/// gives that shape, and the fixed message of the kind of resource the `resourceArn`
-/// named — a deployment — with nothing the caller sent echoed back.
-pub(crate) fn assert_modelled_not_found(
-    case: &str,
-    operation: &str,
-    model: &Value,
-    reply: &Reply,
-    probe: &str,
-) {
-    let declared = declared_errors(model, operation);
-    let expected_status = *declared.get(NOT_FOUND).unwrap_or_else(|| {
-        panic!("case {case:?}: the model must declare {NOT_FOUND} on {operation}, got {declared:?}")
-    });
-    assert_eq!(
-        reply.error_code.as_deref(),
-        Some(NOT_FOUND),
-        "case {case:?}: expected the modelled error {NOT_FOUND:?}, got {:?} with body {}",
-        reply.error_code,
-        reply.body
-    );
-    assert_eq!(
-        reply.status, expected_status,
-        "case {case:?}: expected the modelled HTTP {expected_status} of {NOT_FOUND}, got {} \
-         with body {}",
-        reply.status, reply.body
-    );
+/// Require `reply` to be the tagging layer's own not-found: its wire code, its status and
+/// its fixed sentence, with nothing the caller sent echoed back.
+pub(crate) fn assert_tagging_not_found(case: &str, reply: &Reply, probe: &str) {
     let actual = error_message(&reply.body);
     assert_eq!(
-        actual,
-        state::DEPLOYMENT_NOT_FOUND_MESSAGE,
-        "case {case:?}: expected the fixed message {:?}, got {actual:?} (body {})",
-        state::DEPLOYMENT_NOT_FOUND_MESSAGE,
+        (reply.status, reply.error_code.as_deref(), actual.as_str()),
+        (NOT_FOUND_STATUS, Some(NOT_FOUND), NOT_FOUND_MESSAGE),
+        "case {case:?}: expected HTTP {NOT_FOUND_STATUS} {NOT_FOUND} {NOT_FOUND_MESSAGE:?}, got \
+         {} {:?} with body {}",
+        reply.status,
+        reply.error_code,
         reply.body
     );
     assert!(
@@ -171,12 +147,18 @@ pub(crate) fn assert_modelled_not_found(
         "case {case:?}: the message must not render the requested identifier {probe:?}, \
          got {actual:?}"
     );
+    // It is NOT the message this service's own deployment reads answer with: the two
+    // surfaces word this condition differently.
+    assert_ne!(
+        actual.as_str(),
+        state::DEPLOYMENT_NOT_FOUND_MESSAGE,
+        "case {case:?}: the tagging layer states its own sentence, got {actual:?}"
+    );
 }
 
 #[tokio::test]
-async fn every_tagging_operation_answers_the_modelled_not_found() {
+async fn every_tagging_operation_answers_the_tagging_layers_not_found() {
     let harness = Harness::new();
-    let model = model();
     // A deployment exists throughout, so a 404 below is about the resource the ARN names
     // and not about an empty store.
     let live = deployment_to_tag(&harness, "tagging-not-found-neighbour").await;
@@ -187,7 +169,7 @@ async fn every_tagging_operation_answers_the_modelled_not_found() {
             for (payload_label, payload) in payloads() {
                 let case = format!("{operation} with {label} and {payload_label}");
                 let reply = call(&harness, operation, &arn, &payload).await;
-                assert_modelled_not_found(&case, operation, &model, &reply, &id);
+                assert_tagging_not_found(&case, &reply, &id);
             }
         }
     }
@@ -210,7 +192,6 @@ async fn every_tagging_operation_answers_the_modelled_not_found() {
 #[tokio::test]
 async fn the_same_absent_resource_is_answered_the_same_way_every_time() {
     let harness = Harness::new();
-    let model = model();
     deployment_to_tag(&harness, "tagging-not-found-repeat").await;
     let id = "13579bdf-2468-4ace-8bdf-13579bdf2468";
     let arn = deployment_arn(id);
@@ -223,8 +204,8 @@ async fn the_same_absent_resource_is_answered_the_same_way_every_time() {
         let first = call(&harness, operation, &arn, &payload).await;
         let again = call(&harness, operation, &arn, &payload).await;
         let case = format!("{operation} repeated");
-        assert_modelled_not_found(&case, operation, &model, &first, id);
-        assert_modelled_not_found(&case, operation, &model, &again, id);
+        assert_tagging_not_found(&case, &first, id);
+        assert_tagging_not_found(&case, &again, id);
         assert_eq!(
             (again.status, again.error_code.as_deref(), &again.body),
             (first.status, first.error_code.as_deref(), &first.body),

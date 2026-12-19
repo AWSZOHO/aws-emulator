@@ -949,10 +949,9 @@ pub fn internal_failure(what: &str) -> InternalException {
 /// The service runs these changes on a domain ONE at a time, so the refusal is about
 /// the domain rather than about either package, and its wording is the service's own
 /// constant for that condition — a fixed sentence every caller that hits it gets,
-/// carrying no value of the request. It is the ONLY conflict an associate or dissociate
-/// call meets: a call asking for the state the domain is already in asks for no change
-/// rather than conflicting with one, and is served
-/// ([`crate::state::ComAmazonawsOpensearchAmazonopensearchserviceState::put_package_association`]).
+/// carrying no value of the request. The other conflict such a call meets is about the
+/// association itself: a SINGLE-package associate asking for the state that package's
+/// association already is in ([`package_already_in_desired_state`]).
 pub fn concurrent_package_operation() -> ConflictException {
     ConflictException {
         message: Some(
@@ -960,6 +959,25 @@ pub fn concurrent_package_operation() -> ConflictException {
              progress for this domain."
                 .to_string(),
         ),
+    }
+}
+
+/// The `ConflictException` payload for a SINGLE-package associate that asks for the state
+/// that package's association on the domain already is in ([`PackageAssociation::is_desired_state_of`]).
+///
+/// That call associates the one package it names, so a request naming a package already
+/// there, at the version it would put on the domain and under the terms it states, asks for
+/// nothing this service will do: it is refused as the conflict it is, in this service's own
+/// fixed sentence for a request that asks for a state already reached
+/// ([`PACKAGE_ALREADY_IN_DESIRED_STATE`]), which names neither the package nor the domain.
+///
+/// The BATCH associate reconciles a SET of associations instead — a client sends the whole
+/// set and has the members already in place reported back as they stand, while the members
+/// that are not get made — so it reports such a member rather than refusing it
+/// ([`crate::state::ComAmazonawsOpensearchAmazonopensearchserviceState::put_package_association`]).
+pub fn package_already_in_desired_state() -> ConflictException {
+    ConflictException {
+        message: Some(PACKAGE_ALREADY_IN_DESIRED_STATE.to_string()),
     }
 }
 

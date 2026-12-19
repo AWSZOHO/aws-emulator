@@ -52,7 +52,7 @@ const HELD_FOR: Duration = Duration::from_secs(600);
 ///
 /// Also what [`super::package_conflict_is_retryable`] walks, so the two suites drive the
 /// same four calls rather than holding two copies of them.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Call {
     /// `AssociatePackages`: `POST /2021-01-01/packages/associateMultiple`.
     AssociateMany,
@@ -311,12 +311,13 @@ async fn once_nothing_is_in_flight_a_repeat_changes_nothing() {
     for call in [Call::AssociateMany, Call::AssociateOne] {
         let case = format!("{call:?} of an association that already is what it asks for");
         let repeated = make(&emulator, call, domain, &ids[0]).await;
-        // Either call asks for nothing to be done, so the association is reported as it
-        // stands and nothing is written: the conflict a client has to retry is the change in
-        // flight above, not a repeat.
+        // Neither call writes anything: the batch reports the association as it stands and
+        // the single-package call refuses the request as the conflict it is. The conflict a
+        // client has to RETRY is the change in flight above, not either of these.
+        let expected = if call == Call::AssociateOne { 409 } else { 200 };
         assert_eq!(
-            repeated.status, 200,
-            "case {case}: expected 200, got {} with {:?}",
+            repeated.status, expected,
+            "case {case}: expected {expected}, got {} with {:?}",
             repeated.status, repeated.body
         );
         assert_eq!(

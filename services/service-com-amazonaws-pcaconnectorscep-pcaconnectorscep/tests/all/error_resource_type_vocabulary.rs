@@ -1,27 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Every error of this service that carries a `ResourceType` reports the TYPE of the resource it
-//! is about — never a string built from the request, and never a parameter's name.
+//! Every error of this service that carries a `ResourceType` reports what the refusal is about —
+//! never a string built from the ARNs the request carried.
 //!
-//! Three of this service's error shapes model that member, and all three document the same
-//! domain for it (smithy_query: shapes ResourceNotFoundException, ConflictException,
-//! ServiceQuotaExceededException — "The resource type, which can be either `Connector` or
-//! `Challenge`"). The rule under test:
+//! Three of this service's error shapes model that member. The rule under test:
 //!
-//! * a refusal about a resource of this service reports that resource's KIND — the kind a read
-//!   was addressed at, the kind a create's reference named, the kind of the resource a reused
-//!   `ClientToken` already created, and the kind the exceeded quota counts;
-//! * the one refusal about a resource of ANOTHER service — a create whose
-//!   `CertificateAuthorityArn` names no certificate authority — reports that resource's own type
-//!   (`CertificateAuthority`), no kind of this service covering a resource Amazon Web Services
-//!   Private CA owns.
-//!
-//! Which word a refusal reports therefore follows from WHICH RESOURCE is missing or in the way,
-//! and the word is always the resource type of the resource the refusal identifies.
+//! * a CONFLICT or a QUOTA refusal is about a resource of this service that exists or that a
+//!   quota counts, and reports that resource's KIND — the kind of the resource a reused
+//!   `ClientToken` already created, and the kind the exceeded quota counts (smithy_query: doc
+//!   shape ConflictException member ResourceType, "can be either `Connector` or `Challenge`");
+//! * a NOT-FOUND refusal names what the call could not resolve: a call ADDRESSED AT a resource
+//!   of this service names that resource's KIND, and a create that carries a REFERENCE to one in
+//!   a member of its own body names that MEMBER — `ConnectorArn` for the challenge create and
+//!   `CertificateAuthorityArn` for the certificate authority a connector create links, which
+//!   Amazon Web Services Private CA owns.
 //!
 //! The not-found class is covered row by row in `not_found_subject_vocabulary`; the rows here
 //! span the member across all three error classes and both resource kinds, differing along the
-//! operation refused, the error class, the kind the refusal is about, the Region and the
+//! operation refused, the error class, the resource the refusal is about, the Region and the
 //! resource ids.
 
 use serde_json::{json, Value};
@@ -43,17 +39,22 @@ const OTHER_REGION: &str = "ap-northeast-1";
 const KIND_CONNECTOR: &str = "Connector";
 const KIND_CHALLENGE: &str = "Challenge";
 
-/// The resource type of a resource of ANOTHER service a create of this one can fail to resolve:
-/// the certificate authority an `acm-pca` ARN names, as that service's own ARNs spell it.
-const TYPE_CERTIFICATE_AUTHORITY: &str = "CertificateAuthority";
-
 /// The request MEMBER a create carries its connector reference in, as the model spells it
-/// (smithy_query: operation CreateChallenge) — a parameter name, which is no resource type.
+/// (smithy_query: operation CreateChallenge) — what a NOT-FOUND over that reference names.
 const MEMBER_CONNECTOR_ARN: &str = "ConnectorArn";
 
-/// Every word this service can put in a `ResourceType`: the two resource kinds it owns, and the
-/// referenced certificate authority's own type. Anything else is no resource type of this API.
-const VOCABULARY: &[&str] = &[KIND_CONNECTOR, KIND_CHALLENGE, TYPE_CERTIFICATE_AUTHORITY];
+/// And the member `CreateConnector` carries its certificate authority reference in.
+const MEMBER_CERTIFICATE_AUTHORITY_ARN: &str = "CertificateAuthorityArn";
+
+/// Every word this service can put in a `ResourceType`: the two resource kinds its conflict,
+/// quota and addressed not-found refusals report, and the two members a create names its
+/// references by.
+const VOCABULARY: &[&str] = &[
+    KIND_CONNECTOR,
+    KIND_CHALLENGE,
+    MEMBER_CONNECTOR_ARN,
+    MEMBER_CERTIFICATE_AUTHORITY_ARN,
+];
 
 /// Private-CA ARNs matching `CertificateAuthorityArn`'s own pattern. Rows name different CAs,
 /// so no assertion can pass by echoing one value.
@@ -93,8 +94,8 @@ async fn active_connector(
 }
 
 /// Assert `answer` is the modelled refusal `code` with `status`, and that the word it reports as
-/// `ResourceType` is `word` — a resource type of this API, not one built from the ARNs the
-/// request carried and not the name of a request member.
+/// `ResourceType` is `word` — one of this API's own words, not one built from the ARNs the
+/// request carried.
 fn assert_resource_type(answer: &Answer, status: u16, code: &str, word: &str, case: &str) {
     assert_eq!(
         (answer.status, answer.error_type.as_str()),
@@ -110,17 +111,12 @@ fn assert_resource_type(answer: &Answer, status: u16, code: &str, word: &str, ca
     );
     assert!(
         VOCABULARY.contains(&reported.as_str()),
-        "case {case:?}: ResourceType must be a resource type of this API ({VOCABULARY:?}), got \
+        "case {case:?}: ResourceType must be one of this API's own words ({VOCABULARY:?}), got \
          {reported:?}"
     );
     assert!(
         !reported.contains("arn:"),
         "case {case:?}: ResourceType must not be built from an ARN, got {reported:?}"
-    );
-    assert_ne!(
-        reported, MEMBER_CONNECTOR_ARN,
-        "case {case:?}: ResourceType must name a resource type, not the request member an ARN \
-         arrived in, got {reported:?}"
     );
 }
 
@@ -308,11 +304,11 @@ fn fill_connectors(engine: &engine::InMemoryEngine, region: &str, connector_arn:
     }
 }
 
-/// One and the same missing connector, reached two ways: a call ADDRESSED AT it and the create
-/// that merely REFERENCES it from one of its own members report the SAME resource type, because
-/// the resource that is missing is the same resource.
+/// One and the same missing connector, reached two ways: the call ADDRESSED AT it names the
+/// connector's kind, and the create that carries a REFERENCE to it names the member that
+/// carried it.
 #[tokio::test]
-async fn a_not_found_reports_the_kind_of_the_missing_resource_however_it_was_reached() {
+async fn a_not_found_names_the_kind_or_the_reference_by_how_it_was_reached() {
     let (router, _engine) = new_router();
     let missing = scep::state::connector_arn(REGION, &scep::state::new_uuid());
 
@@ -337,23 +333,23 @@ async fn a_not_found_reports_the_kind_of_the_missing_resource_however_it_was_rea
         &create,
         404,
         "ResourceNotFoundException",
-        KIND_CONNECTOR,
+        MEMBER_CONNECTOR_ARN,
         "a create whose connector reference resolves to nothing",
     );
     assert_eq!(
         (create.text("ResourceId"), create.message().to_string()),
         (
             missing.clone(),
-            format!("{KIND_CONNECTOR} was not found: {missing}.")
+            format!("{MEMBER_CONNECTOR_ARN} was not found: {missing}.")
         ),
         "case \"a create whose connector reference resolves to nothing\": the refusal names the \
-         ARN the request supplied and the type of the resource it identifies, got {:?}",
+         ARN the request supplied and the member it arrived in, got {:?}",
         create.body
     );
 }
 
 /// The words the service EXPORTS for these vocabularies are the words the owning API spells, so
-/// no error of this service can report a resource type that API does not name.
+/// no error of this service can report a word that API does not name.
 #[test]
 fn the_vocabularies_are_the_words_the_model_spells() {
     for (what, exported, expected) in [
@@ -368,9 +364,9 @@ fn the_vocabularies_are_the_words_the_model_spells() {
             KIND_CHALLENGE,
         ),
         (
-            "the referenced certificate authority's type",
-            scep::state::RESOURCE_TYPE_CERTIFICATE_AUTHORITY,
-            TYPE_CERTIFICATE_AUTHORITY,
+            "the member a referenced certificate authority arrives in",
+            scep::state::NOT_FOUND_CERTIFICATE_AUTHORITY_ARN,
+            MEMBER_CERTIFICATE_AUTHORITY_ARN,
         ),
     ] {
         assert_eq!(

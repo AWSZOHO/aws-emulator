@@ -20,12 +20,15 @@
 //!   the association reports one once it is in place, over every `PackageType` value
 //!   and both operations that make an association;
 //! * a request for an association the domain already holds at the version the call
-//!   would put in place asks for no change: BOTH calls are SERVED and report the
-//!   association in the status it already rests in, and neither changes anything — while a
+//!   would put in place asks for no change, and what it earns belongs to the CALL: the
+//!   single-package `AssociatePackage` refuses it `409` `ConflictException` / "Package is
+//!   already in desired state", while the batch `AssociatePackages` reconciles a set and
+//!   reports the member in the status it already rests in — and neither changes anything,
+//!   while a
 //!   request that WOULD change the
 //!   association is served and makes that change, over five ways a second call can differ
 //!   from the first, again through both operations, which share the one decision.
-//!   The `ConflictException` such a call can meet is about the DOMAIN rather than
+//!   The other `ConflictException` such a call can meet is about the DOMAIN rather than
 //!   about the association it names: a call made while a change to the domain's
 //!   associations has not landed meets the one change at a time the service applies
 //!   ([`super::package_change_serialization`]);
@@ -36,7 +39,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    concurrent_package_operation, DOMAIN_PACKAGE_STATUS_ACTIVE,
+    concurrent_package_operation, package_already_in_desired_state, DOMAIN_PACKAGE_STATUS_ACTIVE,
     DOMAIN_PACKAGE_STATUS_ASSOCIATING, PACKAGE_STATUS_AVAILABLE, PACKAGE_TYPE_TXT_DICTIONARY,
 };
 
@@ -414,9 +417,46 @@ async fn an_association_the_domain_already_holds_is_answered_without_change_and_
             }
 
             if is_a_repeat(second) {
-                // The domain already IS what the call asks for, so there is nothing to
-                // do: whichever of the two made it, the call is served and answers with
-                // the association as it stands, in the status it already reached.
+                // The domain already IS what the call asks for, so there is nothing to do —
+                // and what that earns belongs to the call. The SINGLE-package associate acts
+                // on the one association it names, so it refuses the request as the conflict
+                // it is; the batch reconciles a set, so it reports the member as it stands.
+                if *way == "AssociatePackage" {
+                    assert_eq!(
+                        (again.status, error_code(&again)),
+                        (409, "ConflictException".to_string()),
+                        "case {case}: expected 409 ConflictException for a repeat, got {} with \
+                         {:?}",
+                        again.status,
+                        again.body
+                    );
+                    assert_eq!(
+                        string_member(&again.body, "message", &case),
+                        package_already_in_desired_state().message.unwrap_or_default(),
+                        "case {case}: expected the service's own sentence for a request that \
+                         asks for a state already reached, got {:?}",
+                        again.body
+                    );
+                    // The refusal changed nothing: the association is where the first call
+                    // left it.
+                    assert_eq!(
+                        stored_status(&emulator, &domain, &named).as_deref(),
+                        Some(DOMAIN_PACKAGE_STATUS_ACTIVE),
+                        "case {case}: the refused repeat left the settled association alone"
+                    );
+                    let held = listed_for_package(&emulator, &domain, &first, &case)
+                        .await
+                        .unwrap_or_else(|| panic!("case {case}: the association is still listed"));
+                    assert_eq!(
+                        member(&held, "PackageVersion", &case),
+                        "v1",
+                        "case {case}: the refused repeat left the association as it was, got \
+                         {held:?}"
+                    );
+                    continue;
+                }
+                // The batch call is served and answers with the association as it stands, in
+                // the status it already reached.
                 let reported = made(&again, way, &case);
                 assert_eq!(
                     member(&reported, "DomainPackageStatus", &case),
@@ -595,15 +635,26 @@ async fn an_association_the_call_would_change_in_its_terms_is_served() {
         in_place(&emulator, &domain, &package_id, &case).await;
 
         let again = associate(&emulator, way, &domain, &package_id, &reversed).await;
-        // Asking for no change at all is served through either call: the same set in
-        // another order is the repeat that changes nothing.
-        let reported = made(&again, way, &case);
-        assert_eq!(
-            member(&reported, "DomainPackageStatus", &case),
-            DOMAIN_PACKAGE_STATUS_ACTIVE,
-            "case {case}: the same terms in another order ask for no change, got \
-             {reported:?}"
-        );
+        // Asking for no change at all: the same set in another order is the repeat, which
+        // the single-package call refuses and the batch reports as it stands.
+        if *way == "AssociatePackage" {
+            assert_eq!(
+                (again.status, error_code(&again)),
+                (409, "ConflictException".to_string()),
+                "case {case}: the same terms in another order ask for no change, which the \
+                 single-package call refuses, got {} with {:?}",
+                again.status,
+                again.body
+            );
+        } else {
+            let reported = made(&again, way, &case);
+            assert_eq!(
+                member(&reported, "DomainPackageStatus", &case),
+                DOMAIN_PACKAGE_STATUS_ACTIVE,
+                "case {case}: the same terms in another order ask for no change, got \
+                 {reported:?}"
+            );
+        }
         let held = listed_for_package(&emulator, &domain, &package_id, &case)
             .await
             .unwrap_or_else(|| panic!("case {case}: the association is still listed"));

@@ -34,8 +34,8 @@
 use std::time::SystemTime;
 
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    concurrent_package_operation, DOMAIN_PACKAGE_STATUS_ACTIVE, DOMAIN_PACKAGE_STATUS_ASSOCIATING,
-    DOMAIN_PACKAGE_STATUS_DISSOCIATING,
+    concurrent_package_operation, package_already_in_desired_state, DOMAIN_PACKAGE_STATUS_ACTIVE,
+    DOMAIN_PACKAGE_STATUS_ASSOCIATING, DOMAIN_PACKAGE_STATUS_DISSOCIATING,
 };
 
 use super::domain_lifecycle::{create_baseline, error_code, poll_until, Emulator};
@@ -179,10 +179,33 @@ async fn a_call_refused_for_a_change_in_flight_is_served_once_that_change_lands(
             .await
             .unwrap_or_else(|| panic!("case {case}: the landed association is listed"));
 
-        // And the IDENTICAL call is served, leaving the association in the status this row
-        // states: the one already in place where the call asked for nothing, and the one
-        // being made or removed where it asked for a change.
+        // And the IDENTICAL call is answered on its own terms now that nothing is in flight:
+        // the single-package associate naming an association that already is what it asks for
+        // refuses it as the conflict it is, and every other row is served, leaving the
+        // association in the status this row states.
         let served = make(&emulator, row.call, &domain, target).await;
+        if row.call == Call::AssociateOne && row.target == Target::AlreadyInPlace {
+            assert_eq!(
+                (served.status, error_code(&served)),
+                (409, "ConflictException".to_string()),
+                "case {case}: expected the single-package associate to refuse a request for the \
+                 state already in place, got {} with {:?}",
+                served.status,
+                served.body
+            );
+            assert_eq!(
+                served.body["message"].as_str(),
+                package_already_in_desired_state().message.as_deref(),
+                "case {case}: expected the sentence for a state already reached, got {:?}",
+                served.body
+            );
+            assert_eq!(
+                listed_for_package(&emulator, &domain, &in_place, case).await,
+                Some(landed),
+                "case {case}: the refused call left the association exactly as it was"
+            );
+            continue;
+        }
         assert_eq!(
             served.status, 200,
             "case {case}: expected the identical call to be served once the change landed, \

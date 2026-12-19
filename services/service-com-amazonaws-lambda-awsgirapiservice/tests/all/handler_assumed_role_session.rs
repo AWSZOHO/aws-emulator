@@ -339,18 +339,12 @@ fn expected(row: &Row) -> Value {
         (Expect::RefusedTheAssume, Built::Session(role, _session)) => json!({
             "assumed": false,
             "code": ACCESS_DENIED,
-            // How AWS words an authorization refusal: the principal the call was signed as,
-            // the action it asked to perform and the resource it named, closed by the pointer
-            // at the detail of the decision that refused it. That pointer names an
-            // authorization id minted per refused request, so the row names the placeholder the
-            // reported message's own id is replaced by
-            // ([`reported_with_a_placeholder_authorization_id`]).
+            // How the token service words an authorization refusal: the principal the call was
+            // signed as, the action it asked to perform and the resource it named, and nothing
+            // after it — that service states WHAT it refused and never why, and publishes no
+            // authorization id for the decision.
             "message": format!(
-                "User: {} is not authorized to perform: {ASSUME_ROLE_ACTION} on resource: {}\
-                 . Go to https://us-east-1.console.aws.amazon.com/iam/home?region=us-east-1\
-                 #/authorization-details/{AUTHORIZATION_ID_PLACEHOLDER} for complete details, \
-                 or call the GetRequestAuthorizationDetails API with the following \
-                 authorization id: {AUTHORIZATION_ID_PLACEHOLDER}",
+                "User: {} is not authorized to perform: {ASSUME_ROLE_ACTION} on resource: {}",
                 session_arn(EXEC_ROLE, FUNCTION),
                 role_arn(role),
             ),

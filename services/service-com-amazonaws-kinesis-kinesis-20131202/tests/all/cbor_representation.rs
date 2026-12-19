@@ -647,15 +647,21 @@ struct Unreadable {
     representations: &'static [&'static str],
     operation: &'static str,
     members: fn() -> Vec<(&'static str, Member)>,
-    /// The sentence the refusal states, whichever encoding carried the request.
+    /// The sentence the CBOR front door states: the literal the body spelled, quoted, and the
+    /// runtime type it reads the member's modelled type into.
     message: &'static str,
+    /// The sentence the JSON front door states for the same value: the CLASS that arrived and
+    /// the member's modelled type as the schema names it. `None` for a row no JSON body can
+    /// carry.
+    json_message: Option<&'static str>,
 }
 
 /// RULE: a value the modelled member it is bound to cannot be read from never becomes a
 /// value, so it is refused at the deserialization layer with `400 SerializationException`
-/// whose capitalized `Message` states the literal the body spelled for that member,
-/// single-quoted, and the runtime type this front door reads that member's modelled type into
-/// — in the encoding the request arrived in.
+/// whose capitalized `Message` is the sentence the front door of THAT ENCODING states — over
+/// CBOR the literal the body spelled, single-quoted, with the runtime type it reads the
+/// member's modelled type into; over JSON the CLASS that arrived with that modelled type as
+/// the schema names it.
 ///
 /// The rows differ along what the rule generalises over: the modelled type of the member
 /// (string, blob, integer), the class of value sent (text, number, flag), the operation, and
@@ -672,6 +678,7 @@ async fn an_unreadable_value_is_a_serialization_fault_stating_the_value_and_the_
             operation: "DescribeStreamSummary",
             members: || vec![("StreamName", Member::Whole(12))],
             message: "'12' can not be converted to a CharSequence",
+            json_message: Some("NUMBER_VALUE can not be converted to a String"),
         },
         Unreadable {
             case: "a flag at a string member",
@@ -679,6 +686,7 @@ async fn an_unreadable_value_is_a_serialization_fault_stating_the_value_and_the_
             operation: "DescribeStreamSummary",
             members: || vec![("StreamName", Member::Flag(true))],
             message: "'true' can not be converted to a CharSequence",
+            json_message: Some("BOOLEAN_VALUE can not be converted to a String"),
         },
         Unreadable {
             case: "a number at the stream name of a write",
@@ -692,6 +700,7 @@ async fn an_unreadable_value_is_a_serialization_fault_stating_the_value_and_the_
                 ]
             },
             message: "'-7' can not be converted to a CharSequence",
+            json_message: Some("NUMBER_VALUE can not be converted to a String"),
         },
         Unreadable {
             // The recorded case: text where the blob of a write is carried as a byte string.
@@ -706,6 +715,7 @@ async fn an_unreadable_value_is_a_serialization_fault_stating_the_value_and_the_
                 ]
             },
             message: "'notbytes' can not be converted to a ByteBuffer",
+            json_message: None,
         },
         Unreadable {
             // Other text at the same member: another sentence, because the value is in it.
@@ -720,6 +730,7 @@ async fn an_unreadable_value_is_a_serialization_fault_stating_the_value_and_the_
                 ]
             },
             message: "'still not bytes' can not be converted to a ByteBuffer",
+            json_message: None,
         },
         Unreadable {
             case: "a number at a blob member",
@@ -733,6 +744,7 @@ async fn an_unreadable_value_is_a_serialization_fault_stating_the_value_and_the_
                 ]
             },
             message: "'5' can not be converted to a ByteBuffer",
+            json_message: Some("NUMBER_VALUE can not be converted to a Blob"),
         },
         Unreadable {
             case: "text at an integer member",
@@ -745,6 +757,7 @@ async fn an_unreadable_value_is_a_serialization_fault_stating_the_value_and_the_
                 ]
             },
             message: "'two' can not be converted to an Integer",
+            json_message: Some("STRING_VALUE can not be converted to an Integer"),
         },
         Unreadable {
             case: "a flag at an integer member",
@@ -757,6 +770,7 @@ async fn an_unreadable_value_is_a_serialization_fault_stating_the_value_and_the_
                 ]
             },
             message: "'false' can not be converted to an Integer",
+            json_message: Some("BOOLEAN_VALUE can not be converted to an Integer"),
         },
         Unreadable {
             case: "a number past the width of an integer member",
@@ -769,6 +783,7 @@ async fn an_unreadable_value_is_a_serialization_fault_stating_the_value_and_the_
                 ]
             },
             message: "'2147483648' can not be converted to an Integer",
+            json_message: Some("NUMBER_VALUE can not be converted to an Integer"),
         },
     ];
 
@@ -797,9 +812,14 @@ async fn an_unreadable_value_is_a_serialization_fault_stating_the_value_and_the_
             );
             assert_eq!(
                 answer.body.text_at("Message"),
-                row.message,
-                "case {case}: expected the capitalized Message to state the value and the \
-                 type, got {:?}",
+                if representation == JSON {
+                    row.json_message
+                        .unwrap_or_else(|| panic!("case {case}: a JSON row states a sentence"))
+                } else {
+                    row.message
+                },
+                "case {case}: expected the capitalized Message that encoding's front door \
+                 states, got {:?}",
                 answer.body
             );
         }
@@ -880,7 +900,7 @@ async fn an_unreadable_value_is_refused_where_the_call_would_otherwise_be_served
                 ("PartitionKey", Member::text("key-3")),
                 ("Data", Member::Whole(-1)),
             ],
-            message: "'-1' can not be converted to a ByteBuffer",
+            message: "NUMBER_VALUE can not be converted to a Blob",
         },
         Servable {
             case: "text at the limit of a read",
@@ -900,7 +920,7 @@ async fn an_unreadable_value_is_refused_where_the_call_would_otherwise_be_served
                 ("ShardIterator", Member::text(&iterator)),
                 ("Limit", Member::text("a few")),
             ],
-            message: "'a few' can not be converted to an Integer",
+            message: "STRING_VALUE can not be converted to an Integer",
         },
     ];
 

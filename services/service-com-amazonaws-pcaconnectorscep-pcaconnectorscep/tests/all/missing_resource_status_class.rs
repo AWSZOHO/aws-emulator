@@ -62,16 +62,12 @@ const ACCOUNT: &str = "000000000000";
 const REGION: &str = "eu-west-2";
 
 /// The name of the `CreateConnector` input member that references the private CA (smithy_query
-/// operation=CreateConnector). A parameter name, so no refusal may report it as a resource type.
+/// operation=CreateConnector) — the word a 404 over that reference names.
 const MEMBER_CERTIFICATE_AUTHORITY_ARN: &str = "CertificateAuthorityArn";
 
 /// The `ResourceType` a 404 over a reference `CreateConnector` could not resolve carries: the
-/// TYPE of the resource that was not found, which here is a certificate authority of Amazon Web
-/// Services Private CA — that service's resource, so no kind of this service covers it, and the
-/// word is the one its own ARNs spell it with. That member's doc states this service's own two
-/// resource kinds ("can be either `Connector` or `Challenge`"), which is what every refusal about
-/// a resource of THIS service reports.
-const REFERENCE_RESOURCE_TYPE: &str = scep::state::RESOURCE_TYPE_CERTIFICATE_AUTHORITY;
+/// request MEMBER the identifier arrived in, read from the service's own vocabulary.
+const REFERENCE_RESOURCE_TYPE: &str = scep::state::NOT_FOUND_CERTIFICATE_AUTHORITY_ARN;
 
 /// The sentence `ResourceNotFoundException` carries, spelled here independently of the
 /// service's own helper so a change to either side is a failure rather than a tautology.
@@ -387,15 +383,14 @@ fn assert_unresolvable_reference(answer: &Answer, case: &str, arn: &str) {
             answer.body["ResourceType"].as_str()
         ),
         (Some(arn), Some(REFERENCE_RESOURCE_TYPE)),
-        "case {case:?}: the refusal must name the supplied ARN and the type of the resource it \
-         identifies, got {:?}",
+        "case {case:?}: the refusal must name the supplied ARN and the member it arrived in, got \
+         {:?}",
         answer.body
     );
-    assert_ne!(
+    assert_eq!(
         answer.body["ResourceType"].as_str(),
         Some(MEMBER_CERTIFICATE_AUTHORITY_ARN),
-        "case {case:?}: the refusal must report a resource type, not the request member the ARN \
-         arrived in, got {:?}",
+        "case {case:?}: the refusal must report the request member the ARN arrived in, got {:?}",
         answer.body
     );
 }

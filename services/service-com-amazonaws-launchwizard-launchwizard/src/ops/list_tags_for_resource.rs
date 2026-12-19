@@ -166,17 +166,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.materialize_due(now);
 
         let Some(deployment) = store.deployments.get(deployment_id) else {
-            // A parseable ARN that resolves no record is this service's own resource
-            // going missing, so it is answered through the error shape this operation's
-            // model declares for that — `ResourceNotFoundException`, at its modelled 404 —
-            // carrying the fixed, identifier-free message of the KIND of resource the ARN
-            // named, which is a deployment (see `state::DEPLOYMENT_NOT_FOUND_MESSAGE`).
-            return Err(ListTagsForResourceErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::DEPLOYMENT_NOT_FOUND_MESSAGE.to_string()),
-                },
-            )
-            .into());
+            // A parseable ARN that resolves no record is reported by the TAGGING layer
+            // these three operations are served by, in its own vocabulary rather than in
+            // this service's modelled one: HTTP 404 `NotFoundException` stating that the
+            // resource was not found (see `state::tagged_resource_not_found`).
+            return Err(crate::state::tagged_resource_not_found());
         };
 
         // The tags come from the stored deployment, which is where every tagging call

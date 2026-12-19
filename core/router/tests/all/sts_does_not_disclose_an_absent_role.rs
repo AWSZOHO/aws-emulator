@@ -30,9 +30,7 @@
 //! `iam_role_id_agrees_with_sts` already builds for exactly this pair of services.
 
 use crate::iam_role_id_agrees_with_sts::{build_router, iam, member, sts, LONG_TERM_KEY};
-use crate::query_wire::{
-    denial_pointing_at_its_detail, element, opt_element, without_its_authorization_id,
-};
+use crate::query_wire::{element, opt_element, without_its_authorization_id};
 
 /// Why the role ARN under test resolves to no role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,17 +44,14 @@ enum Absence {
     HeldUnderAnotherPath,
 }
 
-/// The wording of the refusal AWS gives an authorization failure: the principal, the
-/// action and the resource, closed by the pointer at the detail of the decision that refused
-/// it — whose authorization id is minted per request, so it is read back out of `message`
-/// rather than named here (`crate::query_wire::denial_pointing_at_its_detail`).
+/// The wording of the refusal AWS gives an authorization failure of the token service: the
+/// principal, the action and the resource, and nothing after it — this service states what it
+/// refused and never why, so the refusal closes on the resource it was decided about.
 fn not_authorized(caller_arn: &str, action: &str, resource: &str, message: &str) -> String {
-    denial_pointing_at_its_detail(
-        &format!(
-            "User: {caller_arn} is not authorized to perform: {action} on resource: {resource}"
-        ),
-        message,
-    )
+    // A message that closed with the identity service's authorization-details pointer would
+    // carry an id this comparison then reports, which is how such a pointer fails the row.
+    let _ = message;
+    format!("User: {caller_arn} is not authorized to perform: {action} on resource: {resource}")
 }
 
 /// Phrases that would DISCLOSE the role's non-existence. None of them may appear in an

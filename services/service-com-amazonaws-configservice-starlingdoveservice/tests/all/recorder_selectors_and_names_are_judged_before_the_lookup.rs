@@ -70,14 +70,17 @@ fn rule_name_clause(name: &str) -> String {
     )
 }
 
-/// One request per operation that names ONE Config rule by a `ConfigRuleName` member,
-/// carrying `name` at that member (`smithy_query(query="operation", operation=<each
+/// One request per operation that names ONE Config rule by a `ConfigRuleName` member and
+/// judges that name BEFORE its lookup (`smithy_query(query="operation", operation=<each
 /// below>)`: every one of them declares the member against the `ConfigRuleName` shape).
+///
+/// `StartRemediationExecution` is NOT among them: it resolves the rule's remediation
+/// configuration and answers a name it holds none for with the precondition its model
+/// documents, which `remediation_execution` drives.
 fn requests_naming_a_rule(name: &str) -> Vec<(&'static str, Value)> {
-    // The two resource-key shapes these operations take, each with the member names its
-    // own shape declares (`smithy_query(query="shape",
-    // shape="ResourceKey,RemediationExceptionResourceKey")`).
-    let resource_keys = json!([{ "resourceType": S3_BUCKET, "resourceId": "config-bucket" }]);
+    // The resource-key shape the remediation-exception operations take, with the member
+    // names its own shape declares (`smithy_query(query="shape",
+    // shape="RemediationExceptionResourceKey")`).
     let exception_keys = json!([{ "ResourceType": S3_BUCKET, "ResourceId": "config-bucket" }]);
     vec![
         ("DeleteConfigRule", json!({ "ConfigRuleName": name })),
@@ -93,10 +96,6 @@ fn requests_naming_a_rule(name: &str) -> Vec<(&'static str, Value)> {
                     "OrderingTimestamp": 1_767_225_600,
                 },
             }),
-        ),
-        (
-            "StartRemediationExecution",
-            json!({ "ConfigRuleName": name, "ResourceKeys": resource_keys }),
         ),
         (
             "DeleteRemediationConfiguration",

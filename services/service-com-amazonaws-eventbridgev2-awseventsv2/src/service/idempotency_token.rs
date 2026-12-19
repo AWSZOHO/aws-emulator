@@ -4,26 +4,21 @@
 //! stating none of it is answered.
 //!
 //! Every create of this service declares `ClientToken` (`@idempotencyToken`, `@length` 1..64,
-//! `@pattern ^[\u{0021}-\u{007E}]+$`), as does the rotation of a webhook credential, and this
-//! service SERVES such a call only WITH it: a request stating the member not at all is refused
-//! `400` `InvalidInputException` carrying this service's sentence for a missing request
-//! parameter ([`crate::state::client_token_required`]). Each of those calls either provisions a
-//! resource under a name it then owns or replaces a credential, so a caller whose request timed
-//! out has to be able to repeat it without minting a second resource or rotating twice — which
-//! is what the token is for, and a code-generated client fills it in for every call it sends
-//! ("The SDK generates one automatically when the field is omitted"), so the only request that
-//! reaches a handler without it is one that left the member out deliberately.
+//! `@pattern ^[\u{0021}-\u{007E}]+$`), as does the rotation of a webhook credential, and the
+//! member is OPTIONAL: a request stating it not at all is served, and is idempotent on nothing.
+//! `@idempotencyToken` is a CLIENT-side default — "The SDK generates one automatically when the
+//! field is omitted" — so a code-generated client fills it in for every call it sends, and the
+//! service requires it of none.
 //!
-//! That refusal is read from the REQUEST alone, so each handler answers it before it reaches
-//! this service's store and before the resource the request names is resolved: a create on a
-//! bus that is not there, stating no token, is the parameter refusal rather than the not-found.
+//! Nothing about the member is read before this service's store: a create on a bus that is not
+//! there, stating no token, is that bus's not-found.
 //!
-//! A value the member DOES state is held to the member's own constraints as well: one outside
-//! its `@length` or its `@pattern` — the empty string among them — is refused by those
-//! constraints at the input-validation front door, in the constraint envelope every other bad
-//! value is stated in ([`super::validation`]).
+//! A value the member DOES state is held to the member's own constraints: one outside its
+//! `@length` or its `@pattern` — the empty string among them — is refused by those constraints at
+//! the input-validation front door, in the constraint envelope every other bad value is stated in
+//! ([`super::validation`]).
 //!
-//! The token a request states is read once more, by the handlers, where it decides replay
-//! ([`crate::state::idempotency_token_of`], the one reading of the member for both): a retry
-//! carrying the token of an earlier call replays that call's resource, and one carrying it with
-//! other parameters is the mismatch the model names.
+//! The token a request states is read by the handlers, where it decides replay
+//! ([`crate::state::idempotency_token_of`], the one reading of the member): a retry carrying the
+//! token of an earlier call replays that call's resource, and one carrying it with other
+//! parameters is the mismatch the model names.

@@ -651,7 +651,7 @@ pub fn not_an_integer_argument_message(argument: &str) -> String {
 /// reports `MaxKeys: {httpQuery: "max-keys"}` for each).
 pub const MAX_KEYS_ARGUMENT: &str = "max-keys";
 
-/// The spelling every object listing names that same field by when it refuses a page bound
+/// The spelling the V2 object listing names that same field by when it refuses a page bound
 /// BELOW the range: recorded behavior, where both the `<ArgumentName>` and the sentence carry
 /// the MODELLED member's name rather than the query parameter's.
 pub const MAX_KEYS_V2_ARGUMENT: &str = "maxKeys";
@@ -679,22 +679,44 @@ pub enum MaxKeysFault {
     Negative,
 }
 
-/// The `<ArgumentName>` and the `<Message>` S3 refuses `fault` with — the pair a handler hands
+/// Which object listing refused the page bound: the two surfaces word a NEGATIVE bound
+/// differently, so the refusal is keyed by the route that served it.
+///
+/// The original listings (`ListObjects` and `ListObjectVersions`) name the query parameter
+/// and say it cannot be negative; the V2 listing names the modelled member and states the
+/// bounds it had to be between. Recorded behaviour on each, and the only thing the route
+/// decides — a value that is no integer at all is worded alike on all three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaxKeysListing {
+    /// `ListObjects` and `ListObjectVersions`, the listings addressed without `list-type=2`.
+    Original,
+    /// `ListObjectsV2`.
+    V2,
+}
+
+/// The `<Message>` the original object listings state a NEGATIVE page bound with: the WIRE
+/// parameter the value arrived on and the rule it broke, and nothing of the value, which the
+/// envelope carries beside the sentence as its `<ArgumentValue>`.
+pub const MAX_KEYS_NEGATIVE_MESSAGE: &str = "max-keys cannot be negative";
+
+/// The `<ArgumentName>` and the `<Message>` S3 refuses `fault` with on `listing` — the pair a
+/// handler hands
 /// [`crate::scaffolded::Scaffolded::invalid_argument`] beside the value as the request sent it.
 ///
 /// Each sentence is fixed text: the one for a value that is no integer says so and names the
-/// WIRE parameter the text arrived on, and the one for an integer outside the range states the
-/// BOUNDS and names the MODELLED member — recorded behaviour, and the same pair on every
-/// listing of what a bucket holds, whichever route it is served on
-/// (`smithy_query(query="operation",operation="ListObjects,ListObjectVersions,ListObjectsV2")`
-/// reports `MaxKeys: {httpQuery: "max-keys"}` for each).
-pub fn max_keys_refusal(fault: MaxKeysFault) -> (&'static str, String) {
-    match fault {
-        MaxKeysFault::NotAnInteger => (
+/// WIRE parameter the text arrived on, on every listing alike, and the one for a NEGATIVE
+/// bound is the one the route that served the request states ([`MaxKeysListing`]).
+pub fn max_keys_refusal(listing: MaxKeysListing, fault: MaxKeysFault) -> (&'static str, String) {
+    match (fault, listing) {
+        (MaxKeysFault::NotAnInteger, _) => (
             MAX_KEYS_ARGUMENT,
             not_an_integer_argument_message(MAX_KEYS_ARGUMENT),
         ),
-        MaxKeysFault::Negative => (
+        (MaxKeysFault::Negative, MaxKeysListing::Original) => (
+            MAX_KEYS_ARGUMENT,
+            MAX_KEYS_NEGATIVE_MESSAGE.to_string(),
+        ),
+        (MaxKeysFault::Negative, MaxKeysListing::V2) => (
             MAX_KEYS_V2_ARGUMENT,
             integer_argument_bounds_message(MAX_KEYS_V2_ARGUMENT, &MAX_KEYS_BOUNDS),
         ),

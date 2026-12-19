@@ -26,7 +26,7 @@
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615 as sts;
 
 use super::sts_sessions::{
-    call, denial_pointing_at_its_detail, element, emulator, emulator_account, member, seed_role,
+    call, denial_sentence_alone, element, emulator, emulator_account, member, seed_role,
     trust_policy, LONG_TERM_KEY,
 };
 
@@ -266,7 +266,7 @@ async fn a_refused_source_identity_names_the_action_the_request_asked_for() {
         let message = member(case, &body, "Message");
         assert_eq!(
             message,
-            denial_pointing_at_its_detail(
+            denial_sentence_alone(
                 &format!(
                     "User: {session_arn} is not authorized to perform: {expected_action} on \
                      resource: {second_arn}"

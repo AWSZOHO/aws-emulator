@@ -500,20 +500,6 @@ pub(crate) fn authorization_id(message: &str) -> Option<&str> {
     (!addressed.is_empty() && addressed == handed_out).then_some(addressed)
 }
 
-/// `head` closed by the pointer at the detail of the decision that refused the request, naming
-/// the authorization id `message` itself handed out.
-///
-/// The id is minted per refused request, so no suite can name it; what a suite asserts is that
-/// the message is the head followed by the pointer naming ONE id, which this builds out of the
-/// id read back from the message. A message carrying no pointer is compared against the head
-/// and a sentinel, so the assertion fails and says what was missing.
-pub(crate) fn denial_pointing_at_its_detail(head: &str, message: &str) -> String {
-    match authorization_id(message) {
-        Some(id) => format!("{head}{POINTER_ADDRESS}{id}{POINTER_API}{id}"),
-        None => format!("{head}<an authorization-details pointer naming one id twice>"),
-    }
-}
-
 /// `message` with the per-request authorization id replaced by a placeholder, for a suite that
 /// compares the TEXT of two refusals of two different requests — which mint an id apiece.
 pub(crate) fn without_its_authorization_id(message: &str) -> String {

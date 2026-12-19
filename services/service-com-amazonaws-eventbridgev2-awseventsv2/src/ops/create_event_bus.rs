@@ -203,18 +203,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The idempotency token this call is served only WITH
-        // ([`crate::state::client_token_required`]). Read from the request alone, so it is
-        // answered before this service's store is reached and before anything the request
-        // names is resolved.
-        let Some(client_token) = crate::state::idempotency_token_of(input.client_token.as_deref())
-        else {
-            return Err(CreateEventBusErrorModeled::InvalidInputException(
-                crate::state::client_token_required(),
-            )
-            .into());
-        };
-        let client_token = client_token.to_string();
+        // The idempotency token this call is idempotent ON, where the request states one.
+        // `ClientToken` is `@idempotencyToken` and OPTIONAL, so a request that states none is
+        // served and replays nothing; a code-generated client fills the member in for every
+        // call it sends ("The SDK generates one automatically when the field is omitted").
+        let client_token = crate::state::idempotency_token_of(input.client_token.as_deref())
+            .map(::std::string::ToString::to_string);
         let Some(store) = crate::state::service_state(&*self.engine) else {
             return Err(CreateEventBusErrorModeled::InternalException(InternalException {
                 message: Some("the event bus store is unavailable on this engine".to_string()),
@@ -243,7 +237,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the model names. The token is read off the stored bus, so a bus that
         // is gone replays nothing and its name is free again. The lookup is per
         // region, because a bus belongs to the region its create named.
-        if let Some(bus) = state.bus_by_client_token(&region, &client_token) {
+        if let Some(bus) = client_token
+            .as_deref()
+            .and_then(|token| state.bus_by_client_token(&region, token))
+        {
             if !matches_stored(bus, &input) {
                 return Err(CreateEventBusErrorModeled::IdempotentParameterMismatchException(
                     // The wording of this error class, which names neither
