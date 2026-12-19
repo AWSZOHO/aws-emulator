@@ -978,8 +978,9 @@ impl SignalingChannel {
     /// stored, and the `StreamARN` parameter will not be needed".
     ///
     /// Stated once here so every reader of the mapping — the listing a stream's side is
-    /// reported from, and the update that refuses to re-point an already-mapped resource
-    /// — reads it the one way.
+    /// reported from, the update that refuses to re-point an already-mapped resource, and
+    /// the read seam a plane that records a channel's media resolves it through
+    /// ([`media_storage_stream_of`]) — reads it the one way.
     pub fn mapped_stream_arn(&self) -> Option<&str> {
         if self.media_storage_status == MEDIA_STORAGE_ENABLED {
             self.media_storage_stream_arn.as_deref()
@@ -1507,10 +1508,10 @@ pub fn media_storage_stream_of<Eng: Send + Sync + 'static>(
         .region(region)
         .resolve_channel(None, Some(channel_arn))
         .ok()?;
-    if channel.media_storage_status != MEDIA_STORAGE_ENABLED {
-        return None;
-    }
-    channel.media_storage_stream_arn.clone()
+    // Asked of the record itself ([`SignalingChannel::mapped_stream_arn`]), which is where
+    // what "mapped" means is stated: this seam and the control plane's own readers of the
+    // mapping therefore answer from one statement of it rather than from two.
+    channel.mapped_stream_arn().map(str::to_string)
 }
 
 /// The region an ARN names: the fourth of its colon-separated fields
