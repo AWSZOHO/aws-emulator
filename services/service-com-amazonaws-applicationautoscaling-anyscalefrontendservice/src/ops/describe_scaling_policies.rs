@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             check_dimension_namespace, check_enum, decode_next_token, encode_next_token, page_size,
-            scaling_policy_of, take_page, PolicyKey, TargetKey,
+            scaling_policy_of, take_page, PolicyKey, TargetKey, SCALING_POLICY_PAGE_CAP,
         };
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -222,7 +222,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.scalable_dimension.as_deref(),
         )
         .map_err(validation)?;
-        let page_size = page_size(input.max_results).map_err(validation)?;
+        // A scaling-policy page is capped at ten whatever page size the request asks for
+        // ([`crate::state::SCALING_POLICY_PAGE_CAP`]), so eleven policies of one target are
+        // served as ten plus the `NextToken` that resumes after the tenth.
+        let page_size = page_size(input.max_results, SCALING_POLICY_PAGE_CAP);
 
         // Only the policies of THIS Region's scalable targets: the service is regional, so
         // the endpoint a request was sent to is what it reports over.

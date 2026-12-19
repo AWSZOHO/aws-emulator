@@ -14,7 +14,9 @@
 //!   ([`super::custom_resource_endpoint`]) — reaching it is the whole of what scaling such a
 //!   target does, so an endpoint that will not serve the invocation refuses the registration;
 //! * `cassandra`, whose table lives in Amazon Keyspaces ([`super::keyspaces_tables`]);
-//! * `lambda`, whose version or alias lives in Lambda ([`super::lambda_functions`]); and
+//! * `lambda`, whose version or alias lives in Lambda ([`super::lambda_functions`]);
+//! * `ec2`, whose Spot Fleet request — and the target capacity that request holds — lives in
+//!   Amazon EC2 ([`super::owning_service_resources`]); and
 //! * every remaining namespace, whose resource is resolved in the service that owns it by
 //!   that service's own read ([`super::owning_service_resources`]).
 //!
@@ -45,6 +47,11 @@ pub const CASSANDRA_NAMESPACE: &str = "cassandra";
 /// service ([`super::lambda_functions`]).
 pub const LAMBDA_NAMESPACE: &str = "lambda";
 
+/// The namespace whose resource is a Spot Fleet request, whose own `TargetCapacity` is the
+/// capacity `ec2:spot-fleet-request:TargetCapacity` scales: it is read and moved by CALLING
+/// Amazon EC2 ([`super::owning_service_resources`]).
+pub const EC2_NAMESPACE: &str = "ec2";
+
 /// The scaling property that names the READ half of a provisioned-throughput capacity
 /// specification; its sibling names the write half.
 pub const READ_CAPACITY_PROPERTY: &str = "ReadCapacityUnits";
@@ -58,10 +65,13 @@ pub const READ_CAPACITY_PROPERTY: &str = "ReadCapacityUnits";
 /// service's own provisioned-concurrency operations ([`super::lambda_functions`]). A qualifier
 /// carrying no such configuration has no provisioned concurrency at all, which is a capacity
 /// of none rather than a capacity that cannot be read.
+///
+/// So is `ec2`: a Spot Fleet request reports its own `TargetCapacity` and takes a change to it
+/// through that service's own modification ([`super::owning_service_resources`]).
 pub fn is_remote_capacity_namespace(service_namespace: &str) -> bool {
     matches!(
         service_namespace,
-        CUSTOM_RESOURCE_NAMESPACE | CASSANDRA_NAMESPACE | LAMBDA_NAMESPACE
+        CUSTOM_RESOURCE_NAMESPACE | CASSANDRA_NAMESPACE | LAMBDA_NAMESPACE | EC2_NAMESPACE
     )
 }
 
@@ -129,11 +139,12 @@ pub async fn resolve_remote_resource(
             )
             .await)
         }
-        _ => super::owning_service_resources::resolve_owning_service_resource(
-            callback, region, target,
-        )
-        .await
-        .map(|()| None),
+        _ => {
+            super::owning_service_resources::resolve_owning_service_resource(
+                callback, region, target,
+            )
+            .await
+        }
     }
 }
 
@@ -165,6 +176,14 @@ pub async fn read_remote_capacity(
         }
         LAMBDA_NAMESPACE => {
             super::lambda_functions::read_provisioned_concurrency(
+                callback,
+                region,
+                &target.resource_id,
+            )
+            .await
+        }
+        EC2_NAMESPACE => {
+            super::owning_service_resources::read_spot_fleet_target_capacity(
                 callback,
                 region,
                 &target.resource_id,

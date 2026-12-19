@@ -996,3 +996,17 @@ pub fn scalable_target_id(scalable_target_arn: &str) -> String {
         group(20..TARGET_ID_HEX_DIGITS),
     )
 }
+
+/// The text of the FIRST `<name>` element of an XML answer, or `None` when the answer carries
+/// none.
+///
+/// The ONE reading of a Query-protocol answer the suites beside this file share: Amazon EC2 and
+/// IAM answer XML, so a suite that asks either of them for a value reads it here rather than
+/// scanning the document itself.
+pub fn xml_element(body: &str, name: &str) -> Option<String> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    body.split_once(&open)
+        .and_then(|(_, rest)| rest.split_once(&close))
+        .map(|(value, _)| value.to_string())
+}

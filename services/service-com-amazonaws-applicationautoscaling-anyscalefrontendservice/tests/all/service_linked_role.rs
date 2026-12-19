@@ -375,12 +375,8 @@ fn elements(body: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// The text of the first `<name>` element of an awsQuery XML response.
+/// The text of the first `<name>` element of an awsQuery XML response, empty when it carries
+/// none. The reading itself is the harness's ([`super::emulator::xml_element`]).
 fn element(body: &str, name: &str) -> String {
-    let open = format!("<{name}>");
-    let close = format!("</{name}>");
-    body.split_once(&open)
-        .and_then(|(_, rest)| rest.split_once(&close))
-        .map(|(value, _)| value.to_string())
-        .unwrap_or_default()
+    super::emulator::xml_element(body, name).unwrap_or_default()
 }

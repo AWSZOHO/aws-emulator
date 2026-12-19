@@ -162,7 +162,7 @@ use super::{
 // disagree about it.
 use super::remote_resources::{
     is_remote_capacity_namespace as is_remote_namespace, reads_the_capacity, CASSANDRA_NAMESPACE,
-    CUSTOM_RESOURCE_NAMESPACE, LAMBDA_NAMESPACE,
+    CUSTOM_RESOURCE_NAMESPACE, EC2_NAMESPACE, LAMBDA_NAMESPACE,
 };
 use crate::ops::types::{
     NotScaledReason, StepScalingPolicyConfiguration, TargetTrackingScalingPolicyConfiguration,
@@ -633,11 +633,12 @@ pub fn settle_policy_executions<Eng: Send + Sync + 'static>(engine: &Eng, region
 /// Two namespaces are reached that way. A `custom-resource` scalable target IS an endpoint of
 /// the caller's own application ([`super::custom_resource_endpoint`]), and an Amazon Keyspaces
 /// table is read and moved by CALLING that service ([`super::keyspaces_tables`]), whose crate
-/// cannot be named from here. So neither half of a decision about such a target can be taken
-/// against a store: the capacity it is compared against has to be asked for, and the capacity
-/// it moves to has to be sent. Both are calls, so they happen here — on the scaling clock,
-/// which is the one caller of this service's own work that can await them — rather than in
-/// [`settle_policy_executions`], which several handlers call with a store lock in hand.
+/// cannot be named from here — and so are a Lambda qualifier's provisioned concurrency and a
+/// Spot Fleet request's target capacity. So neither half of a decision about such a target can
+/// be taken against a store: the capacity it is compared against has to be asked for, and the
+/// capacity it moves to has to be sent. Both are calls, so they happen here — on the scaling
+/// clock, which is the one caller of this service's own work that can await them — rather than
+/// in [`settle_policy_executions`], which several handlers call with a store lock in hand.
 ///
 /// The order is the order of a decision: the capacity is read BEFORE the occurrences and
 /// breaches the pass materialises are decided, and the movements they queued are written
@@ -797,6 +798,15 @@ async fn deliver_remote_capacity(
             }
             LAMBDA_NAMESPACE => {
                 super::lambda_functions::set_provisioned_concurrency(
+                    callback,
+                    region,
+                    &target.resource_id,
+                    capacity,
+                )
+                .await
+            }
+            EC2_NAMESPACE => {
+                super::owning_service_resources::set_spot_fleet_target_capacity(
                     callback,
                     region,
                     &target.resource_id,

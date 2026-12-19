@@ -34,10 +34,12 @@
 //!   registration is answered on its own terms, exactly as a namespace whose owning store
 //!   this service cannot reach is.
 //!
-//! The capacity these resources hold is not read here: the dimensions this module resolves
-//! are not among the ones whose capacity this service tracks and moves
-//! ([`super::remote_resources::is_remote_capacity_namespace`]), so what each answer decides is
-//! existence alone.
+//! The capacity these resources hold is read here only where the dimension's own capacity IS
+//! that resource's reported one: a Spot Fleet request's `TargetCapacity` is what
+//! `ec2:spot-fleet-request:TargetCapacity` scales, so the read that resolves such a target
+//! answers it ([`super::remote_resources::is_remote_capacity_namespace`]). For every other
+//! namespace of this module the dimension's capacity is not one this service tracks and moves,
+//! so what the answer decides is existence alone.
 
 use ::serde_json::Value;
 
@@ -54,41 +56,58 @@ const FORM_URLENCODED: &str = "application/x-www-form-urlencoded";
 
 /// Resolve the resource `target` names in the service that owns it.
 ///
-/// * `Ok(())` — the resource exists, or nothing this emulator could ask answered for it;
+/// * `Ok(capacity)` — the resource exists, and this is the capacity it holds for the property
+///   the dimension names where that service reports one; `None` where nothing this emulator
+///   could ask answered for it, or where the dimension's capacity is not one this service
+///   tracks;
 /// * `Err(message)` — the owning service holds no such resource, as the
 ///   `ValidationException` message naming the resource that could not be resolved.
 pub async fn resolve_owning_service_resource(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     target: &TargetKey,
-) -> Result<(), String> {
+) -> Result<Option<i32>, String> {
     let resource_id = target.resource_id.as_str();
     let resource_type = super::dimension_resource_type(&target.scalable_dimension);
     match target.service_namespace.as_str() {
-        "rds" => resolve_rds_cluster(callback, region, resource_id).await,
-        "neptune" => resolve_neptune_cluster(callback, region, resource_id).await,
-        "elasticache" => {
-            resolve_elasticache_resource(callback, region, resource_id, resource_type).await
-        }
-        "ec2" => resolve_spot_fleet_request(callback, region, resource_id).await,
-        "sagemaker" => {
-            resolve_sagemaker_resource(
-                callback,
-                region,
-                resource_id,
-                &target.scalable_dimension,
-                resource_type,
-            )
+        "rds" => resolve_rds_cluster(callback, region, resource_id)
             .await
+            .map(|()| None),
+        "neptune" => resolve_neptune_cluster(callback, region, resource_id)
+            .await
+            .map(|()| None),
+        "elasticache" => {
+            resolve_elasticache_resource(callback, region, resource_id, resource_type)
+                .await
+                .map(|()| None)
         }
-        "kafka" => resolve_msk_cluster(callback, region, resource_id).await,
+        // The one namespace of this module whose scaled capacity is the resource's own
+        // reported one: a Spot Fleet request's `TargetCapacity`.
+        "ec2" => resolve_spot_fleet_request(callback, region, resource_id).await,
+        "sagemaker" => resolve_sagemaker_resource(
+            callback,
+            region,
+            resource_id,
+            &target.scalable_dimension,
+            resource_type,
+        )
+        .await
+        .map(|()| None),
+        "kafka" => resolve_msk_cluster(callback, region, resource_id)
+            .await
+            .map(|()| None),
         "comprehend" => {
             resolve_comprehend_endpoint(callback, region, resource_id, &target.scalable_dimension)
                 .await
+                .map(|()| None)
         }
-        "appstream" => resolve_appstream_fleet(callback, region, resource_id).await,
-        "elasticmapreduce" => resolve_emr_instance_group(callback, region, resource_id).await,
-        _ => Ok(()),
+        "appstream" => resolve_appstream_fleet(callback, region, resource_id)
+            .await
+            .map(|()| None),
+        "elasticmapreduce" => resolve_emr_instance_group(callback, region, resource_id)
+            .await
+            .map(|()| None),
+        _ => Ok(None),
     }
 }
 
@@ -282,18 +301,99 @@ const EC2_API_VERSION: &str = "2016-11-15";
 /// holds no fleet for.
 const SPOT_FLEET_REQUEST_NOT_FOUND: &str = "InvalidSpotFleetRequestId.NotFound";
 
-/// Resolve the Spot Fleet request an `ec2` scalable target names, in Amazon EC2 itself.
+/// The resource type an `ec2` `ResourceId` names: `spot-fleet-request/<request id>`.
+const SPOT_FLEET_REQUEST_TYPE: &str = "spot-fleet-request";
+
+/// The element a Spot Fleet request's configuration reports its size in — "the number of
+/// units to request" (`SpotFleetRequestConfigData$TargetCapacity`) — as the `ec2Query`
+/// protocol spells a member on the wire.
+const TARGET_CAPACITY_ELEMENT: &str = "targetCapacity";
+
+/// Resolve the Spot Fleet request an `ec2` scalable target names, in Amazon EC2 itself, and
+/// answer the TARGET CAPACITY it holds right now.
+///
+/// `ec2:spot-fleet-request:TargetCapacity` scales "the target capacity of a Spot Fleet"
+/// (`RegisterScalableTarget$ScalableDimension`), which is the fleet's own
+/// `TargetCapacity` — so that is both the capacity the registered window is enforced on and
+/// the capacity a movement of this target sets, and the fleet's own read is what reports it.
 async fn resolve_spot_fleet_request(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     resource_id: &str,
-) -> Result<(), String> {
-    let Some(request_id) = split_slash_resource_id(resource_id, "spot-fleet-request") else {
-        return Ok(());
+) -> Result<Option<i32>, String> {
+    let Some(request_id) = split_slash_resource_id(resource_id, SPOT_FLEET_REQUEST_TYPE) else {
+        return Ok(None);
     };
+    match describe_spot_fleet_request(callback, region, request_id).await {
+        Answered::Refused { code, .. } if code == SPOT_FLEET_REQUEST_NOT_FOUND => {
+            Err(spot_fleet_request_absent_message(resource_id))
+        }
+        Answered::Served { payload, .. } => Ok(xml_element_i32(&payload, TARGET_CAPACITY_ELEMENT)),
+        _ => Ok(None),
+    }
+}
+
+/// The target capacity the Spot Fleet request an `ec2` `ResourceId` names holds right now, or
+/// `None` when this emulator could not read it.
+///
+/// The same read [`resolve_spot_fleet_request`] resolves the registration with, for the caller
+/// that only re-reads a capacity it already resolved once.
+pub async fn read_spot_fleet_target_capacity(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    resource_id: &str,
+) -> Option<i32> {
+    let request_id = split_slash_resource_id(resource_id, SPOT_FLEET_REQUEST_TYPE)?;
+    match describe_spot_fleet_request(callback, region, request_id).await {
+        Answered::Served { payload, .. } => xml_element_i32(&payload, TARGET_CAPACITY_ELEMENT),
+        _ => None,
+    }
+}
+
+/// Set the target capacity of the Spot Fleet request an `ec2` `ResourceId` names, answering
+/// whether that service TOOK the change.
+///
+/// A capacity movement of such a target is delivered through the owning service's own
+/// modification — "modifies the specified Spot Fleet request", whose `TargetCapacity` is "the
+/// size of the fleet" — so the fleet a client reads back there is at the capacity this service
+/// set. A fleet in a state it cannot be modified from takes nothing, which is a movement the
+/// caller offers again.
+pub async fn set_spot_fleet_target_capacity(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    resource_id: &str,
+    capacity: i32,
+) -> bool {
+    let Some(request_id) = split_slash_resource_id(resource_id, SPOT_FLEET_REQUEST_TYPE) else {
+        return false;
+    };
+    matches!(
+        query_action(
+            callback,
+            EC2_ROUTE_KEY,
+            region,
+            EC2_API_VERSION,
+            "ModifySpotFleetRequest",
+            &[
+                ("SpotFleetRequestId", request_id),
+                ("TargetCapacity", &capacity.to_string()),
+            ],
+        )
+        .await,
+        Answered::Served { .. }
+    )
+}
+
+/// `DescribeSpotFleetRequests` for ONE request id, which is the one read every answer about a
+/// Spot Fleet request's existence and capacity comes from.
+async fn describe_spot_fleet_request(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    request_id: &str,
+) -> Answered {
     // An `ec2Query` list member is numbered from one (`SpotFleetRequestId.1`), which is how
     // that protocol carries a one-element list.
-    match query_action(
+    query_action(
         callback,
         EC2_ROUTE_KEY,
         region,
@@ -302,12 +402,14 @@ async fn resolve_spot_fleet_request(
         &[("SpotFleetRequestId.1", request_id)],
     )
     .await
-    {
-        Answered::Refused { code, .. } if code == SPOT_FLEET_REQUEST_NOT_FOUND => {
-            Err(spot_fleet_request_absent_message(resource_id))
-        }
-        _ => Ok(()),
-    }
+}
+
+/// The whole-number value of the first `<name>` element of an XML answer, or `None` when the
+/// answer carries none this reader can read as one.
+fn xml_element_i32(payload: &[u8], name: &str) -> Option<i32> {
+    super::in_process_calls::xml_element_text(payload, name)
+        .parse::<i32>()
+        .ok()
 }
 
 /// How a registration naming a Spot Fleet request Amazon EC2 does not hold is refused.
@@ -377,7 +479,7 @@ async fn resolve_sagemaker_resource(
                 // the dimension scales: a variant no production-variant summary names has no
                 // instance count to scale. An answer naming no variant at all is one this
                 // reader cannot judge, so it resolves nothing.
-                Answered::Served(answered) => match variant_names(&answered) {
+                Answered::Served { document, .. } => match variant_names(&document) {
                     Some(names) if !names.iter().any(|name| name == variant) => {
                         Err(refused(could_not_find(VARIANT_KIND, variant)))
                     }
@@ -693,12 +795,12 @@ async fn resolve_emr_instance_group(
         Answered::Refused { code, .. } if code == INVALID_REQUEST_EXCEPTION => {
             Err(emr_instance_group_absent_message(resource_id))
         }
-        Answered::Served(answered) => {
-            let listed = instance_group_ids(&answered);
+        Answered::Served { document, .. } => {
+            let listed = instance_group_ids(&document);
             if listed.iter().any(|id| id == group_id) {
                 return Ok(());
             }
-            match answered.get("Marker").and_then(Value::as_str) {
+            match document.get("Marker").and_then(Value::as_str) {
                 Some(_) => Ok(()),
                 None => Err(emr_instance_group_absent_message(resource_id)),
             }
@@ -746,9 +848,13 @@ pub fn split_slash_resource_id<'a>(resource_id: &'a str, resource_type: &str) ->
 /// What one call to an owning service answered.
 #[derive(Debug)]
 enum Answered {
-    /// It served the read, and this is the document it answered (`Null` for an answer that
-    /// carries none this reader can parse, which an XML protocol's does).
-    Served(Value),
+    /// It served the read: `document` is the document it answered (`Null` for an answer that
+    /// carries none this reader can parse, which an XML protocol's does), and `payload` the
+    /// bytes of it, which is where a Query protocol's own values are read from.
+    Served {
+        document: Value,
+        payload: Vec<u8>,
+    },
     /// It refused, naming this code, and stating this as the message.
     Refused {
         /// The shape the refusal named itself by, which is what a caller branches on.
@@ -849,7 +955,10 @@ async fn answered(
         return Answered::Unreachable;
     };
     if answer.is_success() {
-        return Answered::Served(answer.document().unwrap_or(Value::Null));
+        return Answered::Served {
+            document: answer.document().unwrap_or(Value::Null),
+            payload: answer.payload,
+        };
     }
     // The emulator's own front door refusing a call nothing served is not an answer about the
     // resource: an engine that does not hold the owning service resolves nothing.

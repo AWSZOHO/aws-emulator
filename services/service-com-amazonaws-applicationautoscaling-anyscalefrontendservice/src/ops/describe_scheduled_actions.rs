@@ -181,8 +181,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             check_dimension_namespace, check_dimension_requires_resource_id, check_enum,
-            decode_next_token, encode_next_token, page_size, take_page, ScheduledActionKey,
-            TargetKey,
+            decode_next_token, encode_next_token, page_size, take_capped_page, ScheduledActionKey,
+            TargetKey, DEFAULT_PAGE_CAP,
         };
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -214,7 +214,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.scalable_dimension.as_deref(),
         )
         .map_err(validation)?;
-        let page_size = page_size(input.max_results).map_err(validation)?;
+        // `MaxResults` carries no modelled constraint, so a page size outside the range the
+        // documentation describes is SERVED rather than refused: held to this listing's own
+        // cap, and taken as asked for below it — zero included, which is an empty page.
+        let page_size = page_size(input.max_results, DEFAULT_PAGE_CAP);
 
         // Only this Region's scheduled actions: an action is scoped to the Region it was
         // created in, which is the endpoint the request was sent to.
@@ -282,17 +285,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|(_, record)| record.action.clone())
             .collect();
 
-        let (scheduled_actions, next_token) = take_page(matching, page_size, |action| {
-            encode_next_token(
-                &region,
-                &[
-                    &action.service_namespace,
-                    &action.resource_id,
-                    action.scalable_dimension.as_deref().unwrap_or_default(),
-                    &action.scheduled_action_name,
-                ],
-            )
-        });
+        let (scheduled_actions, next_token) =
+            take_capped_page(matching, page_size, DEFAULT_PAGE_CAP, |action| {
+                encode_next_token(
+                    &region,
+                    &[
+                        &action.service_namespace,
+                        &action.resource_id,
+                        action.scalable_dimension.as_deref().unwrap_or_default(),
+                        &action.scheduled_action_name,
+                    ],
+                )
+            });
         drop(state);
 
         // A movement an occurrence just made is one the scaled resource is owed, and a policy

@@ -136,7 +136,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            check_tag_key, check_tag_keys_unreserved, tag_target_arns::TaggedTargetArn,
+            check_tag_keys_unreserved, tag_constraints::tag_key_list_length_refusal,
+            tag_target_arns::TaggedTargetArn,
         };
 
         // `TagKeyList` carries its own `@length(0..200)`, refused at the boundary, and a
@@ -146,9 +147,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // holding one reserved key removes none of its keys.
         check_tag_keys_unreserved(input.tag_keys.iter().map(String::as_str))
             .map_err(validation)?;
-        // `TagKey`'s own length, the same bound `TagResource` writes under.
-        for key in &input.tag_keys {
-            check_tag_key("tagKeys", key).map_err(validation)?;
+        // `TagKey`'s own length, the same bound `TagResource` writes under, stated in the one
+        // envelope this service states a constraint violation in
+        // ([`crate::state::tag_constraints`]).
+        if let Some(message) =
+            tag_key_list_length_refusal(TAG_KEYS_MEMBER, input.tag_keys.iter().map(String::as_str))
+        {
+            return Err(validation(message));
         }
 
         // An engine that holds no state holds no scalable target either, so the target the ARN
@@ -188,6 +193,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(UntagResourceOutput {})
     }
 }
+
+/// The member a tag-key refusal names, as the API spells it on the wire.
+const TAG_KEYS_MEMBER: &str = "tagKeys";
 
 /// This operation's modelled `ValidationException`, carrying `message`.
 fn validation(message: impl Into<String>) -> UntagResourceError {

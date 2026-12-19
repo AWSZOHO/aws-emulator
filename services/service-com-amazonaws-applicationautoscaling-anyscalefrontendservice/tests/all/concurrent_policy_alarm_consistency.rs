@@ -206,19 +206,34 @@ fn alarm_set(alarms: &[Value]) -> BTreeMap<String, Value> {
         .collect()
 }
 
-/// The scaling policies an emulator holds for `target`.
+/// The scaling policies an emulator holds for `target`, walking every page.
+///
+/// A scaling-policy page is capped at ten whatever page size is asked for, so a target
+/// carrying more than that is read over several pages.
 async fn policies_of(emulator: &Emulator, target: &Value, case: &str) -> Vec<Value> {
-    let (status, body) = emulator
-        .call("DescribeScalingPolicies", target.clone())
-        .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected DescribeScalingPolicies to answer 200, got {status} {body:?}"
-    );
-    body["ScalingPolicies"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
+    let mut policies = Vec::new();
+    let mut next_token: Option<String> = None;
+    loop {
+        let mut request = target.clone();
+        if let Some(token) = &next_token {
+            request["NextToken"] = json!(token);
+        }
+        let (status, body) = emulator.call("DescribeScalingPolicies", request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected DescribeScalingPolicies to answer 200, got {status} {body:?}"
+        );
+        policies.extend(
+            body["ScalingPolicies"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        next_token = body["NextToken"].as_str().map(ToString::to_string);
+        if next_token.is_none() {
+            return policies;
+        }
+    }
 }
 
 /// The alarm names a policy of `policies` reports as its own.

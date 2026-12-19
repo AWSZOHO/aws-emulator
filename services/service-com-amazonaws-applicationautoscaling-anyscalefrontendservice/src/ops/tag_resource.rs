@@ -152,8 +152,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            check_tag_count, check_tag_key, check_tag_keys_unreserved, check_tag_value,
-            tag_target_arns::TaggedTargetArn, MAX_TAGS_PER_RESOURCE,
+            check_tag_count, check_tag_keys_unreserved, tag_target_arns::TaggedTargetArn,
+            MAX_TAGS_PER_RESOURCE,
         };
 
         // Input validation first, so a request no resource could accept is refused the
@@ -165,22 +165,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is the reserved `aws:` namespace, which a caller may not write. Checked before
         // the store is touched, so a batch holding one reserved key lands no key at all.
         check_tag_keys_unreserved(input.tags.keys().map(String::as_str)).map_err(validation)?;
-        // `TagKey`'s and `TagValue`'s own lengths, for the same batch: the boundary
-        // validator does not reach a MAP's keys, so an over-long key arrives here. The
-        // lowest-ordered refusal is the one reported, so the same batch is always
-        // refused with the same message whatever order its keys arrive in.
-        let refusal = input
-            .tags
-            .iter()
-            .filter_map(|(key, value)| {
-                check_tag_key("tags", key)
-                    .and_then(|()| check_tag_value("tags", key, value))
-                    .err()
-            })
-            .min();
-        if let Some(message) = refusal {
-            return Err(validation(message));
-        }
 
         // An engine that holds no state holds no scalable target either, so the target the
         // ARN names is absent — which is the refusal below, rather than a server error this

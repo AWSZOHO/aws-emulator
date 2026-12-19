@@ -962,13 +962,14 @@ async fn describe_refuses_a_token_it_did_not_issue_and_a_page_size_out_of_range(
         }
     }
 
-    // `MaxResults` "can be between 1 and 50": both published bounds are accepted and one
-    // past each is refused.
-    for (case, max_results, expected_status) in [
-        ("the lower bound", 1_i64, 200_u16),
-        ("the upper bound", 50, 200),
-        ("one below the lower bound", 0, 400),
-        ("one past the upper bound", 51, 400),
+    // `MaxResults` carries no modelled constraint, so the range the documentation describes is
+    // not enforced on the wire: every page size, inside the published range or outside it, is
+    // SERVED.
+    for (case, max_results) in [
+        ("the lower bound", 1_i64),
+        ("the upper bound", 50),
+        ("one below the lower bound", 0),
+        ("one past the upper bound", 51),
     ] {
         for operation in ["DescribeScalableTargets", "DescribeScalingPolicies"] {
             let (status, body) = emulator
@@ -978,15 +979,9 @@ async fn describe_refuses_a_token_it_did_not_issue_and_a_page_size_out_of_range(
                 )
                 .await;
             assert_eq!(
-                status, expected_status,
-                "case {case:?} on {operation}: expected HTTP {expected_status}, got {status} {body:?}"
+                status, 200,
+                "case {case:?} on {operation}: expected HTTP 200, got {status} {body:?}"
             );
-            if expected_status == 400 {
-                assert!(
-                    error_code(&body).contains("ValidationException"),
-                    "case {case:?} on {operation}: expected a ValidationException, got {body:?}"
-                );
-            }
         }
     }
 }

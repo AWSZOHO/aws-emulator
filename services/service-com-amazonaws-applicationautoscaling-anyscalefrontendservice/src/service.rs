@@ -207,7 +207,7 @@ where
             );
             let refused: Vec<constraints::Violation> =
                 refused.iter().map(as_published).collect();
-            if let Some(message) = constraints::envelope(&refused) {
+            if let Some(message) = refusal_message(req, &refused) {
                 return svc.definition().refusal_response(
                     ProtocolError::Invalid(refused),
                     Some(Refused {
@@ -235,6 +235,85 @@ where
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         self.operation.auth_schemes()
     }
+}
+
+/// The member every operation that takes a `TagMap` names it by, as the API spells it on the
+/// wire.
+const TAGS_MEMBER: &str = "tags";
+
+/// The `ValidationException` message a request refused BEFORE any handler ran is stated with,
+/// or `None` for a request this service accepts.
+///
+/// Two sets of clauses go into one sentence. The framework's own constraint walk reaches every
+/// modelled constraint it can — but NOT a map's keys, and it states a map's values as the
+/// element it found them at (`tags.<key>`) rather than as the member a map constraint belongs
+/// to. A tag map is therefore judged here, by the one reading of `TagKey`'s and `TagValue`'s
+/// lengths this service has ([`crate::state::tag_constraints`]), and its clauses are stated
+/// beside whatever else the walk found, inside the one envelope both use.
+fn refusal_message(req: &RtRequest, refused: &[constraints::Violation]) -> Option<String> {
+    let tags = submitted_tags(req);
+    let tag_clauses = crate::state::tag_constraints::tag_map_length_clauses(
+        TAGS_MEMBER,
+        tags.iter().map(|(key, value)| (key.as_str(), value.as_str())),
+    );
+    // A violation the walk found INSIDE the tag map is one of the clauses above, stated as
+    // the member rather than as the entry, so it is not stated twice.
+    let mut clauses: Vec<String> = refused
+        .iter()
+        .filter(|violation| !names_a_tag_entry(&violation.path.to_string()))
+        .map(constraints::Violation::message)
+        .collect();
+    clauses.extend(tag_clauses);
+    service_common::validation_message::envelope_over(&clauses)
+}
+
+/// Whether a violation's member path names an ENTRY of the tag map — the clause the renderer
+/// above states as the member instead.
+///
+/// The map member itself is not an entry: a violation the walk reaches at `tags` is about the
+/// map rather than about a key or a value of it — an absent `@required` map, or a map outside a
+/// bound of its own — and this seam restates none of those, so each keeps the framework's own
+/// clause.
+fn names_a_tag_entry(path: &str) -> bool {
+    path.starts_with(&format!("{TAGS_MEMBER}."))
+}
+
+/// The `Tags` map the request carries, as `(key, value)` pairs — empty for a request that
+/// carries none, or whose body is not an object.
+///
+/// Read from the request document, which is where the member a map constraint belongs to lives:
+/// the framework's walk hands this seam the violations alone, never the request they came from.
+/// A body that does not MENTION the member carries none, which is answered without parsing it:
+/// most operations of this service take no tag map at all.
+fn submitted_tags(req: &RtRequest) -> Vec<(String, String)> {
+    const TAGS_WIRE_MEMBER: &[u8] = b"\"Tags\"";
+
+    let Some(body) = req.body().bytes() else {
+        return Vec::new();
+    };
+    if !body
+        .windows(TAGS_WIRE_MEMBER.len())
+        .any(|window| window == TAGS_WIRE_MEMBER)
+    {
+        return Vec::new();
+    }
+    let Some(document) = serde_json::from_slice::<serde_json::Value>(body).ok() else {
+        return Vec::new();
+    };
+    document
+        .get("Tags")
+        .and_then(serde_json::Value::as_object)
+        .map(|tags| {
+            tags.iter()
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        value.as_str().unwrap_or_default().to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// This service's `AccessDeniedException` response for a request whose caller the IAM

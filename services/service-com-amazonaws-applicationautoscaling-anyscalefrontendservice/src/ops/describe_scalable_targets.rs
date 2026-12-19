@@ -212,7 +212,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.scalable_dimension.as_deref(),
         )
         .map_err(validation)?;
-        let page_size = page_size(input.max_results).map_err(validation)?;
+        // `MaxResults` carries no modelled constraint, so a page size outside the range the
+        // documentation describes is SERVED rather than refused: held to this listing's own
+        // cap, and taken as asked for below it.
+        let page_size = page_size(input.max_results, crate::state::DEFAULT_PAGE_CAP);
 
         // A scaling policy whose alarm is in ALARM was owed its execution from the instant
         // that alarm transitioned, so it is performed BEFORE this report is built: the

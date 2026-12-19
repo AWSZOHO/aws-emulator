@@ -359,7 +359,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The configuration the effective policy type carries has to hold together on its
         // own terms, whatever the namespace the target is in.
         if let Some(config) = target_tracking_config.as_ref() {
-            check_target_tracking_config(config)?;
+            check_target_tracking_config(&key.policy_name, config)?;
         }
         if let Some(config) = step_config.as_ref() {
             check_step_config(config)?;
@@ -507,6 +507,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// validator's constraint template, and not in the model's documentation prose, which
 /// explains a member to a reader of the API reference rather than answering a request.
 fn check_target_tracking_config(
+    policy_name: &str,
     config: &TargetTrackingScalingPolicyConfiguration,
 ) -> Result<(), PutScalingPolicyError> {
     /// The one predefined metric type that names a resource beside the scalable target.
@@ -560,26 +561,28 @@ fn check_target_tracking_config(
                 .map_err(validation)?;
             }
             // A customised specification describes a metric either by naming one or as a
-            // metric math query, and one of the two has to be there.
+            // metric math query set, and one of the two has to be there.
             let names_metric = customized.metric_name.is_some() && customized.namespace.is_some();
-            let has_query = customized
-                .metrics
-                .as_ref()
-                .is_some_and(|metrics| !metrics.is_empty());
-            if !names_metric && !has_query {
+            let queries = crate::state::metric_math_policy::queries_of(customized);
+            if !names_metric && queries.is_none() {
                 return Err(validation(
                     "A customized metric must specify either a metric name and namespace or a \
                      metric math query",
                 ));
             }
-            // A query names no single series, so the alarms a policy of this shape would be
-            // driven by are not ones this slice can materialise. AWS accepts the form, so
-            // it is answered with the scaffold's 501 — "nobody has written this yet" —
-            // rather than with a 200 that provisions nothing.
-            if !names_metric {
-                return Err(crate::scaffolded::Scaffolded::not_implemented(
-                    "PutScalingPolicy with a CustomizedMetricSpecification metric math query",
-                ));
+            // A query SET is the signal itself, so it has to name exactly one result: "specify
+            // true for this value for only the final math expression that the metric
+            // specification is based on" — a set with no returned query computes no signal and
+            // one with two computes two, so the alarms a target-tracking policy IS cannot be
+            // created over either. That is the failure this operation relays, with CloudWatch's
+            // own reason for it ([`crate::state::metric_math_policy`]).
+            if let Some(queries) = queries {
+                if !crate::state::metric_math_policy::names_one_returned_query(queries) {
+                    return Err(alarm_creation_failed(
+                        policy_name,
+                        crate::state::metric_math_policy::ONE_RETURNED_QUERY_REASON,
+                    ));
+                }
             }
         }
     }
@@ -836,6 +839,20 @@ const STEP_BOUNDS_OUT_OF_ORDER: &str =
 fn validation(message: impl Into<String>) -> PutScalingPolicyError {
     PutScalingPolicyErrorModeled::ValidationException(ValidationException {
         message: Some(message.into()),
+    })
+    .into()
+}
+
+/// This operation's modelled `FailedResourceAccessException` for an alarm set that could not
+/// be created for the policy: "failed access to resources caused an exception", which is what
+/// Application Auto Scaling answers when the alarms a target-tracking policy IS cannot be
+/// created in CloudWatch. It carries the policy the alarms were for and CloudWatch's own
+/// reason ([`crate::state::metric_math_policy::alarm_creation_failed_message`]).
+fn alarm_creation_failed(policy_name: &str, reason: &str) -> PutScalingPolicyError {
+    PutScalingPolicyErrorModeled::FailedResourceAccessException(FailedResourceAccessException {
+        message: Some(
+            crate::state::metric_math_policy::alarm_creation_failed_message(policy_name, reason),
+        ),
     })
     .into()
 }

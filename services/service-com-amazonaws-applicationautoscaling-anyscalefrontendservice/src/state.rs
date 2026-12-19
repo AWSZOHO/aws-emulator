@@ -26,7 +26,7 @@ use std::time::{Duration, SystemTime};
 use crate::ops::types::{
     Alarm, NotScaledReason, PredictiveScalingPolicyConfiguration, ScalableTarget, ScalingActivity,
     ScalingPolicy, ScheduledAction, StepScalingPolicyConfiguration, SuspendedState,
-    TargetTrackingScalingPolicyConfiguration,
+    TargetTrackingMetricDataQuery, TargetTrackingScalingPolicyConfiguration,
 };
 
 /// Executing a scaling policy whose CloudWatch alarm is in `ALARM`: the capacity it computes,
@@ -63,6 +63,12 @@ pub mod in_process_calls;
 /// The refusals whose wire identity this service's own error list does not express, and the
 /// error channel that carries them.
 pub mod wire_refusals;
+
+/// The refusal of a tag map whose keys or values are outside their modelled lengths.
+pub mod tag_constraints;
+
+/// The metric-math query set a target-tracking policy may track instead of one named series.
+pub mod metric_math_policy;
 
 /// What a `ResourceARN` the tagging family addresses resolves to, and the provenance record of
 /// the ARNs this service has minted.
@@ -1768,25 +1774,37 @@ pub fn scaling_activity_of(record: &ScalingActivityRecord, now: SystemTime) -> S
 // Pagination
 // ---------------------------------------------------------------------------
 
-/// `MaxResults`' documented bounds and default: "This value can be between 1 and 50. The
-/// default value is 50."
-pub const MIN_MAX_RESULTS: i32 = 1;
-/// See [`MIN_MAX_RESULTS`].
+/// The page size `MaxResults`' documentation describes: "This value can be between 1 and 50.
+/// The default value is 50." Described rather than CONSTRAINED — the member carries no
+/// `@range` — so the range is what a listing serves at, not what it refuses outside of
+/// ([`page_size`]).
 pub const MAX_MAX_RESULTS: i32 = 50;
-/// See [`MIN_MAX_RESULTS`].
-pub const DEFAULT_MAX_RESULTS: i32 = 50;
 
-/// The page size a `Describe` serves, or the `ValidationException` message for a
-/// `MaxResults` outside its documented range.
-pub fn page_size(max_results: Option<i32>) -> Result<usize, String> {
-    let requested = max_results.unwrap_or(DEFAULT_MAX_RESULTS);
-    if !(MIN_MAX_RESULTS..=MAX_MAX_RESULTS).contains(&requested) {
-        return Err(format!(
-            "Value '{requested}' at 'maxResults' failed to satisfy constraint: \
-             Member must be between {MIN_MAX_RESULTS} and {MAX_MAX_RESULTS}"
-        ));
-    }
-    Ok(requested as usize)
+/// The most items ONE page of a listing carries, whatever page size the caller asks for.
+///
+/// The service's own cap, which is also the page size a request naming no `MaxResults`
+/// gets. [`MAX_MAX_RESULTS`] for every listing but the scaling-policy one, whose recorded
+/// behaviour caps a page at [`SCALING_POLICY_PAGE_CAP`].
+pub const DEFAULT_PAGE_CAP: usize = MAX_MAX_RESULTS as usize;
+
+/// The cap on a `DescribeScalingPolicies` page: recorded behaviour — eleven policies of one
+/// scalable target are served as ten plus a `NextToken`, and a request naming
+/// `MaxResults` above ten is served as ten plus a token just the same.
+pub const SCALING_POLICY_PAGE_CAP: usize = 10;
+
+/// The page size a `Describe` serves: the `MaxResults` the request asks for, held to the
+/// listing's own `cap`, and that cap itself for a request naming none.
+///
+/// `MaxResults` carries NO modelled constraint (`smithy_query(query="shape",
+/// shape="MaxResults")` is a plain integer), so no refusal is modelled for a value outside
+/// the range the documentation describes: a page size above the cap is served as the cap,
+/// and one below the floor is served as the page it asks for — zero included, which is an
+/// empty page.
+pub fn page_size(max_results: Option<i32>, cap: usize) -> usize {
+    let Some(requested) = max_results else {
+        return cap;
+    };
+    usize::try_from(requested).unwrap_or(0).min(cap)
 }
 
 /// The field separator inside a `NextToken`'s payload. A unit separator cannot appear in
@@ -1848,6 +1866,22 @@ pub fn take_page<T>(
     items.truncate(page_size);
     let token = items.last().map(token_of);
     (items, token)
+}
+
+/// Cut `items` down to one page whose `NextToken` only the SERVICE's own cap hands out.
+///
+/// The same page as [`take_page`], and a token only where the listing was cut by `cap`
+/// rather than by a smaller `MaxResults` the caller asked for: recorded behaviour of the
+/// scheduled-action listing, where four stored actions read at `MaxResults=1` answer one
+/// action and NO token, so a page the caller's own page size truncated ENDS the listing.
+pub fn take_capped_page<T>(
+    items: Vec<T>,
+    page_size: usize,
+    cap: usize,
+    token_of: impl Fn(&T) -> String,
+) -> (Vec<T>, Option<String>) {
+    let (page, token) = take_page(items, page_size, token_of);
+    (page, token.filter(|_| page_size >= cap))
 }
 
 // ---------------------------------------------------------------------------
@@ -2505,6 +2539,11 @@ pub struct AlarmSpec {
     pub evaluation_periods: i32,
     pub threshold: f64,
     pub comparison_operator: String,
+    /// The metric-math QUERIES this alarm watches, for a policy whose specification names a
+    /// query set rather than one series ([`metric_math_policy`]). Empty for an alarm on a
+    /// named series, which is what the members above describe; non-empty for one CloudWatch
+    /// evaluates the query set of, where those members describe no series at all.
+    pub metrics: Vec<TargetTrackingMetricDataQuery>,
 }
 
 /// What CloudWatch metric a `PredefinedMetricType` tracks.
@@ -2960,6 +2999,15 @@ pub fn metric_signature(config: &TargetTrackingScalingPolicyConfiguration) -> St
     }
     match &config.customized_metric_specification {
         Some(customized) => {
+            // A specification carrying a `Metrics` list names its signal as a QUERY SET, so
+            // what tells two of them apart is the set ([`metric_math_policy`]) rather than a
+            // namespace and metric name neither of them carries.
+            if let Some(queries) = metric_math_policy::queries_of(customized) {
+                return format!(
+                    "customized\u{1f}metrics\u{1f}{}",
+                    metric_math_policy::queries_signature(queries)
+                );
+            }
             let mut dimensions: Vec<String> = customized
                 .dimensions
                 .as_deref()
@@ -3278,18 +3326,23 @@ struct TrackedSeries {
     /// Whether the metric COUNTS the capacity units consumed over that period rather than
     /// already being the quantity the target value is expressed in.
     consumed_units: bool,
+    /// The metric-math QUERIES the signal is computed by, for a specification that names a
+    /// query set rather than one series ([`metric_math_policy`]). Empty for a named series.
+    queries: Vec<TargetTrackingMetricDataQuery>,
 }
 
-/// The series `config` tracks, or `None` for a configuration that names no single one.
+/// The series `config` tracks, or `None` for a configuration that names no signal at all.
 ///
-/// A customised specification that carries only a metric math query names no single series,
-/// so there is no static-threshold alarm to mint and no measurement to compute a capacity
-/// from.
+/// A customised specification carrying a `Metrics` list names its signal as a metric-math
+/// QUERY SET rather than as one series: there is no namespace, metric name or statistic to
+/// read off it, and what the set computes is already the quantity the target value is
+/// expressed in, so it is tracked as a signal of that shape with the queries carried alongside
+/// ([`metric_math_policy`]).
 ///
-/// A customised specification describes the series COMPLETELY — namespace, metric name,
-/// dimensions, statistic and unit — so every one of those five is carried onto the alarms; an
-/// alarm that aggregated the series differently from the specification would measure a
-/// different signal from the one the policy declared.
+/// A customised specification that names a series describes it COMPLETELY — namespace, metric
+/// name, dimensions, statistic and unit — so every one of those five is carried onto the
+/// alarms; an alarm that aggregated the series differently from the specification would
+/// measure a different signal from the one the policy declared.
 fn tracked_series(
     key: &PolicyKey,
     config: &TargetTrackingScalingPolicyConfiguration,
@@ -3312,9 +3365,25 @@ fn tracked_series(
             ),
             period: metric.period,
             consumed_units: metric.consumed_units,
+            queries: Vec::new(),
         });
     }
     let specification = config.customized_metric_specification.as_ref()?;
+    if let Some(queries) = metric_math_policy::queries_of(specification) {
+        return Some(TrackedSeries {
+            // A query set names no series of its own: the namespace, metric name, statistic
+            // and dimensions belong to the queries, which the alarms carry as the query set
+            // CloudWatch evaluates.
+            metric_namespace: String::new(),
+            metric_name: String::new(),
+            statistic: String::new(),
+            unit: None,
+            dimensions: Vec::new(),
+            period: metric_math_policy::QUERY_PERIOD_SECS,
+            consumed_units: false,
+            queries: queries.to_vec(),
+        });
+    }
     Some(TrackedSeries {
         metric_namespace: specification.namespace.clone()?,
         metric_name: specification.metric_name.clone()?,
@@ -3333,8 +3402,9 @@ fn tracked_series(
         // A customised series is published on the resolution the caller publishes it at,
         // which the specification does not state, so the alarms watch it on CloudWatch's
         // own standard period.
-        period: 60,
+        period: metric_math_policy::QUERY_PERIOD_SECS,
         consumed_units: false,
+        queries: Vec::new(),
     })
 }
 
@@ -3375,6 +3445,7 @@ pub fn target_tracking_alarms(
         dimensions,
         period,
         consumed_units,
+        queries,
     } = series;
 
     let scale_in_disabled = config.disable_scale_in.unwrap_or(false);
@@ -3463,6 +3534,14 @@ pub fn target_tracking_alarms(
             },
             threshold,
             comparison_operator,
+            // A capacity alarm watches the resource's own provisioned capacity, which is one
+            // named series whatever the policy tracks; every other alarm of a query-set
+            // policy watches the queries.
+            metrics: if kind.watches_capacity() {
+                Vec::new()
+            } else {
+                queries.clone()
+            },
         });
     }
     alarms
@@ -3852,6 +3931,10 @@ fn apply_alarms<Eng: Send + Sync + 'static>(
     let mut minted = Vec::new();
     for spec in wanted {
         let arn = cloudwatch::state::alarm_arn(region, &spec.name);
+        // Whether this alarm watches one NAMED series, whose namespace, metric name,
+        // statistic, dimensions and period the spec carries — or a metric-math query set,
+        // which carries all of that per query instead.
+        let watched_series = spec.metrics.is_empty();
         // An alarm that already exists keeps the state an evaluation gave it — including
         // the explanation that state was decided from, which is where the datapoints the
         // evaluation graded are reported (`MetricAlarm$StateReasonData`) — and the tags a
@@ -3921,20 +4004,26 @@ fn apply_alarms<Eng: Send + Sync + 'static>(
             state_reason_data,
             state_updated_timestamp: state_updated,
             state_transitioned_timestamp: state_transitioned,
-            metric_name: Some(spec.metric_name.clone()),
-            namespace: Some(spec.metric_namespace.clone()),
-            statistic: Some(spec.statistic.clone()),
+            // An alarm over a metric-math query set describes its signal with the QUERIES
+            // and with none of the single-series members: "use the Metrics parameter to
+            // create an alarm based on a metric math expression", and such an alarm carries
+            // no namespace, metric name, statistic or period of its own — each query states
+            // the series and the resolution it is read at.
+            metric_name: watched_series.then(|| spec.metric_name.clone()),
+            namespace: watched_series.then(|| spec.metric_namespace.clone()),
+            statistic: watched_series.then(|| spec.statistic.clone()),
             unit: spec.unit.clone(),
-            dimensions: Some(
+            dimensions: watched_series.then(|| {
                 spec.dimensions
                     .iter()
                     .map(|(name, value)| Dimension {
                         name: name.clone(),
                         value: value.clone(),
                     })
-                    .collect(),
-            ),
-            period: Some(spec.period),
+                    .collect()
+            }),
+            period: watched_series.then_some(spec.period),
+            metrics: (!watched_series).then(|| alarm_metric_queries(spec)),
             evaluation_periods: Some(spec.evaluation_periods),
             threshold: Some(spec.threshold),
             comparison_operator: Some(spec.comparison_operator.clone()),
@@ -3976,6 +4065,58 @@ fn apply_alarms<Eng: Send + Sync + 'static>(
         });
     }
     minted
+}
+
+/// The CloudWatch query set the alarm of a metric-math policy is evaluated over: the
+/// policy's own queries, as that service's API takes them.
+///
+/// The two shapes carry the same information — an id, either an expression or a series with
+/// its statistic and unit, and whether the query returns the data the alarm grades — so each
+/// member is carried across rather than re-decided. The resolution each series is read at is
+/// the alarm period ([`metric_math_policy::QUERY_PERIOD_SECS`]), which a target-tracking
+/// query set does not state itself.
+fn alarm_metric_queries(
+    spec: &AlarmSpec,
+) -> Vec<::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::ops::types::MetricDataQuery>
+{
+    use ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as cloudwatch;
+    use cloudwatch::ops::types::{Dimension, Metric, MetricDataQuery, MetricStat};
+
+    spec.metrics
+        .iter()
+        .map(|query| MetricDataQuery {
+            id: query.id.clone(),
+            expression: query.expression.clone(),
+            label: query.label.clone(),
+            // Carried as the policy states it: a query that says nothing about returning its
+            // data says nothing on the alarm either, and the default both services read for
+            // an unstated one is the same `true`
+            // ([`metric_math_policy::returns_data`]).
+            return_data: query.return_data,
+            // The resolution a series is read at belongs to the `MetricStat` that names it —
+            // a query carries no period of its own beside one.
+            period: None,
+            metric_stat: query.metric_stat.as_ref().map(|stat| MetricStat {
+                metric: Metric {
+                    namespace: stat.metric.namespace.clone(),
+                    metric_name: stat.metric.metric_name.clone(),
+                    dimensions: stat.metric.dimensions.as_ref().map(|dimensions| {
+                        dimensions
+                            .iter()
+                            .map(|dimension| Dimension {
+                                name: dimension.name.clone(),
+                                value: dimension.value.clone(),
+                            })
+                            .collect()
+                    }),
+                },
+                period: metric_math_policy::QUERY_PERIOD_SECS,
+                stat: stat.stat.clone(),
+                unit: stat.unit.clone(),
+            }),
+            account_id: None,
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -4740,29 +4881,5 @@ pub const MIN_TAG_KEY_CHARS: usize = 1;
 pub const MAX_TAG_KEY_CHARS: usize = 128;
 /// See [`MIN_TAG_KEY_CHARS`].
 pub const MAX_TAG_VALUE_CHARS: usize = 256;
-
-/// `Ok` when `key` is within `TagKey`'s modelled length, else the `ValidationException`
-/// message naming `member`, the key and the bounds.
-pub fn check_tag_key(member: &str, key: &str) -> Result<(), String> {
-    let chars = key.chars().count();
-    if (MIN_TAG_KEY_CHARS..=MAX_TAG_KEY_CHARS).contains(&chars) {
-        return Ok(());
-    }
-    Err(format!(
-        "Value '{key}' at '{member}' failed to satisfy constraint: Member must have \
-         length between {MIN_TAG_KEY_CHARS} and {MAX_TAG_KEY_CHARS}, inclusive"
-    ))
-}
-
-/// `Ok` when `value` is within `TagValue`'s modelled length, else the
-/// `ValidationException` message naming the key it belongs to and the bound.
-pub fn check_tag_value(member: &str, key: &str, value: &str) -> Result<(), String> {
-    let chars = value.chars().count();
-    if chars <= MAX_TAG_VALUE_CHARS {
-        return Ok(());
-    }
-    Err(format!(
-        "Value at '{member}.{key}' failed to satisfy constraint: Member must have length \
-         less than or equal to {MAX_TAG_VALUE_CHARS}"
-    ))
-}
+/// See [`MIN_TAG_KEY_CHARS`]: `TagValue`'s own floor, which an empty value satisfies.
+pub const MIN_TAG_VALUE_CHARS: usize = 0;

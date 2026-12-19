@@ -174,7 +174,7 @@ fn refusal_code(error_type: &str, payload: &[u8]) -> String {
 /// Read through the maintained XML reader rather than by scanning the bytes: the document
 /// comes from another service's answer, so it is parsed by something that reports a malformed
 /// one instead of guessing at it.
-fn xml_element_text(payload: &[u8], name: &str) -> String {
+pub fn xml_element_text(payload: &[u8], name: &str) -> String {
     let Ok(document) = ::std::str::from_utf8(payload) else {
         return String::new();
     };

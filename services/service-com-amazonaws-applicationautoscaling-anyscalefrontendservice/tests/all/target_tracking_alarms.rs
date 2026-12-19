@@ -1110,11 +1110,11 @@ async fn a_policy_configuration_that_cannot_be_evaluated_is_refused_and_mints_no
         );
     }
 
-    // A customised specification that is only a metric math query names no single series,
-    // so the alarms that would drive the policy cannot be materialised: AWS accepts the
-    // form, so it is answered with the scaffold's 501 rather than a 200 that provisions
-    // nothing. Put on an ECS service, because a customized metric is not a signal a
-    // DynamoDB capacity dimension can be scaled from at all.
+    // A customised specification that is a metric math QUERY SET names its signal as the
+    // queries rather than as one series, which is a form this service serves: the policy is
+    // accepted and mints its pair of alarms over those same queries — the rule the
+    // `metric_math_target_tracking` suite pins. Put on an ECS service, because a customized
+    // metric is not a signal a DynamoDB capacity dimension can be scaled from at all.
     let ecs_target = emulator.given_target("ecs:service:DesiredCount", 1, 20).await;
     let mut query = ecs_target;
     query["PolicyName"] = json!("tracker");
@@ -1130,17 +1130,12 @@ async fn a_policy_configuration_that_cannot_be_evaluated_is_refused_and_mints_no
     });
     let (status, body) = emulator.call("PutScalingPolicy", query).await;
     assert_eq!(
-        status, 501,
-        "case \"a metric math query\": expected HTTP 501, got {status} {body:?}"
+        status, 200,
+        "case \"a metric math query\": expected HTTP 200, got {status} {body:?}"
     );
     assert_eq!(
-        error_code(&body),
-        "NotImplemented",
-        "case \"a metric math query\": expected a NotImplemented, got {body:?}"
-    );
-    assert_eq!(
-        emulator.target_tracking_alarms().await,
-        Vec::<Value>::new(),
-        "case \"a metric math query\": expected it to mint no alarm"
+        body["Alarms"].as_array().map(Vec::len),
+        Some(2),
+        "case \"a metric math query\": expected the policy's two alarms, got {body:?}"
     );
 }

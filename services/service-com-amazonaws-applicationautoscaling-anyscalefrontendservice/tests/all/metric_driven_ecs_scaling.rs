@@ -108,19 +108,11 @@ fn target(resource_id: &str) -> Value {
     })
 }
 
-/// The text of the FIRST `<name>` element of an `ec2Query` response.
+/// The text of the FIRST `<name>` element of an `ec2Query` response. The reading itself is the
+/// harness's ([`super::emulator::xml_element`]).
 fn element(xml: &str, name: &str) -> String {
-    let open = format!("<{name}>");
-    let close = format!("</{name}>");
-    let start = xml
-        .find(&open)
+    super::emulator::xml_element(xml, name)
         .unwrap_or_else(|| panic!("expected a <{name}> in {xml}"))
-        + open.len();
-    let end = xml[start..]
-        .find(&close)
-        .unwrap_or_else(|| panic!("expected a </{name}> in {xml}"))
-        + start;
-    xml[start..end].to_string()
 }
 
 /// One Amazon EC2 call that must succeed, answering its XML body.

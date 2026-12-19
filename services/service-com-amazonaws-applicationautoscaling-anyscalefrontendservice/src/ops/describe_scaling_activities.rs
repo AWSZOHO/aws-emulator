@@ -227,7 +227,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(validation)?;
             check_dimension_namespace(&input.service_namespace, dimension).map_err(validation)?;
         }
-        let page_size = page_size(input.max_results).map_err(validation)?;
+        // `MaxResults` carries no modelled constraint, so a page size outside the range the
+        // documentation describes is SERVED rather than refused: held to this listing's own
+        // cap, and taken as asked for below it.
+        let page_size = page_size(input.max_results, crate::state::DEFAULT_PAGE_CAP);
 
         // The Region the request was addressed to: a scaling activity belongs to the target
         // it moved, so this endpoint reports its own Region's log and resumes only a token it

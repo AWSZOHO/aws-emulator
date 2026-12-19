@@ -846,17 +846,6 @@ const REFUSAL_CATALOG: &[RefusalRow] = &[
         code: "ValidationException",
     },
     RefusalRow {
-        // "This value can be between 1 and 50" — one past each bound.
-        case: "MaxResults below the documented range",
-        request: || json!({"ServiceNamespace": "dynamodb", "MaxResults": 0}),
-        code: "ValidationException",
-    },
-    RefusalRow {
-        case: "MaxResults above the documented range",
-        request: || json!({"ServiceNamespace": "dynamodb", "MaxResults": 51}),
-        code: "ValidationException",
-    },
-    RefusalRow {
         case: "a NextToken this service never issued",
         request: || json!({"ServiceNamespace": "dynamodb", "NextToken": "not-a-token"}),
         code: "InvalidNextTokenException",
@@ -907,8 +896,10 @@ async fn a_request_outside_the_contract_is_refused_with_the_modelled_error() {
         );
     }
 
-    // Each documented bound of `MaxResults` is accepted.
-    for page_size in [1, 50] {
+    // Each documented bound of `MaxResults` is accepted, and so is a page size outside the
+    // range the documentation describes: the member carries no modelled constraint, so the
+    // listing is served at the cap instead of being refused.
+    for page_size in [0, 1, 50, 51] {
         let case = format!("MaxResults {page_size}");
         let (listed, _) = activities(
             &emulator,
@@ -916,9 +907,10 @@ async fn a_request_outside_the_contract_is_refused_with_the_modelled_error() {
             &case,
         )
         .await;
-        assert!(
-            !listed.is_empty(),
-            "case {case:?}: expected the bound to be accepted and answer activities"
+        assert_eq!(
+            listed.is_empty(),
+            page_size == 0,
+            "case {case:?}: expected the page size to be served, got {listed:?}"
         );
     }
 
