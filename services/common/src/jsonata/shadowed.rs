@@ -642,33 +642,148 @@ fn string_of<'a>(
     Ok(Value::string(context.arena, &text))
 }
 
-/// The compact JSON text of `value`, for the seam itself: the value an expression
-/// produced is read back out of this text ([`super::contained`]), so it carries the
-/// member order the document that value came from writes ([`serialized`]) rather than the
-/// engine's own hash order — the same text the language's `$string` writes for it.
+/// The DOCUMENT `value` is: the value an expression produced, as the calling service
+/// reads it ([`super::contained`]), with the member order the document that value came
+/// from writes ([`serialized`]), beside the bytes the JSON text of it is written with.
 ///
-/// The engine's own serialization answers for a value this walk will not follow: its
-/// budget is spent, or it nests past what this seam evaluates over. That text is NOT
-/// order-stable — it is the hash order this exists to avoid — and it is written only for
-/// a value the caller is already being refused for, which is why it is answered rather
-/// than withheld: a value no walk may follow has no order to report.
-pub(super) fn json_text<'a>(value: &'a Value<'a>) -> String {
-    let mut left = MAX_WALKED_VALUES;
-    let mut bytes = MAX_WRITTEN_BYTES;
-    serialized(value, false, 0, &mut left, &mut bytes)
-        .unwrap_or_else(|_| value.serialize(false))
+/// Built from the ENGINE's value rather than read back out of the JSON text of it,
+/// because a reader renders a number by a reading of its own: the one this crate reads
+/// JSON with lands up to one representable step away from the double a decimal of
+/// seventeen significant digits names, so a figure the language computed would come back
+/// as the number beside it. The text and the document are two renderings of one value,
+/// and the document is the one the caller's next step computes from. The byte count is
+/// what the walk charged itself, so the value is charged as the text it writes without
+/// that text being built.
+///
+/// `allowance` is the most bytes of TEXT the document may be written as, which is the
+/// ceiling the CALLER stated and has already measured this value against
+/// ([`super::fits`], whose charge is at least this walk's for every kind of value), so
+/// the walk is bounded without a ceiling of this module's own pre-empting the quota the
+/// calling service enforces. It bounds how many of the engine's values the walk visits
+/// too: every value costs at least one byte of that text.
+pub(super) fn json_document<'a>(value: &'a Value<'a>, allowance: usize) -> Document {
+    let mut left = allowance;
+    let mut bytes = allowance;
+    match document(value, 0, &mut left, &mut bytes) {
+        Ok(Some(built)) => Document::Built(built, allowance.saturating_sub(bytes)),
+        Ok(None) => Document::NotJson,
+        Err(_) => Document::TooLarge,
+    }
+}
+
+/// What [`json_document`] answers.
+///
+/// The two refusals are kept apart because the caller reports them in different modelled
+/// terms: a value JSON has no form for is a value the expression should not have produced,
+/// and a value the walk will not follow to the end is one too large for this seam to answer
+/// with.
+pub(super) enum Document {
+    /// The document, and the bytes its JSON text is written with.
+    Built(::serde_json::Value, usize),
+    /// A value JSON writes nothing for: a function, a regular expression, or a figure it
+    /// has no number for.
+    NotJson,
+    /// A value this walk will not follow: it writes more text than the caller's own
+    /// allowance admits, visits more values than that many bytes carry, or nests past what
+    /// this seam evaluates over.
+    TooLarge,
+}
+
+/// One value of that document, with `depth` levels of it already open, or `None` where the
+/// value is one JSON writes nothing for.
+///
+/// The walk carries the budgets [`serialized`] carries, for the same reasons: `left`
+/// bounds how many of the engine's values it visits, `depth` bounds the recursion, and
+/// `bytes` bounds the text the document would be written as, which is built on the global
+/// heap where the arena's own allocation limit does not reach.
+fn document<'a>(
+    value: &'a Value<'a>,
+    depth: usize,
+    left: &mut usize,
+    bytes: &mut usize,
+) -> Result<Option<::serde_json::Value>> {
+    walked(left)?;
+    if depth > super::MAX_EVALUATION_DEPTH {
+        return Err(Error::U1001StackOverflow);
+    }
+    if value.is_array() {
+        charge(bytes, 2)?;
+        let mut members = Vec::with_capacity(value.len());
+        for member in value.members() {
+            // The comma in front of every member but the first, charged for each.
+            charge(bytes, 1)?;
+            let Some(member) = document(member, depth + 1, left, bytes)? else {
+                return Ok(None);
+            };
+            members.push(member);
+        }
+        return Ok(Some(::serde_json::Value::Array(members)));
+    }
+    if value.is_object() {
+        charge(bytes, 2)?;
+        let mut members = ::serde_json::Map::new();
+        for (name, member) in ordered_members(value) {
+            // The name in its quotes, the colon after it and the comma in front of it.
+            charge(bytes, name.len() + 4)?;
+            let Some(member) = document(member, depth + 1, left, bytes)? else {
+                return Ok(None);
+            };
+            members.insert(name.to_string(), member);
+        }
+        return Ok(Some(::serde_json::Value::Object(members)));
+    }
+    if value.is_number() {
+        let figure = value.as_f64();
+        // A figure the language writes no decimal for — an infinity, which its arithmetic
+        // refuses on its own — is no JSON number either.
+        let Some(written) = number_text(figure) else {
+            return Ok(None);
+        };
+        charge(bytes, written.len())?;
+        return Ok(Some(number_document(figure, &written)));
+    }
+    if value.is_string() {
+        let text = value.as_str();
+        charge(bytes, text.len() + 2)?;
+        return Ok(Some(::serde_json::Value::String(text.to_string())));
+    }
+    if value.is_bool() {
+        charge(bytes, 5)?;
+        return Ok(Some(::serde_json::Value::Bool(value.as_bool())));
+    }
+    if value.is_null() {
+        charge(bytes, 4)?;
+        return Ok(Some(::serde_json::Value::Null));
+    }
+    // A function, a regular expression: a value of the language that JSON writes nothing
+    // for.
+    Ok(None)
+}
+
+/// The JSON number `figure` is, as the text [`number_text`] wrote for it (`written`)
+/// reads back: the WHOLE number a figure within an integer's range spells, and the double
+/// itself otherwise — the one the language computed, rather than a reading of the decimal
+/// naming it.
+fn number_document(figure: f64, written: &str) -> ::serde_json::Value {
+    if let Ok(whole) = written.parse::<u64>() {
+        return ::serde_json::Value::from(whole);
+    }
+    if let Ok(whole) = written.parse::<i64>() {
+        return ::serde_json::Value::from(whole);
+    }
+    ::serde_json::Number::from_f64(figure)
+        .map_or(::serde_json::Value::Null, ::serde_json::Value::Number)
 }
 
 /// The JSON text of `value`: `prettified` writes one line per member and indents it by
 /// its depth, of which `depth` levels are already open, and the compact form writes the
 /// same text with no separator whitespace at all.
 ///
-/// Every value that is not a document of its own is written by the engine's own
-/// serialization, so a number, a string and a literal read exactly as they do in the
-/// text the engine writes. That is also why the layout is written here rather than by a
-/// JSON serializer: a round trip through one would RE-RENDER every number out of a
-/// double of its own reading, and the text of a value this engine produced is the text
-/// the engine writes for it.
+/// Every value that is not a document of its own is written by [`scalar_text`], so a
+/// string and a literal read exactly as the engine writes them and a number reads as the
+/// LANGUAGE writes one. That is also why the layout is written here rather than by a JSON
+/// serializer: a round trip through one would re-render the document's strings and
+/// literals out of readings of its own.
 ///
 /// A document's members are written in the order the document the value was read from
 /// writes them ([`super::member_order`]): the engine's own object is a hash map, which
@@ -744,10 +859,91 @@ fn serialized<'a>(
         charge(bytes, closed.len() + line.len())?;
         return Ok(format!("{{{line}{}{line}{closed}}}", written.join(between)));
     }
-    let written = value.serialize(false);
+    let written = scalar_text(value);
     charge(bytes, written.len())?;
     Ok(written)
 }
+
+/// The JSON text of one value that is no document of its own: a NUMBER as the language
+/// writes one ([`number_text`]), and every other kind as the engine's own serialization
+/// writes it.
+fn scalar_text<'a>(value: &'a Value<'a>) -> String {
+    if value.is_number() {
+        if let Some(written) = number_text(value.as_f64()) {
+            return written;
+        }
+    }
+    value.serialize(false)
+}
+
+/// `number` as the LANGUAGE writes it, or `None` for a figure it writes no decimal for.
+///
+/// The language holds every number as a binary64 double and writes one as the SHORTEST
+/// decimal that reads back as exactly that double — the rendering its own runtime gives a
+/// number — so a figure whose nearest double needs seventeen significant digits is
+/// written with all seventeen rather than rounded to a fixed width. This engine writes a
+/// fixed fourteen fractional digits instead, which turns a computed figure into a
+/// DIFFERENT number: the square root of two comes back as a double that is not the square
+/// root of two, and two figures that differ only past that width come back equal.
+///
+/// The notation is the language's own: the plain decimal form while the decimal point
+/// sits within [`MOST_WHOLE_DIGITS`] of the figure's leading digit and at most
+/// [`MOST_LEADING_ZEROS`] zeros stand in front of the digits, and the exponential form
+/// outside that, written with the sign of the exponent and no leading zero in it.
+fn number_text(number: f64) -> Option<String> {
+    if !number.is_finite() {
+        return None;
+    }
+    if number == 0.0 {
+        return Some("0".to_string());
+    }
+    // The shortest digits that read back as this double, with the power of ten the
+    // leading one stands at: the exponential rendering writes exactly those digits.
+    let scientific = format!("{:e}", number.abs());
+    let (mantissa, exponent) = scientific.split_once('e')?;
+    let digits: String = mantissa.chars().filter(|written| *written != '.').collect();
+    let count = i32::try_from(digits.len()).ok()?;
+    // Where the decimal point sits among those digits: the figure is the digits read as a
+    // whole number, times ten to the `point - count`.
+    let point = exponent.parse::<i32>().ok()?.checked_add(1)?;
+    let written = if (1..=MOST_WHOLE_DIGITS).contains(&point) {
+        match count <= point {
+            // The point past the last digit: the digits, then the zeros up to it.
+            true => format!("{digits}{}", "0".repeat((point - count) as usize)),
+            // The point among them: the digits split at it, which is a position inside
+            // them because this arm is the one where `point` is below `count`.
+            false => {
+                let at = point as usize;
+                format!("{}.{}", &digits[..at], &digits[at..])
+            }
+        }
+    } else if (-MOST_LEADING_ZEROS..=0).contains(&point) {
+        format!("0.{}{digits}", "0".repeat((-point) as usize))
+    } else {
+        let power = point - 1;
+        // One digit stands in front of the point; the rest follow it, where there are any.
+        let figure = match count {
+            1 => digits.clone(),
+            _ => format!("{}.{}", &digits[..1], &digits[1..]),
+        };
+        match power < 0 {
+            true => format!("{figure}e-{}", power.unsigned_abs()),
+            false => format!("{figure}e+{power}"),
+        }
+    };
+    Some(match number.is_sign_negative() {
+        true => format!("-{written}"),
+        false => written,
+    })
+}
+
+/// The most digits the plain decimal form of a number carries in front of its decimal
+/// point before the language writes that number in the exponential form instead.
+const MOST_WHOLE_DIGITS: i32 = 21;
+
+/// The most zeros that form carries between its decimal point and the number's first
+/// significant digit, for the same reason.
+const MOST_LEADING_ZEROS: i32 = 5;
 
 /// Charge `written` bytes to a reading's budget, or report the reading as writing more text
 /// than one of them builds.
@@ -1034,7 +1230,7 @@ fn canonical<'a>(value: &'a Value<'a>, left: &mut usize, bytes: &mut usize) -> R
             }
             continue;
         }
-        let serialized = value.serialize(false);
+        let serialized = scalar_text(value);
         charge(bytes, serialized.len())?;
         written.push_str(&serialized);
     }

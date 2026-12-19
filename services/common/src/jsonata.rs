@@ -752,6 +752,18 @@ fn contained(
         );
         let arena = ::bumpalo::Bump::new();
         arena.set_allocation_limit(Some(MAX_EVALUATION_ARENA_BYTES));
+        // The caller's text is parsed ON ITS OWN first, and refused where it is not ONE
+        // expression of the language. It is handed to the engine as the BODY of the binding
+        // block, and a text that CLOSED that block and resumed beside it would be parsed as
+        // a well-formed whole while the part beside the block read the engine's own bindings
+        // instead of the ones the block binds — leaving behind every replacement this seam
+        // makes and the budget each of them charges its walks against. A text that parses on
+        // its own cannot close the block: the bracket it would close with is unmatched in
+        // the text itself. The parse is the one [`parse_failure`] performs, under the same
+        // ceilings, on the same arena.
+        ::jsonata_rs::JsonAta::new(text, &arena).map_err(|why| {
+            Refused::NotEvaluated(format!("'{text}' is not a valid JSONata expression: {why}"))
+        })?;
         let parsed = ::jsonata_rs::JsonAta::new(handed, &arena).map_err(|why| {
             Refused::NotEvaluated(format!("'{text}' is not a valid JSONata expression: {why}"))
         })?;
@@ -807,23 +819,37 @@ fn contained(
             )));
         }
         let built = expression.allowance.saturating_sub(allowance);
-        // The TEXT the value is read back out of, written with the member order the
-        // documents this expression read carry ([`shadowed::json_text`]): the engine's
-        // own object retains no order at all, so a document an expression merely carried
-        // through would otherwise come back with its members in a hash order — a
-        // different one for every evaluation of the same expression over the same
-        // document.
-        let serialized = shadowed::json_text(answer);
-        ::serde_json::from_str::<Value>(&serialized)
-            .map(|mut value| {
+        // The DOCUMENT the engine's value is, built from that value rather than read back
+        // out of the JSON text of it ([`shadowed::json_document`]), with the member order
+        // the documents this expression read carry: the engine's own object retains no
+        // order at all, so a document an expression merely carried through would otherwise
+        // come back with its members in a hash order — a different one for every
+        // evaluation of the same expression over the same document.
+        //
+        // The value is charged as the TEXT a calling service writes it out as, which is
+        // what the walk counted on the way through, and no text is built here: the one a
+        // caller reads is the one that service writes. The walk is bounded by the
+        // allowance the CALLER stated — the ceiling `fits` has just measured this value
+        // against, and never less, so a ceiling of this seam's own cannot pre-empt the
+        // quota the calling service enforces on the value it is answered with.
+        match shadowed::json_document(answer, expression.allowance) {
+            shadowed::Document::Built(mut value, written) => {
                 one_zero(&mut value);
-                Some((value, built.max(serialized.len())))
-            })
-            .map_err(|_| {
-                Refused::NotEvaluated(format!(
-                    "'{text}' produces a value that is not a JSON document"
-                ))
-            })
+                Ok(Some((value, built.max(written))))
+            }
+            shadowed::Document::NotJson => Err(Refused::NotEvaluated(format!(
+                "'{text}' produces a value that is not a JSON document"
+            ))),
+            // The walk this seam follows a produced value with is bounded, so a value it
+            // will not follow to the end is one this emulator does not answer with rather
+            // than one it answers unbounded.
+            shadowed::Document::TooLarge => Err(Refused::TooLarge(format!(
+                "'{text}' produces more than the {} bytes left of what this may build, or a \
+                 document deeper than the {MAX_EVALUATION_DEPTH} levels this emulator \
+                 evaluates",
+                expression.allowance
+            ))),
+        }
     }));
     match evaluated {
         Ok(answered) => answered,
@@ -1092,9 +1118,9 @@ fn fits<'a>(value: &'a ::jsonata_rs::Value<'a>, allowance: &mut usize, depth: us
             };
             return sign + digits;
         }
-        // A fraction or an exponent: the widest the 15-significant-digit rendering
-        // gets (sign, leading digit, point, 14 digits, `e`, exponent sign, three
-        // exponent digits).
+        // A fraction or an exponent: the widest the shortest-decimal rendering gets
+        // (a leading zero, a point, five zeros and seventeen significant digits, which
+        // is wider than either the exponential form or a whole number's digits).
         sign + 24
     }
 
@@ -1260,6 +1286,118 @@ mod tests {
             clock: Some(clock),
             provided: false,
         })
+    }
+
+    /// RULE: the text a caller wrote is evaluated as ONE expression of the language, and a
+    /// text that is not one is refused rather than evaluated.
+    ///
+    /// It is handed to the engine as the BODY of the frame that binds this seam's
+    /// replacements, so a text that closes that frame and resumes beside it would parse as a
+    /// well-formed whole while the part beside the frame read the engine's own bindings and
+    /// none of the budgets those replacements charge their walks against.
+    ///
+    /// Rows differ along how the text fails to be one expression: it closes a frame it never
+    /// opened and resumes another, it closes one and ends, it opens one it never closes, it
+    /// is an operator with no operands, and it ends before its own operand.
+    #[test]
+    fn a_text_that_is_not_one_expression_of_the_language_is_refused() {
+        // (case, the text a caller wrote)
+        let rows: [(&str, &str); 5] = [
+            (
+                "a text closing the frame and resuming beside it",
+                "1) + ($distinct([1, 1, 2])",
+            ),
+            ("a text closing the frame and ending there", "1)"),
+            ("a text opening a frame it never closes", "($x := 1; $x"),
+            ("a text that is an operator with no operands", "+"),
+            ("a text that ends before its own operand", "1 +"),
+        ];
+        let input = json!({});
+        for (case, text) in rows {
+            let answered = over(text, &input);
+            assert!(
+                matches!(answered, Err(Refused::NotEvaluated(_))),
+                "case {case:?}: expected {text:?} to be refused as no single expression of the \
+                 language, got {answered:?}"
+            );
+        }
+    }
+
+    /// RULE: a number an expression produces is the double the language computed, carried
+    /// back as the SHORTEST decimal that reads as exactly that double and written in the
+    /// language's own notation — never rounded to a fixed number of fractional digits,
+    /// which would answer a different number.
+    ///
+    /// Rows differ along the magnitude and along the notation it earns: a figure needing
+    /// every significant digit a double carries, a sum whose double is neither addend's
+    /// figure, a whole number, the two widths at which the plain decimal form gives way to
+    /// the exponential one, and a negative figure.
+    #[test]
+    fn a_number_is_carried_back_as_the_shortest_decimal_that_reads_as_its_double() {
+        // (case, the expression, the double it produces, the text $string writes for it)
+        let rows: [(&str, &str, f64, &str); 11] = [
+            (
+                "a root needing all seventeen significant digits",
+                "$sqrt(2)",
+                ::std::f64::consts::SQRT_2,
+                "1.4142135623730951",
+            ),
+            (
+                "a sum whose double is neither addend's figure",
+                "0.1 + 0.2",
+                0.300_000_000_000_000_04,
+                "0.30000000000000004",
+            ),
+            ("a repeating quotient", "1/3", 1.0 / 3.0, "0.3333333333333333"),
+            (
+                "a reciprocal power",
+                "$power(3, -2)",
+                3_f64.powi(-2),
+                "0.1111111111111111",
+            ),
+            ("a whole number", "$sqrt(16)", 4.0, "4"),
+            (
+                "a figure whose digits run past the decimal point",
+                "$sqrt(2) * 10",
+                14.142_135_623_730_951,
+                "14.142135623730951",
+            ),
+            (
+                "the widest whole number the plain form covers",
+                "1e20",
+                1e20,
+                "100000000000000000000",
+            ),
+            ("one digit wider than that", "1e21", 1e21, "1e+21"),
+            ("the smallest figure the plain form covers", "1e-6", 1e-6, "0.000001"),
+            ("one zero smaller than that", "1e-7", 1e-7, "1e-7"),
+            (
+                "a negative root",
+                "-$sqrt(2)",
+                -::std::f64::consts::SQRT_2,
+                "-1.4142135623730951",
+            ),
+        ];
+        let input = json!({});
+        for (case, expression, figure, written) in rows {
+            let answered = over(expression, &input);
+            let produced = answered
+                .as_ref()
+                .ok()
+                .and_then(Clone::clone)
+                .and_then(|(value, _)| value.as_f64());
+            assert!(
+                produced.is_some_and(|got| got == figure),
+                "case {case:?}: expected {expression} to produce {figure:?}, got {answered:?}"
+            );
+            let cast = over(&format!("$string({expression})"), &input);
+            assert_eq!(
+                cast.as_ref().ok().and_then(Clone::clone).map(|(value, _)| value),
+                Some(json!(written)),
+                "case {case:?}: expected $string({expression}) to write {written:?}, got \
+                 {cast:?}"
+            );
+        }
     }
 
     /// The two functions of the language that SAMPLE the time answer from the instant
