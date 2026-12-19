@@ -77,7 +77,10 @@ pub const RESOURCE_ARN_NOT_COMPLETE_OR_INVALID: &str = "ResourceARN is not compl
 /// `ResourceARN` member `GetResourceDashboard` declares, which is how a constraint clause
 /// spells a top-level member
 /// (`aws_smithy_schema_server::constraints::path::member`).
-const RESOURCE_ARN_MEMBER: &str = "resourceARN";
+///
+/// Read at the refusal seam as well ([`crate::service::input_validation`]), which states this
+/// expression beside the modelled requirements the same member broke.
+pub const RESOURCE_ARN_MEMBER: &str = "resourceARN";
 
 /// The character constraint the service applies to the `ResourceARN` a dashboard read names.
 ///
@@ -100,6 +103,53 @@ pub const RESOURCE_ARN_PATTERN: &str = concat!(
 static RESOURCE_ARN_EXPRESSION: ::std::sync::LazyLock<Option<::regex::Regex>> =
     ::std::sync::LazyLock::new(|| ::regex::Regex::new(RESOURCE_ARN_PATTERN).ok());
 
+/// [`RESOURCE_ARN_PATTERN`] with the anchor that CLOSES it dropped
+/// (`service_common::validation::unanchored_at_the_close`), compiled by the same matcher:
+/// the published expression applied to a PREFIX of a value rather than to the whole of it.
+///
+/// What it is for: a value longer than the modelled maximum is refused before any handler
+/// runs, and the clause that refusal carries holds the value ELIDED to a bounded prefix
+/// (`aws_smithy_schema_server::constraints`), so the whole of it is no longer there to
+/// measure. The head this expression spells — the partition, the vendor, a Region, the
+/// account and the resource type — is far shorter than that prefix, so a prefix that cannot
+/// BEGIN an admitted value is known not to be one, while a prefix that can is left admitted:
+/// a requirement the service cannot decide from what it holds is not stated.
+static RESOURCE_ARN_HEAD_EXPRESSION: ::std::sync::LazyLock<Option<::regex::Regex>> =
+    ::std::sync::LazyLock::new(|| {
+        ::regex::Regex::new(&::service_common::validation::unanchored_at_the_close(
+            RESOURCE_ARN_PATTERN,
+        ))
+        .ok()
+    });
+
+/// Whether what a constraint clause holds for a submitted `ResourceARN` — the value itself,
+/// or the bounded prefix the framework's own walk elided it to
+/// (`service_common::validation::named_byte_count`, which tells the two apart) — is OUTSIDE
+/// [`RESOURCE_ARN_PATTERN`].
+///
+/// The one place that question is answered, so the handler that measures a value it was
+/// handed whole ([`resource_arn_pattern_refusal`]) and the refusal seam that measures what a
+/// pre-handler clause kept of it ([`crate::service::input_validation`]) cannot disagree about
+/// which values the published expression admits. An elision is measured as a PREFIX
+/// ([`RESOURCE_ARN_HEAD_EXPRESSION`]).
+///
+/// The prefix is taken FALLIBLY: the byte count is read out of the clause's own text rather
+/// than computed from `echo`, so a count that is past its end or inside one of its characters
+/// leaves nothing to measure — the same outcome an expression that would not compile has, and
+/// never a panic on a value a caller chose.
+#[must_use]
+pub fn outside_the_published_resource_arn_expression(echo: &str) -> bool {
+    match ::service_common::validation::named_byte_count(echo) {
+        Some(at) => match (echo.get(..at), RESOURCE_ARN_HEAD_EXPRESSION.as_ref()) {
+            (Some(head), Some(expression)) => !expression.is_match(head),
+            _ => false,
+        },
+        None => RESOURCE_ARN_EXPRESSION
+            .as_ref()
+            .is_some_and(|expression| !expression.is_match(echo)),
+    }
+}
+
 /// The refusal a dashboard read whose `ResourceARN` carries a value outside
 /// [`RESOURCE_ARN_PATTERN`] is answered with, and `None` for a value that expression admits.
 ///
@@ -115,8 +165,7 @@ static RESOURCE_ARN_EXPRESSION: ::std::sync::LazyLock<Option<::regex::Regex>> =
 pub fn resource_arn_pattern_refusal<E>(
     resource_arn: &str,
 ) -> Option<crate::scaffolded::Scaffolded<E>> {
-    let expression = RESOURCE_ARN_EXPRESSION.as_ref()?;
-    if expression.is_match(resource_arn) {
+    if !outside_the_published_resource_arn_expression(resource_arn) {
         return None;
     }
     let message = crate::service::input_validation::pattern_refusal(

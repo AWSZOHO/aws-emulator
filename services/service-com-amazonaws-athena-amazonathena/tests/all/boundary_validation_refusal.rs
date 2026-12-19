@@ -255,13 +255,16 @@ async fn a_broken_input_constraint_is_refused_with_the_class_and_awss_sentence()
                 .to_string(),
         ),
         (
-            "a value outside an enumerated type whose table order is its declared one",
+            "a value outside an enumerated type the service publishes a set of its own for",
             "UpdateWorkGroup",
             json!({ "WorkGroup": "primary", "State": "SUSPENDED" }),
-            // `WorkGroupState` admits ENABLED and DISABLED
-            // (`smithy_query(query="shape",shape="WorkGroupState")`).
+            // The set the SERVICE publishes for a workgroup's state, which carries one value
+            // more than `WorkGroupState` declares
+            // (`smithy_query(query="shape",shape="WorkGroupState")` lists ENABLED and
+            // DISABLED), listed in the order the service lists it. Which values the member
+            // ADMITS is still the enumerated type's own set.
             "Value at 'state' failed to satisfy constraint: \
-             Member must satisfy enum value set: [ENABLED, DISABLED]"
+             Member must satisfy enum value set: [ENABLED, PENDING, DISABLED]"
                 .to_string(),
         ),
     ];

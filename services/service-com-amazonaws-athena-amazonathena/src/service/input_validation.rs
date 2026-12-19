@@ -21,24 +21,38 @@
 //! The SENTENCE is AWS's own validation wording — `N validation error(s) detected: ` over one
 //! clause per broken constraint, each naming the member and the requirement — which
 //! `service_common::validation_message` renders from the violations the framework hands over,
-//! so neither the envelope nor any requirement is spelled here. Five renderings are this
-//! service's own, and they are all this file chooses:
+//! so neither the envelope nor any requirement is spelled here. The renderings below are this
+//! service's own, and they are all this file chooses. Each of them is a property of the
+//! MEMBER's shape — of the expression or the value set the requirement is about — rather than
+//! of one operation, so every member of every operation that reaches one of these shapes is
+//! stated alike:
 //!
-//! * a clause states NO value: the member and the requirement it broke, never the bytes the
-//!   request carried;
-//! * a character constraint is quoted as the expression the service PUBLISHES for the member's
-//!   shape ([`quoted_pattern`]), which for every expression this model declares is the
-//!   expression inside its whole-value anchors and for the ones listed in
-//!   [`PATTERNS_PUBLISHED_AS_DECLARED`] is the expression as written;
+//! * a clause states the member and the requirement it broke and, for the character
+//!   constraints this service publishes its refusals of WITH the offending value
+//!   ([`PATTERNS_QUOTING_THE_REJECTED_VALUE`]), the value the request carried, quoted
+//!   verbatim and held to the one ceiling a clause of this tree quotes within
+//!   (`service_common::validation::quoted_echo`). Every other clause states no value at all;
 //! * except for a member that was not there at all, which is stated as `Value null at
 //!   '<member>'` — there is a value to state for an absent member, and it is the absence;
+//! * a character constraint is quoted as the expression the service PUBLISHES for the member's
+//!   shape ([`quoted_pattern`]): the expression inside its whole-value anchors, and for the
+//!   ones listed in [`PATTERNS_PUBLISHED_AS_DECLARED`] the expression as written;
+//! * a requirement the service applies to a member that the framework's walk never measured is
+//!   stated BESIDE the modelled requirements the same member broke
+//!   ([`with_published_expression_clauses`]), so a request breaking both is told both rather
+//!   than only the one the walk reached;
+//! * the clauses of ONE member run the member's EXPRESSION first and its bounds after
+//!   (`service_common::validation_message::in_pattern_first_order`): the expression is the
+//!   shape of the value and every other requirement is a bound on it;
 //! * the value set of an enumerated type is listed in the order the front door's own hash
 //!   table over those values is walked
 //!   (`service_common::validation_message::in_hashed_enum_order`) rather than in the order the
 //!   model declares them: the values are held keyed on their own text, so the set is
 //!   enumerated out of that table. For `EncryptionOption`, declared `SSE_S3`, `SSE_KMS`,
 //!   `CSE_KMS` (`smithy_query(query="shape",shape="EncryptionOption")`), that is `CSE_KMS`,
-//!   `SSE_KMS`, `SSE_S3`;
+//!   `SSE_KMS`, `SSE_S3`. A set the service PUBLISHES in an order and a membership of its own
+//!   is listed as it publishes it ([`STATED_ENUM_VALUE_SETS`]), which decides the words of the
+//!   clause and never which values the member admits;
 //! * a constraint one ELEMENT of a list broke is stated at the LIST MEMBER, carrying the
 //!   element shape's WHOLE declared constraint set nested inside `Member must satisfy
 //!   constraint: [ … ]` — never at the `<member>.<position>.member` path the walk reports it
@@ -240,13 +254,20 @@ pub fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
         // framework's own 403 code and wording.
         return None;
     };
-    // Only the ORDER of an enumerated type's value set and the BOUND of a clause the service
-    // states its own bound for move, and both move before the envelope is rendered; every
-    // clause, its member path and its requirement stay the framework's. A clause this service
-    // states in a sentence of its OWN is not stated here at all ([`own_sentence`]).
+    // What moves before the envelope is rendered: the MEMBERSHIP and order of an enumerated
+    // type's value set as the service publishes them, and the BOUND of a clause the service
+    // states its own bound for. Every clause, its member path and its requirement stay the
+    // framework's. A clause this service states in a sentence of its OWN is not stated here at
+    // all ([`own_sentence`]).
     let stated: Vec<Violation> = violations
         .iter()
         .map(service_common::validation_message::in_hashed_enum_order)
+        .map(|violation| {
+            service_common::validation_message::in_stated_enum_order(
+                &violation,
+                STATED_ENUM_VALUE_SETS,
+            )
+        })
         .filter(|violation| own_sentence(violation).is_none())
         .map(at_requested_capacity_bound)
         .collect();
@@ -263,6 +284,14 @@ pub fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
                 message,
             });
     }
+    // Every requirement the request broke, in the order this service states them: the ones
+    // the service applies itself beside the ones the walk measured
+    // ([`with_published_expression_clauses`]), and a member's expression ahead of its bounds.
+    let stated = with_published_expression_clauses(stated);
+    let stated: Vec<Violation> = service_common::validation_message::in_pattern_first_order(&stated)
+        .into_iter()
+        .cloned()
+        .collect();
     let stated =
         service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding_violations(
             &Refusal::Invalid(stated),
@@ -350,16 +379,100 @@ fn at_requested_capacity_bound(violation: Violation) -> Violation {
 /// keeps the pair of anchors around the whole value.
 ///
 /// Keyed by the EXPRESSION, because what is published belongs to the member's shape rather
-/// than to an operation: the character constraints the service applies of its own — to a
+/// than to an operation: every member of every operation that reaches one of these shapes is
+/// published alike. The character constraints the service applies of its own — to a
 /// `SessionId` ([`crate::state::SESSION_ID_PATTERN`]) and to a dashboard read's `ResourceARN`
-/// ([`crate::state::RESOURCE_ARN_PATTERN`]) — are published with those anchors, while every
-/// expression this MODEL declares is published as the expression inside them — the two
+/// ([`crate::state::RESOURCE_ARN_PATTERN`]) — are published with those anchors, as is the
+/// modelled expression on `S3Uri` ([`crate::state::S3_URI_PATTERN`]), while every other
+/// expression this model declares is published as the expression inside them — the two
 /// renderings a clause of this service can quote, and the only reference data either needs
 /// ([`service_common::validation::unanchored_unless_published_as_declared`]).
 pub const PATTERNS_PUBLISHED_AS_DECLARED: &[&str] = &[
     crate::state::SESSION_ID_PATTERN,
     crate::state::RESOURCE_ARN_PATTERN,
+    crate::state::S3_URI_PATTERN,
 ];
+
+/// The expressions whose refusal this service publishes WITH the value that broke them, so
+/// the clause reads `Value '<the rejected value>' at '<member>'` rather than `Value at
+/// '<member>'`.
+///
+/// Keyed by the EXPRESSION for the same reason [`PATTERNS_PUBLISHED_AS_DECLARED`] is: what a
+/// refusal quotes belongs to the member's shape, so every operation whose member targets
+/// `CatalogNameString` — the catalog a metadata read addresses and the catalog both writes
+/// name — quotes the rejected value alike. The value is the only thing the clause reports
+/// back about the request, which is what tells a caller WHICH of a multi-valued request's
+/// values was refused.
+pub const PATTERNS_QUOTING_THE_REJECTED_VALUE: &[&str] = &[crate::state::CATALOG_NAME_PATTERN];
+
+/// The value sets this service publishes in a membership and an order of its own, each row
+/// holding the values the model declares and the values the service lists
+/// (`service_common::validation_message::StatedEnumValueSets`).
+///
+/// One row: the state of a workgroup, declared `ENABLED` and `DISABLED`
+/// (`smithy_query(query="shape",shape="WorkGroupState")`) and published with
+/// [`crate::state::WORK_GROUP_STATE_PENDING`] between them. A clause advertises which states
+/// exist, so a client told a state is not one mishandles a workgroup reporting it. The row
+/// decides the WORDS of a clause alone: which values a member admits is the enumerated type
+/// the member targets, and a value the model does not declare is still refused.
+pub const STATED_ENUM_VALUE_SETS: &service_common::validation_message::StatedEnumValueSets<
+    'static,
+> = &[(
+    &[
+        crate::state::WORK_GROUP_STATE_ENABLED,
+        crate::state::WORK_GROUP_STATE_DISABLED,
+    ],
+    &[
+        crate::state::WORK_GROUP_STATE_ENABLED,
+        crate::state::WORK_GROUP_STATE_PENDING,
+        crate::state::WORK_GROUP_STATE_DISABLED,
+    ],
+)];
+
+/// `stated` with a clause for every requirement the SERVICE applies to a member the framework
+/// refused the request over, which that walk never measured.
+///
+/// A requirement the service applies itself is measured in the handler that takes the member,
+/// and a request the framework refuses before any handler runs never reaches it — so without
+/// this a value breaking both a modelled bound and the service's own requirement is told only
+/// about the bound, and a client reading the refusal would take the rest of the value to be
+/// well formed. The requirement is the published expression on the `ResourceARN` a dashboard
+/// read names ([`crate::state::RESOURCE_ARN_PATTERN`]), the one expression this service
+/// applies to a member the model also bounds, measured against what the clause the framework
+/// wrote holds of the value
+/// ([`crate::state::outside_the_published_resource_arn_expression`]).
+///
+/// At most ONE clause is added for that member, whatever it broke, and none where the member
+/// carried no value at all (an absent member is stated as its absence) or where the walk
+/// already reported the expression.
+fn with_published_expression_clauses(mut stated: Vec<Violation>) -> Vec<Violation> {
+    if let Some(published) = published_resource_arn_clause(&stated) {
+        stated.push(published);
+    }
+    stated
+}
+
+/// The clause the published resource-ARN expression earns among `stated`, and `None` where
+/// no member of the refused request was measured against it or the value it holds is one that
+/// expression admits.
+fn published_resource_arn_clause(stated: &[Violation]) -> Option<Violation> {
+    let measured = stated
+        .iter()
+        .find(|violation| violation.path == crate::state::RESOURCE_ARN_MEMBER)?;
+    if stated.iter().any(|violation| {
+        violation.path == crate::state::RESOURCE_ARN_MEMBER
+            && matches!(violation.kind, ViolationKind::Pattern(_))
+    }) {
+        return None;
+    }
+    let echo = measured.value.as_deref()?;
+    crate::state::outside_the_published_resource_arn_expression(echo).then(|| Violation {
+        path: measured.path.clone(),
+        kind: ViolationKind::Pattern(crate::state::RESOURCE_ARN_PATTERN.to_string()),
+        value: measured.value.clone(),
+        sensitive: measured.sensitive,
+    })
+}
 
 /// The expression a clause quotes for the constraint `pattern`, whichever layer measured the
 /// value against it.
@@ -377,12 +490,30 @@ fn quoted_pattern(pattern: &str) -> String {
 
 /// Whether the clause for `violation` states no value at all.
 ///
-/// Every clause but one: a member that was ABSENT is stated as `Value null at '<member>'`,
-/// because the absence IS what the clause reports, while a member whose value broke a bound
-/// or a pattern is named with the requirement alone and never with the bytes the request
-/// carried.
+/// A member that was ABSENT is stated as `Value null at '<member>'`, because the absence IS
+/// what the clause reports, and a value refused against one of the character constraints this
+/// service publishes its refusals of with the value ([`PATTERNS_QUOTING_THE_REJECTED_VALUE`])
+/// is quoted back. Every other clause names the member and the requirement alone and never
+/// the bytes the request carried.
 fn withholds_value(violation: &Violation) -> bool {
-    !matches!(violation.kind, ViolationKind::MissingRequiredMember)
+    match &violation.kind {
+        ViolationKind::MissingRequiredMember => false,
+        ViolationKind::Pattern(stated) => !quotes_the_rejected_value(stated),
+        _ => true,
+    }
+}
+
+/// Whether a clause stating the character constraint `stated` quotes the value that broke it
+/// ([`PATTERNS_QUOTING_THE_REJECTED_VALUE`]).
+///
+/// `stated` is read as either the expression the model declares or the expression the service
+/// publishes it as ([`quoted_pattern`]), because the clause is decided after the requirement
+/// has been requoted and the two layers that reach this one hold the expression at different
+/// steps of that rendering.
+fn quotes_the_rejected_value(stated: &str) -> bool {
+    PATTERNS_QUOTING_THE_REJECTED_VALUE
+        .iter()
+        .any(|declared| *declared == stated || quoted_pattern(declared) == stated)
 }
 
 /// The sentence a value that breaks the character constraint at `member` is refused with,
@@ -406,15 +537,18 @@ fn withholds_value(violation: &Violation) -> bool {
 /// the member states it in these words, so the refusal a client sees is the constraint refusal
 /// it would have seen, whichever layer measured the value.
 ///
-/// `value` is the value the member carried; the clause states the member and the requirement
-/// and never those bytes, exactly as [`withholds_value`] states it for every clause the
-/// framework writes about a value.
+/// `value` is the value the member carried, held to the one ceiling a clause of this tree
+/// quotes within (`service_common::validation::quoted_echo`, the ceiling every clause restored
+/// from the framework's own walk is held to, so neither refusal path can draw a longer message
+/// than the other). Whether the clause states those bytes at all is the member's shape's own
+/// rendering, exactly as it is for every clause the framework writes about a value
+/// ([`withholds_value`]); the CHECK is always made against the value as submitted.
 #[must_use]
 pub fn pattern_refusal(member: &str, pattern: &str, value: &str) -> Option<String> {
     let violation = Violation {
         path: member.to_string(),
         kind: ViolationKind::Pattern(pattern.to_string()),
-        value: Some(value.to_string()),
+        value: Some(service_common::validation::quoted_echo(value).into_owned()),
         sensitive: false,
     };
     service_common::validation_message::aws_validation_refusal_withholding_violations_with(
@@ -582,8 +716,9 @@ mod tests {
                  Member must satisfy enum value set: [CSE_KMS, SSE_KMS, SSE_S3]",
             ),
             (
-                "a value outside an enumerated type whose table order is its declared one \
-                 (`smithy_query(query=\"shape\",shape=\"WorkGroupState\")`)",
+                "a value outside an enumerated type the service publishes a set of its own \
+                 for (`smithy_query(query=\"shape\",shape=\"WorkGroupState\")` declares two \
+                 of its three values)",
                 violation(
                     "state",
                     ViolationKind::EnumValue(vec![
@@ -593,7 +728,31 @@ mod tests {
                     Some("SUSPENDED"),
                 ),
                 "Value at 'state' failed to satisfy constraint: \
-                 Member must satisfy enum value set: [ENABLED, DISABLED]",
+                 Member must satisfy enum value set: [ENABLED, PENDING, DISABLED]",
+            ),
+            (
+                "a string outside the character constraint whose refusal the service \
+                 publishes with the rejected value",
+                violation(
+                    "catalogName",
+                    ViolationKind::Pattern(crate::state::CATALOG_NAME_PATTERN.to_string()),
+                    Some("absent\ncatalog"),
+                ),
+                "Value 'absent\ncatalog' at 'catalogName' failed to satisfy constraint: \
+                 Member must satisfy regular expression pattern: \
+                 [\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*",
+            ),
+            (
+                "a string outside the modelled expression on `S3Uri`, which the service \
+                 publishes as written",
+                violation(
+                    "notebookS3LocationUri",
+                    ViolationKind::Pattern(crate::state::S3_URI_PATTERN.to_string()),
+                    Some("not-a-uri"),
+                ),
+                "Value at 'notebookS3LocationUri' failed to satisfy constraint: \
+                 Member must satisfy regular expression pattern: \
+                 ^(https|s3|S3)://([^/]+)/?(.*)$",
             ),
         ];
 
@@ -637,6 +796,153 @@ mod tests {
                 stated.message
             );
         }
+    }
+
+    /// The ceiling the framework's own constraint walk stores a clause's value under
+    /// (`MAX_ECHOED_VALUE` in `aws_smithy_schema_server::constraints`, which is private):
+    /// a longer value reaches this seam already elided, which is what the rows below hand
+    /// over so each one is the violation that walk would really have written.
+    const FRAMEWORK_ECHO_CEILING: usize = 256;
+
+    /// The violation the framework writes for a `ResourceARN` longer than the modelled
+    /// maximum, with its value elided exactly as that walk elides it.
+    fn over_long_resource_arn(value: &str) -> Violation {
+        violation(
+            crate::state::RESOURCE_ARN_MEMBER,
+            ViolationKind::MaxLength(1011),
+            Some(&service_common::validation::quoted_echo_up_to(
+                value,
+                FRAMEWORK_ECHO_CEILING,
+            )),
+        )
+    }
+
+    /// RULE: a requirement the SERVICE applies to a member is stated beside the modelled
+    /// requirements the same member broke, with the member's expression ahead of its bounds —
+    /// and a value the published expression admits earns no clause of its own.
+    ///
+    /// The rows differ along what the over-long value IS: junk, a well-formed ARN of each
+    /// resource type the expression admits, one scoped to a session, and ARNs whose head the
+    /// expression excludes.
+    #[test]
+    fn a_requirement_the_service_applies_is_stated_beside_the_modelled_ones() {
+        /// One character past the modelled maximum on `AmazonResourceName`.
+        const OVER_LONG: usize = 1012;
+
+        /// An ARN of `resource`, padded with admitted resource-name characters to `OVER_LONG`.
+        fn long_arn(resource: &str) -> String {
+            let head = format!("arn:aws:athena:us-east-1:000000000000:{resource}");
+            format!("{head}{}", "a".repeat(OVER_LONG.saturating_sub(head.len())))
+        }
+
+        // (case, the value the request carried, whether the published expression admits it)
+        let rows: Vec<(&str, String, bool)> = vec![
+            ("no ARN at all", "x".repeat(OVER_LONG), false),
+            (
+                "a value of multi-byte characters, whose elision ends on a character boundary",
+                "ü".repeat(OVER_LONG),
+                false,
+            ),
+            ("a workgroup ARN", long_arn("workgroup/"), true),
+            ("a data catalog ARN", long_arn("datacatalog/"), true),
+            (
+                "a capacity reservation ARN",
+                long_arn("capacity-reservation/"),
+                true,
+            ),
+            (
+                "an ARN scoped to a session",
+                format!(
+                    "arn:aws:athena:us-east-1:000000000000:workgroup/{}/session/s-0f1e2d3c4b5a",
+                    "w".repeat(OVER_LONG)
+                ),
+                true,
+            ),
+            (
+                "a resource type the expression does not admit",
+                long_arn("session/"),
+                false,
+            ),
+            (
+                "another vendor",
+                format!(
+                    "arn:aws:glue:us-east-1:000000000000:workgroup/{}",
+                    "a".repeat(OVER_LONG)
+                ),
+                false,
+            ),
+            (
+                "an account that is not twelve digits",
+                format!(
+                    "arn:aws:athena:us-east-1:12345:workgroup/{}",
+                    "a".repeat(OVER_LONG)
+                ),
+                false,
+            ),
+        ];
+
+        let length_clause = format!(
+            "Value at '{}' failed to satisfy constraint: Member must have length less than \
+             or equal to 1011",
+            crate::state::RESOURCE_ARN_MEMBER
+        );
+        let pattern_clause = format!(
+            "Value at '{}' failed to satisfy constraint: Member must satisfy regular \
+             expression pattern: {}",
+            crate::state::RESOURCE_ARN_MEMBER,
+            crate::state::RESOURCE_ARN_PATTERN
+        );
+        for (case, value, admitted) in rows {
+            let stated = stated_refusal(&Refusal::Invalid(vec![over_long_resource_arn(&value)]))
+                .unwrap_or_else(|| panic!("case {case:?}: expected the refusal to be stated"));
+            let expected = if admitted {
+                format!("1 validation error detected: {length_clause}")
+            } else {
+                // The expression first, then the bound it also broke.
+                format!("2 validation errors detected: {pattern_clause}; {length_clause}")
+            };
+            assert_eq!(
+                stated.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                stated.message
+            );
+        }
+    }
+
+    /// RULE: the requirement the service applies is stated ONCE, and never where the walk
+    /// already reported it or where the member carried no value at all.
+    #[test]
+    fn the_requirement_the_service_applies_is_stated_once() {
+        let already_stated = stated_refusal(&Refusal::Invalid(vec![violation(
+            crate::state::RESOURCE_ARN_MEMBER,
+            ViolationKind::Pattern(crate::state::RESOURCE_ARN_PATTERN.to_string()),
+            Some("not-an-arn"),
+        )]))
+        .expect("expected the refusal to be stated");
+        assert!(
+            already_stated
+                .message
+                .starts_with("1 validation error detected: "),
+            "expected the expression stated once, got {:?}",
+            already_stated.message
+        );
+
+        let absent = stated_refusal(&Refusal::Invalid(vec![violation(
+            crate::state::RESOURCE_ARN_MEMBER,
+            ViolationKind::MissingRequiredMember,
+            None,
+        )]))
+        .expect("expected the refusal to be stated");
+        assert_eq!(
+            absent.message,
+            format!(
+                "1 validation error detected: Value null at '{}' failed to satisfy \
+                 constraint: Member must not be null",
+                crate::state::RESOURCE_ARN_MEMBER
+            ),
+            "expected the absence alone, got {:?}",
+            absent.message
+        );
     }
 
     /// RULE: a refusal that is not about the request's VALUES keeps the framework's own code

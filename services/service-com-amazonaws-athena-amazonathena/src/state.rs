@@ -273,6 +273,14 @@ use crate::ops::types::{
 pub const WORK_GROUP_STATE_ENABLED: &str = "ENABLED";
 /// The other `WorkGroupState`; see [`WORK_GROUP_STATE_ENABLED`].
 pub const WORK_GROUP_STATE_DISABLED: &str = "DISABLED";
+/// The third value the service PUBLISHES in that set, which the model declares on no shape
+/// (`WorkGroupState` lists `ENABLED` and `DISABLED` alone).
+///
+/// Read only where the service lists the set it publishes for the member
+/// ([`crate::service::input_validation::STATED_ENUM_VALUE_SETS`]): which values the member
+/// ADMITS is the enumerated type the member targets, so naming this one in the published set
+/// does not widen what a request may carry.
+pub const WORK_GROUP_STATE_PENDING: &str = "PENDING";
 
 /// The engine version that asks Athena to choose one.
 ///
@@ -1390,6 +1398,16 @@ pub fn create_complete_at(catalog_type: &str, now: SystemTime) -> SystemTime {
 /// told to satisfy is the model's own text.
 pub const CATALOG_NAME_PATTERN: &str =
     r"^[\u0020-\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF\t]*$";
+
+/// The modelled `@pattern` every `S3Uri` member of this model carries, as the model wrote it
+/// (`smithy_query(query="shape",shape="S3Uri",model_path="services/service-com-amazonaws-athena-amazonathena/smithy-model/com-amazonaws-athena-amazonathena.json")`)
+/// — the three addressings of one Amazon S3 object.
+///
+/// Named here because the service PUBLISHES this one as written, anchors included
+/// ([`crate::service::input_validation::PATTERNS_PUBLISHED_AS_DECLARED`]): the clause a value
+/// outside it is refused with quotes the expression the model declares rather than the
+/// expression inside its whole-value anchors.
+pub const S3_URI_PATTERN: &str = r"^(https|s3|S3)://([^/]+)/?(.*)$";
 
 /// Whether `ch` is a character the class [`CATALOG_NAME_PATTERN`] and
 /// [`NOTEBOOK_NAME_PATTERN`] both write admits.
