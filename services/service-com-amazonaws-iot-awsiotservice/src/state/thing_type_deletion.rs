@@ -173,3 +173,255 @@ impl ComAmazonawsIotAwsiotserviceState {
         Ok(ThingTypeDeletion::Removed)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::time::{Duration, SystemTime};
+
+    use super::{ThingTypeDeletion, ThingTypeDeletionRefusal, DEPRECATION_EFFECTIVE_SPAN};
+    use crate::state::{
+        ComAmazonawsIotAwsiotserviceState, RegisteredThing, RegisteredThingType,
+        ThingConfiguration, ThingTypeConfiguration,
+    };
+
+    /// The region every fixture record's ARN is minted for.
+    const REGION: &str = "us-east-1";
+
+    /// The wait the refusal's own sentence names — "Please wait for 5 minutes after
+    /// deprecation and then retry" — read here as the OUTER bound a row may sit at: a caller
+    /// that waits it out always succeeds, and a caller that retries sooner must not have to
+    /// wait it out, which is the rule these rows are about.
+    const SENTENCE_WAIT: Duration = Duration::from_secs(5 * 60);
+
+    /// A registry holding one thing type deprecated `elapsed` before the instant the delete
+    /// is made at, with one thing per name in `things` associated with it. Returns the
+    /// registry and that instant.
+    fn registry(
+        thing_type_name: &str,
+        elapsed: Duration,
+        things: &[&str],
+    ) -> (ComAmazonawsIotAwsiotserviceState, SystemTime) {
+        // A base far from the epoch, so a row that dates a deprecation AHEAD of the delete
+        // is representable too.
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let deprecated_at = now
+            .checked_sub(elapsed)
+            .expect("an instant that far back is representable");
+        let mut state = ComAmazonawsIotAwsiotserviceState::default();
+        let mut thing_type = RegisteredThingType::new(
+            thing_type_name.to_string(),
+            "a1b2c3".to_string(),
+            crate::state::thing_type_arn(REGION, thing_type_name),
+            ThingTypeConfiguration::default(),
+            BTreeMap::new(),
+            deprecated_at,
+        );
+        thing_type.deprecation_date = Some(deprecated_at);
+        state
+            .thing_types
+            .insert(thing_type_name.to_string(), thing_type);
+        for thing_name in things {
+            state.things.insert(
+                (*thing_name).to_string(),
+                RegisteredThing::new(
+                    (*thing_name).to_string(),
+                    format!("{thing_name}-id"),
+                    crate::state::thing_arn(REGION, thing_name),
+                    ThingConfiguration {
+                        thing_type_name: Some(thing_type_name.to_string()),
+                        ..ThingConfiguration::default()
+                    },
+                ),
+            );
+        }
+        (state, now)
+    }
+
+    /// The thing type names every table runs over: the forms and lengths `ThingTypeName`
+    /// admits (`smithy_query` shape `ThingTypeName`: `length 1..128`, `pattern
+    /// ^[a-zA-Z0-9:_-]+$`), so no row stands on one spelling.
+    fn thing_type_names() -> Vec<(&'static str, String)> {
+        vec![
+            ("a single-character name", "t".to_string()),
+            (
+                "a name carrying every admitted character class",
+                "Sensor:Type_9-x".to_string(),
+            ),
+            ("a name at the modelled maximum length", "n".repeat(128)),
+        ]
+    }
+
+    /// RULE: the wait a delete is gated by after a deprecation is the transition this
+    /// service's own clock owes — refused until that span has passed from the recorded
+    /// instant and accepted from it onwards — so a caller that simply retries completes the
+    /// documented deprecate-then-delete procedure instead of having to wait out the minutes
+    /// the refusal's sentence names.
+    #[test]
+    fn a_deprecation_settles_at_the_services_own_span_not_at_the_sentences_minutes() {
+        // The rows span where the delete falls relative to the deprecation: on the instant
+        // itself, a hair short of the span, exactly on it, and then at instants a wait of
+        // minutes would still be refusing — including one second short of the five minutes
+        // the refusal's own sentence names, and past them.
+        let rows: Vec<(&str, Duration, bool)> = vec![
+            ("the instant of the deprecation", Duration::ZERO, false),
+            (
+                "a millisecond short of the service's own span",
+                DEPRECATION_EFFECTIVE_SPAN - Duration::from_millis(1),
+                false,
+            ),
+            (
+                "exactly the service's own span",
+                DEPRECATION_EFFECTIVE_SPAN,
+                true,
+            ),
+            ("five seconds after the deprecation", Duration::from_secs(5), true),
+            ("twenty seconds after the deprecation", Duration::from_secs(20), true),
+            ("a minute after the deprecation", Duration::from_secs(60), true),
+            (
+                "a second short of the minutes the sentence names",
+                SENTENCE_WAIT - Duration::from_secs(1),
+                true,
+            ),
+            (
+                "a second past the minutes the sentence names",
+                SENTENCE_WAIT + Duration::from_secs(1),
+                true,
+            ),
+        ];
+
+        for (name_case, thing_type_name) in thing_type_names() {
+            for (row, elapsed, accepted) in &rows {
+                let case = format!("{name_case} / {row}");
+                let (mut state, now) = registry(&thing_type_name, *elapsed, &[]);
+                let outcome = state.delete_thing_type(&thing_type_name, now);
+                if *accepted {
+                    assert!(
+                        matches!(outcome, Ok(ThingTypeDeletion::Removed)),
+                        "case {case:?}: the delete must remove the type, got {outcome:?}"
+                    );
+                    assert!(
+                        !state.thing_types.contains_key(&thing_type_name),
+                        "case {case:?}: the removed type must leave the registry, got {:?}",
+                        state.thing_types.keys().collect::<Vec<_>>()
+                    );
+                } else {
+                    let Err(ThingTypeDeletionRefusal::WithinDeprecationWait(refused_name)) =
+                        &outcome
+                    else {
+                        panic!(
+                            "case {case:?}: a delete inside the span must be refused as a \
+                             deprecation that has not settled, got {outcome:?}"
+                        );
+                    };
+                    assert_eq!(
+                        refused_name, &thing_type_name,
+                        "case {case:?}: the refusal must name the type the request named, got \
+                         {refused_name:?}"
+                    );
+                    // A refused delete writes nothing: the type survives, still deprecated.
+                    let survivor = state
+                        .thing_types
+                        .get(&thing_type_name)
+                        .unwrap_or_else(|| panic!("case {case:?}: the type must survive"));
+                    assert!(
+                        survivor.is_deprecated(),
+                        "case {case:?}: the survivor must still be deprecated, got {survivor:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// RULE: once the deprecation has settled the delete is decided by the STATE the
+    /// account holds — a thing still naming the type is the step the refusal states, and the
+    /// same delete goes through once nothing names it — so no refusal is left that only the
+    /// clock could clear.
+    #[test]
+    fn a_settled_deprecation_leaves_only_the_associated_things_step() {
+        // The rows differ in how many things name the type; the delete is made well past the
+        // service's own span in every one, so the wait is never what is outstanding.
+        for (case, things) in [
+            ("one associated thing", vec!["sensor-a"]),
+            (
+                "three associated things",
+                vec!["sensor-b", "sensor-c", "sensor-d"],
+            ),
+        ] {
+            let thing_type_name = "fleet-sensor";
+            let (mut state, now) = registry(thing_type_name, Duration::from_secs(60), &things);
+
+            let refused = state.delete_thing_type(thing_type_name, now);
+            let Err(ThingTypeDeletionRefusal::AssociatedThings(refused_name)) = &refused else {
+                panic!(
+                    "case {case:?}: a settled deprecation with things on the type must be \
+                     refused for those things, got {refused:?}"
+                );
+            };
+            assert_eq!(
+                refused_name, thing_type_name,
+                "case {case:?}: the refusal must name the type the request named, got \
+                 {refused_name:?}"
+            );
+            assert!(
+                state.thing_types.contains_key(thing_type_name),
+                "case {case:?}: a refused delete must leave the type in the registry"
+            );
+
+            // Every thing stops naming the type, which is the only step left: the delete the
+            // same instant then goes through, so the caller never waits on the clock again.
+            for thing_name in &things {
+                let thing = state
+                    .things
+                    .get_mut(*thing_name)
+                    .unwrap_or_else(|| panic!("case {case:?}: the fixture holds {thing_name}"));
+                thing.configuration.thing_type_name = None;
+            }
+            let deleted = state.delete_thing_type(thing_type_name, now);
+            assert!(
+                matches!(deleted, Ok(ThingTypeDeletion::Removed)),
+                "case {case:?}: a delete with nothing naming the type must succeed, got \
+                 {deleted:?}"
+            );
+            assert!(
+                !state.thing_types.contains_key(thing_type_name),
+                "case {case:?}: the removed type must leave the registry"
+            );
+        }
+    }
+
+    /// RULE: a deprecation instant the clock has not reached has not settled either, so the
+    /// delete is refused rather than accepted on a negative elapsed span.
+    #[test]
+    fn a_deprecation_dated_ahead_of_the_delete_has_not_settled() {
+        for (case, ahead) in [
+            ("a second ahead of the delete", Duration::from_secs(1)),
+            ("an hour ahead of the delete", Duration::from_secs(3_600)),
+        ] {
+            let thing_type_name = "sensor-type";
+            let (mut state, now) = registry(thing_type_name, Duration::ZERO, &[]);
+            let deprecated_at = now
+                .checked_add(ahead)
+                .expect("an instant that far ahead is representable");
+            state
+                .thing_types
+                .get_mut(thing_type_name)
+                .expect("the fixture holds the type")
+                .deprecation_date = Some(deprecated_at);
+
+            let outcome = state.delete_thing_type(thing_type_name, now);
+            assert!(
+                matches!(
+                    outcome,
+                    Err(ThingTypeDeletionRefusal::WithinDeprecationWait(_))
+                ),
+                "case {case:?}: a deprecation the clock has not reached must refuse the \
+                 delete, got {outcome:?}"
+            );
+            assert!(
+                state.thing_types.contains_key(thing_type_name),
+                "case {case:?}: a refused delete must leave the type in the registry"
+            );
+        }
+    }
+}
