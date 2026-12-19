@@ -6,9 +6,11 @@
 //!
 //! RULE under test: **an operation that RESOLVES a `NetworkInterfaceId` refuses an id no
 //! interface of the account answers to with HTTP 400 `InvalidNetworkInterfaceID.NotFound` and
-//! EC2's own noun for the resource — `The networkInterface ID '<id>' does not exist` — over
-//! the id the REQUEST sent.** The sentence belongs to the resource rather than to one
-//! operation, so every operation that looks an interface id up states it the same way.
+//! `The <noun> '<id>' does not exist` over the id the REQUEST sent, where the NOUN is the one
+//! that operation itself names the resource by** — `interface ID` for the IPv6 assignment,
+//! `networkInterface ID` for the operations that word it that way. The class, the status and
+//! the echoed id are the resource's; which noun fills the sentence is the operation's, so a
+//! single shared sentence is what goes wrong.
 //!
 //! The rows span what the rule generalises over: which operation resolved the id (an IPv6
 //! assignment, an IPv4 assignment, an unassignment, an attribute read and a delete — a read
@@ -36,6 +38,8 @@ struct Resolver {
     case: &'static str,
     action: &'static str,
     extra: fn() -> Vec<Param>,
+    /// The noun this operation names the interface by in its not-found sentence.
+    noun: &'static str,
 }
 
 /// Every operation this suite drives, each reaching the interface lookup.
@@ -45,32 +49,37 @@ fn resolvers() -> Vec<Resolver> {
             case: "an IPv6 assignment",
             action: "AssignIpv6Addresses",
             extra: || vec![param("Ipv6AddressCount", "1")],
+            noun: "interface ID",
         },
         Resolver {
             case: "an IPv4 assignment",
             action: "AssignPrivateIpAddresses",
             extra: || vec![param("SecondaryPrivateIpAddressCount", "1")],
+            noun: "networkInterface ID",
         },
         Resolver {
             case: "an unassignment",
             action: "UnassignPrivateIpAddresses",
             extra: || vec![param("PrivateIpAddress.1", "10.0.0.5")],
+            noun: "networkInterface ID",
         },
         Resolver {
             case: "an attribute read",
             action: "DescribeNetworkInterfaceAttribute",
             extra: || vec![param("Attribute", "description")],
+            noun: "networkInterface ID",
         },
         Resolver {
             case: "a delete",
             action: "DeleteNetworkInterface",
             extra: Vec::new,
+            noun: "networkInterface ID",
         },
     ]
 }
 
-/// RULE: every operation that resolves an interface id reports one that names nothing with the
-/// `networkInterface ID` sentence, over the id the request sent.
+/// RULE: every operation that resolves an interface id reports one that names nothing under
+/// the one class, in its OWN noun, over the id the request sent.
 #[tokio::test]
 async fn an_interface_id_that_resolves_to_nothing_is_reported_under_one_noun() {
     let (router, _engine) = emulator();
@@ -97,7 +106,10 @@ async fn an_interface_id_that_resolves_to_nothing_is_reported_under_one_noun() {
                  in {body}"
             );
             let message = error_message(&body);
-            let expected = format!("The networkInterface ID '{network_interface_id}' does not exist");
+            let expected = format!(
+                "The {} '{network_interface_id}' does not exist",
+                resolver.noun
+            );
             assert_eq!(
                 message, expected,
                 "case {case:?}: expected {expected:?}, got {message:?}"

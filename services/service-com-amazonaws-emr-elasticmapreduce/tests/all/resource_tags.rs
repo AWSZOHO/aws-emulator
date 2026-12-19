@@ -459,7 +459,9 @@ async fn add_tags_leaves_every_other_resource_alone() {
 /// refused. An empty `ClusterId` scopes nothing, so the `ResourceId` is resolved on its
 /// own — and so does any other value of it once the `ResourceId` names a resource this
 /// account holds: the scoping member is not the resource being tagged, so it is not
-/// resolved on that path.
+/// resolved on that path, and nothing of its LENGTH is answered for either — a scoping
+/// value at the modelled bound on the member and past it is accepted like every shorter
+/// one.
 #[tokio::test]
 async fn cluster_id_scopes_the_tag_operation() {
     let emr = Emr::new();
@@ -505,15 +507,19 @@ async fn cluster_id_scopes_the_tag_operation() {
 
     // A `ClusterId` this account holds no cluster for, beside a `ResourceId` that names
     // the cluster: the resource is the cluster, so the scoping member is never resolved and
-    // the tag is applied. Rows span the id forms a caller sends; a value that is no
-    // identifier at all is refused instead, whatever the `ResourceId` names
-    // (`tests/all/identifier_class_refusals.rs`).
+    // the tag is applied. Rows span the id forms a caller sends — an id no cluster answers
+    // to, the bare prefix, a value that is no identifier at all, one just below the bound
+    // the member's target declares, one AT that bound, one past it and one far past it —
+    // because the member decides nothing on this path, whatever it carries.
     let mut expected = vec![pair("stack", Some("Prod")), pair("team", Some("data"))];
     for (index, unknown) in [
         "j-ZZZZZZZZZZZZZ".to_string(),
         "j-".to_string(),
         "not-a-cluster-id".to_string(),
         format!("{cluster}{}", "Z".repeat(255 - cluster.chars().count())),
+        format!("{cluster}{}", "Z".repeat(256 - cluster.chars().count())),
+        format!("{cluster}{}", "Z".repeat(257 - cluster.chars().count())),
+        format!("{cluster}{}", "Z".repeat(1_024 - cluster.chars().count())),
     ]
     .into_iter()
     .enumerate()

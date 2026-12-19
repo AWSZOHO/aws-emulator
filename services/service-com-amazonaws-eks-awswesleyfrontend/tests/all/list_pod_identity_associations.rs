@@ -12,7 +12,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use service_com_amazonaws_eks_awswesleyfrontend::state::{is_association_id, MAX_CLUSTER_NAME_LEN};
+use service_com_amazonaws_eks_awswesleyfrontend::state::{
+    is_association_id, POD_IDENTITY_INVALID_NEXT_TOKEN_MESSAGE, MAX_CLUSTER_NAME_LEN,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 // The wire plumbing (one shared engine behind the production router, label
@@ -748,7 +750,9 @@ async fn paging_at_any_size_yields_every_association_exactly_once() {
     // The rows differ along HOW the token is foreign: not this encoding's
     // alphabet, an odd length, a well-formed encoding of bytes that are not an
     // id, and the hardest one — a hex encoding of a REAL association id that
-    // carries no provenance tag.
+    // carries no provenance tag. However it misses, the refusal is the POD
+    // IDENTITY plane's own sentence — the wording of this class belongs to the API
+    // plane serving the listing — and it echoes nothing of the token.
     let untagged: String = stored[0].bytes().map(|byte| format!("{byte:02x}")).collect();
     for case in ["not-hex", "zz", "abc", "ffffffffff", untagged.as_str()] {
         let answer =
@@ -763,6 +767,15 @@ async fn paging_at_any_size_yields_every_association_exactly_once() {
             Some("InvalidParameterException"),
             "case {case:?}: expected InvalidParameterException, got {:?}",
             answer.error_type
+        );
+        let message = answer.message();
+        assert_eq!(
+            message, POD_IDENTITY_INVALID_NEXT_TOKEN_MESSAGE,
+            "case {case:?}: expected this plane's page-token sentence, got {message:?}"
+        );
+        assert!(
+            !message.contains(case),
+            "case {case:?}: the sentence echoes nothing of the token, got {message:?}"
         );
     }
 
@@ -788,6 +801,12 @@ async fn paging_at_any_size_yields_every_association_exactly_once() {
         "case {other_listings_token:?}: another listing's token is foreign, got {:?} {:?}",
         answer.error_type,
         answer.body
+    );
+    let message = answer.message();
+    assert_eq!(
+        message, POD_IDENTITY_INVALID_NEXT_TOKEN_MESSAGE,
+        "case {other_listings_token:?}: expected this plane's page-token sentence, got \
+         {message:?}"
     );
 }
 

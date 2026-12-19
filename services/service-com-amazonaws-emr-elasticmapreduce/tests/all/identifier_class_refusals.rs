@@ -9,7 +9,8 @@
 //!
 //! THE RULE. An input member that names a resource by its id carries an id Amazon EMR
 //! minted, and the service checks the value against that class ITSELF — before the generic
-//! request validator reports any member's constraint and before anything is looked up:
+//! request validator reports any member's constraint and before anything is looked up — for
+//! every member the operation RESOLVES:
 //!
 //! 1. a value that FILLS the bound the member's target declares (`@length 0..256`), or goes
 //!    past it, is longer than any id the service mints and so names no resource at all: HTTP
@@ -24,7 +25,10 @@
 //!    request omitted all come after it;
 //! 4. a required identifier the request omitted ALTOGETHER is refused by the sentence an
 //!    unusable value of that member gets, with `null` in the value's place and the
-//!    discriminator its class publishes.
+//!    discriminator its class publishes;
+//! 5. a member the operation carries but does not RESOLVE is outside the rule: the
+//!    `ClusterId` that only "scopes the tag operation" is judged by nothing, at the bound or
+//!    past it, and the call is answered for the resource `ResourceId` names.
 //!
 //! The rows span what the rule generalises over: WHICH member carries the id (a cluster, a
 //! legacy job flow, an instance group, a session, a Studio, a notebook execution, an editor
@@ -81,23 +85,9 @@ struct Carrier {
 /// the two are judged in is asserted rather than assumed.
 fn carriers() -> Vec<Carrier> {
     vec![
-        // The cluster id a tag call scopes by, on a request that names no resource to tag
-        // and no tag to add either: both of those are refusals of their own, and the
-        // identifier is judged first.
-        Carrier {
-            operation: "AddTags",
-            member: "ClusterId",
-            path: "clusterId",
-            prefix: "j-",
-            beside: json!({}),
-        },
-        Carrier {
-            operation: "RemoveTags",
-            member: "ClusterId",
-            path: "clusterId",
-            prefix: "j-",
-            beside: json!({ "ResourceId": "j-ABCDEFGHIJKLM", "TagKeys": ["env"] }),
-        },
+        // The cluster id a tag call scopes by has NO row: that member is not an identifier
+        // either tag operation resolves, so no value of it is judged (see
+        // `a_tag_calls_scoping_cluster_id_is_not_judged_as_an_identifier`).
         // The cluster id a listing of instances names, beside an instance state outside the
         // filter's value set.
         Carrier {
@@ -308,10 +298,10 @@ async fn an_identifier_below_the_bound_reaches_the_handler() {
     );
 }
 
-/// RULE 4, and RULE 1 ahead of it: a tag call that names NO resource is refused by the
+/// RULE 4, and RULE 5 beside it: a tag call that names NO resource is refused by the
 /// sentence an unusable resource id gets, under the discriminator the tag plane publishes
-/// for the class — and the same call carrying an identifier past its bound is refused for
-/// the IDENTIFIER instead.
+/// for the class — and the scoping `ClusterId` the same call carries changes nothing about
+/// that answer, at the member's bound or past it, because neither tag operation resolves it.
 #[tokio::test]
 async fn a_tag_call_that_names_no_resource_is_refused_for_that_member() {
     let emr = Emr::new();
@@ -335,19 +325,22 @@ async fn a_tag_call_that_names_no_resource_is_refused_for_that_member() {
             "case {case:?}: expected the absent resource id's own sentence, got {payload}"
         );
 
-        // The same call, with a scoping cluster id past its bound: the identifier is judged
-        // first, so the resource the call does not name is not what the caller is told.
-        let scoping = id_of_length("j-", IDENTIFIER_BOUND);
-        let mut body = beside;
-        body["ClusterId"] = json!(&scoping);
-        let case = format!("{operation} naming no resource, scoped by an over-long id");
-        let (status, payload) = emr.call(operation, body).await;
-        assert_refused(&case, status, &payload, REQUEST_VALIDATION);
-        assert_eq!(
-            error_message(&payload),
-            format!("clusterId '{scoping}' is not valid."),
-            "case {case:?}: expected the identifier refusal, got {payload}"
-        );
+        // The same call, scoped by a cluster id at the member's bound and past it: the
+        // scoping member is judged by nothing, so the caller is told about the resource the
+        // call does not name, exactly as above.
+        for length in [IDENTIFIER_BOUND, IDENTIFIER_BOUND + 1] {
+            let scoping = id_of_length("j-", length);
+            let mut body = beside.clone();
+            body["ClusterId"] = json!(&scoping);
+            let case = format!("{operation} naming no resource, scoped by a {length}-character id");
+            let (status, payload) = emr.call(operation, body).await;
+            assert_refused(&case, status, &payload, SERVICE_ERROR);
+            assert_eq!(
+                error_message(&payload),
+                "Resource id 'null' is not valid.",
+                "case {case:?}: expected the absent resource id's own sentence, got {payload}"
+            );
+        }
     }
 }
 

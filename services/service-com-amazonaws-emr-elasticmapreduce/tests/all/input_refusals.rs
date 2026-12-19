@@ -196,25 +196,24 @@ fn cases(cluster: &str) -> Vec<Case> {
             }),
         ),
         // An IDENTIFIER member is Amazon EMR's own check rather than the validator's
-        // counted envelope: a value that fills the bound its member declares, or goes past
-        // it, is no id at all and is refused naming that member, ahead of the `ResourceId`
-        // the tag call names and of the list it carries (`service::identifier_class`). Both
-        // the published length and one past it are rows, so the boundary of the class is
-        // asserted from both sides.
-        refused_generic(
-            "a ClusterId at its maximum length",
+        // counted envelope — but only for a member the operation RESOLVES. The `ClusterId`
+        // of a tag call merely scopes it, so no value of it is judged: at the bound its
+        // member declares and past it, the call is served for the `ResourceId` it names
+        // (`service::identifier_class`, `service::unenforced_lengths`). Both the published
+        // length and one past it are rows, so the boundary of the class is asserted from
+        // both sides.
+        admitted(
+            "a scoping ClusterId at its maximum length",
             "AddTags",
-            "clusterId",
             json!({
                 "ResourceId": cluster,
                 "Tags": [{ "Key": "env", "Value": "test" }],
                 "ClusterId": longest_cluster_id,
             }),
         ),
-        refused_generic(
-            "a ClusterId one character past its maximum length",
+        admitted(
+            "a scoping ClusterId one character past its maximum length",
             "AddTags",
-            "clusterId",
             json!({
                 "ResourceId": cluster,
                 "Tags": [{ "Key": "env", "Value": "test" }],

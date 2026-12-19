@@ -16,10 +16,12 @@
 //! service, and a role whose permissions do not withholds the call, which is reported on
 //! the queue `Target.DeadLetterConfig.Arn` names under the refusal that service models.
 //!
-//! The rows span the class rather than one recorded case: they differ along the SPELLING
-//! `Target.Input` writes the operation's members in (the SDK request document's PascalCase
-//! and the model's own wire spelling) and along whether the execution role holds the
-//! action the call needs on the resource the request names.
+//! The rows span the class rather than one recorded case: they differ along whether the
+//! execution role holds the action the call needs on the resource the request names.
+//! `Target.Input` is written as an SDK request document keys the operation's members
+//! throughout, because that is the only spelling a write of such a target is served for
+//! (`tests/all/universal_target_missing_request_fields.rs` pins the refusal of the
+//! other).
 //!
 //! Nothing here waits for a fixed span: each wait watches for the CONDITION it expects
 //! until a generous deadline.
@@ -214,17 +216,6 @@ async fn given_schedule(
     );
 }
 
-/// How the row's `Target.Input` spells the invoked operation's members. Both reach the
-/// operation under the model's own name, so a row of each pins that the spelling is
-/// settled where the request is built rather than by the caller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Spelling {
-    /// The PascalCase an SDK request document writes (`ResourceArn`).
-    Pascal,
-    /// The model's own wire spelling (`resourceArn`).
-    Model,
-}
-
 /// What the row's execution role holds besides the dead-letter write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Held {
@@ -238,24 +229,16 @@ enum Held {
 /// One row of the table.
 struct Row {
     case: &'static str,
-    spelling: Spelling,
     held: Held,
 }
 
 const ROWS: &[Row] = &[
     Row {
         case: "a tag write the role allows, written as an SDK request document",
-        spelling: Spelling::Pascal,
-        held: Held::TheCall,
-    },
-    Row {
-        case: "the same call written in the model's own spelling",
-        spelling: Spelling::Model,
         held: Held::TheCall,
     },
     Row {
         case: "a tag write the role holds only on another configuration",
-        spelling: Spelling::Pascal,
         held: Held::TheCallElsewhere,
     },
 ];
@@ -315,16 +298,13 @@ async fn a_universal_broker_target_occurrence_is_delivered_or_dead_lettered() {
             &held,
         )
         .await;
-        let input = match row.spelling {
-            Spelling::Pascal => json!({
-                "ResourceArn": configuration,
-                "Tags": { TAG_KEY: marker(index) },
-            }),
-            Spelling::Model => json!({
-                "resourceArn": configuration,
-                "tags": { TAG_KEY: marker(index) },
-            }),
-        }
+        // The request document's own spelling of the invoked operation's members, which
+        // is what a write of such a target is served for; the builder maps it onto that
+        // model's wire names.
+        let input = json!({
+            "ResourceArn": configuration,
+            "Tags": { TAG_KEY: marker(index) },
+        })
         .to_string();
         let schedule = format!("mq-universal-{index}");
         given_schedule(

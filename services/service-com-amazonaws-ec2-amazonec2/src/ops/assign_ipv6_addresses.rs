@@ -256,14 +256,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.materialize_due_transitions();
 
         // "The ID of the network interface" (`NetworkInterfaceId`): an id the account holds
-        // no interface for is a refusal — there is nothing to assign to. Worded the way every
-        // operation that RESOLVES an interface id words this class, the IPv4 assignment
-        // beside this one included ([`crate::state::invalid_network_interface_id_not_found`]):
-        // the `networkInterface ID` does not exist, EC2's own noun for the resource.
+        // no interface for is a refusal — there is nothing to assign to. WHICH noun the
+        // sentence names the resource by belongs to THIS operation, read off its own recorded
+        // refusal: this one says `interface ID`
+        // ([`crate::state::invalid_interface_id_not_found`]), where the describes, the delete
+        // and the IPv4 assignment beside it say `networkInterface ID`
+        // ([`crate::state::invalid_network_interface_id_not_found`]).
         let Some(interface) = store.network_interfaces.get(network_interface_id) else {
-            return Err(state::invalid_network_interface_id_not_found(
-                network_interface_id,
-            ));
+            return Err(state::invalid_interface_id_not_found(network_interface_id));
         };
         let subnet_id = interface.subnet_id.clone().unwrap_or_default();
         let addresses_held_here = interface.ipv6_addresses.iter().flatten().count();

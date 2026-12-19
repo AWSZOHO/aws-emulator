@@ -14,6 +14,14 @@
 //! gets wrong beside it — a required member the request omitted, a filter value outside a
 //! modelled enum, a value inside a nested structure the model bounds.
 //!
+//! The class is applied to a member the operation RESOLVES — the member that names the
+//! resource the call is about. A member an operation carries but reads nothing for is not
+//! judged by it: the `ClusterId` of a tag operation only "scopes the tag operation"
+//! (`AddTags$ClusterId` / `RemoveTags$ClusterId` doc) beside the `ResourceId` that names the
+//! resource being tagged, and such a call is recorded being ACCEPTED with a scoping value at
+//! the member's bound and past it, the tags landing on the resource `ResourceId` named. Those
+//! pairs are listed in [`SCOPING_MEMBERS`].
+//!
 //! A value of that class the service merely holds no resource under is the other half of the
 //! division, and stays where it is: the resource refusal the surface that owns an id of that
 //! form answers, from the handler that resolved it.
@@ -26,9 +34,9 @@
 //! token — two letters, a hyphen and a body of base-36 digits — so a value that FILLS the
 //! bound its member declares is longer than any id the service could have minted and names
 //! no resource at all. The recorded refusals are of values at that bound and past it, on
-//! the cluster id a tag call scopes by, the cluster id a listing of instances names, the
-//! persistent-application-UI id a read names and the editor id a notebook-execution listing
-//! filters by, and each is Amazon EMR's own member-named sentence rather than the validator's
+//! the cluster id a listing of instances names, the persistent-application-UI id a read names
+//! and the editor id a notebook-execution listing filters by, and each is Amazon EMR's own
+//! member-named sentence rather than the validator's
 //! counted envelope — so the class admits a value only BELOW the bound, and the bound is per
 //! member, read off the member's own target.
 //!
@@ -116,6 +124,18 @@ const IDENTIFIER_MEMBERS: &[IdentifierMember] = &[
     },
 ];
 
+/// Every `(operation, member)` pair where the operation carries an identifier member it does
+/// not RESOLVE, so no value of it is judged against the class.
+///
+/// Source: `smithy_query(query="operation", operation="AddTags,RemoveTags")` — both take
+/// `ResourceId` (required, "the Amazon EMR resource identifier to which tags will be added")
+/// beside an OPTIONAL `ClusterId` that only "scopes the tag operation", and a tag call is
+/// recorded being accepted with a scoping value at that member's bound and past it. The
+/// length the bound would refuse never reaches the walk either
+/// ([`super::unenforced_lengths`]), so the member is served exactly as it was sent and the
+/// handler decides what to scope by.
+const SCOPING_MEMBERS: &[(&str, &str)] = &[("AddTags", "ClusterId"), ("RemoveTags", "ClusterId")];
+
 /// A member as a validator member path spells it: the wire spelling with its first letter
 /// lower cased (`PersistentAppUIId` -> `persistentAppUIId`), which is how Amazon EMR names
 /// the member in the sentence that refuses its value.
@@ -128,54 +148,68 @@ fn as_a_member_path(member: &str) -> String {
 }
 
 /// The sentence this service refuses `req` with when one of the identifier members its body
-/// carries is outside the class that member's ids are drawn from.
+/// carries, and the operation `key` names RESOLVES, is outside the class that member's ids
+/// are drawn from.
 ///
 /// `None` for every other request: an operation carrying no such member, a request carrying
-/// none of them, an identifier of the class, a value the member's modelled type cannot be
-/// read from as a string at all (which stays the layer that refuses it), and a body that is
-/// not a JSON object.
+/// none of them, an identifier of the class, a member the operation only SCOPES by
+/// ([`SCOPING_MEMBERS`]), a value the member's modelled type cannot be read from as a string
+/// at all (which stays the layer that refuses it), and a body that is not a JSON object.
 #[must_use]
-pub fn refusal_of_an_unusable_identifier(req: &RtRequest) -> Option<String> {
+pub fn refusal_of_an_unusable_identifier(key: &str, req: &RtRequest) -> Option<String> {
     let body = req.body().bytes()?;
     let object = ::serde_json::from_slice::<::serde_json::Value>(body).ok()?;
-    unusable_identifier(&object).map(|(member, value)| {
+    unusable_identifier(key, &object).map(|(member, value)| {
         crate::state::malformed_identifier_message(&as_a_member_path(member), &value)
     })
 }
 
-/// The first identifier member of the request body `object` whose value is outside the class
-/// that member's ids are drawn from, beside the value as the request spelled it.
-fn unusable_identifier(object: &::serde_json::Value) -> Option<(&'static str, String)> {
-    IDENTIFIER_MEMBERS.iter().find_map(|identifier| {
-        let value = object.get(identifier.member)?.as_str()?;
-        (value.chars().count() >= identifier.bound)
-            .then(|| (identifier.member, value.to_string()))
-    })
+/// The first identifier member of the request body `object` that the operation `key` resolves
+/// and whose value is outside the class that member's ids are drawn from, beside the value as
+/// the request spelled it.
+fn unusable_identifier(
+    key: &str,
+    object: &::serde_json::Value,
+) -> Option<(&'static str, String)> {
+    IDENTIFIER_MEMBERS
+        .iter()
+        .filter(|identifier| {
+            !SCOPING_MEMBERS
+                .iter()
+                .any(|(operation, member)| *operation == key && *member == identifier.member)
+        })
+        .find_map(|identifier| {
+            let value = object.get(identifier.member)?.as_str()?;
+            (value.chars().count() >= identifier.bound)
+                .then(|| (identifier.member, value.to_string()))
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The sentence a refusal of `member` carrying `value` states, read through the whole
-    /// reading rather than through its parts.
-    fn refusal(member: &str, value: &str) -> Option<String> {
+    /// The sentence a refusal of `member` carrying `value` on `operation` states, read
+    /// through the whole reading rather than through its parts.
+    fn refusal(operation: &str, member: &str, value: &str) -> Option<String> {
         let object = ::serde_json::json!({ member: value });
-        unusable_identifier(&object).map(|(member, value)| {
+        unusable_identifier(operation, &object).map(|(member, value)| {
             crate::state::malformed_identifier_message(&as_a_member_path(member), &value)
         })
     }
 
-    /// RULE: a value of an identifier member is refused exactly when it reaches the bound
-    /// that member's target declares, and the sentence names the member as a validator path
-    /// spells it and quotes the value as sent.
+    /// RULE: a value of an identifier member the operation RESOLVES is refused exactly when
+    /// it reaches the bound that member's target declares, and the sentence names the member
+    /// as a validator path spells it and quotes the value as sent; a member the operation
+    /// only scopes by is not judged at all.
     ///
     /// The rows span the published bound, one below it, one past it, far past it, a
     /// multi-byte value counted in characters rather than bytes, the members the recorded
     /// refusals were NOT about (an instance group, an instance fleet, a session, a Studio, a
     /// notebook execution, a legacy job flow), a member whose own surface reads the whole
-    /// shape of its id instead, a member that carries no identifier at all and a value no
-    /// string member can be read from.
+    /// shape of its id instead, the scoping member of both tag operations at the bound and
+    /// past it, a member that carries no identifier at all and a value no string member can
+    /// be read from.
     #[test]
     fn an_identifier_is_refused_exactly_when_it_reaches_its_members_bound() {
         let at_bound = "Q".repeat(256);
@@ -185,108 +219,145 @@ mod tests {
         // 200 three-byte characters: 200 CHARACTERS, 600 bytes, so a bound counted in bytes
         // would refuse it and one counted in characters admits it.
         let wide = "\u{4e2d}".repeat(200);
-        // (case, the member, the value sent, the sentence the refusal must state)
-        let rows: Vec<(&str, &str, String, Option<String>)> = vec![
+        // (case, the operation, the member, the value sent, the sentence the refusal states)
+        let rows: Vec<(&str, &str, &str, String, Option<String>)> = vec![
             (
                 "a cluster id at the bound",
+                "DescribeCluster",
                 "ClusterId",
                 at_bound.clone(),
                 Some(format!("clusterId '{at_bound}' is not valid.")),
             ),
             (
                 "a cluster id one below the bound",
+                "DescribeCluster",
                 "ClusterId",
                 below_bound.clone(),
                 None,
             ),
             (
                 "a cluster id one past the bound",
+                "ListInstances",
                 "ClusterId",
                 past_bound.clone(),
                 Some(format!("clusterId '{past_bound}' is not valid.")),
             ),
             (
                 "a cluster id far past the bound",
+                "DescribeCluster",
                 "ClusterId",
                 far_past.clone(),
                 Some(format!("clusterId '{far_past}' is not valid.")),
             ),
             (
                 "a cluster id of multi-byte characters the bound admits",
+                "DescribeCluster",
                 "ClusterId",
                 wide.clone(),
                 None,
             ),
             (
+                "a scoping cluster id at the bound on a tag add",
+                "AddTags",
+                "ClusterId",
+                at_bound.clone(),
+                None,
+            ),
+            (
+                "a scoping cluster id past the bound on a tag add",
+                "AddTags",
+                "ClusterId",
+                past_bound.clone(),
+                None,
+            ),
+            (
+                "a scoping cluster id far past the bound on a tag removal",
+                "RemoveTags",
+                "ClusterId",
+                far_past.clone(),
+                None,
+            ),
+            (
                 "a persistent application UI id at the bound",
+                "DescribePersistentAppUI",
                 "PersistentAppUIId",
                 at_bound.clone(),
                 Some(format!("persistentAppUIId '{at_bound}' is not valid.")),
             ),
             (
                 "an editor id at the bound, which its own surface judges",
+                "ListNotebookExecutions",
                 "EditorId",
                 at_bound.clone(),
                 None,
             ),
             (
                 "an instance group id at the bound",
+                "ListInstances",
                 "InstanceGroupId",
                 at_bound.clone(),
                 Some(format!("instanceGroupId '{at_bound}' is not valid.")),
             ),
             (
                 "an instance fleet id past the bound",
+                "ListInstances",
                 "InstanceFleetId",
                 past_bound.clone(),
                 Some(format!("instanceFleetId '{past_bound}' is not valid.")),
             ),
             (
                 "a session id at the bound",
+                "GetSession",
                 "SessionId",
                 at_bound.clone(),
                 Some(format!("sessionId '{at_bound}' is not valid.")),
             ),
             (
                 "a Studio id at the bound",
+                "DescribeStudio",
                 "StudioId",
                 at_bound.clone(),
                 Some(format!("studioId '{at_bound}' is not valid.")),
             ),
             (
                 "a notebook execution id at the bound",
+                "DescribeNotebookExecution",
                 "NotebookExecutionId",
                 at_bound.clone(),
                 Some(format!("notebookExecutionId '{at_bound}' is not valid.")),
             ),
             (
                 "a job flow id at the bound",
+                "AddJobFlowSteps",
                 "JobFlowId",
                 at_bound.clone(),
                 Some(format!("jobFlowId '{at_bound}' is not valid.")),
             ),
             (
                 "an id Amazon EMR could have minted",
+                "DescribeCluster",
                 "ClusterId",
                 "j-ABCDEFGHIJKLM".to_string(),
                 None,
             ),
             (
                 "a member that names no resource, at the same length",
+                "CreateStudio",
                 "Name",
                 at_bound.clone(),
                 None,
             ),
             (
                 "a resource id, which carries no modelled bound",
+                "AddTags",
                 "ResourceId",
                 at_bound.clone(),
                 None,
             ),
         ];
 
-        for (case, member, sent, expected) in rows {
-            let said = refusal(member, &sent);
+        for (case, operation, member, sent, expected) in rows {
+            let said = refusal(operation, member, &sent);
             assert_eq!(
                 said, expected,
                 "case {case:?}: expected {expected:?}, got {said:?}"
@@ -305,7 +376,7 @@ mod tests {
                 ::serde_json::json!(["ClusterId"]),
             ),
         ] {
-            let said = unusable_identifier(&body);
+            let said = unusable_identifier("DescribeCluster", &body);
             assert!(
                 said.is_none(),
                 "case {case:?}: expected no refusal, got {said:?}"

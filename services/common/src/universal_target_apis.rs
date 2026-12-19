@@ -100,13 +100,16 @@ impl ServiceApis {
     /// this slice holds no required-member list for, about which nothing is
     /// claimed.
     ///
-    /// The document is the request a caller WROTE, so a member it carries names
-    /// the operation's own member ignoring case: an AWS SDK and the model it is
-    /// generated from spell one member two ways (`DBInstanceIdentifier` and
-    /// `dbInstanceIdentifier`), and the service that builds the call resolves
-    /// either to the same member. So a document that would be refused here is one
-    /// no call could be built from, and nothing a call IS built from is reported
-    /// missing.
+    /// The document is the request a caller WROTE, and a member of it is keyed by
+    /// the name an AWS SDK REQUEST DOCUMENT gives that member — the spelling
+    /// [`Self::required_input`] states — so the key is compared EXACTLY: a
+    /// document that keys the same member as the invoked model spells it
+    /// (`agentSpaceId` where the document's name is `AgentSpaceId`) carries no
+    /// member of that request, which is why a target written with the invoked
+    /// service's own wire spelling is reported missing the members it meant to
+    /// state. The ACTION is still matched ignoring case, because a universal
+    /// target's ARN names it in lower camel case and the model in upper camel
+    /// case.
     ///
     /// The members come back in the order [`Self::required_input`] states them,
     /// which is the order the operation's own model declares them required in, so
@@ -121,11 +124,7 @@ impl ServiceApis {
         let missing: Vec<&'static str> = required
             .iter()
             .copied()
-            .filter(|member| {
-                !carried
-                    .keys()
-                    .any(|written| written.eq_ignore_ascii_case(member))
-            })
+            .filter(|member| !carried.contains_key(*member))
             .collect();
         (!missing.is_empty()).then_some(missing)
     }
@@ -969,17 +968,17 @@ mod tests {
     );
 
     /// RULE: a request document is missing a required member when it carries no
-    /// member naming it, ignoring case — the model's own spelling and the SDK's
-    /// name the same member — and the members reported are in the order the
-    /// entry states them.
+    /// member keyed EXACTLY as an SDK request document names it — a document that
+    /// keys the member as the invoked model spells it states none of it — and the
+    /// members reported are in the order the entry states them.
     ///
     /// The rows span how many members are owed, which binding the missing one
     /// has, the spelling the document writes a member in, a document carrying
     /// everything, an empty document, and an operation nothing is claimed about.
     #[test]
-    fn a_missing_member_is_one_no_spelling_of_the_document_carries() {
+    fn a_missing_member_is_one_the_document_does_not_key_as_the_request_does() {
         // (case, service, action, the document's members, the members missing)
-        let rows: [MissingRow; 9] = [
+        let rows: [MissingRow; 10] = [
             (
                 "a tag write carrying only the body member",
                 "mq",
@@ -999,7 +998,7 @@ mod tests {
                 "mq",
                 "createTags",
                 &[("resourceArn", "arn:aws:mq:eu-west-2:000000000000:configuration:c-1"), ("tags", "{}")],
-                None,
+                Some(&["ResourceArn"]),
             ),
             (
                 "a tag removal carrying neither of the two it owes",
@@ -1039,6 +1038,13 @@ mod tests {
                 "securityagent",
                 "updateAgentSpace",
                 &[("agentSpaceId", "as-1")],
+                Some(&["AgentSpaceId"]),
+            ),
+            (
+                "the same update carrying it as the request document names it",
+                "securityagent",
+                "updateAgentSpace",
+                &[("AgentSpaceId", "as-1")],
                 None,
             ),
             (

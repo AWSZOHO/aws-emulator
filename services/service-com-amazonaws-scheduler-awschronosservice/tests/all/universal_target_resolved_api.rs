@@ -16,9 +16,8 @@
 //! `Invalid RequestJson provided. Reason Request payload is missing the following
 //! field(s): <Member>[, <Member>…].`, naming the members it is missing as an AWS SDK
 //! request document names them — the invoked model's member with its first character
-//! upper-cased. A payload NAMES a member of that request ignoring case, which is the
-//! reading the occurrence's own call is built with, so a payload keyed in the invoked
-//! model's wire form carries the same members and is served.
+//! upper-cased. A payload keyed in the invoked model's own wire form names NONE of those
+//! members, so it is refused for the ones it meant to state.
 //! Either refusal stores nothing: the schedule the refused create named does not resolve,
 //! and the schedule a refused update named still carries what the last accepted write left
 //! on it.
@@ -131,13 +130,14 @@ const ROWS: &[Row] = &[
         expected: Expected::Served,
     },
     Row {
-        // The payload names the operation's members ignoring case, which is how the
-        // occurrence's own call is built from it, so this is the same request.
+        // A request document keys a member by the request document's own name for it, so
+        // the same payload written in the invoked model's wire spelling states none of
+        // the members that request requires.
         case: "the same payload keyed as the invoked model's own wire form spells it",
         service: "securityagent",
         operation: "updateAgentSpace",
         input: Some(r#"{"agentSpaceId":"as-1","name":"renamed"}"#),
-        expected: Expected::Served,
+        expected: Expected::Missing(&["AgentSpaceId"]),
     },
     Row {
         case: "a payload carrying none of the one member the request requires",

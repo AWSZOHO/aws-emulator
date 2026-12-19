@@ -546,8 +546,11 @@ impl<Eng: Send + Sync + 'static> OperationScopedRefusal<Eng> {
             // class that member's ids are drawn from names no resource the service could
             // ever hold: it is refused as a bad REQUEST, ahead of the generic validator's
             // own envelope, ahead of the member checks below and ahead of every lookup
-            // ([`identifier_class`]).
-            if let Some(message) = identifier_class::refusal_of_an_unusable_identifier(req) {
+            // ([`identifier_class`]). A member the operation only SCOPES by is not an
+            // identifier it resolves, so nothing of its value is answered for there.
+            if let Some(message) =
+                identifier_class::refusal_of_an_unusable_identifier(operation, req)
+            {
                 if let Some(response) = validation_refusal_response(svc, req, message) {
                     return response;
                 }

@@ -3732,6 +3732,10 @@ pub fn invalid_network_interface_id_malformed<E>(network_interface_id: &str) -> 
 
 /// Refuse a request that named a network interface id no interface of the account has:
 /// HTTP 400 `InvalidNetworkInterfaceID.NotFound`.
+///
+/// The noun this sentence names the resource by is the OPERATION's, read off that operation's
+/// own recorded refusal: this is the `networkInterface ID` wording, and
+/// [`invalid_interface_id_not_found`] beside it is the `interface ID` one.
 pub fn invalid_network_interface_id_not_found<E>(network_interface_id: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_NETWORK_INTERFACE_ID_NOT_FOUND,
@@ -3741,17 +3745,17 @@ pub fn invalid_network_interface_id_not_found<E>(network_interface_id: &str) -> 
 }
 
 /// Refuse the same cause under the same code, worded the way the operations that name the
-/// resource `interface ID` in BOTH of their refusals word it: HTTP 400
-/// `InvalidNetworkInterfaceID.NotFound`, `The interface ID '<id>' does not exist`.
+/// resource `interface ID` word it: HTTP 400 `InvalidNetworkInterfaceID.NotFound`,
+/// `The interface ID '<id>' does not exist`.
 ///
 /// WHICH noun a refusal uses belongs to the OPERATION, read off that operation's own recorded
-/// refusal: the grant over an interface was recorded naming it `interface ID` whether the id
-/// is unreadable or merely names nothing ([`invalid_network_interface_id_malformed`] beside
-/// this), while every operation that RESOLVES an interface id — the describes, the
-/// attachment, the delete, the attribute change and both address assignments — words the
-/// not-found one `networkInterface ID` ([`invalid_network_interface_id_not_found`]) over the
-/// very same malformed sentence. The id is the REQUEST's, bounded by [`echoed_resource_id`]
-/// like every caller-chosen value this crate quotes back.
+/// refusal: the grant over an interface and the IPv6 assignment were recorded naming it
+/// `interface ID` ([`invalid_network_interface_id_malformed`] beside this words the malformed
+/// class the same way), while the describes, the attachment, the delete, the attribute change
+/// and the IPv4 assignment word the not-found one `networkInterface ID`
+/// ([`invalid_network_interface_id_not_found`]) over that very same malformed sentence. The id
+/// is the REQUEST's, bounded by [`echoed_resource_id`] like every caller-chosen value this
+/// crate quotes back.
 pub fn invalid_interface_id_not_found<E>(network_interface_id: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_NETWORK_INTERFACE_ID_NOT_FOUND,

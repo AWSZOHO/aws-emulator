@@ -21,9 +21,10 @@
 //! service, along the BINDING the invoked operation gives the missing member (a path
 //! label, a query parameter, a member of the body), along how many members are owed and
 //! how many of them the payload carries, and along the SPELLING the payload writes a
-//! member in — the request document's own and the invoked model's, which name the same
-//! member. The last rows are the payloads the service SERVES, which is what makes the
-//! rest falsifiable.
+//! member in — a request document keys a member by the request document's OWN name for
+//! it, so a payload written in the invoked model's spelling carries none of the members
+//! it meant to state. The last rows are the payloads the service SERVES, which is what
+//! makes the rest falsifiable.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -162,6 +163,25 @@ const ROWS: &[Row] = &[
         input: r#"{"AgentSpaceId":"as-1"}"#,
         missing: &["ApplicationId", "MemberType", "MembershipId"],
     },
+    Row {
+        // The invoked model spells its own members with a lower-cased first character
+        // (`agentSpaceId`), which is NOT how a request document keys them: a payload
+        // written that way states none of the members the request requires.
+        case: "an agent-space update keyed as the invoked model spells its members",
+        service: "securityagent",
+        operation: "updateAgentSpace",
+        input: r#"{"agentSpaceId":"as-1","name":"space"}"#,
+        missing: &["AgentSpaceId"],
+    },
+    Row {
+        // The same payload keyed as a tag write's is, in the invoked model's own
+        // spelling: the one member that request requires is missing from it too.
+        case: "a tag write keyed as the invoked model spells its members",
+        service: "mq",
+        operation: "createTags",
+        input: r#"{"resourceArn":"arn:aws:mq:eu-west-2:000000000000:configuration:c-1","tags":{"owner":"platform"}}"#,
+        missing: &["ResourceArn"],
+    },
     // The payloads the service SERVES.
     Row {
         case: "a tag write carrying the path label beside the body member",
@@ -171,12 +191,12 @@ const ROWS: &[Row] = &[
         missing: &[],
     },
     Row {
-        // The invoked model spells its own members with a lower-cased first character,
-        // and a payload naming the operation's member either way names the same member.
-        case: "the same request keyed as the invoked model spells its members",
-        service: "mq",
-        operation: "createTags",
-        input: r#"{"resourceArn":"arn:aws:mq:eu-west-2:000000000000:configuration:c-1","tags":{"owner":"platform"}}"#,
+        // The request document's own spelling of the same two members, which is what the
+        // invoked call is built from.
+        case: "an agent-space update keyed as the request document names its members",
+        service: "securityagent",
+        operation: "updateAgentSpace",
+        input: r#"{"AgentSpaceId":"as-1","Name":"space"}"#,
         missing: &[],
     },
     Row {

@@ -1019,14 +1019,14 @@ mod tests {
                 &[],
             ),
             (
-                // The document names the operation's member ignoring case, which is the
-                // same reading the INVOCATION makes of it, so a payload a call can be
-                // built from is not reported missing anything.
+                // A request document keys a member by the request document's own name for
+                // it, so a payload written in the invoked model's wire spelling states
+                // none of the members that request requires.
                 "the same payload keyed as the invoked model's wire form spells it",
                 "securityagent",
                 "updateAgentSpace",
                 Some(r#"{"agentSpaceId":"as-1","name":"renamed"}"#),
-                &[],
+                &["AgentSpaceId"],
             ),
             (
                 "a payload carrying none of it",

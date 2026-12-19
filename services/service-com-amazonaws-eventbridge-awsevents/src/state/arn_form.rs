@@ -59,11 +59,15 @@ pub fn is_event_bus_name(name: &str) -> bool {
 ///
 /// `ArchiveName` is `@length 1..48` with `@pattern ^[\.\-_A-Za-z0-9]+$`
 /// (`smithy_query(query="shape", shape="ArchiveName")`), so no archive of any
-/// account has a name outside that grammar and an ARN whose `archive/` segment is
-/// outside it names no archive.
+/// account was created under a name outside that grammar.
 pub const MAX_ARCHIVE_NAME_CHARS: usize = 48;
 
-/// Whether `name` is a name an archive can carry ([`MAX_ARCHIVE_NAME_CHARS`]).
+/// Whether `name` is a name an archive can be CREATED under
+/// ([`MAX_ARCHIVE_NAME_CHARS`]).
+///
+/// It is not what decides whether an ARN addresses an archive
+/// ([`super::archive_name_in_arn`]): a name outside this grammar names an archive
+/// that does not exist rather than no archive resource at all.
 pub fn is_archive_name(name: &str) -> bool {
     let length = name.chars().count();
     (1..=MAX_ARCHIVE_NAME_CHARS).contains(&length) && name.chars().all(is_name_character)

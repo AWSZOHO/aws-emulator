@@ -1887,14 +1887,17 @@ pub fn archive_arn(region: &str, name: &str) -> String {
 /// back: the name is the whole remainder after the `archive/` segment, so an ARN
 /// this service minted resolves to the archive it was minted for.
 ///
-/// That remainder has to be a name an archive can CARRY ([`is_archive_name`]):
-/// `ArchiveArn`'s modelled pattern constrains neither the resource type nor the
-/// text after it, so an ARN whose `archive/` segment is outside `ArchiveName`'s
-/// grammar — 1600 characters of it, say — names no archive of any account and is
-/// no archive ARN, exactly as [`event_bus_name_in_arn`] reads an event bus's.
+/// WHICH RESOURCE the ARN addresses is what this reading answers — `ArchiveArn`'s
+/// modelled pattern constrains neither the resource type nor the text after it
+/// beyond requiring one (`.+\/.+`), so an ARN addressing another kind of this
+/// service's resources names no archive. The name it carries is NOT held to
+/// `ArchiveName`'s own grammar ([`is_archive_name`], which bounds what a create may
+/// mint): an archive ARN whose name no archive of this account was created under
+/// still names an archive, one that does not exist, which is what the caller is
+/// told ([`no_such_archive`]).
 pub fn archive_name_in_arn(arn: &str) -> Option<&str> {
     let (prefix, name) = arn.split_once(":archive/")?;
-    (prefix.starts_with("arn:") && is_archive_name(name)).then_some(name)
+    (prefix.starts_with("arn:") && !name.is_empty()).then_some(name)
 }
 
 /// `arn:aws:events:<region>:<account>:replay/<name>`.

@@ -214,7 +214,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A `nextToken` names the association to resume AFTER. One this service did
         // not issue — including one another listing of this service issued, which is
         // what the token's listing scope separates — is a bad parameter, not an empty
-        // page.
+        // page. The sentence is the POD IDENTITY plane's own
+        // ([`state::POD_IDENTITY_INVALID_NEXT_TOKEN_MESSAGE`]), not the
+        // cluster-management plane's: the wording belongs to the plane serving the
+        // listing.
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(
@@ -225,7 +228,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 InvalidParameterException {
                                     cluster_name: Some(input.cluster_name.clone()),
                                     message: Some(
-                                        state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                                        state::POD_IDENTITY_INVALID_NEXT_TOKEN_MESSAGE.to_string(),
                                     ),
                                     ..Default::default()
                                 },

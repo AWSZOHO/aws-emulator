@@ -584,7 +584,8 @@ async fn assert_protected_against_deletion(
 // on every paginated listing this service serves, worded in the sentence the API
 // PLANE serving that listing states such a refusal in: the cluster-management
 // listings in Amazon EKS's page-token sentence, the capability API in the fault
-// alone, and the Kubernetes access-entry
+// alone, the pod identity listing in the member with its definite article, and the
+// Kubernetes access-entry
 // listings in the "The specified <member> is invalid: <reason>" form that plane
 // words a bad request member with.
 // ---------------------------------------------------------------------------
@@ -608,6 +609,10 @@ const ACCESS_ENTRY_PLANE_SENTENCE: &str = "The specified nextToken is invalid: u
 /// The sentence the managed-CAPABILITY listing refuses it with: the fault alone,
 /// lower-cased and unpunctuated, naming neither the listing nor the token.
 const CAPABILITY_PLANE_SENTENCE: &str = "invalid nextToken";
+
+/// The sentence the POD IDENTITY listing refuses it with: the member with its definite
+/// article and no terminal stop.
+const POD_IDENTITY_PLANE_SENTENCE: &str = "The nextToken is not valid or expired";
 
 #[tokio::test]
 async fn a_page_token_no_listing_minted_is_a_malformed_parameter_on_every_listing() {
@@ -777,7 +782,7 @@ async fn a_page_token_no_listing_minted_is_a_malformed_parameter_on_every_listin
             "ListPodIdentityAssociations",
             format!("/clusters/{CLUSTER}/pod-identity-associations"),
             Transport::Query,
-            CLUSTER_PLANE_SENTENCE,
+            POD_IDENTITY_PLANE_SENTENCE,
         ),
         (
             "ListAssociatedAccessPolicies",

@@ -723,10 +723,10 @@ async fn an_assignment_it_cannot_make_is_refused_and_records_nothing() {
     // The wording of each of the two id refusals, which a client reads to tell a typo from a
     // resource it does not hold: a value this operation cannot read as an id at all is the
     // `interface ID` that is malformed, and an id the account holds no interface under is the
-    // `networkInterface ID` that does not exist — EC2's own noun for the resource, the one
-    // every operation that RESOLVES an interface id states that class in. The rows span both
-    // refusal classes and both id widths EC2 issues, so neither sentence is pinned to a single
-    // value.
+    // `interface ID` that does not exist — THIS operation's own noun for the resource in both
+    // of its id refusals, where the describes, the delete and the IPv4 assignment beside it
+    // say `networkInterface ID` in the not-found one. The rows span both refusal classes and
+    // both id widths EC2 issues, so neither sentence is pinned to a single value.
     for (row, network_interface_id, expected_message) in [
         (
             "a malformed id",
@@ -741,17 +741,17 @@ async fn an_assignment_it_cannot_make_is_refused_and_records_nothing() {
         (
             "a well-formed id naming nothing",
             "eni-0123456789abcdef0",
-            "The networkInterface ID 'eni-0123456789abcdef0' does not exist".to_string(),
+            "The interface ID 'eni-0123456789abcdef0' does not exist".to_string(),
         ),
         (
             "a well-formed SHORT id naming nothing",
             "eni-0a1b2c3d",
-            "The networkInterface ID 'eni-0a1b2c3d' does not exist".to_string(),
+            "The interface ID 'eni-0a1b2c3d' does not exist".to_string(),
         ),
         (
             "the all-zero id, which this resource reads as an id",
             "eni-00000000000000000",
-            "The networkInterface ID 'eni-00000000000000000' does not exist".to_string(),
+            "The interface ID 'eni-00000000000000000' does not exist".to_string(),
         ),
     ] {
         let (_, body) = assign_addresses(router, network_interface_id, &[], 1).await;

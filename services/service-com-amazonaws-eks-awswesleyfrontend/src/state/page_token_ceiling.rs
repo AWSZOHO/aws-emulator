@@ -19,6 +19,13 @@
 //! page. The position a token carries, and the check that only the listing that minted
 //! a token honours it, are the same for every listing of this service
 //! ([`super::encode_scoped_page_token`]).
+//!
+//! WHICH SENTENCE a listing states the refusal of a token it did not issue in belongs to
+//! the API PLANE serving it, not to the service: the pod identity plane's is
+//! [`POD_IDENTITY_INVALID_NEXT_TOKEN_MESSAGE`], the cluster-management plane's
+//! [`super::INVALID_NEXT_TOKEN_MESSAGE`], the Kubernetes access-entry plane's
+//! [`super::ACCESS_ENTRY_INVALID_NEXT_TOKEN_MESSAGE`] and the capability API's
+//! [`super::CAPABILITY_INVALID_NEXT_TOKEN_MESSAGE`].
 
 use sha2::{Digest, Sha256};
 
@@ -46,6 +53,15 @@ pub fn next_token_too_long_message() -> String {
 pub fn next_token_too_long(token: &str) -> bool {
     token.chars().count() > MAX_NEXT_TOKEN_LEN
 }
+
+/// The sentence a listing of the POD IDENTITY plane refuses a `nextToken` it did not
+/// issue with.
+///
+/// That plane states the member with its definite article and no terminal stop, which is
+/// neither the cluster-management plane's sentence
+/// ([`super::INVALID_NEXT_TOKEN_MESSAGE`]) nor either of the other two planes'. Entirely
+/// fixed text: the offending token is not echoed.
+pub const POD_IDENTITY_INVALID_NEXT_TOKEN_MESSAGE: &str = "The nextToken is not valid or expired";
 
 /// How wide the page token the ADD-ON listing mints is.
 ///

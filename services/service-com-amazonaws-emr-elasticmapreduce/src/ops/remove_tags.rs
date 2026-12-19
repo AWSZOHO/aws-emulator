@@ -161,9 +161,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Which resource the `ClusterId`/`ResourceId` pair names is the same question
         // for every tag operation, so it is answered in one place and this handler only
-        // takes the named keys off the set it hands back.
+        // takes the named keys off the set it hands back. The scoping `ClusterId` is taken
+        // as the caller SENT it, for the reason the tag add states
+        // ([`crate::service::unenforced_lengths`]).
+        let cluster_id = input.cluster_id.clone().or_else(|| {
+            crate::service::unenforced_lengths::value_as_sent(
+                crate::service::unenforced_lengths::CLUSTER_ID,
+            )
+        });
         let mut target = store
-            .tag_target_mut(input.cluster_id.as_deref(), &input.resource_id, now)
+            .tag_target_mut(cluster_id.as_deref(), &input.resource_id, now)
             .map_err(unresolved)?;
         let mut held = target.held();
         // "A list of tag keys to remove from the resource" (`RemoveTags$TagKeys` doc):
