@@ -5,13 +5,13 @@
 //! container instance attributes required by your task").
 //!
 //! Every feature a revision declares that only a container instance publishing a
-//! capability can serve contributes that capability's attribute, and NOTHING else does:
-//! there is no attribute required of a revision for its own sake, so a revision declaring
-//! no such feature requires none. The list is reported
+//! capability can serve contributes that capability's attribute, and NOTHING else does. The
+//! list is reported
 //! in the order Amazon ECS derives it: the capabilities each CONTAINER's own features need
 //! first, container by container and feature by feature, then the ones the revision
 //! as a whole needs — the task role's, fault injection, the execution role's image pull, the
-//! task-networking pair and the Docker remote-API version the startup-ordering feature is
+//! network mode its containers are created with, the task-networking pair and the Docker
+//! remote-API version the startup-ordering feature is
 //! served by last. A
 //! capability two features need is reported ONCE, where it was first derived — and a
 //! feature that needs the container runtime's API at a version another feature of the same
@@ -35,12 +35,14 @@ pub const ATTRIBUTE_ECR_AUTH: &str = "com.amazonaws.ecs.capability.ecr-auth";
 pub const ATTRIBUTE_EXECUTION_ROLE_ECR_PULL: &str = "ecs.capability.execution-role-ecr-pull";
 
 /// The Docker remote-API version a container instance needs to give ONE container of a task a
-/// hostname of its own, as the agent publishes its API versions
-/// (`com.amazonaws.ecs.capability.docker-remote-api.<version>`): `ContainerDefinition$hostname`
+/// NAME and the RESOLUTION it reaches other names through, as the agent publishes its API
+/// versions (`com.amazonaws.ecs.capability.docker-remote-api.<version>`):
+/// `ContainerDefinition$hostname`
 /// "maps to `Hostname` in the docker container create command and the `--hostname` option to
-/// docker run", so only an instance speaking an API that carries that option can run such a
-/// container. RECORDED pairing — a revision whose container names a hostname carries this
-/// version, and one that names none carries it for no other reason.
+/// docker run", `$dnsServers` maps to `Dns` and `$dnsSearchDomains` to `DnsSearch` in the same
+/// command, so only an instance speaking an API that carries those options can run such a
+/// container. RECORDED pairing — a revision whose container declares one of them carries this
+/// version, and one that declares none carries it for no other reason.
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_17: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.17";
 
@@ -52,14 +54,40 @@ pub const ATTRIBUTE_DOCKER_REMOTE_API_1_17: &str =
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_19: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.19";
 
+/// The Docker remote-API version that carries the NAMESPACED KERNEL PARAMETERS a container
+/// is created with: `ContainerDefinition$systemControls` "maps to `Sysctls` in the docker
+/// container create command and the `--sysctl` option to docker run". A container setting
+/// any needs an instance speaking it, which is the version recorded revisions pair the
+/// member with.
+pub const ATTRIBUTE_DOCKER_REMOTE_API_1_24: &str =
+    "com.amazonaws.ecs.capability.docker-remote-api.1.24";
+
 /// The Docker remote-API version a container instance needs to serve a task's containers
 /// fault-injection requests, as the agent publishes its API versions
 /// (`com.amazonaws.ecs.capability.docker-remote-api.<version>`): a revision that turns the
 /// feature on ([`ATTRIBUTE_FAULT_INJECTION`]) needs an instance speaking it, and recorded
 /// revisions pair the two — this version ahead of the capability itself — whichever network
 /// mode the revision runs the feature under.
+///
+/// The same version carries two further things recorded revisions pair with it: the
+/// hosts-file entries ONE container is created with (`ContainerDefinition$extraHosts` "maps
+/// to `ExtraHosts` in the docker container create command"), and the NETWORK MODE every
+/// container of a task that does not run in `awsvpc` is created with —
+/// `TaskDefinition$networkMode` "maps to `NetworkMode` in the docker container create
+/// command", which the agent sets on each container, where `awsvpc` instead attaches the
+/// task's own interface and is paired with the floor and the interface capability
+/// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`], [`ATTRIBUTE_TASK_ENI`]).
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_21: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.21";
+
+/// The capability a container instance publishes when its agent can RESTART a container of a
+/// task in place rather than replacing the task (`ecs.capability.container-restart-policy`) —
+/// what `ContainerDefinition$restartPolicy` turns on ("When you enable a restart policy for a
+/// container, Amazon ECS can restart the container if it exits, without needing to replace
+/// the task"). Only an instance whose agent does that can run such a revision, so the member
+/// contributes its capability exactly as every other agent-served feature of a container
+/// does.
+pub const ATTRIBUTE_CONTAINER_RESTART_POLICY: &str = "ecs.capability.container-restart-policy";
 
 /// The capability a container instance publishes when its agent PROBES a container's own
 /// health check and reports what it finds, as the agent publishes it
@@ -166,19 +194,38 @@ pub(super) fn container_required_attributes(
     if container.health_check.is_some() {
         require(out, ATTRIBUTE_CONTAINER_HEALTH_CHECK.to_string());
     }
-    // A container given a hostname of its own needs an instance whose runtime API carries that
-    // option ([`ATTRIBUTE_DOCKER_REMOTE_API_1_17`]). A blank name names no hostname, the same
-    // reading every other member a feature is derived from is given.
+    // A container given a NAME of its own, or the resolvers and search domains it reaches
+    // the resolvers and search domains it reaches other names through, needs an instance
+    // whose runtime API carries those options
+    // ([`ATTRIBUTE_DOCKER_REMOTE_API_1_17`]). A blank name and an empty list each configure
+    // nothing, the same reading every other member a feature is derived from is given (and
+    // the one the registration's own rules take of them,
+    // [`super::awsvpc_container_member_violation`]).
     if container
         .hostname
         .as_deref()
         .map(str::trim)
         .is_some_and(|hostname| !hostname.is_empty())
+        || container
+            .dns_servers
+            .as_ref()
+            .is_some_and(|servers| !servers.is_empty())
+        || container
+            .dns_search_domains
+            .as_ref()
+            .is_some_and(|domains| !domains.is_empty())
     {
         require(out, ATTRIBUTE_DOCKER_REMOTE_API_1_17.to_string());
     }
     if declares_startup_ordering(container) {
         require(out, ATTRIBUTE_CONTAINER_ORDERING.to_string());
+    }
+    // A container the agent may RESTART in place needs the capability that feature is served
+    // by ([`ATTRIBUTE_CONTAINER_RESTART_POLICY`]). The policy's PRESENCE is what asks for it:
+    // a stored revision carries the policy's values whether or not `enabled` turns the
+    // restarts on, and an instance without the capability could serve neither.
+    if container.restart_policy.is_some() {
+        require(out, ATTRIBUTE_CONTAINER_RESTART_POLICY.to_string());
     }
     // A container that asks for a tmpfs mount or a `/dev/shm` of its own needs an instance
     // speaking the API version those mounts arrived in
@@ -189,6 +236,25 @@ pub(super) fn container_required_attributes(
         .is_some_and(needs_tmpfs_or_shared_memory)
     {
         require(out, ATTRIBUTE_DOCKER_REMOTE_API_1_22.to_string());
+    }
+    // The two further members the agent writes into the host configuration it creates the
+    // container with, each needing the API version that carries it: the entries appended to
+    // its hosts file ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]) and the namespaced kernel
+    // parameters set in it ([`ATTRIBUTE_DOCKER_REMOTE_API_1_24`]). An EMPTY list configures
+    // nothing, the reading every other list a feature is derived from takes.
+    if container
+        .extra_hosts
+        .as_ref()
+        .is_some_and(|entries| !entries.is_empty())
+    {
+        require(out, ATTRIBUTE_DOCKER_REMOTE_API_1_21.to_string());
+    }
+    if container
+        .system_controls
+        .as_ref()
+        .is_some_and(|controls| !controls.is_empty())
+    {
+        require(out, ATTRIBUTE_DOCKER_REMOTE_API_1_24.to_string());
     }
     if let Some(logging) = container.log_configuration.as_ref() {
         // The DRIVER the container names is the first capability its log configuration
@@ -289,11 +355,14 @@ impl TaskDefinitionRecord {
     /// [`ATTRIBUTE_FAULT_INJECTION`] and the runtime API version that feature is served
     /// through ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]); such an image TOGETHER with an
     /// `executionRoleArn` needs [`ATTRIBUTE_EXECUTION_ROLE_ECR_PULL`], the pull made as
-    /// that role; and a task on the EC2 network stack (`awsvpc` or `host`) needs the Docker
+    /// that role; a revision whose task runs in any network mode but `awsvpc` needs the API
+    /// version that carries the mode its containers are created with
+    /// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]); and a task on the EC2 network stack (`awsvpc`
+    /// or `host`) needs the Docker
     /// remote-API floor [`ATTRIBUTE_DOCKER_REMOTE_API_1_18`] names, with
     /// [`ATTRIBUTE_TASK_ENI`] beside it where the task is allocated an interface of its own.
-    /// A revision that declares NO such feature requires no attribute at all, since nothing
-    /// here is required of a revision for its own sake. Each name is FIXED text
+    /// A revision that declares NO such feature requires only what its network mode does.
+    /// Each name is FIXED text
     /// completed only by the feature it is derived from, never by the account, the family
     /// or the revision. The names are the Amazon ECS container-agent capabilities, which
     /// is what an instance registers them as, so
@@ -328,6 +397,15 @@ impl TaskDefinitionRecord {
         // one, which is a capability of its own beside authenticating the pull at all.
         if has_execution_role && self.pull_needs_authentication() {
             require(&mut names, ATTRIBUTE_EXECUTION_ROLE_ECR_PULL.to_string());
+        }
+        // A revision whose task runs in any network mode but `awsvpc` needs an instance
+        // speaking the API version that carries the mode its containers are created with
+        // ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]) — `awsvpc` attaches the task's own
+        // interface instead and is paired with the floor and the interface capability below.
+        // Read off the mode the task RUNS IN ([`TaskDefinitionRecord::runs_awsvpc`]), so a
+        // revision that declared none is weighed under the documented default it runs under.
+        if !self.runs_awsvpc() {
+            require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_21.to_string());
         }
         if self.runs_on_ec2_network_stack() {
             // A task on the EC2 network stack needs the API floor that carries the mode its

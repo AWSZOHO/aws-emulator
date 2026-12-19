@@ -45,6 +45,9 @@ const CONTAINER_HEALTH_CHECK: &str = "ecs.capability.container-health-check";
 const CONTAINER_ORDERING: &str = "ecs.capability.container-ordering";
 const DOCKER_1_29: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.29";
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
+/// The version every revision whose task is NOT allocated an interface of its own needs, for
+/// the network mode its containers are created with.
+const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const TASK_ENI: &str = "ecs.capability.task-eni";
 
 /// The launch types a revision may report, spelled out here: the members of the
@@ -157,12 +160,12 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a container that is neither probed nor ordered",
             containers: json!([container("app", json!({}))]),
-            expected: vec![],
+            expected: vec![DOCKER_1_21],
         },
         Row {
             case: "a probed container",
             containers: json!([container("app", json!({ "healthCheck": health_check() }))]),
-            expected: vec![CONTAINER_HEALTH_CHECK],
+            expected: vec![CONTAINER_HEALTH_CHECK, DOCKER_1_21],
         },
         Row {
             case: "a container that starts after another",
@@ -173,17 +176,17 @@ fn rows() -> Vec<Row> {
                 ),
                 container("init", json!({ "essential": false })),
             ]),
-            expected: vec![CONTAINER_ORDERING, DOCKER_1_29],
+            expected: vec![CONTAINER_ORDERING, DOCKER_1_21, DOCKER_1_29],
         },
         Row {
             case: "a container that gives up on its dependencies after a wait",
             containers: json!([container("app", json!({ "startTimeout": 30 }))]),
-            expected: vec![CONTAINER_ORDERING, DOCKER_1_29],
+            expected: vec![CONTAINER_ORDERING, DOCKER_1_21, DOCKER_1_29],
         },
         Row {
             case: "a container that is killed if it does not stop on its own",
             containers: json!([container("app", json!({ "stopTimeout": 30 }))]),
-            expected: vec![CONTAINER_ORDERING, DOCKER_1_29],
+            expected: vec![CONTAINER_ORDERING, DOCKER_1_21, DOCKER_1_29],
         },
         Row {
             case: "one container both probed and ordered",
@@ -191,7 +194,12 @@ fn rows() -> Vec<Row> {
                 "app",
                 json!({ "healthCheck": health_check(), "stopTimeout": 30 }),
             )]),
-            expected: vec![CONTAINER_HEALTH_CHECK, CONTAINER_ORDERING, DOCKER_1_29],
+            expected: vec![
+                CONTAINER_HEALTH_CHECK,
+                CONTAINER_ORDERING,
+                DOCKER_1_21,
+                DOCKER_1_29,
+            ],
         },
         Row {
             case: "a probed container and another that waits for it to pass",
@@ -202,7 +210,12 @@ fn rows() -> Vec<Row> {
                     json!({ "dependsOn": [{ "containerName": "db", "condition": "HEALTHY" }] }),
                 ),
             ]),
-            expected: vec![CONTAINER_HEALTH_CHECK, CONTAINER_ORDERING, DOCKER_1_29],
+            expected: vec![
+                CONTAINER_HEALTH_CHECK,
+                CONTAINER_ORDERING,
+                DOCKER_1_21,
+                DOCKER_1_29,
+            ],
         },
         Row {
             case: "three containers, two of them ordered: one capability between them",
@@ -211,7 +224,7 @@ fn rows() -> Vec<Row> {
                 container("sidecar", json!({ "stopTimeout": 20 })),
                 container("plain", json!({})),
             ]),
-            expected: vec![CONTAINER_ORDERING, DOCKER_1_29],
+            expected: vec![CONTAINER_ORDERING, DOCKER_1_21, DOCKER_1_29],
         },
     ]
 }

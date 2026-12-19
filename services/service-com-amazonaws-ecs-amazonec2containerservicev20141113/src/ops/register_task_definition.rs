@@ -251,6 +251,18 @@ impl From<RegisterTaskDefinitionErrorModeled> for RegisterTaskDefinitionError {
 /// of this API states ([`crate::state::at_most_items_message`]).
 const TOO_MANY_CONTAINERS_MESSAGE: &str = "Too many containers.";
 
+/// `ClientException$message` when a registration states more placement constraints than one
+/// task may be held to ([`crate::state::MAX_PLACEMENT_CONSTRAINTS`], the bound
+/// `placementConstraints`' own doc publishes: "You can specify up to 10 constraints for each
+/// task (including constraints in the task definition and those specified at runtime)").
+///
+/// RECORDED behaviour of this operation: the whole sentence is fixed text, naming neither the
+/// member the list arrived in nor the limit it crossed — the same shape of sentence this
+/// operation states a container list past its own quota by ([`TOO_MANY_CONTAINERS_MESSAGE`]),
+/// rather than the shared list-length one every other bounded list of this API states
+/// ([`crate::state::at_most_items_message`]).
+const TOO_MANY_CONSTRAINTS_MESSAGE: &str = "Too many constraints.";
+
 /// The `RegisterTaskDefinition` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -726,6 +738,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                 }
             }
+            // The kernel parameters a container sets are the ones its own namespaces hold:
+            // `systemControls` is "a list of NAMESPACED kernel parameters to set in the
+            // container", and `SystemControl$value` publishes the whole set those are drawn
+            // from ([`crate::state::system_controls_violation`]).
+            if let Some(message) =
+                crate::state::system_controls_violation(definition.system_controls.as_deref())
+            {
+                return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            // And the bounded numbers its lifecycle members carry: the restart policy's own
+            // period and ignored exit codes, each of which `ContainerRestartPolicy` publishes
+            // a bound for whatever launch type the task runs on
+            // ([`crate::state::restart_policy_violation`]).
+            if let Some(message) =
+                crate::state::restart_policy_violation(&name, definition.restart_policy.as_ref())
+            {
+                return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            // The two WAITS Amazon ECS holds a container's start and stop for publish their
+            // range for the capacity Amazon ECS owns — "The valid values for Fargate are
+            // 2-120 seconds" — so a registration that REQUIRES Fargate is held to it
+            // ([`crate::state::fargate_container_timeout_violation`]); on capacity of the
+            // caller's own the wait is the container agent's and the members publish no
+            // range for it.
+            if wants_fargate {
+                if let Some(message) = crate::state::fargate_container_timeout_violation(
+                    &name,
+                    definition.start_timeout,
+                    definition.stop_timeout,
+                ) {
+                    return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                        ClientException {
+                            message: Some(message),
+                        },
+                    )
+                    .into());
+                }
+            }
             // One pass, so the duplicate check costs the same as the rest of the loop.
             if !names.insert(name.clone()) {
                 return Err(RegisterTaskDefinitionErrorModeled::ClientException(
@@ -876,6 +936,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(RegisterTaskDefinitionErrorModeled::ClientException(
                 ClientException {
                     message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // The constraints the revision holds every placement of its tasks to are bounded by
+        // the same maximum a placement may state at runtime
+        // ([`crate::state::MAX_PLACEMENT_CONSTRAINTS`]): `placementConstraints`' own doc
+        // counts "constraints in the task definition and those specified at runtime" against
+        // ONE bound of 10, so a list past it names a task no placement could be made for.
+        // Weighed here, before any revision is allocated, so a registration Amazon ECS
+        // refuses advances the family's revision counter by nothing.
+        if input
+            .placement_constraints
+            .as_ref()
+            .is_some_and(|stated| stated.len() > crate::state::MAX_PLACEMENT_CONSTRAINTS)
+        {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(TOO_MANY_CONSTRAINTS_MESSAGE.to_string()),
                 },
             )
             .into());

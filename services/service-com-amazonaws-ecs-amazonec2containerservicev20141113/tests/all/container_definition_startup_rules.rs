@@ -119,12 +119,15 @@ async fn a_healthy_dependency_needs_the_container_it_names_to_be_probed() {
     ];
     for (index, (case, condition, probed, refused)) in rows.iter().enumerate() {
         let family = format!("dependency{index}");
+        // The sidecar is DISPENSABLE: a condition that waits for a container to END can only
+        // be set on one the task can outlive, so what each row is about here is the health
+        // check alone.
         let sidecar = container(
             "sidecar",
             if *probed {
-                json!({ "healthCheck": health_check() })
+                json!({ "essential": false, "healthCheck": health_check() })
             } else {
-                json!({})
+                json!({ "essential": false })
             },
         );
         let app = container(

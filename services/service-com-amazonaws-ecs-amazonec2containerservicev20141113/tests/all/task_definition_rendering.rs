@@ -329,6 +329,9 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
     const SSM_SECRET: &str = "arn:aws:ssm:us-west-2:000000000000:parameter/prod/db";
     const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
     const DOCKER_1_19: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.19";
+    /// The version every revision whose task is NOT allocated an interface of its own needs,
+    /// for the network mode its containers are created with.
+    const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
     const TASK_ENI: &str = "ecs.capability.task-eni";
     const EXECUTION_ROLE_AWSLOGS: &str = "ecs.capability.execution-role-awslogs";
     const DRIVER_AWSLOGS: &str = "com.amazonaws.ecs.capability.logging-driver.awslogs";
@@ -615,9 +618,13 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
         for (source, definition) in
             register_and_describe(&router, &format!("attributes-{index}"), request, case).await
         {
-            // The capabilities a row's features need are the WHOLE list: nothing is required
-            // of a revision for its own sake.
-            let expected: Vec<&str> = row.expected.clone();
+            // The capabilities a row's features need are the WHOLE list, beside the one the
+            // revision's own network mode needs: a task not allocated an interface of its own
+            // has its containers created with that mode.
+            let mut expected: Vec<&str> = row.expected.clone();
+            if row.network_mode != "awsvpc" {
+                expected.push(DOCKER_1_21);
+            }
             let actual: Vec<String> = list(&definition, "requiresAttributes", case)
                 .iter()
                 .map(|attribute| {

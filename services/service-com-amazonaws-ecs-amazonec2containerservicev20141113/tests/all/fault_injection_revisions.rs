@@ -79,7 +79,7 @@ struct Row {
     /// Whether a registration in this mode may turn fault injection ON.
     serves_fault_injection: bool,
     /// The capability names a revision in this mode requires BESIDE the fault-injection one,
-    /// in order.
+    /// in order — the ones a revision of this mode needs whether or not the feature is on.
     required: &'static [&'static str],
     /// The launch types a revision in this mode reports, in order.
     compatibilities: &'static [&'static str],
@@ -90,28 +90,28 @@ const ROWS: &[Row] = &[
         case: "the documented default network mode",
         network_mode: None,
         serves_fault_injection: false,
-        required: &[],
+        required: &[DOCKER_1_21],
         compatibilities: &["EXTERNAL", "EC2"],
     },
     Row {
         case: "bridge",
         network_mode: Some("bridge"),
         serves_fault_injection: false,
-        required: &[],
+        required: &[DOCKER_1_21],
         compatibilities: &["EXTERNAL", "EC2"],
     },
     Row {
         case: "none",
         network_mode: Some("none"),
         serves_fault_injection: false,
-        required: &[],
+        required: &[DOCKER_1_21],
         compatibilities: &["EXTERNAL", "EC2"],
     },
     Row {
         case: "host",
         network_mode: Some("host"),
         serves_fault_injection: true,
-        required: &[DOCKER_1_18],
+        required: &[DOCKER_1_21, DOCKER_1_18],
         compatibilities: &["EXTERNAL", "EC2", MANAGED_INSTANCES],
     },
     Row {
@@ -221,7 +221,14 @@ async fn the_fault_injection_capability_follows_the_member_the_registration_set(
                 expected.push(DOCKER_1_21);
                 expected.push(FAULT_INJECTION);
             }
-            expected.extend(row.required.iter().copied());
+            // One attribute per capability, at the position the first feature that needed it
+            // put it: the API version fault injection is served through is the one a task
+            // without its own interface already needs for its network mode.
+            for name in row.required {
+                if !expected.contains(name) {
+                    expected.push(name);
+                }
+            }
 
             for (source, definition) in
                 register_and_read(&router, &family, request(row, &family, member), case).await

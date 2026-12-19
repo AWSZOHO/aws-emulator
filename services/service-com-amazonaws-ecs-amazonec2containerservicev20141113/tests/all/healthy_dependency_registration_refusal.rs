@@ -159,7 +159,7 @@ async fn every_healthy_dependency_of_the_list_is_weighed_against_the_container_i
         (
             "an unmeetable dependency beside conditions that ask for no probe",
             json!([
-                container("plain", json!({})),
+                container("plain", json!({ "essential": false })),
                 waiting(
                     "app",
                     json!([
@@ -228,9 +228,11 @@ async fn every_healthy_dependency_of_the_list_is_weighed_against_the_container_i
             false,
         ),
         (
+            // The container the three conditions name is DISPENSABLE, because the two that
+            // wait for it to END can only be set on a container the task can outlive.
             "every condition but HEALTHY on an unprobed container",
             json!([
-                container("plain", json!({})),
+                container("plain", json!({ "essential": false })),
                 waiting(
                     "app",
                     json!([

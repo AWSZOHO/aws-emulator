@@ -513,9 +513,20 @@ mod container_credentials;
 pub use container_credentials::*;
 
 /// The STARTUP DEPENDENCIES those containers declare: the condition one container waits for
-/// another on, and the one condition that can only be met by a container that is probed.
+/// another on, and the conditions that can only be met by a container that is probed or that
+/// the task can outlive.
 mod container_dependencies;
 pub use container_dependencies::*;
+
+/// The NAMESPACED kernel parameters one container definition sets, and the namespaces that
+/// set is drawn from.
+mod container_system_controls;
+pub use container_system_controls::*;
+
+/// The BOUNDED numbers and lists a container definition's lifecycle members carry: the waits
+/// a container's start and stop are held for, and its restart policy.
+mod container_lifecycle_bounds;
+pub use container_lifecycle_bounds::*;
 
 /// The members of one container definition that NAME another part of the same registration:
 /// the container it mounts volumes from, and the volume one of its mount points mounts.

@@ -316,6 +316,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // The kernel parameters its `systemControls` set, held to the namespaces a
+            // container holds exactly as the plain registration's own containers are
+            // ([`crate::state::system_controls_violation`]) — the member the two
+            // registrations declare is the same shape.
+            if let Some(message) =
+                crate::state::system_controls_violation(definition.system_controls.as_deref())
+            {
+                return Err(RegisterDaemonTaskDefinitionErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            // And the bounded numbers its restart policy carries, held to the bounds
+            // `ContainerRestartPolicy` publishes for every launch type
+            // ([`crate::state::restart_policy_violation`]).
+            if let Some(message) =
+                crate::state::restart_policy_violation(name, definition.restart_policy.as_ref())
+            {
+                return Err(RegisterDaemonTaskDefinitionErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
             if !names.insert(name.to_string()) {
                 return Err(RegisterDaemonTaskDefinitionErrorModeled::ClientException(
                     ClientException {
@@ -354,7 +381,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // And the STARTUP DEPENDENCIES the list declares, shared with the plain registration
         // for the same reason: a container's start may wait for another of the list to pass
-        // its health check, and a container that declares no check is never probed
+        // its health check, and a container that declares no check is never probed, or to
+        // END, which a container the task cannot outlive never does
         // ([`crate::state::container_dependency_violation`]).
         let dependency_views: Vec<crate::state::ContainerStartupDependencies<'_>> = input
             .container_definitions
