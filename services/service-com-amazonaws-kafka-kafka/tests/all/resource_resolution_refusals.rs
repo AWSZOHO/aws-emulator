@@ -56,10 +56,15 @@ const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
 
 /// The WHOLE not-found message the surface that carried `member` answers: the
-/// fixed sentence alone, on the replicator surface as on the cluster-keyed
-/// families — the member at fault travels in `invalidParameter`, not in the text.
-fn not_found_message(_member: &str) -> String {
-    RESOURCE_NOT_FOUND.to_string()
+/// fixed sentence, behind the `Invalid parameter <member>: ` framing on the
+/// replicator surface and bare on the cluster-keyed families — the member at fault
+/// travels in `invalidParameter` either way.
+fn not_found_message(member: &str) -> String {
+    if member == REPLICATOR_ARN_MEMBER {
+        format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}")
+    } else {
+        RESOURCE_NOT_FOUND.to_string()
+    }
 }
 
 /// The whole message the tagging operations answer a well-formed `ResourceArn` they cannot

@@ -9,9 +9,10 @@
 //! about the resource and nothing of the request, whatever family the ARN names; the input
 //! member that carried the reference is reported in `invalidParameter`, which is the member
 //! the model declares for naming it. One condition, one sentence, with the attribution where
-//! the model puts it. No family frames that sentence: the `Invalid parameter <member>: `
-//! framing the replicator surface puts in front of what it refuses about a parameter's
-//! VALUE never appears on an absence, whichever surface answered.
+//! the model puts it. What differs between the families is only the framing in front of that
+//! sentence: the REPLICATOR surface states it behind the `Invalid parameter <member>: `
+//! framing it puts in front of everything it refuses about a parameter of its own, and the
+//! cluster-keyed families state it bare.
 //!
 //! The rows span what the rule generalises over: the resource family the ARN names
 //! (cluster, replicator), the operation that resolves it (both cluster readers, both
@@ -35,9 +36,15 @@ const CLUSTER_ARN_MEMBER: &str = "clusterArn";
 /// The wire name of the member a REPLICATOR call carries its target's ARN in.
 const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
 
-/// The framing the REPLICATOR surface states what it refuses about a parameter's VALUE
-/// behind, which no family's not-found message carries.
+/// The framing the REPLICATOR surface states what it refuses about one of its own
+/// parameters behind, which the cluster-keyed families' not-found messages carry none of.
 const PARAMETER_FAULT_FRAMING: &str = "Invalid parameter";
+
+/// The whole message the replicator surface states an absence with: that framing of the
+/// member at fault, then the service's own sentence.
+fn framed_absence(member: &str) -> String {
+    format!("{PARAMETER_FAULT_FRAMING} {member}: {RESOURCE_NOT_FOUND}")
+}
 
 /// The identifier form Amazon MSK assigns a resource: a UUID, then the ordinal of the
 /// resource within the registry.
@@ -99,7 +106,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: RESOURCE_NOT_FOUND.to_string(),
+            message: framed_absence(REPLICATOR_ARN_MEMBER),
         });
         rows.push(Row {
             case: format!("DeleteReplicator on a replicator ARN of {region}"),
@@ -108,7 +115,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: RESOURCE_NOT_FOUND.to_string(),
+            message: framed_absence(REPLICATOR_ARN_MEMBER),
         });
         // `UpdateReplicationInfo` is NOT a row: it addresses the replicator together
         // with the version quoted over it, so an ARN it resolves nothing under leaves
@@ -151,17 +158,22 @@ fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str, ex
         );
     }
     // Whatever the framing, the sentence about the resource is the service's own and the
-    // message ends with it.
+    // message ends with it, with nothing but that surface's framing of the member at fault
+    // in front of it.
     assert!(
         reply.error_message().ends_with(RESOURCE_NOT_FOUND),
         "case {case:?}: the message must state the service's sentence {RESOURCE_NOT_FOUND:?}, \
          got {:?}",
         reply.error_message()
     );
+    let framing = reply
+        .error_message()
+        .strip_suffix(RESOURCE_NOT_FOUND)
+        .unwrap_or_default();
     assert!(
-        !reply.error_message().contains(PARAMETER_FAULT_FRAMING),
-        "case {case:?}: an absence is never framed by {PARAMETER_FAULT_FRAMING:?}, got {:?}",
-        reply.error_message()
+        framing.is_empty() || framing == format!("{PARAMETER_FAULT_FRAMING} {member}: "),
+        "case {case:?}: the sentence carries either no framing or this surface's framing of \
+         {member:?}, got {framing:?}"
     );
 }
 
@@ -254,7 +266,7 @@ async fn a_released_replicator_is_worded_like_one_never_minted() {
         "DescribeReplicator on a replicator this endpoint released",
         REPLICATOR_ARN_MEMBER,
         &held,
-        RESOURCE_NOT_FOUND,
+        &framed_absence(REPLICATOR_ARN_MEMBER),
     );
 }
 

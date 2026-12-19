@@ -36,9 +36,10 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/service-role/msk-replicat
 const NOT_FOUND_SENTENCE: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The whole message the REPLICATOR surface answers that same condition with: the
-/// sentence above and nothing else, because an absence is reported by that sentence
-/// alone on every resource family of this service.
-const REPLICATOR_NOT_FOUND_MESSAGE: &str = NOT_FOUND_SENTENCE;
+/// sentence above behind the `Invalid parameter <member>: ` framing that surface puts in
+/// front of every refusal it makes about a parameter of its own.
+const REPLICATOR_NOT_FOUND_MESSAGE: &str =
+    "Invalid parameter replicatorArn: The requested resource doesn\u{2019}t exist.";
 
 /// Sleep past the span a replicator takes to leave `CREATING`, the service's own
 /// published constant plus a margin, so the read after it is the FIRST read of a

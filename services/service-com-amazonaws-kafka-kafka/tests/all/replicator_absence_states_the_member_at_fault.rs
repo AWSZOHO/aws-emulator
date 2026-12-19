@@ -76,11 +76,11 @@ fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> 
     kafka_arn(region, account, &format!("replicator/{name}/{identifier}"))
 }
 
-/// The whole message the replicator surface states this condition with: the service's
-/// sentence about the resource alone, the member at fault travelling in
-/// `invalidParameter`.
-fn framed_absence(_member: &str) -> String {
-    ABSENT_SENTENCE.to_string()
+/// The whole message the replicator surface states this condition with: the member at
+/// fault in front of the service's sentence about the resource, in this surface's
+/// framing, with that same member travelling in `invalidParameter`.
+fn framed_absence(member: &str) -> String {
+    format!("Invalid parameter {member}: {ABSENT_SENTENCE}")
 }
 
 /// Assert `reply` is the refusal the rule calls for: the status and class, `expected` as

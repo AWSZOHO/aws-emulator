@@ -63,9 +63,10 @@ fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> 
 }
 
 /// The whole message every one of these refusals carries: the service's fixed not-found
-/// sentence and nothing else, with the member at fault travelling in `invalidParameter`.
+/// sentence behind this surface's framing of the member at fault, which travels in
+/// `invalidParameter` as well.
 fn expected_message() -> String {
-    RESOURCE_NOT_FOUND.to_string()
+    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}")
 }
 
 /// Assert `reply` is the 404 the rule calls for: that one message, the member at fault

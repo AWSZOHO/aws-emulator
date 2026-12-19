@@ -1119,8 +1119,10 @@ pub const DEFAULT_NETWORK_TYPE: &str = "IPV4";
 /// family of this service — a cluster, a topic, a channel, a VPC connection, a
 /// cluster policy, a replicator: the resource is missing, and the sentence says so
 /// and nothing else. It is the WHOLE message on the cluster-keyed families
-/// ([`resource_not_found`]) and on the REPLICATOR surface
-/// ([`replicator_not_found`]) alike, so an absence reads the same service-wide.
+/// ([`resource_not_found`]); the REPLICATOR surface states this same sentence
+/// behind the framing it puts in front of everything it refuses about one of its
+/// own parameters ([`replicator_not_found`]), so the sentence about the condition
+/// reads the same service-wide and the framing tells the surfaces apart.
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The message Amazon MSK answers an update whose `CurrentVersion` is not the
@@ -1225,11 +1227,12 @@ pub fn cluster_not_found(cluster_arn: &str) -> crate::ops::types::NotFoundExcept
 ///
 /// It frames EVERY refusal that surface makes about one of its own parameters —
 /// the stale version a replicator call quotes
-/// ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]) and the state a replicator is in
-/// ([`replicator_not_in_accepted_state`]). An absence is NOT one of them: the
-/// cluster-keyed families of this service report that condition in the fixed sentence
-/// alone ([`resource_not_found`]) and so does the replicator surface
-/// ([`replicator_not_found`]): an absence is never framed by it.
+/// ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]), the state a replicator is in
+/// ([`replicator_not_in_accepted_state`]) and a reference it resolves no
+/// replicator for ([`replicator_not_found`]). The CLUSTER-keyed families frame
+/// nothing: they report an absence in the fixed sentence alone
+/// ([`resource_not_found`]), so the framing is what tells a replicator miss from a
+/// cluster, topic, channel or VPC-connection miss.
 pub fn parameter_fault_sentence(member: &str, sentence: &str) -> String {
     format!("Invalid parameter {member}: {sentence}")
 }
@@ -1237,16 +1240,16 @@ pub fn parameter_fault_sentence(member: &str, sentence: &str) -> String {
 /// The refusal the REPLICATOR-keyed operations answer for a well-formed reference
 /// this endpoint resolves no replicator for.
 ///
-/// The same condition, class, wording and attribution as [`resource_not_found`] —
-/// HTTP 404 `NotFoundException` stating the service's one fixed absence sentence
-/// and naming [`REPLICATOR_ARN_MEMBER`] in `InvalidParameter`, "The parameter
-/// that caused the error". An absence is reported by the sentence alone on EVERY
-/// resource family of this service, the replicator included: the
-/// `Invalid parameter <member>: ` framing ([`parameter_fault_sentence`]) belongs
-/// to what this surface refuses about a parameter's VALUE (a stale version, a
-/// state a call is not accepted from), not to a reference that resolves to
-/// nothing. The member is read off this service's own vocabulary, so no part of
-/// the request's value reaches the text.
+/// The same condition, class and attribution as [`resource_not_found`] — HTTP 404
+/// `NotFoundException` naming [`REPLICATOR_ARN_MEMBER`] in `InvalidParameter`,
+/// "The parameter that caused the error" — stated in this surface's own wording:
+/// the service's one fixed absence sentence behind the
+/// `Invalid parameter <member>: ` framing ([`parameter_fault_sentence`]) this
+/// surface puts in front of everything it refuses about one of its own
+/// parameters, the reference it was handed included. The cluster-keyed families
+/// state that sentence alone, so the framing is what tells a replicator miss from
+/// a miss of any other family. Both fields are read off this service's own
+/// vocabulary, so no part of the request's value reaches the text.
 ///
 /// ONE answer for one condition across the replicator-keyed paths — the readers of
 /// a replicator and the delete — so a client matching this surface's not-found by
@@ -1254,7 +1257,10 @@ pub fn parameter_fault_sentence(member: &str, sentence: &str) -> String {
 pub fn replicator_not_found() -> crate::ops::types::NotFoundException {
     crate::ops::types::NotFoundException {
         invalid_parameter: Some(REPLICATOR_ARN_MEMBER.to_string()),
-        message: Some(RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+        message: Some(parameter_fault_sentence(
+            REPLICATOR_ARN_MEMBER,
+            RESOURCE_NOT_FOUND_MESSAGE,
+        )),
     }
 }
 
@@ -4685,4 +4691,86 @@ pub fn is_broker_instance_type(value: &str) -> bool {
         (Some(prefix), Some(family), Some(size), None)
             if !prefix.is_empty() && !family.is_empty() && !size.is_empty()
     )
+}
+
+#[cfg(test)]
+mod absence_refusal_wording {
+    use super::*;
+
+    /// Every member of this service's own vocabulary that a CLUSTER-keyed family
+    /// resolves a reference through, so the row set spans the families rather than
+    /// one of them ([`arn_vocabulary`]'s members plus the topic name a topic hangs
+    /// off its cluster by).
+    const CLUSTER_KEYED_MEMBERS: [&str; 6] = [
+        CLUSTER_ARN_MEMBER,
+        TARGET_CLUSTER_ARN_MEMBER,
+        CLUSTER_OPERATION_ARN_MEMBER,
+        VPC_CONNECTION_ARN_MEMBER,
+        CHANNEL_ARN_MEMBER,
+        TOPIC_NAME_MEMBER,
+    ];
+
+    /// A cluster-keyed family states the fixed sentence ALONE and names the member
+    /// that carried the reference where the model puts that attribution.
+    #[test]
+    fn a_cluster_keyed_family_states_the_sentence_bare() {
+        for member in CLUSTER_KEYED_MEMBERS {
+            let refusal = resource_not_found(member);
+            assert_eq!(
+                refusal.message.as_deref(),
+                Some(RESOURCE_NOT_FOUND_MESSAGE),
+                "case {member:?}: expected the bare sentence, got {:?}",
+                refusal.message
+            );
+            assert_eq!(
+                refusal.invalid_parameter.as_deref(),
+                Some(member),
+                "case {member:?}: expected the member at fault, got {:?}",
+                refusal.invalid_parameter
+            );
+        }
+    }
+
+    /// The replicator surface states that same sentence behind its framing of the
+    /// member at fault, and names that member in the attribution as well.
+    #[test]
+    fn the_replicator_surface_frames_the_member_at_fault() {
+        let refusal = replicator_not_found();
+        assert_eq!(
+            refusal.invalid_parameter.as_deref(),
+            Some(REPLICATOR_ARN_MEMBER),
+            "case \"a reference resolving to no replicator\": expected \
+             {REPLICATOR_ARN_MEMBER:?} at fault, got {:?}",
+            refusal.invalid_parameter
+        );
+        let message = refusal.message.unwrap_or_default();
+        assert_eq!(
+            message,
+            parameter_fault_sentence(REPLICATOR_ARN_MEMBER, RESOURCE_NOT_FOUND_MESSAGE),
+            "case \"a reference resolving to no replicator\": expected the sentence behind \
+             this surface's framing, got {message:?}"
+        );
+        assert_eq!(
+            message.strip_prefix(&format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: ")),
+            Some(RESOURCE_NOT_FOUND_MESSAGE),
+            "case \"a reference resolving to no replicator\": behind the framing stands the \
+             service's own sentence, got {message:?}"
+        );
+    }
+
+    /// The two surfaces differ in the framing ONLY: what each states about the
+    /// resource is one and the same sentence, and neither carries anything of a
+    /// request.
+    #[test]
+    fn both_surfaces_state_one_sentence_about_the_resource() {
+        let framed = replicator_not_found().message.unwrap_or_default();
+        for member in CLUSTER_KEYED_MEMBERS {
+            let bare = resource_not_found(member).message.unwrap_or_default();
+            assert!(
+                framed.ends_with(&bare),
+                "case {member:?}: expected both surfaces to close on one sentence, got \
+                 {framed:?} and {bare:?}"
+            );
+        }
+    }
 }
