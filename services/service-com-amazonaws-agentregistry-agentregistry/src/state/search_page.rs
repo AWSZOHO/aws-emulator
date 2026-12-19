@@ -214,10 +214,10 @@ enum Step<'a> {
     Close(&'static str),
 }
 
-/// A filter expression's canonical text: an object's members in KEY ORDER, because a
-/// `Document` object is an unordered map — so one filter expression has one text whatever
-/// order a request wrote its members in, and a resuming request that repeats its filter is
-/// recognised however its JSON was serialized.
+/// A filter expression's canonical text: an object's members in the order this service
+/// reads a `Document` object's members in ([`super::document_order::in_key_order`]) — so one
+/// filter expression has one text whatever order a request wrote its members in, and a
+/// resuming request that repeats its filter is recognised however its JSON was serialized.
 ///
 /// The walk keeps its own work stack ON THE HEAP and never recurses: the expression comes
 /// from the request, so how deeply it nests is the caller's to choose, and a walk that grew
@@ -254,15 +254,12 @@ fn canonical_document(document: &Document, into: &mut String) {
                 }
             }
             Step::Value(Document::Object(members)) => {
-                let mut keys: Vec<&String> = members.keys().collect();
-                keys.sort_unstable();
-                let _ = write!(into, "{{{};", keys.len());
+                let members = super::document_order::in_key_order(members);
+                let _ = write!(into, "{{{};", members.len());
                 pending.push(Step::Close("}"));
-                for key in keys.into_iter().rev() {
-                    if let Some(value) = members.get(key) {
-                        pending.push(Step::Value(value));
-                    }
-                    pending.push(Step::Key(key.as_str()));
+                for (key, value) in members.into_iter().rev() {
+                    pending.push(Step::Value(value));
+                    pending.push(Step::Key(key));
                 }
             }
         }

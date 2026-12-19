@@ -98,8 +98,9 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use ::std::collections::{BinaryHeap, HashMap};
+use ::std::collections::BinaryHeap;
 
+use crate::state::document_order::in_key_order;
 use crate::state::search_page::{self, SearchFingerprint, TokenRefusal};
 use crate::state::RegistryRecord;
 use ::aws_smithy_types::Document;
@@ -754,21 +755,6 @@ fn metadata_text(custom_metadata: Option<&Document>) -> Vec<&str> {
         .collect()
 }
 
-/// The members of one `Document` object in KEY ORDER, because the object is an unordered
-/// map whose own iteration order says nothing — so what this service reads out of one, and
-/// how it answers for it, is the same for every container holding the same members.
-///
-/// For a container the caller's own request carries, whose breadth the grammar bounds before
-/// this is reached ([`outside_term_bounds`]).
-fn in_key_order(entries: &HashMap<String, Document>) -> Vec<(&str, &Document)> {
-    let mut members: Vec<(&str, &Document)> = entries
-        .iter()
-        .map(|(key, value)| (key.as_str(), value))
-        .collect();
-    members.sort_unstable_by_key(|(key, _)| *key);
-    members
-}
-
 /// Where the query's `terms` put a record in the KEYWORD ranking (lower is more relevant),
 /// or `None` when they do not match its `searchable` text at all.
 ///
@@ -1091,5 +1077,187 @@ impl crate::state::owner::RegistryResolution for SearchDiscoverableRegistryRecor
 
     fn registry_not_found(exception: ResourceNotFoundException) -> Self {
         SearchDiscoverableRegistryRecordsErrorModeled::ResourceNotFoundException(exception).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use ::aws_smithy_types::Number;
+    use ::std::collections::HashMap;
+
+    /// How many containers each case is read out of. Each is a fresh `Document` object
+    /// holding the same members, and a `Document` object is an unordered map, so a reading
+    /// decided by a container's own iteration order rather than by its keys would differ
+    /// between them.
+    const CONTAINERS_PER_CASE: usize = 8;
+
+    /// The search the filter expression under test belongs to: the members a resuming
+    /// request repeats beside `filters`, held fixed so the fingerprint varies with the
+    /// filter alone.
+    const FINGERPRINTED_QUERY: &str = "payments";
+
+    /// One `Document` object holding `members`, in a container of its own.
+    fn object(members: &[(&str, Document)]) -> Document {
+        let mut entries: HashMap<String, Document> = HashMap::new();
+        for (key, value) in members {
+            entries.insert((*key).to_string(), value.clone());
+        }
+        Document::Object(entries)
+    }
+
+    /// The registry one fingerprinted search names.
+    fn registry_ids() -> Vec<String> {
+        vec!["abc123def456".to_string()]
+    }
+
+    /// The members one case writes its filter expression with, paired with the values they
+    /// hold, in the order the case writes them.
+    type Members = Vec<(&'static str, Document)>;
+
+    /// What one case expects of a refusal: the term it must name beside the term it must
+    /// not, or `None` for an expression the grammar admits.
+    type Refusal = Option<(&'static str, &'static str)>;
+
+    /// One case: what it is, the expression it reads, and what its refusal must name.
+    type FilterCase = (&'static str, Members, Refusal);
+
+    /// Both readings this operation takes of its `filters` member read the expression's
+    /// members in KEY ORDER, through the one helper this crate reads a `Document` object's
+    /// members with: the term a malformed expression is refused by is its first in key
+    /// order, and the canonical text a search's pagination token is matched against is one
+    /// text for every container holding the same members.
+    ///
+    /// The rows span where in an expression the ordering decides something — two field
+    /// terms, a logical operator beside a field term, two operators inside one field's
+    /// object — and a well-formed expression, whose nested object and array are read in the
+    /// same order while nothing is refused at all.
+    #[test]
+    fn both_readings_of_a_filter_expression_take_its_members_in_key_order() {
+        // (case, the expression's members, the term a refusal must name and the term it
+        // must not — or `None` for an expression the grammar admits)
+        let cases: [FilterCase; 4] = [
+            (
+                "two field terms whose values are no operator object",
+                vec![
+                    ("recordVersion", Document::Number(Number::PosInt(1))),
+                    ("recordType", Document::Number(Number::PosInt(2))),
+                ],
+                Some(("recordType", "recordVersion")),
+            ),
+            (
+                "a logical operator sorting before a field term",
+                vec![
+                    ("customMetadata.team", Document::Number(Number::PosInt(3))),
+                    ("$or", Document::String("payments".to_string())),
+                ],
+                Some(("$or", "customMetadata.team")),
+            ),
+            (
+                "two unsupported operators inside one field's object",
+                vec![(
+                    "status",
+                    object(&[
+                        ("$nin", Document::String("APPROVED".to_string())),
+                        ("$gte", Document::String("APPROVED".to_string())),
+                    ]),
+                )],
+                Some(("$gte", "$nin")),
+            ),
+            (
+                "an expression the grammar admits",
+                vec![
+                    (
+                        "name",
+                        object(&[("$eq", Document::String("payments-mcp".to_string()))]),
+                    ),
+                    (
+                        "customMetadata.environment",
+                        object(&[(
+                            "$in",
+                            Document::Array(vec![
+                                Document::String("production".to_string()),
+                                Document::Bool(true),
+                            ]),
+                        )]),
+                    ),
+                ],
+                None,
+            ),
+        ];
+        for (case, members, refusal) in cases {
+            let registry_ids = registry_ids();
+            let mut one_text: Option<SearchFingerprint> = None;
+            let mut one_refusal: Option<String> = None;
+            for container in 0..CONTAINERS_PER_CASE {
+                let case = format!("{case}, container {container}");
+                let expression = object(&members);
+
+                // The reading that validates and evaluates the expression.
+                let read = validate_filter(&expression);
+                match refusal {
+                    None => assert!(
+                        read.is_ok(),
+                        "case {case:?}: expected the expression to be admitted, got {read:?}"
+                    ),
+                    Some((named, not_named)) => {
+                        let message = read.expect_err("the expression is malformed");
+                        assert!(
+                            message.contains(named) && !message.contains(not_named),
+                            "case {case:?}: expected the refusal to name {named:?} and not \
+                             {not_named:?}, got {message:?}"
+                        );
+                        let before = one_refusal.get_or_insert_with(|| message.clone());
+                        assert_eq!(
+                            &message, before,
+                            "case {case:?}: expected one refusal for one expression, got \
+                             {message:?} after {before:?}"
+                        );
+                    }
+                }
+
+                // The reading that canonicalises the expression into the search's
+                // fingerprint.
+                let fingerprint = SearchFingerprint::of(
+                    FINGERPRINTED_QUERY,
+                    &registry_ids,
+                    Some(&expression),
+                    SEARCH_TYPE_KEYWORD,
+                );
+                let before = one_text.get_or_insert_with(|| fingerprint.clone());
+                assert_eq!(
+                    &fingerprint,
+                    before,
+                    "case {case:?}: expected one canonical text for one expression, got {:?} \
+                     after {:?}",
+                    fingerprint.as_str(),
+                    before.as_str()
+                );
+            }
+
+            // One text per expression, and one text per EXPRESSION: a filter naming another
+            // member is another search, so the shared ordering separates it rather than
+            // flattening the two together.
+            let mut widened = members.clone();
+            widened.push((
+                "recordId",
+                object(&[("$eq", Document::String("rec000000001".to_string()))]),
+            ));
+            let widened = SearchFingerprint::of(
+                FINGERPRINTED_QUERY,
+                &registry_ids,
+                Some(&object(&widened)),
+                SEARCH_TYPE_KEYWORD,
+            );
+            let one_text = one_text.expect("every case reads at least one container");
+            assert_ne!(
+                widened.as_str(),
+                one_text.as_str(),
+                "case {case:?}: expected an expression naming another member to fingerprint \
+                 differently, got {:?} for both",
+                widened.as_str()
+            );
+        }
     }
 }

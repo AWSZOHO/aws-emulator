@@ -15,6 +15,10 @@
 /// discovery read takes before it resolves the registry the request names.
 pub mod authorization;
 
+/// The order this service reads a `Document` object's members in: by key, because the
+/// object is an unordered map.
+pub mod document_order;
+
 /// The store a discovery read reports: the one the Agent Registry control plane owns.
 pub mod owner;
 
