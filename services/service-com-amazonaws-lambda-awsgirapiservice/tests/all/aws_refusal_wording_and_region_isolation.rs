@@ -1000,6 +1000,15 @@ async fn an_environment_is_refused_for_its_budget_and_for_a_reserved_key() {
             json!({ "AWS_REGION_OVERRIDE": "us-west-2" }),
             None,
         ),
+        (
+            // The variable the RUNTIME declares itself under: this interface accepts it, because
+            // the sandbox writes its own value over whatever the configuration carries
+            // (`crate::state::execution::runtime_environment` inserts it after the function's own
+            // variables), so there is nothing for the configuration to be refused for.
+            "the runtime identifier the sandbox declares itself under",
+            json!({ "AWS_EXECUTION_ENV": "AWS_Lambda_python3.12", "STAGE": "beta" }),
+            None,
+        ),
     ];
 
     for (index, (case, variables, expected)) in rows.iter().enumerate() {

@@ -66,6 +66,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     var hostWasmGlobal = globalThis.__hostWasmGlobal;
     var hostWasmSetGlobal = globalThis.__hostWasmSetGlobal;
     var hostEphemeralBytes = globalThis.__hostEphemeralBytes;
+    var hostHeldBytes = globalThis.__hostHeldBytes;
     var hostDigest = globalThis.__hostDigest;
     var hostHmac = globalThis.__hostHmac;
     var hostCipher = globalThis.__hostCipher;
@@ -102,6 +103,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     delete globalThis.__hostWasmGlobal;
     delete globalThis.__hostWasmSetGlobal;
     delete globalThis.__hostEphemeralBytes;
+    delete globalThis.__hostHeldBytes;
     delete globalThis.__hostDigest;
     delete globalThis.__hostHmac;
     delete globalThis.__hostCipher;
@@ -1750,6 +1752,40 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         process.exitCode = undefined;
         process.cwd = function () { return TASK_ROOT; };
         process.uptime = function () { return (Date.now() - startedAt) / 1000; };
+        // THE MEMORY OF THIS PROCESS, as a node program reads it.
+        //
+        // Two figures, both the host's and neither the guest's: how much the run is measured
+        // holding ([`super::install_host`]'s reading), and the ceiling the sandbox allocates
+        // against — the function's `MemorySize`, bounded by the old-generation size
+        // `NODE_OPTIONS` states ([`super::engine_heap_bytes`]). The second is `node`'s own
+        // reading of the memory a contained process is limited to, and the first is what is
+        // reported as the heap this process occupies: this runtime reserves no heap beyond what
+        // it holds, so the total and the used reading are the one measurement.
+        var heapLimit = Number(input.heapBytes);
+        if (!isFinite(heapLimit) || heapLimit < 0) {
+            heapLimit = 0;
+        }
+        function heldBytes() {
+            var held = Number(hostHeldBytes());
+            return isFinite(held) && held > 0 ? held : 0;
+        }
+        process.memoryUsage = function () {
+            var held = heldBytes();
+            return {
+                rss: held,
+                heapTotal: held,
+                heapUsed: held,
+                // The bytes held OUTSIDE the heap: this runtime holds none of its own, so
+                // nothing is reported under either name rather than a figure nothing measured.
+                external: 0,
+                arrayBuffers: 0
+            };
+        };
+        process.memoryUsage.rss = function () { return heldBytes(); };
+        process.constrainedMemory = function () { return heapLimit; };
+        process.availableMemory = function () {
+            return Math.max(0, heapLimit - heldBytes());
+        };
         process.hrtime = function (previous) {
             var nanoseconds = Math.round(Date.now() * 1e6);
             var seconds = Math.floor(nanoseconds / 1e9);
@@ -1864,15 +1900,28 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         return false;
     }
 
+    // What the managed node runtime reports for a NODE PROCESS that ended instead of answering
+    // the invocation — a runtime option it would not start with, or an event loop that emptied
+    // with the handler's promise still pending. It is a different condition from a runtime
+    // that ended ITSELF while answering (`process.exit`), which is reported as the runtime
+    // exit it is, under the status it ended with.
+    //
+    // Such a failure has NO stack: nothing raised it, so there is no frame to report, and the
+    // trace is empty rather than a line built out of the classification itself.
     function exited(message) {
-        // The error type the managed node runtime reports for a NODE PROCESS that ended
-        // instead of answering the invocation — a runtime option it would not start with, or
-        // an event loop that emptied with the handler's promise still pending. It is a
-        // different condition from a runtime that ended ITSELF while answering
-        // (`process.exit`), which is reported as the runtime exit it is, under the status it
-        // ended with.
-        return runtimeFailure('Runtime.NodeJsExit', message);
+        return {
+            outcome: 'raised',
+            errorType: 'Runtime.NodeJsExit',
+            errorMessage: message,
+            trace: []
+        };
     }
+
+    // What the platform states about a runtime that ended with no error status: it ended, and
+    // there is nothing it reported about why. The same sentence the platform states for every
+    // other runtime of this emulator that is gone without a status
+    // ([`super::super`]'s `runtime_exit_reason`).
+    var EXITED_UNSTATED = 'Runtime exited without providing a reason';
 
     // Apply `NODE_OPTIONS`, or report the exit a bad option makes. `null` is applied.
     function applyNodeOptions(options) {
@@ -2912,11 +2961,14 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     // could settle it: no job, no timer, and a handler whose promise is pending. That is
     // the point a node process has nothing left to run and exits, so the invocation is
     // reported as the runtime having exited rather than as the handler having answered.
+    //
+    // It ended with NO error status — nothing failed, the event loop simply emptied — so what
+    // the platform states about it is that it gave no reason at all ([EXITED_UNSTATED]).
     function eventLoopExhausted() {
         if (state === null || state.settled) {
             return;
         }
-        settle(exited('Node.js process exited before the invocation was answered'));
+        settle(exited(EXITED_UNSTATED));
     }
 
     globalThis.__lambdaRuntime = Object.freeze({

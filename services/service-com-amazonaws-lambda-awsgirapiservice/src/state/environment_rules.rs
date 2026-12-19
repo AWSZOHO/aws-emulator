@@ -29,16 +29,23 @@ pub const MAX_ENVIRONMENT_BYTES: usize = 4 * 1024;
 /// The Lambda Developer Guide's "Use Lambda environment variables" lists these as the
 /// RESERVED runtime environment variables: "Lambda reserves [them] … you cannot set these
 /// keys in your function's configuration." The variables the runtime sets that the guide
-/// does NOT reserve (`TZ`, `LANG`, `PATH`, `LD_LIBRARY_PATH`,
+/// does NOT reserve (`TZ`, `LANG`, `PATH`, `PYTHONPATH`, `NODE_PATH`, `LD_LIBRARY_PATH`,
 /// `AWS_XRAY_CONTEXT_MISSING`, the X-Ray daemon address and port) are deliberately absent:
 /// a function may set those, and the run's own environment applies its value
 /// (`crate::state::execution`). A request naming a reserved key is refused whole, so the
 /// function keeps the environment it had.
+///
+/// `AWS_EXECUTION_ENV` is deliberately absent too, for the same reason and with the same
+/// consequence: it is a variable the runtime DECLARES ITSELF under, not one the
+/// configuration interface refuses, so a request that carries it is accepted and the
+/// sandbox still exports the runtime's own value over whatever the configuration asked for
+/// (`crate::state::execution::runtime_environment` writes it after the function's own
+/// variables). An accepted key whose value the runtime then owns is what "reserved for the
+/// runtime, not refused by the API" means, and it is the difference between the two lists.
 const RESERVED_ENVIRONMENT_KEYS: &[&str] = &[
     "AWS_ACCESS_KEY",
     "AWS_ACCESS_KEY_ID",
     "AWS_DEFAULT_REGION",
-    "AWS_EXECUTION_ENV",
     "AWS_LAMBDA_FUNCTION_MEMORY_SIZE",
     "AWS_LAMBDA_FUNCTION_NAME",
     "AWS_LAMBDA_FUNCTION_VERSION",

@@ -1712,3 +1712,335 @@ fn the_ephemeral_pool_grants_no_more_than_its_ceiling_however_many_runs_claim() 
         }
     }
 }
+
+/// One row of the link-containment table: the case, the mount's root, the link's own path, the
+/// target the archive stored, and whether the environment holds the link at all.
+type LinkRow<'row> = (&'row str, &'row str, &'row str, &'row str, bool);
+
+/// RULE: a symbolic link of a mount is held only where the path it points to LANDS inside that
+/// mount — read from the link's own directory when the target is relative and from the root when
+/// it begins there — and a target that lands anywhere else is a link the environment does not
+/// hold at all.
+///
+/// The rows span what the rule generalises over: a name beside the link, a path below it, a path
+/// that climbs back inside, an absolute path inside the mount, the mount root itself, a dangling
+/// name inside it, a climb out of the mount, an absolute path outside it, a climb that walks past
+/// the root altogether, and the other mount of a run read as its own root.
+#[test]
+fn a_link_is_held_only_where_its_target_lands_inside_its_own_mount() {
+    let rows: &[LinkRow<'_>] = &[
+        (
+            "a name beside the link",
+            TASK_ROOT,
+            "/var/task/alias.txt",
+            "target.txt",
+            true,
+        ),
+        (
+            "a path below the link's own directory",
+            TASK_ROOT,
+            "/var/task/alias.txt",
+            "nested/data.txt",
+            true,
+        ),
+        (
+            "a path that climbs and comes back inside",
+            TASK_ROOT,
+            "/var/task/nested/alias.txt",
+            "../target.txt",
+            true,
+        ),
+        (
+            "an absolute path inside the mount",
+            TASK_ROOT,
+            "/var/task/alias.txt",
+            "/var/task/target.txt",
+            true,
+        ),
+        (
+            "the mount root itself",
+            TASK_ROOT,
+            "/var/task/here",
+            "/var/task",
+            true,
+        ),
+        (
+            "a dangling name inside the mount",
+            TASK_ROOT,
+            "/var/task/alias.txt",
+            "nowhere.txt",
+            true,
+        ),
+        (
+            "a climb out of the mount",
+            TASK_ROOT,
+            "/var/task/alias.txt",
+            "../../etc/passwd",
+            false,
+        ),
+        (
+            "an absolute path outside the mount",
+            TASK_ROOT,
+            "/var/task/alias.txt",
+            "/etc/passwd",
+            false,
+        ),
+        (
+            "a climb that walks past the root altogether",
+            TASK_ROOT,
+            "/var/task/alias.txt",
+            "../../../../../../etc/passwd",
+            false,
+        ),
+        (
+            "a layer's own link, inside the layer root",
+            LAYER_ROOT,
+            "/opt/python/alias.py",
+            "real.py",
+            true,
+        ),
+        (
+            "a layer's link into the task root, which is another mount",
+            LAYER_ROOT,
+            "/opt/python/alias.py",
+            "/var/task/real.py",
+            false,
+        ),
+    ];
+    for (case, root, at, target, held) in rows {
+        let contained = contained_link_target(root, at, target);
+        let expected = held.then(|| (*target).to_string());
+        assert_eq!(
+            contained, expected,
+            "case {case:?}: with the link at {at:?} pointing to {target:?}, expected \
+             {expected:?}, got {contained:?}"
+        );
+    }
+}
+
+/// The handler a row of [`the_local_zone_is_the_one_the_environment_names`] runs: it reports
+/// every reading a POSIX program takes of its own local time.
+const LOCAL_ZONE_HANDLER: &str = r#"
+import time
+
+
+def handler(event, context):
+    reading = time.localtime(event["at"])
+    return {
+        "tzname": list(time.tzname),
+        "timezone": time.timezone,
+        "altzone": time.altzone,
+        "daylight": time.daylight,
+        "hour": reading.tm_hour,
+        "isdst": reading.tm_isdst,
+        "gmtoff": getattr(reading, "tm_gmtoff", None),
+        "zone": getattr(reading, "tm_zone", None),
+    }
+"#;
+
+/// RULE: the local time a run reads is the zone its own `TZ` names — the abbreviations
+/// `time.tzname` carries, the offsets `time.timezone` and `time.altzone` are, whether
+/// `time.daylight` says the zone has a daylight rule, and the wall clock `time.localtime`
+/// converts an instant through, all of them the compiled-in IANA database's answers.
+///
+/// The rows span the forms a configured zone takes: the value the sandbox publishes when the
+/// function sets none, a zone whose daylight rule is in force at the instant, one whose rule is
+/// NOT in force at it (the other hemisphere), one at a half-hour offset with no rule at all,
+/// and a value naming no zone the database holds — which leaves the run in UTC, as a POSIX
+/// environment does for a `TZ` it cannot read.
+#[test]
+fn the_local_zone_is_the_one_the_environment_names() {
+    // 2021-07-01T12:00:00Z, inside northern summer, so a zone with a daylight rule reads
+    // differently from the same zone in winter.
+    let at = 1_625_140_800_i64;
+    // (case, what TZ carries, the readings the zone's own rules give)
+    let rows: &[(&str, Option<&str>, ::serde_json::Value)] = &[
+        (
+            "no TZ at all",
+            None,
+            ::serde_json::json!({
+                "tzname": ["UTC", "UTC"], "timezone": 0, "altzone": 0, "daylight": 0,
+                "hour": 12, "isdst": 0, "gmtoff": 0, "zone": "UTC",
+            }),
+        ),
+        (
+            "the value the sandbox publishes, behind the colon POSIX allows",
+            Some(":UTC"),
+            ::serde_json::json!({
+                "tzname": ["UTC", "UTC"], "timezone": 0, "altzone": 0, "daylight": 0,
+                "hour": 12, "isdst": 0, "gmtoff": 0, "zone": "UTC",
+            }),
+        ),
+        (
+            // IANA: America/New_York is EST (UTC-5) in standard time and EDT (UTC-4) while its
+            // daylight rule is in force, which it is at this instant.
+            "a zone whose daylight rule is in force at the instant",
+            Some("America/New_York"),
+            ::serde_json::json!({
+                "tzname": ["EST", "EDT"], "timezone": 18_000, "altzone": 14_400,
+                "daylight": 1, "hour": 8, "isdst": 1, "gmtoff": -14_400, "zone": "EDT",
+            }),
+        ),
+        (
+            // IANA: Australia/Sydney is AEST (UTC+10) in standard time and AEDT (UTC+11) in its
+            // own daylight saving, which is the southern summer and not this instant.
+            "a zone whose daylight rule is out of force at the instant",
+            Some("Australia/Sydney"),
+            ::serde_json::json!({
+                "tzname": ["AEST", "AEDT"], "timezone": -36_000, "altzone": -39_600,
+                "daylight": 1, "hour": 22, "isdst": 0, "gmtoff": 36_000, "zone": "AEST",
+            }),
+        ),
+        (
+            // IANA: Asia/Kolkata is IST (UTC+5:30) all year, with no daylight rule.
+            "a zone at a half-hour offset with no daylight rule",
+            Some("Asia/Kolkata"),
+            ::serde_json::json!({
+                "tzname": ["IST", "IST"], "timezone": -19_800, "altzone": -19_800,
+                "daylight": 0, "hour": 17, "isdst": 0, "gmtoff": 19_800, "zone": "IST",
+            }),
+        ),
+        (
+            "a value naming no zone the database holds",
+            Some("Mars/Olympus_Mons"),
+            ::serde_json::json!({
+                "tzname": ["UTC", "UTC"], "timezone": 0, "altzone": 0, "daylight": 0,
+                "hour": 12, "isdst": 0, "gmtoff": 0, "zone": "UTC",
+            }),
+        ),
+    ];
+    for (case, zone, expected) in rows {
+        let mut environment = BTreeMap::new();
+        if let Some(zone) = zone {
+            environment.insert("TZ".to_string(), (*zone).to_string());
+        }
+        let finished = ran_with(
+            LOCAL_ZONE_HANDLER,
+            "lambda_function.handler",
+            Some(&format!(r#"{{"at":{at}}}"#)),
+            &environment,
+            budget(),
+        );
+        let answered = returned(&finished, case);
+        assert_eq!(
+            answered, *expected,
+            "case {case:?}: expected {expected}, got {answered}"
+        );
+    }
+}
+
+/// RULE: the runtime writes the handler's return value as JSON with its own serializer — a
+/// binary string is the response body itself, a decimal is its own digits, the three non-finite
+/// floats are the literals of that family, text is written as the text it is, and
+/// `Runtime.MarshalError` is left for a value that genuinely cannot be encoded.
+///
+/// The rows span what the rule generalises over: each of those value classes, at the top level
+/// and nested inside a structure, the key types an object may be keyed by, and a value of no
+/// class at all. The expected payload is the EXACT response text, because the rule is about the
+/// bytes the response carries.
+#[test]
+fn the_response_is_what_this_runtime_s_own_serializer_writes() {
+    // (case, the expression the handler returns, the exact response text)
+    let rows: &[(&str, &str, &str)] = &[
+        ("a binary string, which IS the body", "b'raw-bytes'", "raw-bytes"),
+        (
+            "a binary string inside a structure, which is its text",
+            "{'b': b'inner'}",
+            r#"{"b": "inner"}"#,
+        ),
+        ("a mutable buffer, read the same way", "bytearray(b'buffered')", "buffered"),
+        ("a float that is not a number", "float('nan')", "NaN"),
+        ("positive infinity", "float('inf')", "Infinity"),
+        ("negative infinity", "-float('inf')", "-Infinity"),
+        (
+            "a non-finite float inside a structure",
+            "{'n': float('inf'), 'm': float('nan')}",
+            r#"{"n": Infinity, "m": NaN}"#,
+        ),
+        (
+            "a decimal, written as the digits the handler wrote",
+            "__import__('decimal').Decimal('1.10')",
+            "1.10",
+        ),
+        (
+            "a decimal inside a structure keeps its own digits",
+            "{'d': __import__('decimal').Decimal('2.500')}",
+            r#"{"d": 2.500}"#,
+        ),
+        (
+            "text outside ASCII, written as the text it is",
+            "'h\\u00e9llo \\u2603 \\U0001f600'",
+            "\"héllo ☃ 😀\"",
+        ),
+        (
+            "the separators between members",
+            "{'a': 1, 'b': [1, 2]}",
+            r#"{"a": 1, "b": [1, 2]}"#,
+        ),
+        ("a tuple, which is an array", "(1, 2)", "[1, 2]"),
+        (
+            "the key types an object may be keyed by",
+            "{True: 1, None: 2, 3: 4}",
+            r#"{"true": 1, "null": 2, "3": 4}"#,
+        ),
+        ("the three singletons", "[True, False, None]", "[true, false, null]"),
+    ];
+    for (case, expression, expected) in rows {
+        let source = format!("def handler(event, context):\n    return {expression}\n");
+        let finished = ran(&source, "lambda_function.handler", None);
+        match &finished.completion {
+            Completion::Returned(payload) => assert_eq!(
+                payload, expected,
+                "case {case:?}: expected the response {expected:?}, got {payload:?}"
+            ),
+            other => panic!("case {case:?}: expected a returned value, got {other:?}"),
+        }
+    }
+}
+
+/// RULE: a value the serializer above genuinely cannot encode is answered as
+/// `Runtime.MarshalError`, naming the type it could not write — and a structure that contains
+/// itself as the circular reference it is.
+#[test]
+fn a_value_the_serializer_cannot_write_is_a_marshal_error() {
+    // (case, the handler's body, the message the refusal states)
+    let rows: &[(&str, &str, &str)] = &[
+        (
+            "an object of no class the serializer writes",
+            "    return object()\n",
+            "Unable to marshal response: Object of type object is not JSON serializable",
+        ),
+        (
+            "a set, which JSON has no form for",
+            "    return {1, 2}\n",
+            "Unable to marshal response: Object of type set is not JSON serializable",
+        ),
+        (
+            "an object keyed by a type JSON cannot name",
+            "    return {(1, 2): 'x'}\n",
+            "Unable to marshal response: keys must be str, int, float, bool or None, not tuple",
+        ),
+        (
+            "a structure that contains itself",
+            "    held = []\n    held.append(held)\n    return held\n",
+            "Unable to marshal response: Circular reference detected",
+        ),
+    ];
+    for (case, body, expected) in rows {
+        let source = format!("def handler(event, context):\n{body}");
+        let finished = ran(&source, "lambda_function.handler", None);
+        match &finished.completion {
+            Completion::Raised {
+                error_type,
+                error_message,
+                ..
+            } => assert_eq!(
+                (error_type.as_str(), error_message.as_str()),
+                ("Runtime.MarshalError", *expected),
+                "case {case:?}: expected the marshal refusal {expected:?}, got \
+                 {error_type}/{error_message}"
+            ),
+            other => panic!("case {case:?}: expected a marshal refusal, got {other:?}"),
+        }
+    }
+}

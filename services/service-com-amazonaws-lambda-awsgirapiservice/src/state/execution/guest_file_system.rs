@@ -1092,7 +1092,7 @@ def _efs_serve():
         _EFS_BELOW[name] = getattr(os, name)
     _EFS_BELOW["open_file"] = builtins.open
     os.stat = _efs_stat
-    os.lstat = _efs_stat
+    os.lstat = _efs_lstat
     os.listdir = _efs_listdir
     os.scandir = _efs_scandir
     os.access = _efs_access
@@ -1264,7 +1264,8 @@ def _efs_stat(path, *, dir_fd=None, follow_symlinks=True):
     the layer below holds.
 
     Nothing under these mounts is a symbolic link, so following links or not is the same
-    reading, which is why this answers `lstat` as well.
+    reading for a path of one; a path BELOW is read by the layer that holds it, which decides
+    for itself what a link there means ([_efs_lstat]).
     """
     resolved = _mount_resolved(path)
     if not _efs_governs(resolved):
@@ -1273,6 +1274,16 @@ def _efs_stat(path, *, dir_fd=None, follow_symlinks=True):
     if entry is None:
         raise _efs_absent(resolved)
     return _efs_stat_result(resolved, entry)
+
+
+def _efs_lstat(path, *, dir_fd=None):
+    """What a `stat` of the path ITSELF answers, with no link followed: a path of these mounts
+    is never a link, and every other path is read by the layer below through ITS own reading of
+    one."""
+    resolved = _mount_resolved(path)
+    if not _efs_governs(resolved):
+        return _EFS_BELOW["lstat"](path, dir_fd=dir_fd)
+    return _efs_stat(path, dir_fd=dir_fd)
 
 
 def _efs_listdir(path="."):

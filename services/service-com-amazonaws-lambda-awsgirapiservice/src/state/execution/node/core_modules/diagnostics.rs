@@ -546,6 +546,33 @@ module.exports = {
     // under are the host's ([`super::super`] module docs), so a flag stated here changes
     // nothing and nothing is reported as changed.
     setFlagsFromString: function () { return undefined; },
+    // "Returns statistics about the V8 heap": the LIMIT is the memory this run's engine may
+    // allocate — the function's `MemorySize`, bounded by the old-generation size `NODE_OPTIONS`
+    // states — and the occupancy figures are the host's own measurement of what the run holds,
+    // both read off the process object this runtime publishes them on
+    // ([`super::super::runtime`]'s `installProcess`). The readings V8 keeps about its own
+    // internals — the executable and malloced spaces, the global handles, the detached contexts
+    // — are reported as nothing held rather than as figures nothing measured.
+    getHeapStatistics: function () {
+        var limit = globalThis.process.constrainedMemory();
+        var used = globalThis.process.memoryUsage().heapUsed;
+        return {
+            total_heap_size: used,
+            total_heap_size_executable: 0,
+            total_physical_size: used,
+            total_available_size: Math.max(0, limit - used),
+            used_heap_size: used,
+            heap_size_limit: limit,
+            malloced_memory: 0,
+            peak_malloced_memory: 0,
+            does_zap_garbage: 0,
+            number_of_native_contexts: 1,
+            number_of_detached_contexts: 0,
+            total_global_handles_size: 0,
+            used_global_handles_size: 0,
+            external_memory: 0
+        };
+    },
     // "Returns statistics about the V8 heap spaces": this runtime reports no heap space of its
     // own, so the list is empty rather than holding a space with invented figures.
     getHeapSpaceStatistics: function () { return []; },

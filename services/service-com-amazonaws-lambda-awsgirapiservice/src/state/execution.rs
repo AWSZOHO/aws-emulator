@@ -206,6 +206,10 @@ pub mod guest_sqlite;
 /// imports — and the IANA database its zones are read from.
 pub mod guest_zoneinfo;
 
+/// The LOCAL time zone of one execution environment, which the invocation's `TZ` names: the
+/// readings a POSIX program takes of its own local time, read out of that same database.
+pub mod guest_local_zone;
+
 /// The COMPRESSION interface of that same standard library — the `bz2` and `lzma` modules a
 /// handler imports — and the libraries whose streams they read and write.
 pub mod guest_compression;
@@ -726,7 +730,7 @@ const MIN_MEMORY_SIZE_MB: i64 = 128;
 const MAX_MEMORY_SIZE_MB: i64 = 32_768;
 
 /// The bytes of one MB of a function's `MemorySize`, which the value is stated in.
-const BYTES_PER_MB: u64 = 1024 * 1024;
+pub(super) const BYTES_PER_MB: u64 = 1024 * 1024;
 
 /// The REQUEST ID one invocation is identified by, in the log it writes and in the error
 /// document it answers with: a fresh UUID per invocation, which is what `aws_request_id`
@@ -1855,6 +1859,16 @@ fn mounted_modules(
                 source: entry.source,
             }));
         }
+        // And the entries that are SYMBOLIC LINKS, which the extraction of a package makes
+        // links of rather than files ([`python::LINK_ID_PREFIX`]): what travels is the path
+        // each points to, so the environment's own filesystem resolves it the way a filesystem
+        // resolves one.
+        if let Ok(entries) = package::symbolic_links_within(zip_bytes, &mut read_budget) {
+            modules.extend(entries.into_iter().map(|entry| package::PackageModule {
+                path: format!("{}{}", python::LINK_ID_PREFIX, entry.path),
+                source: entry.source,
+            }));
+        }
     }
     // The layers' own entries, under the prefix the runtime keys the layer root by, read
     // out of the SAME budget the deployment package was: what one invocation holds is
@@ -1911,6 +1925,21 @@ fn mounted_modules(
                             "{}{}{}",
                             python::LAYER_ID_PREFIX,
                             python::BINARY_ID_PREFIX,
+                            entry.path
+                        ),
+                        source: entry.source,
+                    }));
+                }
+                // And the layer's own SYMBOLIC LINKS, for the reason the deployment package's
+                // are read: extracting a layer makes links of them rather than files.
+                if let Ok(entries) =
+                    package::symbolic_links_within(Some(archive.as_slice()), &mut read_budget)
+                {
+                    modules.extend(entries.into_iter().map(|entry| package::PackageModule {
+                        path: format!(
+                            "{}{}{}",
+                            python::LAYER_ID_PREFIX,
+                            python::LINK_ID_PREFIX,
                             entry.path
                         ),
                         source: entry.source,
@@ -2269,11 +2298,42 @@ const RUNTIME_EXITED_UNSTATED: &str = "Runtime exited without providing a reason
 /// exactly that ([`RUNTIME_EXITED_UNSTATED`]) rather than naming a status that is not an
 /// error.
 fn runtime_exit_reason(status: i64) -> String {
+    // A status naming a SIGNAL rather than an exit code: a process a signal ended has no exit
+    // code at all, so the platform states the signal instead ([`SIGNAL_STATUS_BASE`]).
+    if let Some(name) = signal_named(status) {
+        return format!("Runtime exited with error: signal: {name}");
+    }
     let status = status.rem_euclid(PROCESS_STATUS_VALUES);
     if status == 0 {
         return RUNTIME_EXITED_UNSTATED.to_string();
     }
     format!("Runtime exited with error: exit status {status}")
+}
+
+/// How a status that names a SIGNAL is carried: above every code a process can EXIT with
+/// ([`PROCESS_STATUS_VALUES`]), with the signal's own number above it.
+///
+/// A process ended by a signal and one that exited with a code are two different ends, and the
+/// platform states them differently — the signal by name, the code by number — so the one
+/// integer a stop carries has to tell them apart. Nothing a GUEST's own exit names reaches this
+/// range: the status such an exit carries is normalised to a process status where the runtime
+/// reports it ([`node::read_completion`], [`python::read_completion`]), so only the HOST puts a
+/// signal here.
+pub(super) const SIGNAL_STATUS_BASE: i64 = PROCESS_STATUS_VALUES;
+
+/// The signals a runtime of this emulator is ended by, each as the platform names it: the ABORT
+/// a runtime raises on itself when its own engine can grow no further
+/// ([`node::Bounds::engine_ceiling_stop`]), and the KILL the sandbox performs on a run holding
+/// more memory than its function was given — which is the same word [`RUNTIME_KILLED`] states.
+const SIGNAL_NAMES: &[(i64, &str)] = &[(6, "aborted"), (9, "killed")];
+
+/// The signal `status` names, and `None` for a status that names an exit code instead.
+fn signal_named(status: i64) -> Option<&'static str> {
+    let signal = status.checked_sub(SIGNAL_STATUS_BASE)?;
+    SIGNAL_NAMES
+        .iter()
+        .find(|(number, _)| *number == signal)
+        .map(|(_, name)| *name)
 }
 
 /// How many values the status of an ended process can take: the one byte it is carried in.
@@ -2802,14 +2862,24 @@ const LOG_FORMAT_VARIABLE: &str = "AWS_LAMBDA_LOG_FORMAT";
 /// ("AWS_EXECUTION_ENV – The runtime identifier, prefixed by `AWS_Lambda_`", the Lambda
 /// Developer Guide's reserved runtime environment variables).
 ///
-/// It is a reserved variable, so it is the service's statement of which runtime a run is of
-/// rather than anything the function set: what a run reports of its own runtime is read out of
-/// it — the release of the interpreter ([`python_release`]) and the library directory the
-/// runtime's own modules are reported under ([`bootstrap`]).
+/// The sandbox writes it over whatever the function's own configuration carries under that
+/// name, so it is the service's statement of which runtime a run is of rather than anything
+/// the function set: what a run reports of its own runtime is read out of it — the release of
+/// the interpreter ([`python_release`]) and the library directory the runtime's own modules
+/// are reported under ([`bootstrap`]). The configuration interface nevertheless ACCEPTS a
+/// request carrying it ([`crate::state::environment_rules`]), which is why the override is
+/// performed here rather than refused there.
 pub(super) const EXECUTION_ENV_VARIABLE: &str = "AWS_EXECUTION_ENV";
 
 /// What that variable's value begins with, as the sentence above states it.
 pub(super) const EXECUTION_ENV_PREFIX: &str = "AWS_Lambda_";
+
+/// Where a managed runtime's OWN modules are mounted, which the sandbox publishes twice:
+/// as `LAMBDA_RUNTIME_DIR` ("the path to your Lambda runtime code"), and — on a runtime whose
+/// language reads a module search path out of the environment — as that language's own library
+/// path ("PYTHONPATH – The Python library path (/var/runtime)", the Lambda Developer Guide's
+/// runtime-specific environment variables).
+const RUNTIME_DIRECTORY: &str = "/var/runtime";
 
 /// The environment a run of this engine that is nobody's Lambda invocation is handed so the
 /// release it reports is the one its own caller declared.
@@ -2951,7 +3021,7 @@ fn runtime_environment(
             instance_metadata::METADATA_API_ADDRESS.to_string(),
         ),
         ("LAMBDA_TASK_ROOT", "/var/task".to_string()),
-        ("LAMBDA_RUNTIME_DIR", "/var/runtime".to_string()),
+        ("LAMBDA_RUNTIME_DIR", RUNTIME_DIRECTORY.to_string()),
         (
             "_HANDLER",
             invocation.handler.clone().unwrap_or_default(),
@@ -3094,6 +3164,16 @@ fn runtime_environment(
                  /var/runtime/node_modules:/var/runtime:/var/task"
             )
         });
+    }
+    if engine_for(invocation.runtime.as_deref()) == Some(Engine::Python) {
+        // "PYTHONPATH – The Python library path (/var/runtime)": the directory the managed
+        // python runtime's own modules are mounted at, which is where a run's interpreter
+        // reads the runtime's library from ([`bootstrap`]'s `_runtime_library`). It is the
+        // sibling of `NODE_PATH` above and is NOT reserved for the same reason: a function
+        // that sets its own module path runs with the one it set.
+        environment
+            .entry("PYTHONPATH".to_string())
+            .or_insert_with(|| RUNTIME_DIRECTORY.to_string());
     }
     environment
 }
@@ -4174,6 +4254,9 @@ mod tests {
             // The documented value of the sandbox's own search path, whose last entry is the
             // layer root's `bin` directory.
             ("PATH", "/usr/local/bin:/usr/bin/:/bin:/opt/bin"),
+            // The module search path the function's own LANGUAGE reads out of the environment,
+            // which a python runtime publishes as the directory its own modules are at.
+            ("PYTHONPATH", "/var/runtime"),
         ];
         for (name, expected) in cases {
             let actual = environment.get(*name).map(String::as_str);
@@ -4204,6 +4287,118 @@ mod tests {
             stream, "1970/01/01/[7]11111111222233334444555555555555",
             "expected the stream to name the date, the version and the invocation, got {stream:?}"
         );
+    }
+
+    /// RULE: how the platform states the end of a runtime that is gone follows from the status
+    /// it carries — a status naming a SIGNAL is stated as that signal by name, a status naming
+    /// an exit CODE as that code, a code of nothing as the runtime having given no reason at
+    /// all, and a code outside the byte a process status is carried in as the status the
+    /// operating system really carries for it.
+    ///
+    /// The rows span what the rule generalises over: each signal a runtime of this emulator is
+    /// ended by, a signal number none of them is, a failing code, the code of a clean end, a
+    /// code past the byte and a negative one.
+    #[test]
+    fn the_end_of_a_runtime_is_stated_from_the_status_it_carries() {
+        // (case, the status the stop carries, the sentence the platform states)
+        let rows: &[(&str, i64, &str)] = &[
+            (
+                "the abort a runtime raises on itself",
+                SIGNAL_STATUS_BASE + 6,
+                "Runtime exited with error: signal: aborted",
+            ),
+            (
+                "the kill the sandbox performs",
+                SIGNAL_STATUS_BASE + 9,
+                RUNTIME_KILLED,
+            ),
+            (
+                // A number in the signal range that names no signal this emulator ends a
+                // runtime by is read as the exit code it would otherwise be.
+                "a signal number no runtime of this emulator is ended by",
+                SIGNAL_STATUS_BASE + 1,
+                "Runtime exited with error: exit status 1",
+            ),
+            (
+                "a failing exit code",
+                1,
+                "Runtime exited with error: exit status 1",
+            ),
+            ("the code of a clean end", 0, RUNTIME_EXITED_UNSTATED),
+            (
+                // The status the operating system carries is the low byte of what the exit
+                // asked for, so 300 is a process that ended with status 44.
+                "a code past the byte a process status is carried in",
+                300,
+                "Runtime exited with error: exit status 44",
+            ),
+            (
+                "a negative code",
+                -1,
+                "Runtime exited with error: exit status 255",
+            ),
+        ];
+        for (case, status, expected) in rows {
+            let stated = runtime_exit_reason(*status);
+            assert_eq!(
+                stated, *expected,
+                "case {case:?} (status {status}): expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: a variable the sandbox publishes but does NOT reserve is the function's own where
+    /// the function set one, and the documented default where it set none — while a variable the
+    /// sandbox owns is its own value whatever the configuration carries.
+    ///
+    /// The rows span what the rule generalises over: each of the four defaults a python runtime
+    /// publishes that a function may set, and the one variable of the same family the sandbox
+    /// writes over. None of them is the variable the report cited as refused.
+    #[test]
+    fn a_default_the_sandbox_publishes_is_the_functions_own_where_it_set_one() {
+        // (case, the variable, what the function set it to, what the run is then given)
+        let rows: &[(&str, &str, &str, &str)] = &[
+            (
+                "the module search path of the runtime's own language",
+                "PYTHONPATH",
+                "/var/task/vendor",
+                "/var/task/vendor",
+            ),
+            ("the time zone", "TZ", "America/New_York", "America/New_York"),
+            ("the locale", "LANG", "C.UTF-8", "C.UTF-8"),
+            (
+                "the program search path",
+                "PATH",
+                "/opt/bin:/usr/bin",
+                "/opt/bin:/usr/bin",
+            ),
+            (
+                // The runtime DECLARES itself under this one, so the sandbox writes its own
+                // value over whatever the configuration carries.
+                "the runtime identifier the sandbox owns",
+                "AWS_EXECUTION_ENV",
+                "AWS_Lambda_ruby3.4",
+                "AWS_Lambda_python3.12",
+            ),
+        ];
+        for (case, name, configured, given) in rows {
+            let mut invocation = probe_invocation();
+            invocation
+                .variables
+                .insert((*name).to_string(), (*configured).to_string());
+            let environment = runtime_environment(
+                &invocation,
+                SystemTime::UNIX_EPOCH,
+                &instance_metadata::MetadataSession::new(),
+            );
+            let actual = environment.get(*name).map(String::as_str);
+            assert_eq!(
+                actual,
+                Some(*given),
+                "case {case:?}: with {name}={configured:?} configured, expected the run to be \
+                 given {given:?}, got {actual:?}"
+            );
+        }
     }
 
     /// RULE: a run is given the three reserved credential variables at the values of the

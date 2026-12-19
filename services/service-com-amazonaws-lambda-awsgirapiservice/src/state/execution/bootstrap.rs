@@ -636,10 +636,11 @@ class _PackageLoader:
         A mount of the FUNCTION's own files holds its entries' paths and the host holds their
         content ([`super::guest_mount`]'s `_mount_held`), so the text is asked for when the
         module is really imported; the runtime's own modules are text this environment holds
-        itself.
+        itself. A module resolved through a symbolic LINK is no entry of the archive at all, so
+        its text is read through the filesystem for the same reason.
         """
-        held = self._sources[self._path]
-        return _mount_held(filename) if held is None else held
+        held = self._sources.get(self._path)
+        return _mount_held(_mount_follow(filename)) if held is None else held
 
     def get_source(self, name):
         return self._source(self._root + "/" + self._path)
@@ -851,10 +852,25 @@ class _PackageFinder:
     def find_spec(self, name, path=None, target=None):
         key = name.replace(".", "/")
         for candidate, is_package in ((key + "/__init__.py", True), (key + ".py", False)):
-            if candidate in self._sources:
+            if candidate in self._sources or self._linked(candidate):
                 loader = _PackageLoader(candidate, self._sources, self._root)
                 return self._spec_from_loader(name, loader, is_package=is_package)
         return None
+
+    def _linked(self, candidate):
+        """Whether this mount holds a symbolic LINK at `candidate` that leads to a file.
+
+        A link is no entry of the archive, so it is not among the sources — but it IS a path of
+        this mount's own filesystem ([`super::guest_mount`]), and a module reached through one
+        is importable exactly as the module it points to is.
+        """
+        at = self._root + "/" + candidate
+        if at not in _MOUNT_LINKS:
+            return False
+        try:
+            return _mount_kind(_mount_follow(at)) == "file"
+        except OSError:
+            return False
 
 
 def _layer_import_roots(library):
@@ -1492,6 +1508,11 @@ def _prepare(request, library):
         ],
         time.time(),
     )
+    # The SYMBOLIC LINKS those mounts carry, held after the files they sit among: an archive
+    # stores a link as an entry of its own, and extracting it makes a link rather than a file
+    # ([`super::guest_mount`]), so reading one reads what it points to and reading the link
+    # itself answers that path.
+    _mount_link(request.get("links") or {})
     # The files the ENVIRONMENT itself publishes, beside those mounts: the resolver
     # configuration of the network this environment runs in, at the path a POSIX environment
     # publishes one at ([`super::environment_resolver`]). Each is ONE file at one path — no
@@ -1746,6 +1767,177 @@ def _restore():
     return None
 
 
+# WHAT THIS RUNTIME WRITES A HANDLER'S RETURN VALUE AS.
+#
+# The response is JSON, but the set of values this runtime can write is WIDER than the one a
+# plain ``json.dumps`` encodes, so the serializer is this runtime's own rather than that call:
+#
+# * ``bytes`` (and the mutable buffer beside it) are written as the TEXT they decode to, which
+#   is how the runtime's serializer reads a binary string;
+# * the three non-finite floats are written as the literals a JSON reader of this family
+#   accepts for them (``NaN``, ``Infinity``, ``-Infinity``), rather than refused;
+# * a DECIMAL is written as its own digits, exactly as the handler wrote them — which is why
+#   the serializer is written here at all: the digits are emitted as a JSON NUMBER, and no hook
+#   on the standard library's encoder can emit a number rather than a string (a decimal rendered
+#   through a float would be a different value).
+#
+# The TEXT it writes is the text itself: a character outside ASCII is written as the character,
+# in the UTF-8 the response is carried in, rather than escaped to an ASCII sequence — so the
+# response bytes of a handler that answered text are that text's own bytes.
+#
+# ``Runtime.MarshalError`` is what is left for a value it genuinely cannot encode: an object of
+# no type above, a dictionary keyed by one, or a structure that contains itself.
+#
+# Everything else is written the way the standard library's own encoder writes it: ``", "``
+# between the entries of an array or an object, and ``": "`` between a name and its value.
+
+# The infinity a non-finite float is compared against, held once.
+_INFINITY = float("inf")
+
+# What the three singleton values are written as.
+_MARSHAL_SINGLETONS = {True: "true", False: "false", None: "null"}
+
+# The decimal TYPE, looked up on first need rather than imported with the rest of this runtime:
+# the module is a large one to import and a handler that returns no decimal never needs it, so
+# the import happens only where a value of no other type has to be judged. ``()`` is what an
+# interpreter without the module leaves behind, under which nothing is a decimal.
+_MARSHAL_DECIMAL = None
+
+
+def _decimal_types():
+    """The types a DECIMAL value has, imported on first need."""
+
+    global _MARSHAL_DECIMAL
+    if _MARSHAL_DECIMAL is None:
+        try:
+            import decimal
+
+            _MARSHAL_DECIMAL = (decimal.Decimal,)
+        except BaseException:
+            _MARSHAL_DECIMAL = ()
+    return _MARSHAL_DECIMAL
+
+
+def _marshal_text(value):
+    """``value``, which is a binary string, as the text it decodes to."""
+
+    return bytes(value).decode("utf-8")
+
+
+def _marshal_float(value):
+    """``value`` as a JSON number, with the three non-finite floats as their own literals."""
+
+    if value != value:
+        return "NaN"
+    if value == _INFINITY:
+        return "Infinity"
+    if value == -_INFINITY:
+        return "-Infinity"
+    return float.__repr__(value)
+
+
+def _marshal_name(key):
+    """One member NAME, as the JSON string a dictionary's key is written as.
+
+    A key that is not text is written as the text it stands for, which is what an encoder does
+    with the four other key types JSON has a reading of; a key of any other type is a value this
+    runtime cannot write a response for.
+    """
+
+    if isinstance(key, str):
+        return json.encoder.encode_basestring(key)
+    if key is True or key is False or key is None:
+        return '"%s"' % _MARSHAL_SINGLETONS[key]
+    if isinstance(key, (bytes, bytearray)):
+        return json.encoder.encode_basestring(_marshal_text(key))
+    if isinstance(key, int):
+        return '"%s"' % int.__repr__(int(key))
+    if isinstance(key, float):
+        return '"%s"' % _marshal_float(float(key))
+    raise TypeError(
+        "keys must be str, int, float, bool or None, not %s" % type(key).__name__
+    )
+
+
+def _marshal_into(value, pieces, nesting):
+    """Write ``value`` onto ``pieces``, with ``nesting`` holding the structures it is inside."""
+
+    if isinstance(value, str):
+        pieces.append(json.encoder.encode_basestring(value))
+        return
+    if value is True or value is False or value is None:
+        pieces.append(_MARSHAL_SINGLETONS[value])
+        return
+    if isinstance(value, int):
+        pieces.append(int.__repr__(int(value)))
+        return
+    if isinstance(value, float):
+        pieces.append(_marshal_float(float(value)))
+        return
+    if isinstance(value, (bytes, bytearray)):
+        pieces.append(json.encoder.encode_basestring(_marshal_text(value)))
+        return
+    if isinstance(value, (list, tuple)):
+        _marshal_members(value, pieces, nesting, "[", "]", False)
+        return
+    if isinstance(value, dict):
+        _marshal_members(value, pieces, nesting, "{", "}", True)
+        return
+    if isinstance(value, _decimal_types()):
+        # The DIGITS the handler wrote, as the JSON number they are.
+        pieces.append(str(value))
+        return
+    raise TypeError("Object of type %s is not JSON serializable" % type(value).__name__)
+
+
+def _marshal_members(value, pieces, nesting, opening, closing, named):
+    """Write the members of one array or object, refusing a structure that contains itself."""
+
+    mark = id(value)
+    if mark in nesting:
+        raise ValueError("Circular reference detected")
+    nesting.append(mark)
+    pieces.append(opening)
+    first = True
+    for member in value.items() if named else value:
+        if not first:
+            pieces.append(", ")
+        first = False
+        if named:
+            pieces.append(_marshal_name(member[0]))
+            pieces.append(": ")
+            _marshal_into(member[1], pieces, nesting)
+        else:
+            _marshal_into(member, pieces, nesting)
+    pieces.append(closing)
+    nesting.pop()
+
+
+def _marshal(value):
+    """``value`` as the JSON text this runtime answers an invocation with."""
+
+    pieces = []
+    _marshal_into(value, pieces, [])
+    return "".join(pieces)
+
+
+def _response_body(returned):
+    """The BODY of the response one invocation answers with, for what the handler returned.
+
+    A handler that returned a BINARY STRING has already written the body itself: those bytes
+    are the response, posted as they are, with nothing added around them — which is what makes
+    a handler able to answer a document of another media type at all. Every other value is the
+    JSON this runtime writes it as ([_marshal]).
+
+    The bytes travel to the caller as the text they decode to, so a sequence that is not text
+    is one this channel cannot carry and is reported as a response that could not be marshalled.
+    """
+
+    if isinstance(returned, (bytes, bytearray)):
+        return _marshal_text(returned)
+    return _marshal(returned)
+
+
 def _invoke(deadline_epoch_ms):
     """The INVOKE phase: the handler's own run, which is what the ``Timeout`` bounds.
 
@@ -1785,7 +1977,7 @@ def _invoke(deadline_epoch_ms):
         )
 
     try:
-        payload = json.dumps(returned)
+        payload = _response_body(returned)
     except BaseException as error:
         return _raised(
             "Runtime.MarshalError",

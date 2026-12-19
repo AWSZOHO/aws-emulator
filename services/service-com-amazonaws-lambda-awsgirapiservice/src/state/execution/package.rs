@@ -180,6 +180,24 @@ pub fn python_binaries_within(
     binary_entries(zip_bytes, budget)
 }
 
+/// Every entry of `zip_bytes` that is a SYMBOLIC LINK, carried as the path it points to.
+///
+/// A .zip archive stores a link as an entry whose stored file mode names the link TYPE and
+/// whose content is the target path — which is how `zip -y` and every build that preserves
+/// links writes one. Such an entry is not the file it names: extracting it makes a link, so
+/// reading it back reads the TARGET, a listing of its directory names it and a reading of the
+/// link itself answers the path it holds.
+///
+/// Read out of what is LEFT of `budget` for the reason every other read of an archive is, and
+/// read FIRST among the entries that are not modules, because a link is neither data nor bytes
+/// of this package: the reads that keep those pass over it ([`is_symbolic_link`]).
+pub fn symbolic_links_within(
+    zip_bytes: Option<&[u8]>,
+    budget: &mut ReadBudget,
+) -> Result<Vec<PackageModule>, PackageFault> {
+    entries_within(zip_bytes, &|_path| true, Form::Link, budget)
+}
+
 /// Every JavaScript (and JSON) module `zip_bytes` holds, in the archive's own order.
 ///
 /// `Ok(vec![])` is a readable archive with no loadable module in it, which is a package
@@ -268,6 +286,23 @@ enum Form {
     Text,
     /// The ones whose bytes are NOT text, kept as the base64 of those bytes.
     Bytes,
+    /// The ones that are SYMBOLIC LINKS, kept as the path each points to.
+    Link,
+}
+
+/// The bits of a stored file mode that say what KIND of entry it is, and the kind a SYMBOLIC
+/// LINK is — the values POSIX gives them, which is what a .zip entry's stored mode carries.
+const MODE_TYPE_MASK: u32 = 0o170_000;
+
+/// See [`MODE_TYPE_MASK`].
+const SYMBOLIC_LINK_TYPE: u32 = 0o120_000;
+
+/// Whether the mode an entry was stored with says it is a symbolic link.
+///
+/// An archive written without file modes at all (one from a tool that stores none) says nothing
+/// about the kind of its entries, so none of them is a link.
+fn is_symbolic_link(mode: Option<u32>) -> bool {
+    mode.is_some_and(|mode| mode & MODE_TYPE_MASK == SYMBOLIC_LINK_TYPE)
 }
 
 /// Whether `path` ends in one of `suffixes`.
@@ -311,6 +346,13 @@ fn entries_within(
         if !kept(&path) {
             continue;
         }
+        // WHAT the entry is, read off the mode it was stored with: a SYMBOLIC LINK is kept only
+        // by the read that keeps links, and every other read passes over it, so one entry of an
+        // archive is a link or a file and never both.
+        let link = is_symbolic_link(entry.unix_mode());
+        if link != (form == Form::Link) {
+            continue;
+        }
         // The read is capped by what is LEFT of the whole-invocation budget, never by the
         // size the archive declares for the entry.
         let room = budget.bytes;
@@ -327,7 +369,7 @@ fn entries_within(
         // An entry is charged to the shared budget by the read that KEEPS it, and by no
         // other: the reads this mount is made of pass over each other's entries.
         match (form, String::from_utf8(bytes)) {
-            (Form::Text, Ok(source)) => {
+            (Form::Text | Form::Link, Ok(source)) => {
                 budget.entries = budget.entries.saturating_sub(1);
                 modules.push(PackageModule { path, source });
             }
@@ -583,6 +625,98 @@ mod tests {
             assert_eq!(
                 is_unreadable, *unreadable,
                 "case {case:?}: expected unreadable {unreadable}, got {fault:?}"
+            );
+        }
+    }
+
+    /// The bytes of a .zip archive holding `entries`, each stored as what its row says it is: a
+    /// SYMBOLIC LINK to the path its content holds, or an ordinary file under the permissions it
+    /// records.
+    fn archive_with_modes(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
+        let mut buffer = ::std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = ::zip::ZipWriter::new(&mut buffer);
+            for (name, bytes, mode) in entries {
+                let options: ::zip::write::FileOptions<'_, '_, ()> =
+                    ::zip::write::FileOptions::default().unix_permissions(*mode & 0o7777);
+                if mode & MODE_TYPE_MASK == SYMBOLIC_LINK_TYPE {
+                    writer
+                        .add_symlink(
+                            (*name).to_string(),
+                            String::from_utf8_lossy(bytes).to_string(),
+                            options,
+                        )
+                        .expect("a new link");
+                    continue;
+                }
+                writer.start_file(*name, options).expect("a new entry");
+                ::std::io::Write::write_all(&mut writer, bytes).expect("the entry's bytes");
+            }
+            writer.finish().expect("a finished archive");
+        }
+        buffer.into_inner()
+    }
+
+    /// RULE: an entry whose stored mode names the symbolic-link type is read as a LINK carrying
+    /// the path it points to, and every other read of the archive passes over it — so one entry
+    /// is a link or a file and never both.
+    ///
+    /// The rows span what the rule generalises over: a link whose name is a module suffix, one
+    /// whose name is not, a link into a directory below, and ordinary entries of each of those
+    /// shapes — including one stored with the file type and one stored with no type bits at all.
+    #[test]
+    fn the_entries_that_are_symbolic_links_are_read_as_links() {
+        // The type bits POSIX gives a symbolic link and an ordinary file.
+        let link = 0o120_000 | 0o777;
+        let file = 0o100_000 | 0o644;
+        let held = archive_with_modes(&[
+            ("index.py", b"def handler(event, context):\n    return 1\n", file),
+            ("target.txt", b"the target", file),
+            ("nested/data.txt", b"below", file),
+            ("alias.txt", b"target.txt", link),
+            ("module_alias.py", b"index.py", link),
+            ("deep.txt", b"nested/data.txt", link),
+            // An entry stored with no type bits at all says nothing about what it is, so it is
+            // a file like any other.
+            ("untyped.txt", b"no type bits", 0o644),
+        ]);
+        let mut budget = ReadBudget::default();
+        let links = symbolic_links_within(Some(&held), &mut budget).expect("the links");
+        let read: Vec<(&str, &str)> = links
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.source.as_str()))
+            .collect();
+        let expected = vec![
+            ("alias.txt", "target.txt"),
+            ("module_alias.py", "index.py"),
+            ("deep.txt", "nested/data.txt"),
+        ];
+        assert_eq!(
+            read, expected,
+            "expected the links {expected:?}, got {read:?}"
+        );
+        // And no OTHER read of the same archive keeps one of them: a link is not a module the
+        // engine imports, not a data file and not bytes of the package.
+        let mut budget = ReadBudget::default();
+        let modules = python_modules_within(Some(&held), &mut budget).expect("the modules");
+        let data = python_resources_within(Some(&held), &mut budget).expect("the data");
+        let bytes = python_binaries_within(Some(&held), &mut budget).expect("the bytes");
+        let kept: Vec<&str> = modules
+            .iter()
+            .chain(data.iter())
+            .chain(bytes.iter())
+            .map(|entry| entry.path.as_str())
+            .collect();
+        for named in ["alias.txt", "module_alias.py", "deep.txt"] {
+            assert!(
+                !kept.contains(&named),
+                "expected the link {named:?} to be kept by no other read, got {kept:?}"
+            );
+        }
+        for named in ["index.py", "target.txt", "nested/data.txt", "untyped.txt"] {
+            assert!(
+                kept.contains(&named),
+                "expected the file {named:?} to be kept by a read of its own, got {kept:?}"
             );
         }
     }

@@ -166,6 +166,68 @@ const ENGINE_OUT_OF_MEMORY: &str = "out of memory";
 /// The error type the engine itself raises under, as against one of the language's own.
 const ENGINE_INTERNAL_ERROR: &str = "InternalError";
 
+/// The variable a node process reads its own runtime options out of, which a function may set
+/// ([`crate::state::environment_rules`] reserves it under no name).
+const NODE_OPTIONS_VARIABLE: &str = "NODE_OPTIONS";
+
+/// The status a process ENDED BY THE ABORT SIGNAL carries, as the host states a signal rather
+/// than an exit code ([`super::SIGNAL_STATUS_BASE`]) with the number POSIX gives an abort.
+///
+/// It is what a run whose own engine could not grow its heap any further comes to: V8 aborts the
+/// process rather than being killed from outside, so the platform states the end of a runtime
+/// that is gone rather than the out-of-memory kill the sandbox performs
+/// ([`Bounds::engine_ceiling_stop`]).
+const ABORT_EXIT_STATUS: i64 = super::SIGNAL_STATUS_BASE + 6;
+
+/// The option a node process is told the size of V8's OLD GENERATION with, in megabytes — the
+/// part of the heap a long-lived object lives in, and so the bound on how much a program can
+/// hold at once.
+///
+/// Node accepts it written either way round (`--max-old-space-size`, `--max_old_space_size`),
+/// so both spellings are read.
+const OLD_SPACE_OPTIONS: &[&str] = &["--max-old-space-size", "--max_old_space_size"];
+
+/// How much memory the ENGINE of one run may allocate: what the function's `MemorySize` allows
+/// ([`crate::state::execution::run_heap_bytes`], which is `request.heap_bytes`), further bounded
+/// by the old-generation size the invocation's own `NODE_OPTIONS` states.
+///
+/// Both are real ceilings and the smaller is in force: the sandbox cannot hand a run more memory
+/// than the function is configured for, and a run told to size its heap below that holds itself
+/// to the smaller figure. This is the figure the engine refuses an allocation against and the
+/// figure the run REPORTS as its heap limit ([`runtime_input`]), so what a program reads of its
+/// own heap and what it is really stopped at are one number.
+fn engine_heap_bytes(request: &Run<'_>) -> usize {
+    match old_space_bytes(request.environment) {
+        Some(stated) => request.heap_bytes.min(stated),
+        None => request.heap_bytes,
+    }
+}
+
+/// The old-generation size `environment`'s `NODE_OPTIONS` states, in bytes, or `None` when it
+/// states none.
+///
+/// The LAST statement wins, which is how node reads a repeated option. A value that is not a
+/// positive number of megabytes states no size: node refuses such an option rather than sizing
+/// the heap by it ([`runtime`]'s reading of the same variable refuses the flag itself).
+fn old_space_bytes(environment: &::std::collections::BTreeMap<String, String>) -> Option<usize> {
+    let options = environment.get(NODE_OPTIONS_VARIABLE)?;
+    let mut stated: Option<usize> = None;
+    for word in options.split_whitespace() {
+        let Some((flag, value)) = word.split_once('=') else {
+            continue;
+        };
+        if !OLD_SPACE_OPTIONS.contains(&flag) {
+            continue;
+        }
+        if let Ok(megabytes) = value.parse::<u64>() {
+            if megabytes > 0 {
+                stated = usize::try_from(megabytes.saturating_mul(super::BYTES_PER_MB)).ok();
+            }
+        }
+    }
+    stated
+}
+
 /// What the runtime reports for a raised value that is NO ERROR AT ALL: the `typeof` word for
 /// it, and the value as text ([`runtime`]'s `raised`). The pair below is the NULL VALUE, which
 /// is what the engine raises for an allocation it could not even build its own error for.
@@ -343,7 +405,7 @@ impl Standing {
         let bounds = Arc::new(Bounds::new(
             &request.budget,
             clock.clone(),
-            u64::try_from(request.heap_bytes).unwrap_or(u64::MAX),
+            u64::try_from(engine_heap_bytes(request)).unwrap_or(u64::MAX),
         ));
         let session = Arc::new(Session::default());
         session.bind(&capture, &bounds, request);
@@ -365,7 +427,7 @@ impl Standing {
             Err(error) => return Err(failed(format!("the engine did not start: {error}"))),
         };
         // Every bound is on the engine BEFORE a line of the package is compiled.
-        engine.set_memory_limit(request.heap_bytes);
+        engine.set_memory_limit(engine_heap_bytes(request));
         engine.set_max_stack_size(ENGINE_STACK_BYTES);
         // A promise REJECTED with nothing to handle it ends a node process, so the runtime is
         // told of every such rejection and of every one that is handled after the fact: the
@@ -469,7 +531,7 @@ impl Standing {
                 Arc::new(Bounds::new(
                     &request.budget,
                     clock.clone(),
-                    u64::try_from(request.heap_bytes).unwrap_or(u64::MAX),
+                    u64::try_from(engine_heap_bytes(request)).unwrap_or(u64::MAX),
                 )),
             )
         });
@@ -752,10 +814,10 @@ fn drive(engine: &Runtime, context: &Context, bounds: &Arc<Bounds>) -> Completio
         }
         // Read from the engine OUTSIDE the context below: the engine's own accounting is
         // not reachable while a context of it is entered.
-        if memory_exhausted(engine, bounds) {
+        if let Some(stop) = memory_exhausted(engine, bounds) {
             // The host's own reading of the memory bound, which does not depend on what
             // the guest did with the engine's refusal of an allocation.
-            return Completion::Stopped(bounds.breach(Stop::Memory));
+            return Completion::Stopped(bounds.breach(stop));
         }
         let polled = context.with(|ctx| -> Result<Option<Completion>, String> {
             let answered: Option<String> = runtime_call(&ctx, "poll", ())?;
@@ -832,8 +894,16 @@ fn milliseconds(delay: f64) -> Duration {
     Duration::try_from_secs_f64(delay / 1_000.0).unwrap_or(Duration::ZERO)
 }
 
-/// Whether the run has reached the memory ceiling this module installed on the engine,
-/// read from the ENGINE's own accounting rather than from anything the guest said.
+/// WHICH memory bound the run has reached, and `None` while it has reached neither.
+///
+/// Two different ends, because they are two different failures. The SANDBOX kills a run that
+/// holds more memory than the function was given, which is what the host's own reading of the
+/// run reports ([`Bounds::past_run_ceiling`], against the function's `MemorySize`). The
+/// RUNTIME aborts on a heap it cannot grow, which is what the engine's refusal of an allocation
+/// against its own ceiling reports — and that ceiling is the narrower of the two whenever the
+/// function's `NODE_OPTIONS` sized the old generation below its `MemorySize`
+/// ([`engine_heap_bytes`]). So an engine refusal under a ceiling the function itself narrowed is
+/// the runtime exhausting its own heap, and one under the sandbox's own figure is the kill.
 ///
 /// The host's own half of the memory bound: it is read between the stretches of guest work
 /// the host drives, so a run that holds the ceiling across them is stopped by the host
@@ -842,17 +912,20 @@ fn milliseconds(delay: f64) -> Duration {
 /// What the run HOLDS is sampled here as well ([`Bounds::sample_memory`]), because this is
 /// where the host stands between two stretches of the run's own work: the figure the run is
 /// reported to have used is that sampling's greatest reading.
-fn memory_exhausted(engine: &Runtime, bounds: &Arc<Bounds>) -> bool {
+fn memory_exhausted(engine: &Runtime, bounds: &Arc<Bounds>) -> Option<Stop> {
     bounds.sample_memory();
     if bounds.past_run_ceiling() {
-        return true;
+        return Some(Stop::Memory);
     }
     let usage = engine.memory_usage();
     let limit = usage.malloc_limit;
     if limit <= 0 {
-        return false;
+        return None;
     }
-    usage.malloc_size.saturating_add(MEMORY_CEILING_SLACK_BYTES) >= limit
+    if usage.malloc_size.saturating_add(MEMORY_CEILING_SLACK_BYTES) < limit {
+        return None;
+    }
+    Some(bounds.engine_ceiling_stop())
 }
 
 /// Install the whole host surface of a run: the invocation log, the sources module
@@ -1036,6 +1109,24 @@ fn install_host(
             }),
         )
         .map_err(|error| format!("the ephemeral storage could not be installed: {error}"))?;
+    // How much memory this run is measured HOLDING, in bytes: the host's own reading of the
+    // run, taken the way every other reading of it is ([`Bounds::sample_memory`]) and from
+    // outside the guest. It is what a program reads as the memory its own process occupies —
+    // the heap figures `process.memoryUsage` and `v8.getHeapStatistics` report
+    // ([`runtime`]'s `installProcess`) — and it is a measurement rather than anything the
+    // guest said, which is why it is answered by the host and not computed in the runtime.
+    let holding = Arc::clone(session);
+    globals
+        .set(
+            "__hostHeldBytes",
+            Func::from(move || {
+                holding.bounds().map_or(0.0, |bounds| {
+                    bounds.sample_memory();
+                    bounds.max_memory_bytes() as f64
+                })
+            }),
+        )
+        .map_err(|error| format!("the memory reading could not be installed: {error}"))?;
     // How a module of the package is COMPILED: as a compilation unit named by the module's
     // own path, so a stack frame of it names the file the caller wrote rather than the
     // engine's anonymous input. The source is the runtime's own wrapper around the module's
@@ -1846,7 +1937,7 @@ fn read_completion(answered: &str, bounds: &Arc<Bounds>) -> Completion {
             // the host's and none of them is read from what the guest says.
             if error_type == ENGINE_INTERNAL_ERROR && error_message.contains(ENGINE_OUT_OF_MEMORY)
             {
-                return Completion::Stopped(bounds.breach(Stop::Memory));
+                return Completion::Stopped(bounds.breach(bounds.engine_ceiling_stop()));
             }
             // The same refusal, where the engine had not even the memory left to BUILD that
             // error: it then raises the NULL VALUE instead, which it does for no other reason
@@ -1860,7 +1951,7 @@ fn read_completion(answered: &str, bounds: &Arc<Bounds>) -> Completion {
                 && error_message == RAISED_NULL
                 && bounds.held_most_of_its_ceiling()
             {
-                return Completion::Stopped(bounds.breach(Stop::Memory));
+                return Completion::Stopped(bounds.breach(bounds.engine_ceiling_stop()));
             }
             Completion::Raised {
                 error_type,
@@ -1879,10 +1970,15 @@ fn read_completion(answered: &str, bounds: &Arc<Bounds>) -> Completion {
         // reports a runtime that is gone ([`super::super::execution`]), with the status that
         // exit would have ended the process with.
         Some("exited") => Completion::Stopped(Stop::RuntimeExit {
+            // Normalised to a process status HERE, where the guest named it: what the operating
+            // system carries for a process that ended is the low bits of what the exit asked
+            // for, and nothing a guest names may reach the range the host states a SIGNAL in
+            // ([`super::SIGNAL_STATUS_BASE`]).
             status: document
                 .get("status")
                 .and_then(::serde_json::Value::as_i64)
-                .unwrap_or_default(),
+                .unwrap_or_default()
+                .rem_euclid(super::PROCESS_STATUS_VALUES),
         }),
         _ => Completion::Internal("the runtime answered with no outcome".into()),
     }
@@ -1932,6 +2028,10 @@ fn runtime_input(request: &Run<'_>) -> Result<String, String> {
         ),
         "nodeMajor": node_major(request.runtime),
         "nodeVersion": node_version(request.runtime),
+        // How much memory the ENGINE of this run may allocate ([`engine_heap_bytes`]), which is
+        // the figure a program reads as the limit on its own heap and the figure an allocation
+        // it cannot make was refused against.
+        "heapBytes": engine_heap_bytes(request),
         // The platform this process really runs on, and the architecture the FUNCTION is
         // configured for — which is the architecture its execution environment has.
         "platform": platform(),
@@ -2205,6 +2305,25 @@ impl Bounds {
     fn held_most_of_its_ceiling(&self) -> bool {
         self.engine_memory_bytes > 0
             && self.max_memory_bytes().saturating_mul(2) >= self.engine_memory_bytes
+    }
+
+    /// WHICH end a run the ENGINE refused an allocation to has come to.
+    ///
+    /// The engine's ceiling is the narrower of two real limits ([`engine_heap_bytes`]): the
+    /// memory the SANDBOX gives the function, and the old-generation size the function's own
+    /// `NODE_OPTIONS` asked for. A refusal under the sandbox's own figure is the run holding
+    /// more memory than the function was given, which is the out-of-memory kill; a refusal under
+    /// a figure the FUNCTION narrowed is the runtime unable to grow its own heap, which ABORTS
+    /// the node process — so it is reported as the runtime that is gone, under the status a
+    /// process ended by the abort signal is reported with ([`ABORT_EXIT_STATUS`]), rather than as
+    /// a kill the sandbox performed.
+    fn engine_ceiling_stop(&self) -> Stop {
+        if self.memory_bytes > 0 && self.engine_memory_bytes < self.memory_bytes {
+            return Stop::RuntimeExit {
+                status: ABORT_EXIT_STATUS,
+            };
+        }
+        Stop::Memory
     }
 
     /// Whether the run has grown past its own ceiling, sampled from OUTSIDE the guest: the
@@ -3344,6 +3463,12 @@ mod tests {
     #[test]
     fn a_run_past_the_memory_ceiling_is_stopped() {
         let case = "a handler allocating past the engine's own ceiling";
+        // The function's `MemorySize` IS the engine's ceiling for a run whose `NODE_OPTIONS`
+        // asks for no smaller heap ([`engine_heap_bytes`]), so the budget states the same
+        // figure the engine is given: reaching it is the sandbox's out-of-memory kill rather
+        // than a runtime that exhausted a heap of its own ([`Stop::HeapExhausted`]).
+        let mut held = budget();
+        held.memory_bytes = ENGINE_HEAP_BYTES;
         let finished = ran_against(
             &[(
                 "index.js",
@@ -3353,9 +3478,7 @@ mod tests {
             "index.handler",
             None,
             &BTreeMap::new(),
-            // The run's heap is the smallest `MemorySize` the model allows
-            // ([`ran_against`]), so the ceiling is reached by allocating.
-            budget(),
+            held,
             &Clock::still(),
             case,
         );
@@ -3364,6 +3487,156 @@ mod tests {
             "case {case}: expected the memory stop, got {:?}",
             finished.completion
         );
+    }
+
+    /// RULE: a run whose engine could not allocate against a ceiling the FUNCTION narrowed —
+    /// its `NODE_OPTIONS` asking for an old generation smaller than its `MemorySize` — is the
+    /// runtime aborting on a heap it cannot grow, which is a different end from the sandbox
+    /// killing a run that held more than the function was given.
+    #[test]
+    fn a_run_past_a_narrowed_heap_exhausts_the_runtime() {
+        let case = "a handler allocating past a heap NODE_OPTIONS narrowed";
+        // The function is given far more memory than its own options tell the engine to hold,
+        // which is what `--max-old-space-size` does to a run.
+        let mut held = budget();
+        held.memory_bytes = 8 * ENGINE_HEAP_BYTES;
+        let mut environment = BTreeMap::new();
+        environment.insert(
+            NODE_OPTIONS_VARIABLE.to_string(),
+            format!("--max-old-space-size={}", ENGINE_HEAP_BYTES / (1024 * 1024)),
+        );
+        let finished = ran_against(
+            &[(
+                "index.js",
+                "exports.handler = async () => { const held = []; \
+                 for (;;) { held.push(new Array(100000).fill(7)); } };",
+            )],
+            "index.handler",
+            None,
+            &environment,
+            held,
+            &Clock::still(),
+            case,
+        );
+        assert!(
+            matches!(
+                finished.completion,
+                Completion::Stopped(Stop::RuntimeExit {
+                    status: ABORT_EXIT_STATUS
+                })
+            ),
+            "case {case}: expected the runtime to have aborted on its own heap, got {:?}",
+            finished.completion
+        );
+    }
+
+    /// RULE: a run reads its own heap LIMIT as the figure its engine is really held to — the
+    /// narrower of the memory its `MemorySize` gives it and the old-generation size its
+    /// `NODE_OPTIONS` states — through the process object and through `v8.getHeapStatistics`.
+    #[test]
+    fn a_run_reads_the_heap_limit_its_engine_is_held_to() {
+        let case = "a handler reading its own heap limit";
+        let narrowed = 64 * 1024 * 1024_u64;
+        let mut environment = BTreeMap::new();
+        environment.insert(
+            NODE_OPTIONS_VARIABLE.to_string(),
+            format!("--max-old-space-size={}", narrowed / (1024 * 1024)),
+        );
+        let finished = ran_with(
+            &[(
+                "index.js",
+                "exports.handler = async () => ({ \
+                 constrained: require('process').constrainedMemory(), \
+                 limit: require('v8').getHeapStatistics().heap_size_limit });",
+            )],
+            "index.handler",
+            None,
+            &environment,
+            budget(),
+        );
+        let answered = returned(&finished, case);
+        // The engine of this suite is given less than the option asks for, so the narrower of
+        // the two is the suite's own ceiling ([`ran_against`]).
+        let expected = ::serde_json::json!({
+            "constrained": ENGINE_HEAP_BYTES.min(narrowed),
+            "limit": ENGINE_HEAP_BYTES.min(narrowed),
+        });
+        assert_eq!(
+            answered, expected,
+            "case {case}: expected {expected}, got {answered}"
+        );
+    }
+
+    /// RULE: the heap one run's engine may allocate is the memory its `MemorySize` allows,
+    /// narrowed by the old-generation size its own `NODE_OPTIONS` states.
+    ///
+    /// The rows span what the rule generalises over: no options at all, an option naming no
+    /// size, each spelling node accepts the size under, a size above and a size below what the
+    /// function was given, a repeated statement (the last of which node reads), and a value
+    /// that is no size at all.
+    #[test]
+    fn the_engine_heap_is_the_narrower_of_the_two_ceilings() {
+        let configured = 512 * 1024 * 1024_usize;
+        // (case, what NODE_OPTIONS carries, the heap the engine is given)
+        let rows: &[(&str, Option<&str>, usize)] = &[
+            ("no options at all", None, configured),
+            ("an option naming no heap size", Some("--trace-warnings"), configured),
+            (
+                "the hyphenated spelling, below what the function was given",
+                Some("--max-old-space-size=64"),
+                64 * 1024 * 1024,
+            ),
+            (
+                "the underscored spelling node also accepts",
+                Some("--max_old_space_size=64"),
+                64 * 1024 * 1024,
+            ),
+            (
+                "a size above what the function was given",
+                Some("--max-old-space-size=4096"),
+                configured,
+            ),
+            (
+                "the last of two statements, which is the one node reads",
+                Some("--max-old-space-size=256 --max-old-space-size=32"),
+                32 * 1024 * 1024,
+            ),
+            (
+                "an option beside the size, in either order",
+                Some("--trace-warnings --max-old-space-size=16"),
+                16 * 1024 * 1024,
+            ),
+            ("a value that is no size", Some("--max-old-space-size=none"), configured),
+            ("a size of nothing", Some("--max-old-space-size=0"), configured),
+        ];
+        for (case, options, expected) in rows {
+            let mut environment = BTreeMap::new();
+            if let Some(options) = options {
+                environment.insert(NODE_OPTIONS_VARIABLE.to_string(), (*options).to_string());
+            }
+            let request = Run {
+                modules: &[],
+                handler: "index.handler",
+                runtime: "nodejs20.x",
+                architecture: "x86_64",
+                environment: &environment,
+                event: None,
+                request_id: "request",
+                invoked_function_arn: "arn",
+                client_context: None,
+                tenant_id: None,
+                cognito_identity: None,
+                budget: budget(),
+                heap_bytes: configured,
+                aws: None,
+                live: None,
+            };
+            let given = engine_heap_bytes(&request);
+            assert_eq!(
+                given, *expected,
+                "case {case:?}: expected the engine to be given {expected} bytes, got {given}"
+            );
+        }
     }
 
     /// Each bound the engine's interrupt handler spends is latched, and a spent budget is
@@ -3895,25 +4168,18 @@ mod tests {
     );
 
     /// What a run that AWS fails is reported as, one row per way a node invocation fails
-    /// without the handler raising: module syntax in a CommonJS file, and a handler whose
-    /// promise never settles — which is the node PROCESS ending without an answer, and is
-    /// the error class a managed node runtime reports for one.
+    /// without the handler raising: module syntax in a CommonJS file, which is a failure of
+    /// the runtime's own. A handler whose promise never settles is NOT such a failure — the
+    /// node process simply runs out of work and ends — so it is reported as the runtime's exit
+    /// instead ([`a_handler_that_never_settles_ends_the_runtime`]).
     #[test]
     fn an_invocation_that_cannot_answer_reports_the_failure_it_is() {
-        let cases: &[UnfinishedCase<'_>] = &[
-            (
-                "module syntax in a CommonJS .js file",
-                &[("index.js", "export const handler = async () => 1;")],
-                &BTreeMap::new(),
-                "Runtime.UserCodeSyntaxError",
-            ),
-            (
-                "a handler whose promise never settles",
-                &[("index.js", "exports.handler = () => new Promise(() => {});")],
-                &BTreeMap::new(),
-                "Runtime.NodeJsExit",
-            ),
-        ];
+        let cases: &[UnfinishedCase<'_>] = &[(
+            "module syntax in a CommonJS .js file",
+            &[("index.js", "export const handler = async () => 1;")],
+            &BTreeMap::new(),
+            "Runtime.UserCodeSyntaxError",
+        )];
         for (case, entries, environment, expected) in cases {
             let finished = ran_with(entries, "index.handler", None, environment, budget());
             match &finished.completion {
@@ -3923,6 +4189,65 @@ mod tests {
                      {error_type}"
                 ),
                 other => panic!("case {case}: expected a reported failure, got {other:?}"),
+            }
+        }
+    }
+
+    /// RULE: an invocation nothing left in the event loop can settle is the node process
+    /// running out of work, which ends it with no error status — so the run is reported as the
+    /// node runtime having exited, with what the platform states about a runtime that gave no
+    /// reason and with no stack, because nothing raised it.
+    ///
+    /// The rows span the ways a handler leaves its own answer pending: a promise nothing ever
+    /// settles, one awaiting another of the same kind, and a chain built on one. Each must come
+    /// back as the same exit, because each leaves the process with nothing to run.
+    #[test]
+    fn a_handler_that_never_settles_ends_the_runtime() {
+        // (case, the handler's module)
+        let rows: &[(&str, &str)] = &[
+            (
+                "a promise nothing settles",
+                "exports.handler = () => new Promise(() => {});",
+            ),
+            (
+                "an await on a promise nothing settles",
+                "exports.handler = async () => { await new Promise(() => {}); return 1; };",
+            ),
+            (
+                "a chain of promises none of which settles",
+                "exports.handler = () => new Promise(() => {}).then(() => 1);",
+            ),
+        ];
+        for (case, source) in rows {
+            let finished = ran_with(
+                &[("index.js", source)],
+                "index.handler",
+                None,
+                &BTreeMap::new(),
+                budget(),
+            );
+            match &finished.completion {
+                Completion::Raised {
+                    error_type,
+                    error_message,
+                    stack_trace,
+                    ..
+                } => {
+                    assert_eq!(
+                        (error_type.as_str(), error_message.as_str()),
+                        (
+                            "Runtime.NodeJsExit",
+                            "Runtime exited without providing a reason"
+                        ),
+                        "case {case:?}: expected the node runtime's exit, got \
+                         {error_type}/{error_message}"
+                    );
+                    assert!(
+                        stack_trace.is_empty(),
+                        "case {case:?}: expected no stack, got {stack_trace:?}"
+                    );
+                }
+                other => panic!("case {case:?}: expected the runtime's exit, got {other:?}"),
             }
         }
     }

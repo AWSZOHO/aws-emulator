@@ -247,6 +247,15 @@ pub const LAYER_ID_PREFIX: &str = "layer:";
 /// begins with [`RESOURCE_ID_PREFIX`].
 pub const BINARY_ID_PREFIX: &str = "binary:";
 
+/// The prefix an entry that is a SYMBOLIC LINK is keyed under among the entries the run is
+/// handed ([`super::package::symbolic_links_within`]), carrying the path it points to.
+///
+/// A link is not a file: nothing is held for it and nothing imports one — no module name begins
+/// with this, exactly as none begins with [`RESOURCE_ID_PREFIX`] — and what travels to the
+/// environment is WHERE it points, so its own filesystem resolves it the way a filesystem
+/// resolves one ([`super::guest_mount`]).
+pub const LINK_ID_PREFIX: &str = "link:";
+
 /// The DIRECTORIES the two mounts of the function's own files are mounted at: the deployment
 /// package at the task root, and the content of the function's layers under the layer root.
 ///
@@ -265,7 +274,48 @@ pub(super) const LAYER_ROOT: &str = "/opt";
 fn entry_path(key: &str) -> &str {
     key.strip_prefix(RESOURCE_ID_PREFIX)
         .or_else(|| key.strip_prefix(BINARY_ID_PREFIX))
+        .or_else(|| key.strip_prefix(LINK_ID_PREFIX))
         .unwrap_or(key)
+}
+
+/// The target of the symbolic link at `at`, a path under the mount `root`, or `None` for a
+/// target that leaves that mount.
+///
+/// The target is the ARCHIVE's own text, which is a caller's: it may begin at the root and it
+/// may climb with `..`, so where it LANDS is decided here, before the environment holds the
+/// link at all. A target that lands inside the mount is the link's target as the archive stored
+/// it, which is what a reading of the link answers; one that lands anywhere else is a link this
+/// environment does not hold, because an extraction that made it would place a link out of the
+/// directory the archive is being unpacked into — which is what an archive extractor refuses to
+/// do. A dangling target inside the mount is held: a link to a path nothing is at is a link, and
+/// the filesystem answers the absence when something reads through it.
+fn contained_link_target(root: &str, at: &str, target: &str) -> Option<String> {
+    let named = if target.starts_with('/') {
+        target.to_string()
+    } else {
+        let directory = at.rsplit_once('/').map_or("", |(before, _)| before);
+        format!("{directory}/{target}")
+    };
+    let landed = collapsed_path(&named);
+    let inside = landed == root || landed.starts_with(&format!("{root}/"));
+    inside.then(|| target.to_string())
+}
+
+/// `path` as one absolute path with no `.` or `..` left in it — the reading the environment's own
+/// filesystem performs on every path it is handed (`super::guest_mount`'s `_mount_resolved`), so
+/// where a link lands is decided the same way on both sides of the seam.
+fn collapsed_path(path: &str) -> String {
+    let mut walked: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                walked.pop();
+            }
+            named => walked.push(named),
+        }
+    }
+    format!("/{}", walked.join("/"))
 }
 
 /// The FILES of one execution environment's own mounts, held by the HOST.
@@ -2153,6 +2203,11 @@ impl EnvironmentSinks {
             let held: PyObjectRef = vm.ctx.new_str(value.clone()).into();
             self.system.set_item(&*key, held, vm)?;
         }
+        // The LOCAL TIME ZONE those variables name, installed here because it IS one of them:
+        // `TZ` is a variable a function may set, so the zone a run's own clock readings are in
+        // is this invocation's rather than anything of the machine this process is on
+        // ([`super::guest_local_zone`]).
+        super::guest_local_zone::install(vm, variables)?;
         Ok(())
     }
 
@@ -2390,10 +2445,13 @@ fn read_completion(answered: &str, response_bytes: usize, phase: Phase) -> Compl
         // ([`super::super::execution`]), with the status that exit would have ended the process
         // with.
         Some("exited") => Completion::Stopped(Stop::RuntimeExit {
+            // Normalised to a process status HERE, where the guest named it, for the reason the
+            // other engine's own reading normalises one ([`super::node::read_completion`]).
             status: document
                 .get("status")
                 .and_then(::serde_json::Value::as_i64)
-                .unwrap_or_default(),
+                .unwrap_or_default()
+                .rem_euclid(super::PROCESS_STATUS_VALUES),
         }),
         _ => Completion::Internal("the runtime answered with no outcome".into()),
     }
@@ -2415,6 +2473,7 @@ fn runtime_input(
     // resolved from its own root and reports its own path ([`super::bootstrap`]).
     let mut modules = ::serde_json::Map::new();
     let mut layer_modules = ::serde_json::Map::new();
+    let mut links = ::serde_json::Map::new();
     let mut files = MountedFiles::default();
     for module in request.modules {
         let (root, key) = match module.path.strip_prefix(LAYER_ID_PREFIX) {
@@ -2423,9 +2482,21 @@ fn runtime_input(
         };
         // WHERE the entry is in the execution environment, which is the name the guest asks
         // the host for it under: its own path under the mount it came from, with the prefix
-        // this runtime keys a data or a binary entry by taken off.
+        // this runtime keys a data, a binary or a link entry by taken off.
+        let at = format!("{root}/{}", entry_path(key));
+        // A SYMBOLIC LINK is no file of the mount: nothing is held for it, and what travels is
+        // the path it points to, so the environment's own filesystem resolves it
+        // ([`super::guest_mount`]). It travels only once it is known to stay INSIDE the mount
+        // it came from ([`contained_link_target`]). A later mount's link at the same path wins,
+        // exactly as a later mount's file does.
+        if key.starts_with(LINK_ID_PREFIX) {
+            if let Some(target) = contained_link_target(root, &at, &module.source) {
+                links.insert(at, ::serde_json::Value::String(target));
+            }
+            continue;
+        }
         files.hold(
-            format!("{root}/{}", entry_path(key)),
+            at,
             if key.starts_with(BINARY_ID_PREFIX) {
                 // An entry whose bytes are no text travels from the archive as their base64
                 // ([`super::package`]); what the FILE is is those bytes, so they are decoded
@@ -2459,6 +2530,11 @@ fn runtime_input(
         "handler": request.handler,
         "modules": modules,
         "layerModules": layer_modules,
+        // The SYMBOLIC LINKS those mounts carry, each at its own absolute path in the
+        // environment and holding the path it points to. They are not files and nothing is
+        // held for them: a filesystem resolves a link to what it names
+        // ([`super::guest_mount`]), so what travels is where each one points.
+        "links": links,
         "environment": environment,
         "event": request.event,
         "requestId": request.request_id,

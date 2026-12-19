@@ -81,6 +81,11 @@ import os
 # text or the bytes the archive carried, or `None` for an entry the HOST holds and answers on
 # demand ([_mount_held]).
 _MOUNT_FILES = {}
+# Every SYMBOLIC LINK they hold: its absolute path, to the path it points to as the archive
+# stored it — which is relative to the link's own directory unless it begins at the root. A
+# link is not a file: what is behind it is whatever its target names, and the target may name
+# nothing at all, which is a link that dangles.
+_MOUNT_LINKS = {}
 # Every DIRECTORY they hold: the directories of those files, the roots the mounts are at and
 # the directories those roots are under.
 _MOUNT_DIRECTORIES = set()
@@ -117,6 +122,14 @@ _MOUNT_REGULAR_TYPE = 0o100000
 # permissions above.
 _MOUNT_FILE_MODE = _MOUNT_REGULAR_TYPE | _MOUNT_MATERIALISED_PERMISSIONS
 _MOUNT_DIRECTORY_MODE = _MOUNT_DIRECTORY_TYPE | _MOUNT_MATERIALISED_PERMISSIONS
+# The type a SYMBOLIC LINK is, and the mode one reports: a link carries no permissions of its
+# own — what may be done with it is decided by what it points to — which POSIX states as every
+# bit set.
+_MOUNT_LINK_TYPE = 0o120000
+_MOUNT_LINK_MODE = _MOUNT_LINK_TYPE | 0o777
+# How many links one resolution follows before it gives up, which is what `ELOOP` says of a
+# chain that does not end.
+_MOUNT_LINK_HOPS = 40
 # Who a function's own files belong to, and the block size a filesystem reports.
 _MOUNT_UID = 993
 _MOUNT_GID = 990
@@ -156,6 +169,84 @@ def _mount_install(mounts, mounted_at):
             _MOUNT_FILES[walked + "/" + parts[-1]] = entries[path]
     _MOUNT_AT[0] = mounted_at
     _mount_serve()
+
+
+def _mount_link(links):
+    """Hold the SYMBOLIC LINKS the mounts carry, each at its own absolute path.
+
+    `links` is each link's whole path to the path it points to, as the archive stored it. The
+    directories a link sits in are directories of this environment exactly as a file's are, and
+    the link itself is NOT a file: nothing is held for it, and what is behind it is whatever its
+    target names ([_mount_follow]).
+    """
+    for path in links:
+        if not path or not path.startswith("/"):
+            continue
+        parts = path.split("/")
+        walked = ""
+        for part in parts[1:-1]:
+            if not part:
+                continue
+            walked = walked + "/" + part
+            _MOUNT_DIRECTORIES.add(walked)
+        _MOUNT_LINKS[path] = links[path]
+        # A link REPLACES whatever file a mount read before it held at that path: one entry of
+        # an archive is a link or a file and never both.
+        _MOUNT_FILES.pop(path, None)
+
+
+def _mount_target(resolved):
+    """The path the link at `resolved` points to, resolved against the directory it sits in.
+
+    A target beginning at the root is that path; every other target is relative to the link's
+    own directory, which is how a filesystem reads one.
+    """
+    target = _MOUNT_LINKS[resolved]
+    if target.startswith("/"):
+        return _mount_resolved(target)
+    directory = resolved.rpartition("/")[0] or "/"
+    return _mount_resolved(directory + "/" + target)
+
+
+def _mount_follow(resolved, last=True):
+    """`resolved` with every link ON it followed, as every call that reads THROUGH one does.
+
+    A path is walked one component at a time and a link at any of them is followed, because a
+    link in the MIDDLE of a path is what the rest of that path is resolved against. `last` says
+    whether the final component is followed too: a call that reads what the path leads to
+    follows it, and one that reads the path ITSELF (`lstat`, a reading of the link) does not.
+
+    A chain of links is followed to its end; one that does not end inside [_MOUNT_LINK_HOPS] is
+    a loop, which is what `ELOOP` says of it.
+    """
+    parts = [part for part in resolved.split("/") if part]
+    walked = ""
+    hops = 0
+    for index, part in enumerate(parts):
+        walked = walked + "/" + part
+        if not last and index == len(parts) - 1:
+            break
+        while walked in _MOUNT_LINKS:
+            hops += 1
+            if hops > _MOUNT_LINK_HOPS:
+                raise OSError(
+                    errno.ELOOP, "Too many levels of symbolic links", resolved
+                )
+            walked = _mount_target(walked)
+    return walked or "/"
+
+
+def _mount_readlink(resolved):
+    """The path the symbolic link at `resolved` points to, as the link itself holds it.
+
+    A reading of a link answers the TARGET as stored, relative path and all; a path these mounts
+    hold that is no link has no target to answer, which is what `EINVAL` says of one.
+    """
+    if resolved in _MOUNT_LINKS:
+        return _MOUNT_LINKS[resolved]
+    if _mount_kind(resolved) is None:
+        raise _mount_absent(resolved)
+    raise OSError(errno.EINVAL, "Invalid argument", resolved)
 
 
 def _mount_publish(published):
@@ -209,7 +300,14 @@ def _mount_resolved(path):
 
 
 def _mount_kind(resolved):
-    """What `resolved` IS on the mounts: a file, a directory, or nothing they hold."""
+    """What `resolved` IS on the mounts: a file, a directory, a symbolic link, or nothing they
+    hold.
+
+    What is AT the path, never what it leads to: a call that reads through a link follows it
+    first ([_mount_follow]), and a call that reads the link itself asks this.
+    """
+    if resolved in _MOUNT_LINKS:
+        return "link"
     if resolved in _MOUNT_FILES:
         return "file"
     if resolved in _MOUNT_DIRECTORIES:
@@ -283,8 +381,13 @@ def _mount_text(resolved):
     hold one whose bytes are no text at all, which has no text to read.
 
     How the runtime's own path processing reads a file of a mount (a path-configuration file
-    of a layer's site directory), rather than going through the calls below.
+    of a layer's site directory), rather than going through the calls below. A link is followed,
+    because what such a reading wants is the file the path leads to.
     """
+    try:
+        resolved = _mount_follow(resolved)
+    except OSError:
+        return None
     held = _mount_held(resolved)
     if isinstance(held, bytes):
         return None
@@ -292,7 +395,11 @@ def _mount_text(resolved):
 
 
 def _mount_is_directory(resolved):
-    """Whether the mounts hold a directory at `resolved`."""
+    """Whether the mounts hold a directory at `resolved`, with a link to one followed."""
+    try:
+        resolved = _mount_follow(resolved)
+    except OSError:
+        return False
     return resolved in _MOUNT_DIRECTORIES
 
 
@@ -308,7 +415,7 @@ def _mount_names(resolved):
     """The names directly inside the directory at `resolved`, in order."""
     under = resolved + "/" if resolved != "/" else "/"
     named = set()
-    for held in list(_MOUNT_FILES) + list(_MOUNT_DIRECTORIES):
+    for held in list(_MOUNT_FILES) + list(_MOUNT_DIRECTORIES) + list(_MOUNT_LINKS):
         if not held.startswith(under):
             continue
         name = held[len(under):].partition("/")[0]
@@ -338,11 +445,16 @@ def _mount_unreachable(*arguments, **keywords):
 def _mount_stat(path, *, dir_fd=None, follow_symlinks=True):
     """What a `stat` answers for a path of the mounts.
 
-    Nothing under these roots is a symbolic link, so following links or not is the same
-    reading, which is why this answers `lstat` as well.
+    A link is FOLLOWED, which is what a `stat` does with one: the reading is of the file or the
+    directory it leads to, and a link that leads nowhere has nothing to report. The reading of
+    the link ITSELF is [_mount_lstat], which is what `lstat` answers and what `os.path.islink`
+    is built on.
     """
     resolved = _mount_resolved(path)
     if resolved is None or not _mount_governs(resolved):
+        return _mount_unreachable()
+    resolved = _mount_follow(resolved, follow_symlinks)
+    if not _mount_governs(resolved):
         return _mount_unreachable()
     kind = _mount_kind(resolved)
     if kind is None:
@@ -350,15 +462,29 @@ def _mount_stat(path, *, dir_fd=None, follow_symlinks=True):
     return _mount_stat_result(resolved, kind)
 
 
+def _mount_lstat(path, *, dir_fd=None):
+    """What a `stat` answers for the path ITSELF, with no link followed."""
+    return _mount_stat(path, dir_fd=dir_fd, follow_symlinks=False)
+
+
 def _mount_stat_result(resolved, kind):
-    """The `stat_result` the file or directory at `resolved` reports."""
+    """The `stat_result` the file, directory or symbolic link at `resolved` reports.
+
+    A link reports the TYPE it is and the length of the path it holds, which is the size a link
+    has on a POSIX filesystem.
+    """
     directory = kind == "directory"
-    size = 0 if directory else _mount_size(resolved)
+    if kind == "link":
+        mode = _MOUNT_LINK_MODE
+        size = len(_MOUNT_LINKS[resolved].encode("utf-8"))
+    else:
+        mode = _MOUNT_DIRECTORY_MODE if directory else _MOUNT_FILE_MODE
+        size = 0 if directory else _mount_size(resolved)
     at = _MOUNT_AT[0]
     nanoseconds = int(at * 1000000000.0)
     return os.stat_result(
         (
-            _MOUNT_DIRECTORY_MODE if directory else _MOUNT_FILE_MODE,
+            mode,
             _mount_inode(resolved),
             0,
             1,
@@ -380,10 +506,11 @@ def _mount_stat_result(resolved, kind):
 
 
 def _mount_listdir(path="."):
-    """The names the directory at `path` holds."""
+    """The names the directory at `path` holds, with a link to a directory followed."""
     resolved = _mount_resolved(path)
     if resolved is None or not _mount_governs(resolved):
         return _mount_unreachable()
+    resolved = _mount_follow(resolved)
     kind = _mount_kind(resolved)
     if kind is None:
         raise _mount_absent(resolved)
@@ -409,13 +536,13 @@ class _MountEntry:
         return _mount_inode(self.path)
 
     def is_dir(self, *, follow_symlinks=True):
-        return _mount_kind(self.path) == "directory"
+        return _mount_kind(_mount_follow(self.path, follow_symlinks)) == "directory"
 
     def is_file(self, *, follow_symlinks=True):
-        return _mount_kind(self.path) == "file"
+        return _mount_kind(_mount_follow(self.path, follow_symlinks)) == "file"
 
     def is_symlink(self):
-        return False
+        return self.path in _MOUNT_LINKS
 
     def is_junction(self):
         """Whether this entry is a junction, which a directory entry of these mounts never
@@ -424,10 +551,11 @@ class _MountEntry:
         return False
 
     def stat(self, *, follow_symlinks=True):
-        kind = _mount_kind(self.path)
+        at = _mount_follow(self.path, follow_symlinks)
+        kind = _mount_kind(at)
         if kind is None:
-            raise _mount_absent(self.path)
-        return _mount_stat_result(self.path, kind)
+            raise _mount_absent(at)
+        return _mount_stat_result(at, kind)
 
 
 class _MountScan:
@@ -465,6 +593,7 @@ def _mount_scandir(path="."):
     resolved = _mount_resolved(path)
     if resolved is None or not _mount_governs(resolved):
         return _mount_unreachable()
+    resolved = _mount_follow(resolved)
     kind = _mount_kind(resolved)
     if kind is None:
         raise _mount_absent(resolved)
@@ -481,7 +610,13 @@ def _mount_access(path, mode, *, dir_fd=None, effective_ids=False, follow_symlin
     function is reachable in no way at all — there is no host filesystem for it to be on.
     """
     resolved = _mount_resolved(path)
-    if resolved is None or _mount_kind(resolved) is None:
+    if resolved is None:
+        return False
+    try:
+        resolved = _mount_follow(resolved, follow_symlinks)
+    except OSError:
+        return False
+    if _mount_kind(resolved) is None:
         return False
     return not mode & os.W_OK
 
@@ -509,6 +644,9 @@ def _mount_open_file(
         return _mount_unreachable()
     if any(character in mode for character in "wax+"):
         raise OSError(errno.EROFS, _MOUNT_READ_ONLY, resolved)
+    resolved = _mount_follow(resolved)
+    if not _mount_governs(resolved):
+        return _mount_unreachable()
     kind = _mount_kind(resolved)
     if kind is None:
         raise _mount_absent(resolved)
@@ -527,6 +665,9 @@ def _mount_open(path, flags, mode=0o777, *, dir_fd=None):
         return _mount_unreachable()
     if flags & _MOUNT_WRITE_FLAGS:
         raise OSError(errno.EROFS, _MOUNT_READ_ONLY, resolved)
+    resolved = _mount_follow(resolved)
+    if not _mount_governs(resolved):
+        return _mount_unreachable()
     kind = _mount_kind(resolved)
     if kind is None:
         raise _mount_absent(resolved)
@@ -587,6 +728,18 @@ def _mount_fstat(descriptor):
     return _mount_stat_result(resolved, "file")
 
 
+def _mount_path_readlink(path, *, dir_fd=None):
+    """What the symbolic link at a path of the mounts points to, as `os.readlink` answers it.
+
+    A link in the MIDDLE of the path is followed and the final component is not, because what is
+    being read is the link that path NAMES.
+    """
+    resolved = _mount_resolved(path)
+    if resolved is None or not _mount_governs(resolved):
+        return _mount_unreachable()
+    return _mount_readlink(_mount_follow(resolved, False))
+
+
 def _mount_serve():
     """Put the calls that read a file of the mounts on `os`, and the file opening on `io` and
     on the builtins.
@@ -599,7 +752,8 @@ def _mount_serve():
     directory or a descriptor of the host.
     """
     os.stat = _mount_stat
-    os.lstat = _mount_stat
+    os.lstat = _mount_lstat
+    os.readlink = _mount_path_readlink
     os.listdir = _mount_listdir
     os.scandir = _mount_scandir
     os.access = _mount_access

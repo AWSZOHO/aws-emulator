@@ -900,6 +900,12 @@ def _fs_stat(path, *, dir_fd=None, follow_symlinks=True):
     return _mount_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
 
 
+def _fs_lstat(path, *, dir_fd=None):
+    """What a `stat` of the path ITSELF answers, with no link followed: nothing the ephemeral
+    storage holds is a link, and a path of a read-only mount may be one."""
+    return _fs_stat(path, dir_fd=dir_fd, follow_symlinks=False)
+
+
 def _fs_statvfs(path):
     """What a `statvfs` answers for the filesystem the path is on."""
     resolved = _mount_resolved(path)
@@ -1392,9 +1398,10 @@ def _fs_lockf(descriptor, command, length, start=0, whence=0):
 def _fs_readlink(path, *, dir_fd=None):
     """What the symbolic link at `path` points to.
 
-    Nothing this environment holds is a symbolic link — the storage holds files and directories
-    the handler made, and the mounts hold the entries an archive carried — so a path it holds is
-    not a link, which is what `EINVAL` says of one.
+    Nothing the ephemeral storage holds is a symbolic link — a handler writes files and
+    directories there — so a path of it is not a link, which is what `EINVAL` says of one. A
+    path of a read-only MOUNT is read by the mounts' own reading, because an archive does carry
+    links and extracting one makes a link ([`super::guest_mount`]).
     """
     resolved = _mount_resolved(path)
     if resolved is None:
@@ -1404,9 +1411,7 @@ def _fs_readlink(path, *, dir_fd=None):
             raise _mount_absent(resolved)
         raise OSError(errno.EINVAL, "Invalid argument", resolved)
     if _mount_governs(resolved):
-        if _mount_kind(resolved) is None:
-            raise _mount_absent(resolved)
-        raise OSError(errno.EINVAL, "Invalid argument", resolved)
+        return _mount_readlink(_mount_follow(resolved, False))
     return _mount_unreachable()
 
 
@@ -1444,7 +1449,7 @@ def _tmp_serve():
     module of the standard library reaches for whichever of them it was written against.
     """
     os.stat = _fs_stat
-    os.lstat = _fs_stat
+    os.lstat = _fs_lstat
     os.statvfs = _fs_statvfs
     os.fstatvfs = _fs_fstatvfs
     os.listdir = _fs_listdir
