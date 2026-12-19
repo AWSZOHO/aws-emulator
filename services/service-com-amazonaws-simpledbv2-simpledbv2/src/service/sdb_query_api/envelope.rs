@@ -64,7 +64,10 @@ pub struct QueryApiError {
 }
 
 /// The status a request-side refusal of this API carries.
-const CLIENT_ERROR_STATUS: u16 = 400;
+///
+/// `pub`: a refusal another layer of this crate classified is carried in this API's document
+/// at the status its class holds ([`stated_error_response`]).
+pub const CLIENT_ERROR_STATUS: u16 = 400;
 
 /// The status a refusal about the STATE the request would leave behind carries — a quota
 /// reached, a conditional check that did not hold.
@@ -135,7 +138,24 @@ pub fn no_such_version(version: &str) -> QueryApiError {
 }
 
 /// The status a refusal about the caller's CREDENTIAL carries, as AWS answers one.
-const FORBIDDEN_STATUS: u16 = 403;
+///
+/// `pub` for the same reason as [`CLIENT_ERROR_STATUS`]: a credential refusal the emulator's
+/// own authentication layer raised for a request of this wire is stated in this API's
+/// document at this status, the one status that class carries whatever envelope renders it.
+pub const FORBIDDEN_STATUS: u16 = 403;
+
+/// The codes this API publishes for the three ways a caller's credential can fail: no
+/// credential presented, one naming a key this emulator does not hold, and one whose
+/// signature is not the one the request signs to.
+///
+/// Named here, beside the refusals that carry them, because they are also the vocabulary a
+/// refusal the emulator's authentication layer raised is restated in
+/// ([`super::framework_refusal`]) — one spelling of each class, so the two cannot drift.
+pub const MISSING_AUTHENTICATION_TOKEN: &str = "MissingAuthenticationToken";
+/// See [`MISSING_AUTHENTICATION_TOKEN`].
+pub const INVALID_CLIENT_TOKEN_ID: &str = "InvalidClientTokenId";
+/// See [`MISSING_AUTHENTICATION_TOKEN`].
+pub const SIGNATURE_DOES_NOT_MATCH: &str = "SignatureDoesNotMatch";
 
 /// The refusal for a request that carries no credential for this API to authenticate it
 /// by.
@@ -145,7 +165,7 @@ const FORBIDDEN_STATUS: u16 = 403;
 pub fn missing_authentication_token() -> QueryApiError {
     QueryApiError {
         status: FORBIDDEN_STATUS,
-        code: "MissingAuthenticationToken",
+        code: MISSING_AUTHENTICATION_TOKEN,
         message: "The request must contain either a valid (registered) AWS access key ID \
                   or X.509 certificate."
             .to_string(),
@@ -165,7 +185,7 @@ pub fn incomplete_signature() -> QueryApiError {
 pub fn invalid_client_token_id() -> QueryApiError {
     QueryApiError {
         status: FORBIDDEN_STATUS,
-        code: "InvalidClientTokenId",
+        code: INVALID_CLIENT_TOKEN_ID,
         message: "The AWS Access Key Id you provided does not exist in our records."
             .to_string(),
     }
@@ -175,7 +195,7 @@ pub fn invalid_client_token_id() -> QueryApiError {
 pub fn signature_does_not_match() -> QueryApiError {
     QueryApiError {
         status: FORBIDDEN_STATUS,
-        code: "SignatureDoesNotMatch",
+        code: SIGNATURE_DOES_NOT_MATCH,
         message: "The request signature we calculated does not match the signature you \
                   provided. Check your AWS Secret Access Key and signing method."
             .to_string(),
@@ -371,15 +391,31 @@ pub fn response(action: &str, result: Option<String>, request_id: &str) -> RtRes
 /// The document a refusal answers with: this API's `<Response><Errors><Error>` envelope,
 /// at the status the refused code carries.
 pub fn error_response(error: &QueryApiError, request_id: &str) -> RtResponse {
+    stated_error_response(error.status, error.code, &error.message, request_id)
+}
+
+/// The SAME document for a refusal another layer CLASSIFIED — one the emulator's
+/// authentication layer raised for a request of this wire, whose class and sentence are that
+/// layer's verdict restated in this API's vocabulary ([`super::framework_refusal`]).
+///
+/// It is this module's one renderer of the envelope, which [`error_response`] states a
+/// [`QueryApiError`] through, so every refusal of this API — whichever layer judged it —
+/// answers in one document.
+pub fn stated_error_response(
+    status: u16,
+    code: &str,
+    message: &str,
+    request_id: &str,
+) -> RtResponse {
     let body = format!(
         "<?xml version=\"1.0\"?><Response><Errors><Error><Code>{code}</Code>\
          <Message>{message}</Message><BoxUsage>{BOX_USAGE}</BoxUsage></Error></Errors>\
          <RequestID>{request_id}</RequestID></Response>",
-        code = xml_escape(error.code),
-        message = xml_escape(&error.message),
+        code = xml_escape(code),
+        message = xml_escape(message),
         request_id = xml_escape(request_id),
     );
-    xml(error.status, body, request_id)
+    xml(status, body, request_id)
 }
 
 /// One XML element carrying text: `<Name>text</Name>`, with the text escaped.

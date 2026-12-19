@@ -262,7 +262,11 @@ fn assert_served(answer: &Answer, case: &str, action: &str) {
 /// Assert `answer` is this API's own REFUSAL document — the query error envelope — naming
 /// `code` and stating `message` at `status`, and nothing of the modelled surface's JSON error
 /// document.
-fn assert_refused_in_query_envelope(
+///
+/// `pub(crate)`: the suite that spans the refusals of a request signed with SigV4 instead
+/// (`sdb_header_signed_query_request`) judges an answer by the same reading, so the two
+/// cannot drift on what this API's refusal document is.
+pub(crate) fn assert_refused_in_query_envelope(
     answer: &Answer,
     case: &str,
     status: u16,

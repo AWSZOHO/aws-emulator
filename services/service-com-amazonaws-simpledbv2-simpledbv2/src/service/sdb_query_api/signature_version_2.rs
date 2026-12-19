@@ -21,7 +21,9 @@
 //! [`super::SimpleDbQueryApi`], whose schemes name SigV4, so the router verifies it the way
 //! it verifies every modelled operation of this service
 //! ([`crate::service::EmulatedService::override_operation`] decides between the two from
-//! what the request presents).
+//! what the request presents) — and a credential the router refuses is stated in this API's
+//! own error document by [`super::framework_refusal`], so the wire a request arrived on
+//! decides the document its refusal is written in whichever seam judged the credential.
 //!
 //! A request of this API presenting NO credential at all is this surface's too
 //! ([`owns_authentication_of`]): its credential could only have travelled among its
@@ -109,10 +111,12 @@ const AUTHORIZATION_HEADER: &str = "authorization";
 ///
 /// The limit of that: a request of this API that DOES present a header credential is the
 /// router's, verified under the scheme it presents as every modelled operation of this
-/// service is — so a refusal of its credential is the router's own, in this service's
-/// modelled envelope, not this API's error document. A conforming client of the 2009-04-15
-/// API presents no such header; re-rendering the router's own credential refusals on this
-/// wire is its own gap.
+/// service is. A conforming client of the 2009-04-15 API presents no such header, and a
+/// refusal of one that does is still this API's own error document: the router renders it
+/// through this service's definition, and the wrapper around that definition
+/// ([`super::framework_refusal`]) states it in this API's envelope, with the layer's verdict
+/// restated in the codes this API publishes — so neither seam can hand a client of this wire
+/// a document its parser rejects.
 ///
 /// Nothing is waved through either way: [`refusal_for`] below verifies the credential the
 /// request carries, and a request carrying none is refused here.

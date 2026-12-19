@@ -33,7 +33,9 @@
 //! ([`QUERY_API_AUTH_SCHEMES`]); one presenting the Signature Version 2 this API publishes
 //! — whose credential the router's authenticator cannot see, because it travels in the
 //! request's own parameters — is verified by [`signature_version_2`], the surface that
-//! serves it.
+//! serves it. Either way the refusal is this API's own error document: the surface states
+//! the one it verified itself, and [`framework_refusal`] states the one the ROUTER verified,
+//! which would otherwise be rendered in the modelled surface's JSON envelope.
 //!
 //! # What is served
 //!
@@ -76,6 +78,9 @@ pub mod domains;
 
 /// The documents this API answers in, and the refusals it states.
 pub mod envelope;
+
+/// The document a refusal the FRAMEWORK raised for a request of this API is stated in.
+pub mod framework_refusal;
 
 /// The item actions: `PutAttributes`, `GetAttributes`, `DeleteAttributes`.
 pub mod items;

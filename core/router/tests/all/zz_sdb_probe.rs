@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The probe `sdb_query_api_claims_its_own_requests.rs` drives the assembled emulator
-//! with: how one Amazon SimpleDB request is addressed, written, dispatched and read back.
+//! The probe the Amazon SimpleDB suite `sdb_query_api_claims_its_own_requests.rs` drives the
+//! assembled emulator with: how one Amazon SimpleDB request is addressed, written, SIGNED,
+//! dispatched and read back.
 //!
 //! It pins no rule of its own — the rule and its rows live in that suite — and sits in its
 //! own file so that suite reads as the rule it pins rather than as request plumbing. The
 //! form encoder and the XML element readers are this test crate's own, from
-//! [`crate::query_wire`].
+//! [`crate::query_wire`]; the Signature Version 2 signing below is done the way a CLIENT
+//! does it, from the scheme's published definition rather than from the service's own code.
 
 use std::sync::Arc;
 
@@ -205,6 +207,101 @@ pub(crate) fn emulator_verifying() -> (MultiServiceRouter, tokio::runtime::Runti
         .build()
         .expect("a current-thread runtime");
     (router, runtime)
+}
+
+/// The credential parameters Signature Version 2 travels in, as a client adds them.
+const ACCESS_KEY_ID_PARAMETER: &str = "AWSAccessKeyId";
+const SIGNATURE_VERSION_PARAMETER: &str = "SignatureVersion";
+const SIGNATURE_METHOD_PARAMETER: &str = "SignatureMethod";
+const TIMESTAMP_PARAMETER: &str = "Timestamp";
+const SIGNATURE_PARAMETER: &str = "Signature";
+
+/// The one signature version this API publishes, and the hash a current client names.
+const SIGNATURE_VERSION: &str = "2";
+const HMAC_SHA256: &str = "HmacSHA256";
+
+/// The instant a signed call states. It is inside the string the signature covers, so it
+/// cannot be altered without invalidating the signature; its value is the caller's.
+const TIMESTAMP: &str = "2026-01-01T00:00:00Z";
+
+/// The key pair this emulator accepts: the one it publishes at start, which is what a client
+/// of it is configured with.
+pub(crate) fn published_credentials() -> (String, String) {
+    let published =
+        ::emulator_server::request_authentication::SigV4Authenticator::minted_credentials()
+            .expect("an authenticating emulator publishes its key pair");
+    (
+        published.access_key_id.clone(),
+        published.secret_access_key.clone(),
+    )
+}
+
+/// `parameters` plus the Signature Version 2 credential a client computes for the authority
+/// `host` — the signing done the way a CLIENT does it, from the scheme's published
+/// definition rather than from the service's own code.
+fn signed_fields(host: &str, parameters: &[(&str, &str)]) -> Vec<(String, String)> {
+    let (key_id, secret) = published_credentials();
+    let mut fields: Vec<(String, String)> = parameters
+        .iter()
+        .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+        .collect();
+    fields.push((ACCESS_KEY_ID_PARAMETER.to_string(), key_id));
+    fields.push((
+        SIGNATURE_VERSION_PARAMETER.to_string(),
+        SIGNATURE_VERSION.to_string(),
+    ));
+    fields.push((
+        SIGNATURE_METHOD_PARAMETER.to_string(),
+        HMAC_SHA256.to_string(),
+    ));
+    fields.push((TIMESTAMP_PARAMETER.to_string(), TIMESTAMP.to_string()));
+    let signature = signature_of(host, &secret, &fields);
+    fields.push((SIGNATURE_PARAMETER.to_string(), signature));
+    fields
+}
+
+/// The signature those fields carry: the base64 HMAC-SHA256, under the caller's secret, of
+/// the canonical string this scheme defines — the HTTP method, the authority addressed, the
+/// path, then every parameter sorted by name and percent-encoded down to RFC 3986's
+/// unreserved set ([`form_encode`]).
+///
+/// The HMAC itself is computed by the maintained `aws-sigv4` crate this test crate already
+/// declares, which renders a MAC in hex; it is decoded and re-encoded in the base64 this
+/// scheme carries a signature in. (`core/router/Cargo.toml` is a pinned path in this
+/// repository, so this test crate can take no dependency of its own — see the note in
+/// `query_wire.rs`.)
+fn signature_of(host: &str, secret: &str, fields: &[(String, String)]) -> String {
+    let canonical: std::collections::BTreeMap<&str, &str> = fields
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let query = canonical
+        .iter()
+        .map(|(name, value)| format!("{}={}", form_encode(name), form_encode(value)))
+        .collect::<Vec<String>>()
+        .join("&");
+    let string_to_sign = format!("POST\n{host}\n/\n{query}");
+    let rendered =
+        ::aws_sigv4::sign::v4::calculate_signature(secret.as_bytes(), string_to_sign.as_bytes());
+    let mac = ::hex::decode(rendered).expect("the crate renders the MAC in hex");
+    ::aws_smithy_types::base64::encode(&mac)
+}
+
+/// One call of this API as a conforming client makes it: `parameters` signed for the
+/// authority `addressed` sends the request to, and posted there with no `Authorization`
+/// header — which is what a Signature Version 2 request is.
+pub(crate) fn signed_query(
+    router: &MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    addressed: Addressed,
+    parameters: &[(&str, &str)],
+) -> Answer {
+    let fields = signed_fields(&addressed.host(), parameters);
+    let borrowed: Vec<(&str, &str)> = fields
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    query(router, runtime, addressed, &borrowed)
 }
 
 /// Run `cases` on a thread with the stack assembling the whole router needs.

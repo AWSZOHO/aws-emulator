@@ -38,7 +38,12 @@
 //! The model-derived half of this service — its identity, wire protocol, routing
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
-//! do not write it; editing the entry would let this file drift from the model.
+//! do not write it; editing the entry would let this file drift from the model. What this
+//! file DOES hold is one WRAPPER around that entry, which forwards every model-derived
+//! value to it untouched and restates one rendering of its own: a framework-level refusal
+//! of a request of the second API below is stated in THAT API's error document
+//! ([`sdb_query_api::framework_refusal`]), because the entry renders every refusal in the
+//! modelled surface's envelope and a client of that wire cannot read one.
 //!
 //! # The second API on this endpoint
 //!
@@ -62,7 +67,7 @@
 pub mod sdb_query_api;
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -72,7 +77,15 @@ use std::sync::Arc;
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, with a framework-level refusal of a request of the 2009-04-15
+    /// API stated in THAT API's own error document rather than in this service's modelled
+    /// `restJson1` envelope — the one refusal of such a request no surface of this crate
+    /// sees, because the router raises it before anything is served
+    /// ([`sdb_query_api::framework_refusal`]). Every other request of this service is
+    /// answered by the generated entry untouched.
+    entry: sdb_query_api::framework_refusal::QueryApiRefusalDefinition<
+        crate::ServiceDefinition<Eng>,
+    >,
     /// Serves the Amazon SimpleDB 2009-04-15 AWS Query API on this endpoint's root path.
     /// Held on the service because `override_operation` hands the router a BORROW of one
     /// of its own operations, and it owns the shared engine, so the domains and items it
@@ -97,7 +110,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 sdb_query_api::signature_version_2::SignatureVersion2Surface::new(Arc::clone(
                     &engine,
                 )),
-            entry: crate::ServiceDefinition::new(engine),
+            entry: sdb_query_api::framework_refusal::QueryApiRefusalDefinition::new(
+                crate::ServiceDefinition::new(engine),
+            ),
         }
     }
 }
@@ -106,7 +121,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
         // table, and the default error renderers — lives in the generated entry.
-        // The router reads it through this one accessor. Do not edit the entry.
+        // The router reads it through this one accessor. Do not edit the entry: what is
+        // handed back here is the generated entry inside the wrapper this file holds, which
+        // forwards every one of those values to it and restates only how a framework-level
+        // refusal of a 2009-04-15 request is rendered (see the field's own note).
         &self.entry
     }
 
@@ -167,7 +185,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // credential before anything is served, under the scheme the surface it is handed
         // declares. A request of this API is authenticated under the scheme it PRESENTS:
         // one presenting SigV4 in its `Authorization` header is verified by the router, as
-        // every modelled operation of this service is, and one whose credential could only
+        // every modelled operation of this service is — and a credential the router refuses
+        // is stated in this API's own error document all the same, by the wrapper around the
+        // entry (`sdb_query_api::framework_refusal`) — and one whose credential could only
         // be among its parameters — which is where the Signature Version 2 this API
         // publishes carries one, and where no authenticator of the router can see it — is
         // served by the surface that verifies that signature itself

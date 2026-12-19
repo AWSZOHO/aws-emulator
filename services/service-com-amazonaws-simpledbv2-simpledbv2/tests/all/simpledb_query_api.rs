@@ -1734,7 +1734,9 @@ async fn an_unusable_credential_is_refused_with_the_code_the_api_publishes() {
 
 /// RULE: the scheme a request PRESENTS is the one it is authenticated under, so a request
 /// to this API presenting SigV4 is still verified as SigV4 by the emulator — the Signature
-/// Version 2 seam waves nothing through.
+/// Version 2 seam waves nothing through — and the refusal is stated in THIS API's own error
+/// document, the one a client of this wire can read (the suite
+/// `sdb_header_signed_query_request` spans that half of the rule).
 #[tokio::test]
 async fn a_sigv4_request_to_this_api_is_still_verified_as_sigv4() {
     let router = authenticating_emulator();
@@ -1767,21 +1769,30 @@ async fn a_sigv4_request_to_this_api_is_still_verified_as_sigv4() {
         "case a SigV4 request signed with a credential this emulator did not mint: the \
          router must refuse it, got {status} with {body}"
     );
+    // The refusal is the ROUTER's verdict — the Signature Version 2 seam claimed nothing, so
+    // it is not that seam's refusal of a credential-less call — stated in this API's own
+    // error document, because that is the only document a client of this wire can read.
     assert!(
-        !body.contains("<Response><Errors>"),
-        "case a SigV4 request: the Signature Version 2 seam must not have claimed it — the \
-         refusal must be the router's own, not this API's error envelope, got {body}"
+        body.contains("<Response><Errors><Error>") && !body.contains("__type"),
+        "case a SigV4 request: the refusal is stated in this API's own error envelope, got \
+         {body}"
     );
-    // The codes the router's own SigV4 authenticator refuses a credential it cannot verify
-    // with (`vendor/server/src/request_authentication.rs`).
+    assert_ne!(
+        text_of(&body, "Code").as_deref(),
+        Some("MissingAuthenticationToken"),
+        "case a SigV4 request: the Signature Version 2 seam must not have claimed it — the \
+         verdict is the router's, about the credential the request PRESENTED, got {body}"
+    );
+    // The classes this API states the router's own SigV4 verdicts in
+    // (`src/service/sdb_query_api/framework_refusal.rs`), plus the one verdict it names no
+    // class for and therefore passes through.
     let sigv4_refusals = [
-        "AccessDenied",
+        "InvalidClientTokenId",
         "SignatureDoesNotMatch",
         "RequestTimeTooSkewed",
-        "InvalidClientTokenId",
     ];
     assert!(
-        sigv4_refusals.iter().any(|code| body.contains(code)),
+        text_of(&body, "Code").is_some_and(|code| sigv4_refusals.contains(&code.as_str())),
         "case a SigV4 request: the refusal must name one of {sigv4_refusals:?}, got {body}"
     );
 

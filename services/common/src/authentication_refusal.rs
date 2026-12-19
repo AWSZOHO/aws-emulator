@@ -223,6 +223,37 @@ impl StatedAuthenticationRefusal {
             message: message.to_string(),
         })
     }
+
+    /// How this service states the refusal the authentication layer reported as `reported`
+    /// for `req`, beside whatever that service already chose for it (`chosen`) — the ONE
+    /// precedence between the two, stated here so no caller spells it a second time:
+    ///
+    /// * a failure the layer NAMED is stated from that name ([`Self::restated`]), ahead of a
+    ///   service's own wording, which was chosen without seeing it;
+    /// * the layer's generic verdict ([`Self::stated`]) is stated only where the service
+    ///   worded nothing;
+    /// * anything else keeps the words it already has — `None`, so a caller answers `chosen`
+    ///   or the words the layer gave it.
+    ///
+    /// [`AuthenticationRefusalDefinition`] renders this in the envelope the request's
+    /// protocol owns; a service whose SECOND wire answers in a document of its own asks this
+    /// and renders that document itself, so the two cannot disagree about which class a
+    /// verdict is.
+    #[must_use]
+    pub fn stating(
+        &self,
+        reported: &str,
+        req: &RtRequest,
+        chosen: Option<&Refused>,
+    ) -> Option<Refused> {
+        let presented = presented_credential(req);
+        let named = self.restated(reported, presented);
+        match (named, chosen) {
+            (named @ Some(_), _) => named,
+            (None, None) => self.stated(reported, presented),
+            (None, Some(_)) => None,
+        }
+    }
 }
 
 /// What `req` presented to authenticate with, read through the tree's one reading of that
@@ -335,17 +366,12 @@ impl<D: ErasedServiceDefinition> ErasedServiceDefinition for AuthenticationRefus
     ) -> RtResponse {
         // A failure the authentication layer NAMED is stated from that name, ahead of a
         // service's own wording, which was chosen without seeing it; its generic verdict is
-        // stated only where the service worded nothing.
+        // stated only where the service worded nothing. The precedence is
+        // [`StatedAuthenticationRefusal::stating`], so a service rendering one of these in a
+        // document of its own applies the same one.
         let stated = match &error {
             ProtocolError::Unauthenticated { code, .. } => {
-                let vocabulary = self.stated.of(req);
-                let presented = presented_credential(req);
-                let named = vocabulary.restated(code, presented);
-                match (named, &chosen) {
-                    (named @ Some(_), _) => named,
-                    (None, None) => vocabulary.stated(code, presented),
-                    (None, Some(_)) => None,
-                }
+                self.stated.of(req).stating(code, req, chosen.as_ref())
             }
             _ => None,
         };

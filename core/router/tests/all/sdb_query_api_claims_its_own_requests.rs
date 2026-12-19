@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The Amazon SimpleDB 2009-04-15 AWS Query API, driven through the WHOLE assembled
-//! emulator — including by a client that names no service at all.
+//! emulator — by a client that names no service at all, and with request authentication both
+//! off and on.
 //!
 //! RULE: a request whose resolved routing key names NO service — it carries no SigV4
 //! credential scope, no `X-Amz-Target`, and reaches the emulator on a loopback host, which
 //! names nothing — is served by the service whose own API the request's form-encoded body
-//! names in its `Action` and `Version` fields; and a peer that claims the same query wire
-//! form keeps the requests that name ITS API.
+//! names in its `Action` and `Version` fields; a peer that claims the same query wire form
+//! keeps the requests that name ITS API; and every refusal of such a request is stated in
+//! THAT API's own query error document (`<Response><Errors><Error><Code>…`), never in the
+//! JSON `__type` envelope the modelled `/v2/*` operations answer in — whichever layer judged
+//! it, the surface itself or the emulator's own authentication layer.
 //!
 //! A conforming client of this API is exactly that case. Amazon SimpleDB 2009-04-15 is
 //! signed with Signature Version 2, which carries the caller's credential among the
@@ -18,21 +22,34 @@
 //!
 //! Why this suite lives here rather than in the simpledbv2 crate: every per-service suite
 //! builds a router holding its OWN service alone, where a request nobody claims and a
-//! request a PEER claims look alike — nothing is mounted to claim it. The defect pinned
-//! here is of the second kind: on the assembled router another service also claims the
-//! shared query wire form, and it answered these calls `400 InvalidAction` in its own
-//! envelope, so the whole 2009-04-15 surface was unreachable from a conforming client even
-//! though the service that implements it was mounted beside it. The assembled router is
-//! the only place that is visible.
+//! request a PEER claims look alike — nothing is mounted to claim it — and a credential is
+//! verified by the ROUTER, so the two halves meet as a client meets them only on the
+//! assembled emulator with authentication on. Both defects pinned here are of that kind: on
+//! the assembled router another service also claims the shared query wire form and answered
+//! these calls `400 InvalidAction` in its own envelope, and a credential-bearing call was
+//! refused in a JSON body a query-protocol client's parser rejects outright — either way the
+//! whole 2009-04-15 surface was unreachable from a conforming client even though the service
+//! that implements it was mounted beside it.
 //!
-//! The request plumbing is `zz_sdb_probe.rs`; the rows below are the rule.
+//! What this suite does NOT read, because the crate that owns the API already does: the
+//! per-action semantics, the forms of an admitted domain name, every refusal of a value and
+//! the paging
+//! (`services/service-com-amazonaws-simpledbv2-simpledbv2/tests/all/simpledb_query_api.rs`,
+//! `sdb_signature_version_2_reached_endpoint.rs` and `sdb_header_signed_query_request.rs`).
+//! What is read here is what only the assembled emulator shows: which service claims a
+//! request under each way of naming this endpoint, that a peer keeps its own, that a
+//! credential this router refuses is answered in this API's document, and that a domain
+//! created on this wire is the domain the modelled export operations resolve.
+//!
+//! The request plumbing and the client-side signing are `zz_sdb_probe.rs`; the rows below
+//! are the rule.
 
 use serde_json::json;
 
 use crate::query_wire::{elements, opt_element};
 use crate::zz_sdb_probe::{
-    emulator, emulator_verifying, modelled, on_a_sized_thread, query, served, Addressed,
-    API_VERSION, SDB_NAMESPACE,
+    emulator, emulator_verifying, modelled, on_a_sized_thread, published_credentials, query,
+    served, signed_query, Addressed, Answer, API_VERSION, SDB_NAMESPACE,
 };
 
 /// The router's own refusals: nobody claimed the request, and several did. No case below
@@ -46,36 +63,21 @@ const STS_API_VERSION: &str = "2011-06-15";
 /// The bucket the export case names — a name the modelled `S3BucketName` pattern admits.
 const BUCKET: &str = "sdb-unattributed-export-bucket";
 
-/// The published bounds on a 2009-04-15 domain name, read from the service that publishes
-/// them rather than restated here.
-const MAX_DOMAIN_NAME_LEN: usize =
-    service_com_amazonaws_simpledbv2_simpledbv2::state::simpledb_domains::MAX_DOMAIN_NAME_LEN;
-const MIN_DOMAIN_NAME_LEN: usize =
-    service_com_amazonaws_simpledbv2_simpledbv2::state::simpledb_domains::MIN_DOMAIN_NAME_LEN;
-
-/// The domain names one addressing works on: the published minimum length, the published
-/// maximum length, every character class the API admits, and a mixed-case name — the
-/// dimensions a domain name varies along — each prefixed so no two addressings share a
-/// domain.
-fn domain_names(addressed: Addressed) -> Vec<(&'static str, String)> {
-    let tag = addressed.tag();
-    vec![
-        ("the published minimum length", format!("{tag}ab")),
-        (
-            "the published maximum length",
-            format!("{tag}{}", "d".repeat(MAX_DOMAIN_NAME_LEN - tag.len())),
-        ),
-        (
-            "every character class the API admits",
-            format!("{tag}.name-with_every.admitted-char0"),
-        ),
-        ("a mixed-case name", format!("{tag}MixedCaseDomain")),
-    ]
-}
+/// The codes this API publishes for the credential classes the rows below present, and the
+/// sentences AWS states for them: the published sentences for a call this API's own surface
+/// judged — no credential at all, a key it does not hold, a signature that does not verify —
+/// and, for a credential the emulator's own SigV4 layer judged, the fixed text that layer
+/// carries, held once by `service_common::authentication_refusal`.
+const MISSING_AUTHENTICATION_TOKEN: &str = "MissingAuthenticationToken";
+const MISSING_AUTHENTICATION_SENTENCE: &str =
+    "The request must contain either a valid (registered) AWS access key ID or X.509 \
+     certificate.";
+const INVALID_CLIENT_TOKEN_ID: &str = "InvalidClientTokenId";
+const SIGNATURE_DOES_NOT_MATCH: &str = "SignatureDoesNotMatch";
 
 /// However the request names this endpoint — by a credential scope, by the endpoint host,
-/// or by nothing at all — the 2009-04-15 API is served from the one store, so what one
-/// call writes is what a later call reads.
+/// or by nothing at all — the 2009-04-15 API is the API that claims it, and it is served
+/// from the one store, so what one call writes is what a later call reads.
 #[test]
 fn the_2009_04_15_api_is_served_however_a_request_names_this_endpoint() {
     on_a_sized_thread("sdb-query-api-claim", || {
@@ -86,89 +88,67 @@ fn the_2009_04_15_api_is_served_however_a_request_names_this_endpoint() {
             Addressed::CredentialScope,
             Addressed::EndpointHost,
         ] {
-            for (case, domain) in domain_names(addressed) {
-                assert!(
-                    (MIN_DOMAIN_NAME_LEN..=MAX_DOMAIN_NAME_LEN).contains(&domain.chars().count()),
-                    "case {case} addressed {addressed:?}: the case's own domain name must be one \
-                     the API admits, got {} characters",
-                    domain.chars().count()
-                );
+            let domain = format!("{}-claimed-domain", addressed.tag());
 
-                // CREATE, and read the domain back through this API's own listing.
-                served(
-                    &router,
-                    &runtime,
-                    addressed,
-                    "CreateDomain",
-                    &[("DomainName", &domain)],
-                );
-                let listed = served(&router, &runtime, addressed, "ListDomains", &[]);
-                assert!(
-                    elements(&listed, "DomainName").contains(&domain),
-                    "case {case} addressed {addressed:?}: the created domain must be listed, got \
-                     {listed}"
-                );
+            // CREATE, and read the domain back through this API's own listing: the create
+            // reached the service that implements this API, and so did the read.
+            served(
+                &router,
+                &runtime,
+                addressed,
+                "CreateDomain",
+                &[("DomainName", &domain)],
+            );
+            let listed = served(&router, &runtime, addressed, "ListDomains", &[]);
+            assert!(
+                elements(&listed, "DomainName").contains(&domain),
+                "case addressed {addressed:?}: the created domain must be listed, got {listed}"
+            );
 
-                // WRITE an item, and read it back.
-                served(
-                    &router,
-                    &runtime,
-                    addressed,
-                    "PutAttributes",
-                    &[
-                        ("DomainName", &domain),
-                        ("ItemName", "item-widget"),
-                        ("Attribute.0.Name", "colour"),
-                        ("Attribute.0.Value", "blue"),
-                    ],
-                );
-                let fetched = served(
-                    &router,
-                    &runtime,
-                    addressed,
-                    "GetAttributes",
-                    &[("DomainName", &domain), ("ItemName", "item-widget")],
-                );
-                assert_eq!(
-                    (
-                        opt_element(&fetched, "Name").as_deref(),
-                        opt_element(&fetched, "Value").as_deref()
-                    ),
-                    (Some("colour"), Some("blue")),
-                    "case {case} addressed {addressed:?}: the written pair must be read back, got \
-                     {fetched}"
-                );
+            // WRITE an item and read it back, so the store a claimed request reached is the
+            // one the next claimed request reads.
+            served(
+                &router,
+                &runtime,
+                addressed,
+                "PutAttributes",
+                &[
+                    ("DomainName", &domain),
+                    ("ItemName", "item-widget"),
+                    ("Attribute.0.Name", "colour"),
+                    ("Attribute.0.Value", "blue"),
+                ],
+            );
+            let fetched = served(
+                &router,
+                &runtime,
+                addressed,
+                "GetAttributes",
+                &[("DomainName", &domain), ("ItemName", "item-widget")],
+            );
+            assert_eq!(
+                (
+                    opt_element(&fetched, "Name").as_deref(),
+                    opt_element(&fetched, "Value").as_deref()
+                ),
+                (Some("colour"), Some("blue")),
+                "case addressed {addressed:?}: the written pair must be read back, got {fetched}"
+            );
 
-                // The written item is part of what this domain's metadata counts.
-                let metadata = served(
-                    &router,
-                    &runtime,
-                    addressed,
-                    "DomainMetadata",
-                    &[("DomainName", &domain)],
-                );
-                assert_eq!(
-                    opt_element(&metadata, "ItemCount").as_deref(),
-                    Some("1"),
-                    "case {case} addressed {addressed:?}: the metadata must count the written \
-                     item, got {metadata}"
-                );
-
-                // DELETE, and the domain is gone from the listing.
-                served(
-                    &router,
-                    &runtime,
-                    addressed,
-                    "DeleteDomain",
-                    &[("DomainName", &domain)],
-                );
-                let after = served(&router, &runtime, addressed, "ListDomains", &[]);
-                assert!(
-                    !elements(&after, "DomainName").contains(&domain),
-                    "case {case} addressed {addressed:?}: the deleted domain must be gone from \
-                     the listing, got {after}"
-                );
-            }
+            // DELETE, and the domain is gone from the listing.
+            served(
+                &router,
+                &runtime,
+                addressed,
+                "DeleteDomain",
+                &[("DomainName", &domain)],
+            );
+            let after = served(&router, &runtime, addressed, "ListDomains", &[]);
+            assert!(
+                !elements(&after, "DomainName").contains(&domain),
+                "case addressed {addressed:?}: the deleted domain must be gone from the \
+                 listing, got {after}"
+            );
         }
     });
 }
@@ -256,77 +236,312 @@ fn a_request_that_names_no_service_reaches_the_api_its_body_names() {
     });
 }
 
-/// The credential parameters a client of this API carries: the Signature Version 2 signing
-/// process names the key id, its own version, the method, the timestamp and the signature
-/// among the REQUEST'S PARAMETERS, with no `Authorization` header. The values are a
-/// caller's to choose, which is the point of the row that sends them.
-const SIGNATURE_V2_CREDENTIAL: [(&str, &str); 5] = [
-    ("AWSAccessKeyId", "AKIDSDBTESTKEY"),
-    ("SignatureVersion", "2"),
-    ("SignatureMethod", "HmacSHA256"),
-    ("Timestamp", "2026-01-01T00:00:00Z"),
-    ("Signature", "YmFzZTY0c2lnbmF0dXJl"),
-];
-
-/// One row of [`claiming_the_query_wire_form_opens_no_door`]: how the request is addressed
-/// and which credential parameters it carries.
-struct CredentialCase<'a> {
-    case: &'a str,
+/// One row of [`a_credential_this_emulator_refuses_is_stated_in_this_apis_own_document`]:
+/// how the request is addressed, the action it names, the credential it presents, and the
+/// class and sentence this wire states its refusal in.
+struct CredentialCase<'c> {
+    case: &'c str,
     addressed: Addressed,
-    credential: Vec<(&'a str, &'a str)>,
+    parameters: Vec<(&'c str, &'c str)>,
+    credential: Vec<(&'c str, &'c str)>,
+    code: &'c str,
+    message: &'c str,
 }
 
-/// Claiming the query wire form opens no door: with request authentication ON, a request to
-/// this surface that the router cannot verify is refused before any handler runs, and is
-/// never answered a 2009-04-15 document.
-///
-/// The surface declares the one scheme this router verifies, SigV4, exactly as the modelled
-/// operations do, so the claim added for a request that names no service does not make the
-/// API callable by a caller the router cannot authenticate.
+/// One call that must be SERVED: HTTP 200 and that action's own response envelope in this
+/// API's namespace, naming the request it answers.
+fn assert_served(answer: &Answer, case: &str, action: &str) {
+    assert_eq!(
+        answer.status, 200,
+        "case {case}: expected HTTP 200 from the {action} this client signed, got {answer:?}"
+    );
+    assert!(
+        answer
+            .body
+            .contains(&format!("<{action}Response xmlns=\"{SDB_NAMESPACE}\">")),
+        "case {case}: expected the {action}Response envelope in the 2009-04-15 namespace, \
+         got {answer:?}"
+    );
+    assert!(
+        opt_element(&answer.body, "RequestId").is_some_and(|id| !id.is_empty()),
+        "case {case}: every answer names the request it answers, got {answer:?}"
+    );
+}
+
+/// One call that must be REFUSED for its credential: this API's own error document, naming
+/// `code` and stating `message`, and nothing of the modelled surface's JSON envelope.
+fn assert_refused_credential(answer: &Answer, case: &str, code: &str, message: &str) {
+    assert_eq!(
+        answer.status, 403,
+        "case {case}: expected HTTP 403 for a credential this emulator refuses, got {answer:?}"
+    );
+    assert!(
+        !answer.body.contains("__type"),
+        "case {case}: a refusal on this wire is never the JSON error document of the \
+         modelled surface, got {answer:?}"
+    );
+    assert!(
+        answer.body.contains("<Response><Errors><Error>"),
+        "case {case}: a refusal is this API's own query error envelope, got {answer:?}"
+    );
+    assert_eq!(
+        opt_element(&answer.body, "Code").as_deref(),
+        Some(code),
+        "case {case}: expected the code this API publishes for that class, got {answer:?}"
+    );
+    assert_eq!(
+        opt_element(&answer.body, "Message").as_deref(),
+        Some(message),
+        "case {case}: expected the sentence AWS states for {code}, got {answer:?}"
+    );
+    assert!(
+        opt_element(&answer.body, "RequestID").is_some_and(|id| !id.is_empty()),
+        "case {case}: the refusal names the request it answers, got {answer:?}"
+    );
+}
+
+/// A conforming Signature Version 2 client is served the whole 2009-04-15 lifecycle on the
+/// assembled, AUTHENTICATING emulator — whatever address it dialled this emulator on, and
+/// whatever characters the values it writes carry (the canonical string the signature covers
+/// escapes them, so a value a client really sends is one the signature still verifies over).
 #[test]
-fn claiming_the_query_wire_form_opens_no_door() {
+fn a_conforming_signature_version_2_client_is_served_on_the_assembled_emulator() {
+    on_a_sized_thread("sdb-sigv2-assembled-served", || {
+        let (router, runtime) = emulator_verifying();
+
+        for addressed in [Addressed::Nothing, Addressed::EndpointHost] {
+            for (index, (value_case, value)) in [
+                ("a plain value", "blue"),
+                ("a value carrying reserved characters", "a/b+c=d?e: f"),
+                ("a value outside ASCII", "bleu profond \u{e9}t\u{e9}"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let case = format!("{value_case} addressed {addressed:?}");
+                let domain = format!("{}-sigv2-domain-{index}", addressed.tag());
+
+                let created = signed_query(
+                    &router,
+                    &runtime,
+                    addressed,
+                    &[
+                        ("Action", "CreateDomain"),
+                        ("Version", API_VERSION),
+                        ("DomainName", &domain),
+                    ],
+                );
+                assert_served(&created, &case, "CreateDomain");
+
+                let written = signed_query(
+                    &router,
+                    &runtime,
+                    addressed,
+                    &[
+                        ("Action", "PutAttributes"),
+                        ("Version", API_VERSION),
+                        ("DomainName", &domain),
+                        ("ItemName", "item-widget"),
+                        ("Attribute.0.Name", "colour"),
+                        ("Attribute.0.Value", value),
+                    ],
+                );
+                assert_served(&written, &case, "PutAttributes");
+
+                let read = signed_query(
+                    &router,
+                    &runtime,
+                    addressed,
+                    &[
+                        ("Action", "GetAttributes"),
+                        ("Version", API_VERSION),
+                        ("DomainName", &domain),
+                        ("ItemName", "item-widget"),
+                    ],
+                );
+                assert_served(&read, &case, "GetAttributes");
+                assert_eq!(
+                    opt_element(&read.body, "Value").as_deref(),
+                    Some(value),
+                    "case {case}: the value written over this wire must be read back \
+                     verbatim, got {read:?}"
+                );
+
+                let listed = signed_query(
+                    &router,
+                    &runtime,
+                    addressed,
+                    &[("Action", "ListDomains"), ("Version", API_VERSION)],
+                );
+                assert_served(&listed, &case, "ListDomains");
+                assert!(
+                    elements(&listed.body, "DomainName").contains(&domain),
+                    "case {case}: the domain this client created must be one the account \
+                     holds, got {listed:?}"
+                );
+
+                let deleted = signed_query(
+                    &router,
+                    &runtime,
+                    addressed,
+                    &[
+                        ("Action", "DeleteDomain"),
+                        ("Version", API_VERSION),
+                        ("DomainName", &domain),
+                    ],
+                );
+                assert_served(&deleted, &case, "DeleteDomain");
+            }
+        }
+    });
+}
+
+/// Claiming the query wire form opens no door, and the refusal it opens is readable: with
+/// request authentication ON, a request to this surface whose credential this emulator does
+/// not accept is refused before any handler runs — in THIS API's own error document, under
+/// the class that credential failed as — whatever action it names, and it writes nothing.
+#[test]
+fn a_credential_this_emulator_refuses_is_stated_in_this_apis_own_document() {
     on_a_sized_thread("sdb-query-api-auth", || {
         let (router, runtime) = emulator_verifying();
 
-        let rows = vec![
+        // One row per way a request of this API can carry a credential this emulator does
+        // not accept, under the actions a refused call can name: no credential at all and a
+        // credential among the parameters whose signature does not verify (which this API's
+        // own surface answers), and a SigV4 credential in the `Authorization` header naming a
+        // key this emulator never minted (which the ROUTER judges, and whose refusal is
+        // re-stated on this wire).
+        let (published_key, _) = published_credentials();
+        let signature_version_2: Vec<(&str, &str)> = vec![
+            ("AWSAccessKeyId", published_key.as_str()),
+            ("SignatureVersion", "2"),
+            ("SignatureMethod", "HmacSHA256"),
+            ("Timestamp", "2026-01-01T00:00:00Z"),
+            ("Signature", "YmFzZTY0c2lnbmF0dXJl"),
+        ];
+        let unminted_key: Vec<(&str, &str)> = vec![
+            ("AWSAccessKeyId", "AKIDSDBTESTKEY"),
+            ("SignatureVersion", "2"),
+            ("SignatureMethod", "HmacSHA256"),
+            ("Timestamp", "2026-01-01T00:00:00Z"),
+            ("Signature", "YmFzZTY0c2lnbmF0dXJl"),
+        ];
+        let rows: Vec<CredentialCase<'_>> = vec![
             CredentialCase {
-                case: "no credential at all",
+                case: "CreateDomain presenting no credential at all",
                 addressed: Addressed::Nothing,
+                parameters: vec![
+                    ("Action", "CreateDomain"),
+                    ("Version", API_VERSION),
+                    ("DomainName", "never-admitted"),
+                ],
                 credential: Vec::new(),
+                code: MISSING_AUTHENTICATION_TOKEN,
+                message: MISSING_AUTHENTICATION_SENTENCE,
             },
             CredentialCase {
-                case: "the parameters this API's own signing process carries, which this \
-                       router holds no authenticator for",
+                case: "PutAttributes presenting no credential at all",
                 addressed: Addressed::Nothing,
-                credential: SIGNATURE_V2_CREDENTIAL.to_vec(),
+                parameters: vec![
+                    ("Action", "PutAttributes"),
+                    ("Version", API_VERSION),
+                    ("DomainName", "never-admitted"),
+                    ("ItemName", "item-widget"),
+                    ("Attribute.0.Name", "colour"),
+                    ("Attribute.0.Value", "blue"),
+                ],
+                credential: Vec::new(),
+                code: MISSING_AUTHENTICATION_TOKEN,
+                message: MISSING_AUTHENTICATION_SENTENCE,
             },
             CredentialCase {
-                case: "a SigV4 credential whose signature the router cannot verify",
+                case: "an action this API has that this emulator does not serve yet, whose \
+                       own 501 the credential is judged before",
+                addressed: Addressed::Nothing,
+                parameters: vec![("Action", "Select"), ("Version", API_VERSION)],
+                credential: Vec::new(),
+                code: MISSING_AUTHENTICATION_TOKEN,
+                message: MISSING_AUTHENTICATION_SENTENCE,
+            },
+            CredentialCase {
+                case: "an action this API does not have, whose InvalidAction the credential \
+                       is judged before",
+                addressed: Addressed::Nothing,
+                parameters: vec![("Action", "NotAnAction"), ("Version", API_VERSION)],
+                credential: Vec::new(),
+                code: MISSING_AUTHENTICATION_TOKEN,
+                message: MISSING_AUTHENTICATION_SENTENCE,
+            },
+            CredentialCase {
+                case: "a request naming no version either, so only its action states this API",
+                addressed: Addressed::Nothing,
+                parameters: vec![("Action", "CreateDomain"), ("DomainName", "never-admitted")],
+                credential: Vec::new(),
+                code: MISSING_AUTHENTICATION_TOKEN,
+                message: MISSING_AUTHENTICATION_SENTENCE,
+            },
+            CredentialCase {
+                case: "the parameters this API's own signing process carries, with a \
+                       signature they do not sign to",
+                addressed: Addressed::Nothing,
+                parameters: vec![
+                    ("Action", "CreateDomain"),
+                    ("Version", API_VERSION),
+                    ("DomainName", "never-admitted"),
+                ],
+                credential: signature_version_2.clone(),
+                code: SIGNATURE_DOES_NOT_MATCH,
+                message: "The request signature we calculated does not match the signature \
+                          you provided. Check your AWS Secret Access Key and signing method.",
+            },
+            CredentialCase {
+                case: "those same parameters naming an access key this emulator never minted",
+                addressed: Addressed::Nothing,
+                parameters: vec![
+                    ("Action", "CreateDomain"),
+                    ("Version", API_VERSION),
+                    ("DomainName", "never-admitted"),
+                ],
+                credential: unminted_key.clone(),
+                code: INVALID_CLIENT_TOKEN_ID,
+                message: "The AWS Access Key Id you provided does not exist in our records.",
+            },
+            CredentialCase {
+                case: "a SigV4 credential in the header naming a key this emulator never \
+                       minted, which the router judges",
                 addressed: Addressed::CredentialScope,
+                parameters: vec![
+                    ("Action", "CreateDomain"),
+                    ("Version", API_VERSION),
+                    ("DomainName", "never-admitted"),
+                ],
                 credential: Vec::new(),
+                code: INVALID_CLIENT_TOKEN_ID,
+                message: "The security token included in the request is invalid.",
             },
         ];
 
         for row in rows {
-            let mut parameters: Vec<(&str, &str)> = vec![
-                ("Action", "CreateDomain"),
-                ("Version", API_VERSION),
-                ("DomainName", "never-admitted"),
-            ];
-            parameters.extend_from_slice(&row.credential);
-            let refused = query(&router, &runtime, row.addressed, &parameters);
-            assert_eq!(
-                refused.status, 403,
-                "case {}: expected the authentication refusal, got {refused:?}",
-                row.case
-            );
-            assert!(
-                !refused.body.contains(SDB_NAMESPACE),
-                "case {}: a request the router did not verify must not be answered a \
-                 2009-04-15 document, got {refused:?}",
-                row.case
-            );
+            let mut sent = row.parameters.clone();
+            sent.extend_from_slice(&row.credential);
+            let refused = query(&router, &runtime, row.addressed, &sent);
+            assert_refused_credential(&refused, row.case, row.code, row.message);
         }
+
+        // The refusals above are about the credential, not about this wire: the same
+        // emulator serves a signed read, and it shows no row wrote anything.
+        let listed = signed_query(
+            &router,
+            &runtime,
+            Addressed::Nothing,
+            &[("Action", "ListDomains"), ("Version", API_VERSION)],
+        );
+        assert_served(&listed, "after every row", "ListDomains");
+        assert!(
+            elements(&listed.body, "DomainName").is_empty(),
+            "case after every row: a request refused for its credential writes nothing, got \
+             {listed:?}"
+        );
     });
 }
 
