@@ -224,6 +224,22 @@ pub struct ServiceRecord {
     /// the span that replacement takes, and the clock pass that finds that span elapsed
     /// drops it ("INACTIVE: A deployment that has been completely replaced").
     pub superseded_deployments: Vec<SupersededDeployment>,
+    /// The TRAFFIC SHIFT this service's last blue/green, linear or canary rollout started,
+    /// and `None` for a service no such rollout has been made on
+    /// ([`super::traffic_shift`]).
+    ///
+    /// Kept after that rollout ends, because it is what tells the tasks of the two revisions
+    /// apart for as long as both exist.
+    pub traffic_shift: Option<ServiceTrafficShift>,
+    /// Where the PRODUCTION traffic of each `loadBalancers` entry stands, keyed by that
+    /// entry's own `targetGroupArn` ([`Self::production_target_group`]).
+    ///
+    /// An entry is written exactly when a rollout hands production over to the alternate
+    /// group (`ServiceDeploymentLifecycleStage`'s `CLEAN_UP`: "The green service revision is
+    /// now the production service revision after this stage"), so an entry that is absent is
+    /// one whose production traffic has never been shifted and still stands on the group the
+    /// service binds.
+    pub production_target_groups: BTreeMap<String, String>,
 }
 
 /// The window ONE rollout's named CloudWatch alarms WATCH it over.
@@ -632,6 +648,15 @@ pub struct ServiceDeploymentRecord {
     /// [`ROLLBACK_MONITORS_TRIGGERED`] reports ([`super::deployment_alarms`]). Empty for
     /// every rollout no alarm fired on, the circuit breaker's failures included.
     pub triggered_alarms: Vec<String>,
+    /// The `ServiceDeploymentLifecycleStage`s this rollout still has to travel through, in
+    /// order, with the traffic shift each of them makes — EMPTY for a rollout that shifts no
+    /// traffic, which travels only to the stages its lifecycle hooks pause it at
+    /// ([`Self::pending_hook_stops`]).
+    pub pending_stages: Vec<ShiftStage>,
+    /// When the next of [`Self::pending_stages`] is ENTERED, or `None` for a rollout that is
+    /// standing at a PAUSE hook or has no stage left. A span the CLOCK settles
+    /// ([`TRANSITION_SPAN`]), stored rather than slept on.
+    pub stage_due_at: Option<SystemTime>,
 }
 
 /// One PAUSE lifecycle hook of a rollout, as the rollout reached it.
@@ -725,6 +750,10 @@ pub(super) fn finish_deployment(
     deployment.complete_due_at = None;
     deployment.rollback_due_at = None;
     deployment.stop_due_at = None;
+    // And the stages it still had to travel through, with the traffic shifts they would have
+    // made: a rollout that has ended enters none of them ([`super::traffic_shift`]).
+    deployment.pending_stages.clear();
+    deployment.stage_due_at = None;
 }
 
 /// The PAUSE stops one rollout has, in the order it reaches them.
@@ -767,6 +796,37 @@ pub(super) fn lifecycle_hook_stops(configuration: &DeploymentConfiguration) -> V
     stops.dedup_by(|left, right| left.stage == right.stage);
     stops
 }
+
+/// The `ServiceDeploymentLifecycleStage` a rollout standing at the lifecycle-hook stage
+/// `stage` REPORTS (`ServiceDeployment$lifecycleStage`, "the current lifecycle stage of the
+/// deployment").
+///
+/// The two enums are not the same list: `DeploymentLifecycleHookStage` is the set of stages a
+/// hook may be configured for and `ServiceDeploymentLifecycleStage` is the set of stages a
+/// deployment reports standing at
+/// (`smithy_query(query="shape",shape="ServiceDeploymentLifecycleStage,DeploymentLifecycleHookStage")`),
+/// and the hook list carries one member the deployment list does not. A deployment can only
+/// report a value of its OWN enum, so a hook stage that enum does not name is reported as the
+/// deployment stage the hook pauses the deployment at: a `PRE_<stage>` hook "occurs before"
+/// that stage (`PRE_PRODUCTION_TRAFFIC_SHIFT`: "Occurs before production traffic shift"), so
+/// the deployment it holds stands at `<stage>`.
+///
+/// Every other hook stage is a member of both lists and is reported as it is configured.
+pub(crate) fn reported_lifecycle_stage(stage: &str) -> &str {
+    use crate::ops::types::SERVICE_DEPLOYMENT_LIFECYCLE_STAGE_VALUES;
+
+    if SERVICE_DEPLOYMENT_LIFECYCLE_STAGE_VALUES.contains(&stage) {
+        return stage;
+    }
+    stage
+        .strip_prefix(LIFECYCLE_STAGE_PRE_PREFIX)
+        .filter(|reached| SERVICE_DEPLOYMENT_LIFECYCLE_STAGE_VALUES.contains(reached))
+        .unwrap_or(stage)
+}
+
+/// How a lifecycle-hook stage names the pause that happens BEFORE the deployment stage it is
+/// about — the prefix `PRE_PRODUCTION_TRAFFIC_SHIFT` and `PRE_SCALE_UP` carry.
+pub(crate) const LIFECYCLE_STAGE_PRE_PREFIX: &str = "PRE_";
 
 /// The TERMINAL values of `ServiceDeploymentStatus`
 /// (`smithy_query(query="shape",shape="ServiceDeploymentStatus")`): the end states a rollout

@@ -283,6 +283,27 @@ pub fn gateway_max_alb_count_violation(max_alb_count: Option<i32>) -> Option<Str
         })
 }
 
+/// `InvalidParameterException$message` for an `UpdateGateway` that asks for no change at all:
+/// the member such a request is missing, as Amazon ECS names it.
+///
+/// `UpdateGateway` "modifies the configuration of a gateway" and the one member that carries a
+/// gateway's configuration is `configuration` — "the updated type-specific configuration for the
+/// gateway" — so a request that states neither it nor any of the gateway-level settings beside
+/// it asks for no modification, and the member it has to carry is the one named here.
+pub const GATEWAY_CONFIGURATION_REQUIRED_MESSAGE: &str = "configuration is required";
+
+/// Whether an `UpdateGateway` request states a change at all: a configuration to apply, or one
+/// of the gateway-level settings the operation can write.
+///
+/// A request that states none of them is refused ([`GATEWAY_CONFIGURATION_REQUIRED_MESSAGE`]),
+/// decided from the REQUEST alone and so before the gateway it names is resolved.
+pub fn update_gateway_states_a_change(input: &UpdateGatewayInput) -> bool {
+    input.configuration.is_some()
+        || input.infrastructure_role_arn.is_some()
+        || input.deletion_protection.is_some()
+        || input.propagate_tags.is_some()
+}
+
 /// The `maxAlbCount` a gateway CREATE asks for, and `None` for one that names none.
 pub fn requested_gateway_max_alb_count(configuration: &GatewayConfiguration) -> Option<i32> {
     let GatewayConfiguration::hostSharedAlb(requested) = configuration;
@@ -846,6 +867,15 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     ///
     /// `accessType` is NOT touched: "The gateway derives this value from its scheme when you
     /// create the gateway, and the value is immutable", and the update carries no scheme.
+    ///
+    /// A stated CONFIGURATION is the whole of the type-specific configuration the gateway runs
+    /// from here: "the configuration variant that you provide must match the gateway's type …
+    /// only mutable fields can be changed", so every member the update's own configuration
+    /// shape carries takes the value the request states or that member's own documented default
+    /// — `maxAlbCount` back to [`DEFAULT_GATEWAY_MAX_ALB_COUNT`] and `httpDesync` back to
+    /// [`DEFAULT_GATEWAY_HTTP_DESYNC`] where the request states neither — while the members it
+    /// carries no value for (the resolved subnets and address family, the listener's port and
+    /// protocol, the scheme) stand exactly as the create left them.
     pub fn update_gateway(
         &mut self,
         input: &UpdateGatewayInput,
@@ -864,32 +894,36 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         }
         if let Some(UpdateGatewayConfiguration::hostSharedAlb(requested)) = &input.configuration {
             let held = &mut gateway.configuration;
-            if let Some(network) = &requested.network_configuration {
-                // The one mutable member of the network configuration
-                // (`UpdateGatewayNetworkConfiguration`), written into the configuration the
-                // gateway already runs so the subnets and address family the create resolved
-                // are not lost by an update that names neither.
-                let mut running = held.network_configuration.clone().unwrap_or_default();
-                if let Some(group) = network.inbound_security_group.clone() {
-                    running.inbound_security_group = Some(group);
-                }
-                held.network_configuration = Some(running);
-            }
-            if let Some(max_alb_count) = requested.max_alb_count {
-                held.max_alb_count = Some(max_alb_count);
-            }
-            if let Some(web_acl_arn) = requested.web_acl_arn.clone() {
-                held.web_acl_arn = Some(web_acl_arn);
-            }
-            if let Some(access_logs) = requested.access_logs.clone() {
-                held.access_logs = Some(access_logs);
-            }
-            if let Some(http_desync) = requested.http_desync.clone() {
-                held.http_desync = Some(http_desync);
-            }
-            if let Some(rules) = requested.test_traffic_rules.clone() {
-                held.test_traffic_rules = Some(rules);
-            }
+            // A stated configuration is the configuration the gateway RUNS from here: every
+            // member `UpdateGatewayAlbConfiguration` carries is written as the request states
+            // it, and one it does not state takes that member's own documented value rather
+            // than the one the gateway held — which is what "only mutable fields can be
+            // changed" leaves: the members the update's own shape carries are the mutable ones,
+            // and a configuration stating a different set of them is a different configuration.
+            //
+            // The members that shape carries NO value for are the gateway's own and stand: the
+            // subnets and address family the create resolved, the listener's port and protocol,
+            // and the scheme the access type was derived from ("the value is immutable").
+            let mut running = held.network_configuration.clone().unwrap_or_default();
+            running.inbound_security_group = requested
+                .network_configuration
+                .as_ref()
+                .and_then(|network| network.inbound_security_group.clone());
+            held.network_configuration = Some(running);
+            held.max_alb_count = Some(
+                requested
+                    .max_alb_count
+                    .unwrap_or(DEFAULT_GATEWAY_MAX_ALB_COUNT),
+            );
+            held.web_acl_arn = requested.web_acl_arn.clone();
+            held.access_logs = requested.access_logs.clone();
+            held.http_desync = Some(
+                requested
+                    .http_desync
+                    .clone()
+                    .unwrap_or_else(|| DEFAULT_GATEWAY_HTTP_DESYNC.to_string()),
+            );
+            held.test_traffic_rules = requested.test_traffic_rules.clone();
         }
         gateway.status = GATEWAY_UPDATE_IN_PROGRESS.to_string();
         gateway.update_due_at = Some(now + GATEWAY_UPDATE_SPAN);

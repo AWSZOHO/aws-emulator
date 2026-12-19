@@ -423,6 +423,11 @@ pub use blue_green_load_balancers::*;
 mod deployment_strategy_bounds;
 pub use deployment_strategy_bounds::*;
 
+/// The traffic shift a blue/green, linear or canary rollout performs between the two target
+/// groups a `loadBalancers` entry names.
+mod traffic_shift;
+pub use traffic_shift::*;
+
 /// The `ECS Task State Change` events this service publishes as a task moves, and the
 /// clock pump that publishes the transitions nobody is waiting on a call for.
 mod task_events;
@@ -4675,6 +4680,15 @@ pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// ([`settle_gateway_infrastructure`]), so it holds only what one delete left behind and is
     /// bounded by the gateways themselves.
     pub gateway_albs_awaiting_release: Vec<GatewayManagedAlb>,
+    /// The listener-rule TRAFFIC SHIFTS the rollouts of this account have reached a stage of,
+    /// waiting to be carried out in the store of the service that owns those rules
+    /// ([`traffic_shift`]).
+    ///
+    /// Queued by the clock pass that entered the stage, under this store's own lock, and taken
+    /// off by the pass that writes that other store with no guard of this one held
+    /// ([`settle_traffic_shifts`]) — so it holds only the shifts one pass has just made and is
+    /// bounded by the stages a rollout travels through.
+    pub traffic_shift_rule_writes: Vec<(String, Vec<(String, i32)>)>,
     /// The per-ROUTE infrastructure the routes this account no longer holds had, waiting to be
     /// released from the services that hold those resources ([`gateways`]).
     ///

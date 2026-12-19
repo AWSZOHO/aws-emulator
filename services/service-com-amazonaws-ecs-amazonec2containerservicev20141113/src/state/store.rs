@@ -452,6 +452,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // does not — before the rollout's record is advanced, so the rollback that failure
         // starts is carried out by the same pass once it falls due.
         self.advance_deployment_circuit_breakers(now);
+        // The traffic-shift stages a blue/green, linear or canary rollout has reached: the
+        // test and production listener rules it points at the group the new revision fills,
+        // and the clean-up that hands production over ([`super::traffic_shift`]). Run BEFORE
+        // the record below is advanced, so a stage this pass entered is the one the hook it
+        // pauses at and the end it reaches are read against.
+        self.advance_traffic_shifts(now);
         self.advance_service_deployments(now);
         // The DAEMON rollouts the clock owes: the one that starts replacing tasks, the one
         // that reaches its end, and the daemon whose delete has been carried out
@@ -609,9 +615,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     // A rollout that still owes a wait at a PAUSE lifecycle hook has not
                     // reached its end, however settled the task set it placed is: it ends
                     // where the action taken on that hook takes it. Nor does one that is
-                    // already stopping: the end it reaches is the stop's.
+                    // already stopping: the end it reaches is the stop's. Nor one that still
+                    // has TRAFFIC-SHIFT stages ahead of it: its end is the end of its own
+                    // stage plan, after the production shift and the clean-up it has yet to
+                    // make ([`super::traffic_shift`]).
                     .filter(|deployment| {
-                        !deployment.awaits_lifecycle_action() && !deployment.is_stopping()
+                        !deployment.awaits_lifecycle_action()
+                            && !deployment.is_stopping()
+                            && deployment.pending_stages.is_empty()
                     })
                     .map(|deployment| deployment.arn.clone())
             });
@@ -1257,6 +1268,31 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // them. The FIRST of them is not reached in this call: the rollout travels to it,
         // which is a span the clock settles.
         let pending_hook_stops = lifecycle_hook_stops(&deployment_configuration);
+        // Whether this rollout SHIFTS traffic between two target groups rather than replacing
+        // the service's tasks in place ([`super::super::traffic_shift`]). A rollout shifts
+        // traffic only where there is a revision to shift FROM — a rollout of this service
+        // before it, which is the "blue service revision" the stages are stated about — so the
+        // FIRST rollout of a service shifts nothing and its tasks fill the group production
+        // already stands on. Read before the rollouts this one replaces are ended, since that
+        // is what the answer is about.
+        let replacing = self
+            .service_deployments
+            .values()
+            .any(|other| other.service_arn == service_arn);
+        let shifting = self.start_traffic_shift(key, &deployment_id, replacing);
+        // A shifting rollout travels through EVERY stage, pausing at the ones its hooks name;
+        // every other rollout travels only to those hooked stages.
+        let pending_stages = if shifting {
+            traffic_shift_stage_plan(&deployment_configuration)
+        } else {
+            Vec::new()
+        };
+        let stage_due_at = (!pending_stages.is_empty()).then(|| now + TRANSITION_SPAN);
+        let pending_hook_stops = if shifting {
+            Vec::new()
+        } else {
+            pending_hook_stops
+        };
         let hook_due_at = (!pending_hook_stops.is_empty()).then(|| now + TRANSITION_SPAN);
         // A rollout this one replaces never reaches the steady state it was rolling out:
         // its tasks are the ones `scale_service` stops as superseded, so it ends here
@@ -1308,6 +1344,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 // And no alarm has been triggered during a rollout that is only now
                 // starting either.
                 triggered_alarms: Vec::new(),
+                pending_stages,
+                stage_due_at,
             },
         );
         self.prune_service_deployments(&service_arn);
@@ -1671,6 +1709,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             return Err(ServiceDeploymentStopRefusal::NotOngoing);
         }
         let deployment_id = record.deployment_id.clone();
+        let cluster_name = record.cluster_name.clone();
+        let service_name = record.service_name.clone();
         let rollback = stop_type == STOP_TYPE_ROLLBACK;
         // Whether the rollback this stop asks for can be carried out is NOT part of that
         // precondition: "You can use this option even if you didn't configure the service
@@ -1700,6 +1740,20 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             record.pending_hook_stops.clear();
             record.hook_due_at = None;
             record.complete_due_at = None;
+            // And the traffic-shift stages ahead of it, for the same reason: a rollout that is
+            // stopping enters none of them ([`super::traffic_shift`]).
+            record.pending_stages.clear();
+            record.stage_due_at = None;
+        }
+        // And the TRAFFIC SHIFT it had started is over: the rollout is on its way to an end, so
+        // the task set it was holding beside the one it was replacing is one the scheduler now
+        // retires, and the shares the shift had moved go back ([`Self::undo_traffic_shift`]).
+        // A ROLLBACK does this for itself, with the revision it puts back
+        // ([`Self::roll_back_service_deployment_to`]).
+        if !rollback {
+            let key = (cluster_name, service_name);
+            let undone = self.undo_traffic_shift(&key, &deployment_id);
+            self.traffic_shift_rule_writes.extend(undone);
         }
         Ok(())
     }
@@ -1844,12 +1898,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             status: Some(record.status.clone()),
             status_reason: Some(record.status_reason.clone()),
             // "The current lifecycle stage of the deployment": the stage a rollout stands
-            // at is the one its waiting PAUSE hook pauses it at. The stages between two
-            // hooked ones are passed through within the span the rollout takes to reach the
-            // next hook, so a rollout that waits at none stands at none.
+            // at is the one its waiting PAUSE hook pauses it at, reported as the
+            // `ServiceDeploymentLifecycleStage` that stage IS
+            // ([`reported_lifecycle_stage`]). The stages between two hooked ones are passed
+            // through within the span the rollout takes to reach the next hook, so a rollout
+            // that waits at none stands at none.
             lifecycle_stage: record
                 .awaiting_hook()
-                .map(|hook| hook.stage.clone()),
+                .map(|hook| reported_lifecycle_stage(&hook.stage).to_string()),
             // "The details of the lifecycle hooks for the current service deployment" —
             // every PAUSE hook this rollout has reached, and nothing at all for a rollout
             // whose configuration set none.

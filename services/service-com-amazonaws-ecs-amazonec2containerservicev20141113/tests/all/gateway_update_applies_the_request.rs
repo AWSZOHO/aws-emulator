@@ -8,7 +8,8 @@
 //! 1. An update writes every member it names onto the stored gateway and leaves every member it
 //!    does not exactly as it was, so a read after the update reports the gateway the caller
 //!    asked for — including the network configuration the CREATE resolved, which an update
-//!    naming neither of its members must not lose.
+//!    naming neither of its members must not lose. An update that states NO change at all is
+//!    refused for the member it has to carry and writes nothing.
 //! 2. "UpdateGateway is an asynchronous operation ... the gateway reports a status of
 //!    UPDATE_IN_PROGRESS until the update completes": the call answers `UPDATE_IN_PROGRESS`
 //!    (`UpdateGatewayResponse$status`: "After a successful update request, the status is
@@ -27,7 +28,7 @@ use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    ec2_element, ec2_form, emulator_with_ec2, gateway_arn_of, ok, poll_until, string,
+    ec2_element, ec2_form, emulator_with_ec2, gateway_arn_of, ok, poll_until, refusal, string,
     SIGNED_REGION,
 };
 use crate::express_gateway_services::infrastructure_role;
@@ -375,9 +376,11 @@ async fn an_update_keeps_the_placement_the_create_named() {
 }
 
 #[tokio::test]
-async fn an_update_that_names_nothing_but_the_gateway_leaves_every_member_as_it_was() {
-    // The empty update is the boundary of rule 1: it writes nothing, so every member keeps its
-    // value — and it is still an update, so the gateway still travels to the terminal status.
+async fn an_update_that_names_nothing_but_the_gateway_is_refused_and_changes_nothing() {
+    // The empty update is the boundary of rule 1: "Modifies the configuration of a gateway" —
+    // a request that states neither a configuration nor any of the gateway-level settings
+    // beside it modifies nothing, so it is refused for the member it has to carry and every
+    // member of the gateway keeps the value the create left.
     let case = "an update naming nothing but the gateway";
     let router = emulator_with_ec2();
     let name = "edge";
@@ -396,15 +399,27 @@ async fn an_update_that_names_nothing_but_the_gateway_leaves_every_member_as_it_
     .await;
     let before = described(&router, name, case).await;
 
-    ok(&router, "UpdateGateway", json!({ "gateway": name }), case).await;
-    let settled = poll_update_complete(&router, name, case).await;
+    let (code, message) = refusal(
+        &router,
+        "UpdateGateway",
+        json!({ "gateway": name }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        ("InvalidParameterException", "configuration is required"),
+        "case {case:?}: expected the refusal an update that states no change earns"
+    );
 
+    let settled = described(&router, name, case).await;
     assert_eq!(
         host_shared_alb(&settled, case),
         host_shared_alb(&before, case),
         "case {case:?}: expected the configuration to stand, got {settled}"
     );
     for member in [
+        "status",
         "deletionProtection",
         "propagateTags",
         "infrastructureRoleArn",

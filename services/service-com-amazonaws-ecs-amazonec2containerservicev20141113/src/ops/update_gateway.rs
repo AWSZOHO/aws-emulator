@@ -248,34 +248,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = ::std::time::SystemTime::now();
-        let mut guard = state.lock();
-        // Only the transitions the clock already made due, which were owed at this instant
-        // whether or not anybody called.
-        guard.advance_clock(now);
+        let updated = {
+            let mut guard = state.lock();
+            // Only the transitions the clock already made due, which were owed at this instant
+            // whether or not anybody called.
+            guard.advance_clock(now);
 
-        // The gateway as the update left it, reported off the stored record: the answer cannot
-        // name a gateway other than the one that was changed. A reference this account resolves
-        // no gateway of its own for is refused by its PROVENANCE, the way the delete of one is:
-        // a gateway this account held and has already deleted is the gateway that is not there
-        // ("After you delete a gateway, subsequent requests for it return a
-        // GatewayNotFoundException"), answered as the class the model declares for that
-        // condition and naming the reference the request carried, so a client acting on several
-        // gateways at once can match the refusal back to the call it made; a reference this
-        // account never held is answered with the one refusal this surface publishes for a
-        // gateway it will not act on, which says no more to a caller that may not see it than to
-        // one naming a gateway that was never there. Nothing is written for a reference that
-        // resolves nothing: the lookup is what refuses, before any member of the request is
-        // applied.
-        let updated = guard.update_gateway(&input, now).ok_or_else(|| -> Self::Error {
-            if guard.gateway_was_deleted(&input.gateway) {
-                UpdateGatewayErrorModeled::GatewayNotFoundException(GatewayNotFoundException {
-                    message: Some(crate::state::gateway_not_found_message(&input.gateway)),
-                })
-                .into()
-            } else {
-                crate::state::GatewayWireRefusal::reference_denied().into()
+            // The gateway as the update left it, reported off the stored record: the answer cannot
+            // name a gateway other than the one that was changed. A reference this account resolves
+            // no gateway of its own for is refused by its PROVENANCE, the way the delete of one is:
+            // a gateway this account held and has already deleted is the gateway that is not there
+            // ("After you delete a gateway, subsequent requests for it return a
+            // GatewayNotFoundException"), answered as the class the model declares for that
+            // condition and naming the reference the request carried, so a client acting on several
+            // gateways at once can match the refusal back to the call it made; a reference this
+            // account never held is answered with the one refusal this surface publishes for a
+            // gateway it will not act on, which says no more to a caller that may not see it than to
+            // one naming a gateway that was never there. Nothing is written for a reference that
+            // resolves nothing: the lookup is what refuses, before any member of the request is
+            // applied.
+            let deleted = guard.gateway_was_deleted(&input.gateway);
+            let unresolved = || -> Self::Error {
+                if deleted {
+                    UpdateGatewayErrorModeled::GatewayNotFoundException(GatewayNotFoundException {
+                        message: Some(crate::state::gateway_not_found_message(&input.gateway)),
+                    })
+                    .into()
+                } else {
+                    crate::state::GatewayWireRefusal::reference_denied().into()
+                }
+            };
+            if guard.gateway(&input.gateway).is_none() {
+                return Err(unresolved());
             }
-        })?;
+            // The gateway is one this account holds, so what is left to say about the request
+            // is that it asks for NO change: "Modifies the configuration of a gateway" — a
+            // request stating neither a configuration nor any of the gateway-level settings
+            // beside it modifies nothing, so the member it has to carry is named
+            // ([`crate::state::GATEWAY_CONFIGURATION_REQUIRED_MESSAGE`]). Nothing is written,
+            // so the gateway keeps every value it had.
+            if !crate::state::update_gateway_states_a_change(&input) {
+                return Err(
+                    UpdateGatewayErrorModeled::InvalidParameterException(
+                        InvalidParameterException {
+                            message: Some(
+                                crate::state::GATEWAY_CONFIGURATION_REQUIRED_MESSAGE.to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            guard.update_gateway(&input, now).ok_or_else(unresolved)?
+        };
+        // "the changes are applied to each load balancer the gateway manages": the settings the
+        // gateway now states for its own load balancers are written onto them, which is the same
+        // reconcile the pass that allocated them makes
+        // ([`crate::state::settle_gateway_infrastructure`]). Made with OUR guard dropped, since
+        // it writes the store of the service that owns those load balancers.
+        crate::state::settle_gateway_infrastructure(&*self.engine, ctx, now).await;
         Ok(UpdateGatewayOutput {
             gateway_arn: Some(updated.arn),
             name: Some(updated.name),

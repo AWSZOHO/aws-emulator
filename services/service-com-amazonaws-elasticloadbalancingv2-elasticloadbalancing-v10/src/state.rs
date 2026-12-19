@@ -201,9 +201,15 @@ pub mod service_managed_load_balancers;
 
 pub use service_managed_load_balancers::{
     provision_service_managed_load_balancer, release_service_managed_load_balancer,
-    ServiceManagedLoadBalancer, ServiceManagedLoadBalancerSpec,
-    SERVICE_MANAGED_LOAD_BALANCER_TYPE,
+    set_service_managed_load_balancer_attributes, ServiceManagedLoadBalancer,
+    ServiceManagedLoadBalancerSpec, SERVICE_MANAGED_LOAD_BALANCER_TYPE,
 };
+
+/// The traffic shift another emulated service performs on a listener of this account, and the
+/// one seam it performs it through.
+pub mod service_managed_traffic_shift;
+
+pub use service_managed_traffic_shift::shift_service_managed_traffic;
 
 /// The per-workload routing another emulated service puts on a load balancer it manages, and
 /// the one seam it creates and releases that routing through.

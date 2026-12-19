@@ -79,7 +79,10 @@ struct PauseCase {
     case: &'static str,
     /// The `lifecycleStages` the request configures, in the order it lists them.
     configured: &'static [&'static str],
-    /// The stages the rollout must pause at, in the order it reaches them.
+    /// The `ServiceDeploymentLifecycleStage` the rollout must REPORT standing at, in the
+    /// order it reaches them — which is a value of that enum and not of the hook's own
+    /// `DeploymentLifecycleHookStage`, so a hook stage the deployment enum does not name is
+    /// reported as the deployment stage that hook pauses the deployment at.
     expected: &'static [&'static str],
     /// The `timeoutConfiguration` the hook carries, or `None` for a hook that configures
     /// none (so the documented defaults apply).
@@ -331,10 +334,12 @@ async fn pause_hooks_wait_at_each_configured_stage_in_order() {
                 "PRE_PRODUCTION_TRAFFIC_SHIFT",
                 "RECONCILE_SERVICE",
             ],
+            // `ServiceDeploymentLifecycleStage` has no `PRE_PRODUCTION_TRAFFIC_SHIFT`: the
+            // rollout that pauses at that hook stage stands at the stage it occurs before.
             expected: &[
                 "RECONCILE_SERVICE",
                 "POST_TEST_TRAFFIC_SHIFT",
-                "PRE_PRODUCTION_TRAFFIC_SHIFT",
+                "PRODUCTION_TRAFFIC_SHIFT",
             ],
             timeout: Some((20160, "ROLLBACK")),
         },

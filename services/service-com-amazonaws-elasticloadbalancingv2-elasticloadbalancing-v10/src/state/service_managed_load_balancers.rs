@@ -240,6 +240,59 @@ pub async fn provision_service_managed_load_balancer<Eng: ::std::marker::Send + 
     })
 }
 
+/// Write `attributes` onto the load balancer `load_balancer_arn` names, as the managing
+/// service's own configuration states them, and answer whether this store held it.
+///
+/// A managing service that configures a property of the load balancers it manages configures
+/// a LOAD BALANCER ATTRIBUTE — "the changes are applied to each load balancer the gateway
+/// manages" — and that attribute is the one `DescribeLoadBalancerAttributes` reports, since
+/// "for the current state of a resource, describe it with the corresponding Amazon Web
+/// Services service". So the write lands in the same collection a `ModifyLoadBalancerAttributes`
+/// caller writes into, and every key is held to the SAME catalog that write is held to
+/// ([`super::load_balancer_attribute`]): an attribute this service defines none of, one this
+/// load balancer's family does not carry, a value outside the attribute's own domain, and a
+/// value other than the one the attribute is fixed at are each left unwritten rather than
+/// stored as a value no caller could have set.
+///
+/// IDEMPOTENT: a pair the collection already carries is written again to the same value, so a
+/// managing service that reconciles its load balancers on every pass moves nothing.
+pub fn set_service_managed_load_balancer_attributes<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    load_balancer_arn: &str,
+    attributes: &[(String, String)],
+) -> bool {
+    let Some(state) = super::service_state(engine) else {
+        return false;
+    };
+    let mut guard = state.lock();
+    let Some(held) = guard.load_balancers.get_mut(load_balancer_arn) else {
+        return false;
+    };
+    for (key, value) in attributes {
+        let Some(spec) = super::load_balancer_attribute(key) else {
+            continue;
+        };
+        if !spec.applies_to(held) {
+            continue;
+        }
+        if spec
+            .fixed_for(held)
+            .is_some_and(|fixed| &fixed != value)
+        {
+            continue;
+        }
+        if spec
+            .domain
+            .check(super::AttributeOwner::LoadBalancer, key, value)
+            .is_err()
+        {
+            continue;
+        }
+        held.attributes.insert(key.clone(), value.clone());
+    }
+    true
+}
+
 /// Release the load balancer `load_balancer_arn` names, with its listeners and its node
 /// interfaces — the exact reverse of the provision above, for a managing service whose
 /// workload no longer uses it.

@@ -367,6 +367,70 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         true
     }
 
+    /// The load balancer attributes the gateways of this account STATE for the balancers they
+    /// manage: one entry per allocated load balancer, with the attribute keys and values that
+    /// gateway's own configuration decides ([`gateway_load_balancer_attributes`]).
+    ///
+    /// Read off this store under its own lock and applied below with that lock dropped, because
+    /// the attributes belong to the service that OWNS the load balancer (see the module's LOCK
+    /// ORDER note).
+    fn gateway_alb_attributes_owed(&self) -> Vec<(String, Vec<(String, String)>)> {
+        let mut owed: Vec<(String, Vec<(String, String)>)> = self
+            .gateways
+            .values()
+            .flat_map(|gateway| {
+                let stated = gateway_load_balancer_attributes(&gateway.configuration);
+                gateway
+                    .managed_albs
+                    .iter()
+                    .map(move |alb| (alb.load_balancer_arn.clone(), stated.clone()))
+            })
+            .collect();
+        owed.sort_by(|left, right| left.0.cmp(&right.0));
+        owed
+    }
+}
+
+/// The load balancer attributes a gateway's `configuration` states for every balancer it
+/// manages.
+///
+/// `UpdateGateway`: "the changes are applied to each load balancer the gateway manages" — so a
+/// setting the gateway's own configuration carries about the HTTP its balancers serve is a
+/// setting of those balancers, and the balancer reports it where Elastic Load Balancing reports
+/// such a setting, in its own attribute collection.
+///
+/// `HostSharedAlbConfiguration$httpDesync` is the desync mitigation mode the gateway's load
+/// balancers run under, which is Elastic Load Balancing's
+/// `routing.http.desync_mitigation_mode` — the two name one setting, carry the same three
+/// values (`monitor`, `defensive`, `strictest`) and share the `defensive` default
+/// ([`super::DEFAULT_GATEWAY_HTTP_DESYNC`]), so the mode the gateway runs is the mode its
+/// balancers carry, in both directions: a create that states one puts it there and an update
+/// that states another moves it.
+///
+/// A configuration that states no mode states nothing to apply, and the balancer keeps the
+/// value that service's own default gives it.
+pub fn gateway_load_balancer_attributes(
+    configuration: &crate::ops::types::DescribeGatewayAlbConfiguration,
+) -> Vec<(String, String)> {
+    configuration
+        .http_desync
+        .iter()
+        .map(|mode| {
+            (
+                DESYNC_MITIGATION_MODE_ATTRIBUTE.to_string(),
+                mode.to_string(),
+            )
+        })
+        .collect()
+}
+
+/// `LoadBalancerAttribute$Key`'s `routing.http.desync_mitigation_mode`: "Determines how the load
+/// balancer handles requests that might pose a security risk to your application. The possible
+/// values are `monitor`, `defensive`, and `strictest`" — the Elastic Load Balancing setting a
+/// gateway's `httpDesync` names.
+pub const DESYNC_MITIGATION_MODE_ATTRIBUTE: &str = "routing.http.desync_mitigation_mode";
+
+impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// Queue for release the load balancers the gateway `removed` had allocated, for a gateway
     /// whose own record has just been taken away ([`super::GatewayRecord`]).
     ///
@@ -401,9 +465,12 @@ pub async fn settle_gateway_infrastructure<Eng: ::std::marker::Send + ::std::mar
         (store.gateway_albs_owed(), store.gateway_albs_to_release())
     };
     if owed.is_empty() && released.is_empty() {
-        // No load balancer is owed or owed back, which says nothing about the per-ROUTE
-        // resources on the ones already allocated: a route that has just reported itself
-        // created is owed its own ([`super::route_resources`]).
+        // No load balancer is owed or owed back, which says nothing about the settings each
+        // gateway states for the ones already allocated, nor about the per-ROUTE resources on
+        // them: a route that has just reported itself created is owed its own
+        // ([`super::route_resources`]).
+        let attributes = state.lock().gateway_alb_attributes_owed();
+        apply_gateway_alb_attributes(engine, &attributes);
         super::settle_gateway_route_resources(engine, now).await;
         return;
     }
@@ -425,11 +492,36 @@ pub async fn settle_gateway_infrastructure<Eng: ::std::marker::Send + ::std::mar
             release_gateway_alb(engine, &allocated, now);
         }
     }
+    // And the settings each gateway STATES for the load balancers it manages, applied to the
+    // balancers this account now holds for it: owed both by the create that allocated one and
+    // by an update that changed what the gateway states, which is the same reconcile either way
+    // ([`gateway_load_balancer_attributes`]). Read with this store's lock taken and released,
+    // and applied with no guard of it held.
+    let attributes = state.lock().gateway_alb_attributes_owed();
+    apply_gateway_alb_attributes(engine, &attributes);
     // The per-ROUTE infrastructure sits on the load balancers above, so it is settled after
     // them and in the same pass: a route carrying traffic over a load balancer that has just
     // been allocated is owed its own rule, certificate and ingress rule from that instant
     // ([`super::route_resources`]).
     super::settle_gateway_route_resources(engine, now).await;
+}
+
+/// Write onto each load balancer the attributes its gateway states for it, through the seam
+/// Elastic Load Balancing publishes for the services that manage balancers on an account's
+/// behalf.
+///
+/// Called with NO guard of this store held (see the module's LOCK ORDER note), and a no-op for
+/// an account whose gateways state nothing.
+fn apply_gateway_alb_attributes<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    owed: &[(String, Vec<(String, String)>)],
+) {
+    for (load_balancer_arn, attributes) in owed {
+        if attributes.is_empty() {
+            continue;
+        }
+        elb::set_service_managed_load_balancer_attributes(engine, load_balancer_arn, attributes);
+    }
 }
 
 /// Create ONE gateway's load balancer — its security group in Amazon EC2's inventory and the

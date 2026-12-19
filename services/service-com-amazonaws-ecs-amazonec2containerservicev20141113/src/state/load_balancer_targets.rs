@@ -224,9 +224,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 // host's and not the container's.
                 let host_ports = ServedPorts::from(self.task_bound_host_ports(task));
                 for binding in self.placement_load_balancers(service, task) {
-                    let Some(arn) = binding.target_group_arn.as_deref() else {
+                    let Some(arn) = self.placement_target_group(service, task, binding) else {
                         continue;
                     };
+                    let arn = arn.as_str();
                     // One registration per binding, as the target type the task's own
                     // placement decides.
                     let placed = match (interface_address, host_instance_id.as_deref()) {
@@ -454,6 +455,11 @@ pub fn settle_load_balancer_targets<Eng: Send + Sync + 'static>(engine: &Eng) {
     // statement, so nothing below holds it.
     let desired = state.lock().load_balancer_target_registrations();
     reconcile_target_group_registrations(engine, &desired, SystemTime::now());
+    // And the listener-rule shifts a blue/green, linear or canary rollout has reached a stage
+    // of ([`super::settle_traffic_shifts`]): the same cross-store write, owed by that stage
+    // rather than by this caller, made here so every door and the clock pump that settle a
+    // service's load balancers settle its traffic shift with them.
+    super::settle_traffic_shifts(engine);
     // And what the load balancer has DETERMINED about those registrations, which is what the
     // `ACTIVATING` of a task that owes one waits for
     // ([`super::settle_load_balancer_target_health`]). Read AFTER the reconcile above, so a

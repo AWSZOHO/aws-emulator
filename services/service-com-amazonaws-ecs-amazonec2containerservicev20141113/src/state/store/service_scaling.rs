@@ -190,6 +190,22 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // The stop is the SCHEDULER's, so it carries the scheduler's one sentence, built from
         // the deployment that started each retired task rather than from the one replacing it
         // ([`super::service_scheduler_task_reports`]).
+        //
+        // A rollout that SHIFTS traffic retires none of them before its clean-up stage: the
+        // revision being replaced is what production is served out of while the new one is
+        // verified and baked ([`Self::holds_unshifted_task_set`]).
+        if self.holds_unshifted_task_set(&service) {
+            if live.len() > desired {
+                // Scaling the service in still applies to the task set the rollout placed.
+                self.retire_unprotected_service_tasks(
+                    live.iter().rev().map(String::as_str),
+                    live.len() - desired,
+                    &service.deployment_id,
+                    now,
+                );
+            }
+            return Ok(());
+        }
         self.retire_unprotected_service_tasks(
             replaced_coming_up.iter().rev().map(String::as_str),
             replaced_coming_up.len(),

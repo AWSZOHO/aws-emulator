@@ -150,7 +150,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .service_deployments
             .get_mut(arn)
             .ok_or(LifecycleHookRefusal::NoSuchDeployment)?;
-        if record.pending_hook_stops.is_empty() {
+        if !record.pending_stages.is_empty() {
+            // A traffic-shifting rollout proceeds to the next STAGE of its own plan, which is
+            // where the shift that stage makes is performed ([`super::super::traffic_shift`]).
+            record.stage_due_at = Some(at + TRANSITION_SPAN);
+        } else if record.pending_hook_stops.is_empty() {
             record.complete_due_at = Some(at + TRANSITION_SPAN);
         } else {
             record.hook_due_at = Some(at + TRANSITION_SPAN);
@@ -212,6 +216,16 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         let timestamp = reported_instant(at);
         let deployment_id = self.next_deployment_id();
         let redeployment_id = deployment_id.clone();
+        // The TRAFFIC SHIFT the rollout being undone started is over: a rollback puts the
+        // previous service revision back, so the revision that was being deployed is the one
+        // whose task set is now replaced and the production traffic stays where it stood —
+        // which is what "rolls back the deployment to the previous service revision" leaves.
+        // Taken off here, with the shares it had moved put back on the revision production is
+        // served out of, so the scheduler retires that task set like any other it is replacing
+        // ([`Self::holds_unshifted_task_set`]) and the test path stops serving a revision the
+        // service is no longer deploying.
+        let undone = self.undo_traffic_shift(&key, &record.deployment_id);
+        self.traffic_shift_rule_writes.extend(undone);
         // The service a rollout belongs to outlives it, but a rollout of a service that is
         // gone has nothing to put a revision back onto.
         let Some(service) = self.services.get_mut(&key) else {
@@ -253,6 +267,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             record.complete_due_at = None;
             record.hook_due_at = None;
             record.pending_hook_stops.clear();
+            record.pending_stages.clear();
+            record.stage_due_at = None;
             record.rollback_due_at = Some(at + TRANSITION_SPAN);
             // WHICH rollout the rollback is waiting on: the redeployment that puts the
             // revision back, so a later release of the service settling is not read as this

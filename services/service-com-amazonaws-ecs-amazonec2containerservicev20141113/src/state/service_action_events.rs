@@ -247,6 +247,16 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // where that rollout completes ([`super::deployment_alarms`]): a client waiting
             // for the bake to pass makes no call that would otherwise materialise it.
             .chain(self.next_alarm_watch_due_at(now))
+            // And the next TRAFFIC-SHIFT stage a blue/green, linear or canary rollout is
+            // travelling to ([`super::traffic_shift`]): the listener rules it points at the
+            // new revision's group are written by the pass that enters the stage, and a client
+            // polling Elastic Load Balancing for that shift makes no Amazon ECS call that
+            // would otherwise materialise it.
+            .chain(
+                self.service_deployments
+                    .values()
+                    .filter_map(|deployment| deployment.stage_due_at),
+            )
             .filter(|due| *due > now)
             .min()
     }

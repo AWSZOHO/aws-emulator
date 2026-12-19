@@ -320,6 +320,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// `false` while any binding of its placement is missing from what was recorded for the
     /// task, which is also where a task that has only just come up stands: nothing has been
     /// read about its registration yet, so none of it is known to be in place.
+    ///
+    /// The group a binding's registration is owed IN is the one the task's own revision fills
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::placement_target_group`]):
+    /// during a traffic shift the tasks of the revision being deployed are registered in the
+    /// alternate group, so a task held against the entry's own group would be one waiting on a
+    /// registration nothing is going to make.
     fn target_registrations_made(&self, task: &TaskRecord) -> bool {
         let Some(service) = task.service_name.as_deref().and_then(|name| {
             self.services
@@ -330,8 +336,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         let read = self.load_balancer_target_health.get(&task.task_arn);
         self.placement_load_balancers(service, task)
             .iter()
-            .filter_map(|binding| binding.target_group_arn.as_deref())
-            .all(|arn| read.is_some_and(|held| held.registered.contains(arn)))
+            .filter_map(|binding| self.placement_target_group(service, task, binding))
+            .all(|arn| read.is_some_and(|held| held.registered.contains(&arn)))
     }
 
     /// When this store owes `task` another look at the registrations it is waiting on, which

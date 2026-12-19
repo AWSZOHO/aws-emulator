@@ -286,9 +286,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        Ok(DescribeServiceDeploymentsOutput {
+        let answered = DescribeServiceDeploymentsOutput {
             service_deployments: Some(service_deployments),
             failures: Some(failures),
-        })
+        };
+        // The clock pass above may have taken a rollout to a traffic-shift stage, and the
+        // listener rules that stage points at the new revision's group were owed at the
+        // instant it was reached ([`crate::state::settle_load_balancer_targets`], which
+        // carries out the shifts the pass queued). Made with OUR guard dropped, since the
+        // write takes the Elastic Load Balancing v2 store's lock.
+        drop(guard);
+        crate::state::settle_load_balancer_targets(&*self.engine);
+        Ok(answered)
     }
 }

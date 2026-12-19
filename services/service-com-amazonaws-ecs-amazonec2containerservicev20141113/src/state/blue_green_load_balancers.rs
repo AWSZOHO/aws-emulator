@@ -118,7 +118,12 @@ pub fn advanced_configuration_violation(load_balancers: &[LoadBalancer]) -> Opti
 
 /// Whether a member of the request STATES an identifier at all: a member left out, or left
 /// blank, states none — which is what the refusal for a role "required but was blank" names.
-fn stated(value: &Option<String>) -> Option<&str> {
+///
+/// `pub(super)` because the TRAFFIC SHIFT reads the same members this module decides the
+/// refusals for ([`super::traffic_shift`]): the two groups and the two listener rules an
+/// `advancedConfiguration` names are stated or not stated by this one reading, so the shift
+/// cannot come to a different answer about a blank member than the refusal did.
+pub(super) fn stated(value: &Option<String>) -> Option<&str> {
     value
         .as_deref()
         .map(str::trim)

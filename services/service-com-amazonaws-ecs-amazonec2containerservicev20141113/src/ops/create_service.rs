@@ -1469,6 +1469,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // And nothing has created a task set in it yet, so it has no deployment of
             // its own to lose.
             held_task_set: false,
+            // The create starts the service's FIRST rollout, which shifts no traffic: there
+            // is no revision to shift from, so its tasks fill the group each of its
+            // `loadBalancers` entries binds and the production traffic of each entry stands
+            // there ([`crate::state::traffic_shift`]).
+            traffic_shift: None,
+            production_target_groups: ::std::collections::BTreeMap::new(),
         };
         guard.services.insert(key.clone(), record);
 

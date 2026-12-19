@@ -280,6 +280,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::settle_task_launches`]).
         drop(guard);
         crate::state::settle_task_launches(&*self.engine);
+        // And the listener-rule shifts the stages this rollout has reached left owed: the
+        // action taken above resumes a traffic-shifting rollout, so the shift of the stage it
+        // enters next, and of any it had already entered, is carried out in the store of the
+        // service that owns those rules ([`crate::state::settle_load_balancer_targets`]).
+        crate::state::settle_load_balancer_targets(&*self.engine);
 
         match acted {
             Ok(()) => Ok(ContinueServiceDeploymentOutput {
