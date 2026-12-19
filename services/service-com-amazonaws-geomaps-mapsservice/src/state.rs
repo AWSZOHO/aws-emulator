@@ -494,20 +494,17 @@ pub struct FontRecord {
 /// How the asset-delivery plane hands back a STORED map asset — a glyph range
 /// or a sprite file.
 ///
-/// Those assets are not built per request: they are objects of a versioned,
-/// encrypted asset bucket the endpoint serves its static content from, so each
-/// of them reports the object's stored media type and the bucket's object
-/// headers rather than the media type of whatever is inside the object. The
-/// recorded responses for a glyph range, for `sprites.png` and for
-/// `sprites.json` all carry `Content-Type: binary/octet-stream` (S3's type for
-/// an object stored without one) together with `x-amz-version-id` and
-/// `x-amz-server-side-encryption: AES256`; the responses this service computes
-/// from the request — a style descriptor, a tile, a static map — carry none of
-/// that and keep their own media type.
+/// Those assets are objects of a versioned, encrypted asset bucket the endpoint
+/// serves its static content from, so each of them carries the bucket's object
+/// headers — `x-amz-version-id` for the object version it came from and
+/// `x-amz-server-side-encryption: AES256` for how that object is stored — while
+/// the responses this service computes from the request — a style descriptor, a
+/// tile, a static map — carry none of that. The MEDIA TYPE is not part of this
+/// record: each asset reports the type of the document it is (the glyph
+/// protobuf, the PNG sheet, the JSON index), which is what the recorded
+/// responses for those assets show.
 #[derive(Debug, Clone)]
 pub struct AssetDeliveryRecord {
-    /// The media type a stored asset is delivered with.
-    pub content_type: String,
     /// The server-side-encryption algorithm the asset bucket reports.
     pub server_side_encryption: String,
 }
@@ -623,7 +620,6 @@ fn seed() -> ComAmazonawsGeomapsMapsserviceState {
         fonts,
         fallback_font: font_record("Standard Regular", 24, 18, 20),
         asset_delivery: AssetDeliveryRecord {
-            content_type: "binary/octet-stream".to_string(),
             server_side_encryption: "AES256".to_string(),
         },
         static_maps: StaticMapRecord {
@@ -1138,10 +1134,11 @@ fn seed_sprite_sheet(
         ));
     }
     for name in RESTRICTION_SHIELD_ICONS {
+        let (width, height) = restriction_shield_box(name);
         icons.push(IconSpec::new(
             name,
-            RESTRICTION_SHIELD_BOX,
-            RESTRICTION_SHIELD_BOX,
+            width,
+            height,
             IconShape::Square,
             p.road.rgba(),
         ));
@@ -1188,14 +1185,15 @@ fn place_icons_on_sheet(icons: Vec<IconSpec>) -> Vec<IconSpec> {
 
 /// The sheet's icons in the order the published index lists them.
 ///
-/// The index lists an icon FAMILY together — every name the family's own root
-/// name is a prefix of, as `citydot` roots the four city dots and
-/// `shield-CN:expressway` roots the plate that widens it — and lists a family's
-/// members widest plate first, which is why the open city ring is listed before
-/// the filled dot it is drawn around and a `-long` number plate before the
-/// plate it widens. A name no other name is a prefix of is a family of its own,
-/// so for those the name alone decides the place and the width tiebreak never
-/// comes into it.
+/// The index lists an icon's WIDTH VARIANTS together with it — the same plate
+/// drawn wider to hold a longer route number, named by appending a
+/// hyphen-delimited word (`shield-CN:expressway-long` beside
+/// `shield-CN:expressway`, `citydot-open` beside `citydot`) — and lists them
+/// widest plate first, which is why the open city ring is listed before the
+/// filled dot it is drawn around and a `-long` number plate before the plate it
+/// widens. Every other name is a family of its own, listed in name order, so for
+/// those the name alone decides the place and the width tiebreak never comes
+/// into it.
 fn in_published_order(icons: Vec<IconSpec>) -> Vec<IconSpec> {
     let names: Vec<String> = icons.iter().map(|icon| icon.name.clone()).collect();
     let mut keyed: Vec<(usize, std::cmp::Reverse<u32>, IconSpec)> = icons
@@ -1215,20 +1213,39 @@ fn in_published_order(icons: Vec<IconSpec>) -> Vec<IconSpec> {
 }
 
 /// Which name of the sheet is the family the published index lists `name`
-/// under: the shortest name that is a prefix of it. Answered as that name's
-/// place in `names`, so no family key is copied per icon.
+/// under: the shortest name `name` is a WIDTH VARIANT of. Answered as that
+/// name's place in `names`, so no family key is copied per icon.
 ///
-/// `own` is `name`'s own place, which is the answer when no other name is a
-/// prefix of it — a name is a prefix of itself, so the scan finds it anyway, and
+/// A width variant is the same plate drawn to hold a longer route number, named
+/// by appending a hyphen-delimited word to the plate's own name
+/// (`shield-rectangle-white-long` beside `shield-rectangle-white`), which is why
+/// the family is read at a hyphen boundary rather than at any shared prefix: a
+/// name that merely STARTS with another one is a different sign of its own
+/// (`shield-hgv-weight_restriction_usa` is the United States sign beside the
+/// European one, not a wider drawing of it), and the published index lists such
+/// a sign in its own place in name order rather than beside the sign whose name
+/// it extends.
+///
+/// `own` is `name`'s own place, which is the answer when it is no other name's
+/// width variant — a name is its own family, so the scan finds it anyway, and
 /// passing it in keeps the answer a place of THIS icon rather than of whichever
 /// icon the sheet happens to list first.
 fn published_icon_family(name: &str, names: &[String], own: usize) -> usize {
     names
         .iter()
         .enumerate()
-        .filter(|(_, candidate)| name.starts_with(candidate.as_str()))
+        .filter(|(_, candidate)| is_width_variant_of(name, candidate))
         .min_by_key(|(_, candidate)| candidate.len())
         .map_or(own, |(index, _)| index)
+}
+
+/// Whether `name` is `plate` itself or a width variant of it: `plate` followed
+/// by a hyphen and the word that names the wider drawing.
+fn is_width_variant_of(name: &str, plate: &str) -> bool {
+    name == plate
+        || name
+            .strip_prefix(plate)
+            .is_some_and(|suffix| suffix.starts_with('-'))
 }
 
 // ---------------------------------------------------------------------------
@@ -1318,9 +1335,40 @@ pub const SHIELD_DIGIT_WIDTH: u32 = 7;
 /// The widest route number a shield in this catalog holds.
 pub const SHIELD_MAX_DIGITS: u32 = 4;
 
-/// The box a heavy-goods-vehicle restriction sign (`shield-hgv-*`) occupies:
-/// a regulatory sign, square and larger than a route shield.
+/// The box a heavy-goods-vehicle restriction sign (`shield-hgv-*`) occupies
+/// where [`RESTRICTION_SHIELD_BOXES`] carries no published footprint for it: a
+/// regulatory sign, square and larger than a route shield.
 pub const RESTRICTION_SHIELD_BOX: u32 = 24;
+
+/// The heavy-goods-vehicle restriction signs the published index reports at a
+/// footprint of their own rather than at the family's square
+/// [`RESTRICTION_SHIELD_BOX`].
+///
+/// A restriction sign is drawn art like a route plate, so it is as wide and as
+/// tall as its own artwork: the signs of one regulation are not one square, and
+/// a sign's United States drawing is a different plate from the European one
+/// rather than a wider copy of it. The footprint is therefore catalog data per
+/// sign, read here by name, with the same source as the route plates above: the
+/// `sprites.json` index the Maps asset endpoint serves for a sheet, the icon
+/// catalog `GetSprites`' own model documentation points at ("Style iconography
+/// with sprites" in the Amazon Location Service Developer Guide).
+const RESTRICTION_SHIELD_BOXES: &[(&str, u32, u32)] = &[
+    ("shield-hgv-axle_number_restriction", 30, 38),
+    ("shield-hgv-axle_number_restriction_usa", 34, 40),
+];
+
+/// The box the restriction sign `name` occupies at `pixelRatio` 1: its own
+/// published footprint where [`RESTRICTION_SHIELD_BOXES`] gives it one,
+/// otherwise the family's square [`RESTRICTION_SHIELD_BOX`].
+pub fn restriction_shield_box(name: &str) -> (u32, u32) {
+    RESTRICTION_SHIELD_BOXES
+        .iter()
+        .find(|(sign, _, _)| *sign == name)
+        .map_or(
+            (RESTRICTION_SHIELD_BOX, RESTRICTION_SHIELD_BOX),
+            |(_, width, height)| (*width, *height),
+        )
+}
 
 /// The city-dot box for one dot name: the open ring is the wider one. A dot's
 /// RANK suffix does not change its box.
@@ -1427,11 +1475,14 @@ const ROUTE_SHIELD_BOXES: &[RouteShieldBox] = &[
     (None, "shield-autostrade-4-5", 39, 24),
     (None, "shield-blue-pentagon", 22, 23),
     (None, "shield-blue-pentagon-long", 29, 30),
+    (None, "shield-blue-red-kite", SHIELD_BASE_WIDTH, 23),
     (None, "shield-blue-red-kite-3", 25, 23),
     (None, "shield-ch:national", 36, SHIELD_HEIGHT),
     (None, "shield-cy:national", 19, SHIELD_HEIGHT),
     (None, "shield-green-hexagon", 40, 22),
+    (None, "shield-green-red-kite", 23, 26),
     (None, "shield-green-red-kite-long", 32, 27),
+    (None, "shield-green-square-kite", 23, 23),
     (None, "shield-md:national", 23, 26),
 ];
 

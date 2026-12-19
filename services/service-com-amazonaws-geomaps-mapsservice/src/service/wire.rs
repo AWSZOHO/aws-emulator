@@ -11,12 +11,12 @@
 //! is what the recorded responses for those assets show, and what a cache or
 //! client that keys on an asset's version reads.
 //!
-//! What identifies such a response is its media type: a stored object is
-//! delivered with the asset bucket's own type (the `content_type` of the
-//! asset-delivery record in [`crate::state`]), while everything this service
-//! COMPUTES from the request — a style descriptor, a tile, a static map —
-//! answers with the media type of the document it built and carries no object
-//! headers.
+//! What identifies such a response is the OPERATION that produced it
+//! ([`OBJECT_DELIVERED_OPERATIONS`]): those two hand back an object of the asset
+//! bucket, while everything this service COMPUTES from the request — a style
+//! descriptor, a tile, a static map — carries no object headers. A stored
+//! object's own media type is the media type of the document it is, which is
+//! what its handler reports, so it cannot be what tells the two apart.
 //!
 //! The model cannot say this: `GetGlyphsResponse` and `GetSpritesResponse` bind
 //! only `Content-Type`, `Cache-Control` and `ETag`
@@ -44,10 +44,9 @@ use sha2::{Digest as _, Sha256};
 
 /// The operations that serve a stored object of the asset bucket.
 ///
-/// `GetGlyphs` serves a glyph range and `GetSprites` a sprite file. Whether a
-/// given response really is a stored object is decided by its media type (see
-/// [`AssetDeliveryRestJson::with_object_headers`]), so an operation that builds
-/// its own document cannot pick up the object headers.
+/// `GetGlyphs` serves a glyph range and `GetSprites` a sprite file. Every other
+/// operation of this service builds its answer from the request, so no response
+/// of theirs carries the object headers.
 pub const OBJECT_DELIVERED_OPERATIONS: &[&str] = &["GetGlyphs", "GetSprites"];
 
 /// The response header naming the object version an asset was read from.
@@ -97,21 +96,17 @@ impl<Eng: Send + Sync + 'static> AssetDeliveryRestJson<Eng> {
     /// `response` with the delivery headers of the object it carries, when it
     /// carries one.
     ///
-    /// A stored object is the response whose media type is the asset bucket's:
-    /// the encryption algorithm and that media type both come from the catalog's
-    /// asset-delivery record, and the version id is derived from the bytes being
-    /// served. A response the service computed itself is left exactly as the
-    /// model describes it, and so is every response when the engine carries no
-    /// maps catalog (unreachable in this emulator: the router builds one engine
-    /// and hands it to every operation) rather than inventing delivery data.
+    /// Called for a response of an operation that serves a stored object: the
+    /// encryption algorithm comes from the catalog's asset-delivery record and
+    /// the version id is derived from the bytes being served. A response is left
+    /// exactly as the model describes it when the engine carries no maps catalog
+    /// (unreachable in this emulator: the router builds one engine and hands it
+    /// to every operation) rather than inventing delivery data.
     fn with_object_headers(&self, mut response: Response) -> Result<Response, ProtocolError> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Ok(response);
         };
         let delivery = state.lock().asset_delivery.clone();
-        if response.headers().get("content-type") != Some(delivery.content_type.as_str()) {
-            return Ok(response);
-        }
         let Some(version_id) = object_version_id(&response) else {
             return Ok(response);
         };

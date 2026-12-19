@@ -9,9 +9,9 @@
 //! publishes and the rectangle each of them occupies on it — rather than an
 //! atlas computed per request, and the PNG is drawn from those same
 //! rectangles, so the index always describes the sheet it is paired with. Both
-//! are served as STORED objects of the asset bucket, so both report the media
-//! type that bucket stores them with — see `crate::service::wire` for the
-//! object headers that carries.
+//! are served as STORED objects of the asset bucket, so both carry that
+//! bucket's object headers — see `crate::service::wire` — while each reports
+//! the media type of the document it is, which `FileName` is what selects.
 //!
 //! ## Shape of an operation
 //!
@@ -186,7 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         };
 
-        let (sheet, content_type) = {
+        let sheet = {
             let catalog = state.lock();
             let Some(sheet) = catalog.sprites.get(&(style, scheme, variant)) else {
                 return Err(crate::scaffolded::Scaffolded::validation(format!(
@@ -198,10 +198,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             // Read the record and release the catalog: scaling the stored
             // sheet, drawing it and encoding it read nothing further from
-            // state. Both of a sheet's files are stored objects of the asset
-            // bucket, so the media type they are delivered with comes from
-            // that record rather than from what is inside the object.
-            (sheet.clone(), catalog.asset_delivery.content_type.clone())
+            // state.
+            sheet.clone()
         };
 
         let layout = assets::layout_sprites(&sheet, file.pixel_ratio);
@@ -212,7 +210,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(GetSpritesOutput {
             e_tag: Some(assets::etag(&body)),
-            content_type: Some(content_type),
+            // A sheet's two files are two different documents, so each reports
+            // its own media type — the PNG's for the sheet, JSON's for the
+            // index — and `FileName` is the only thing that chooses between
+            // them.
+            content_type: Some(file.kind.content_type().to_string()),
             cache_control: Some(sheet.cache_control.clone()),
             blob: Some(body),
         })

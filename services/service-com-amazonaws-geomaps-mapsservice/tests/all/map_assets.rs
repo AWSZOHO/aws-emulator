@@ -17,8 +17,9 @@
 //!   at an authority the caller sent;
 //! * every asset's `ETag` is a hash of the bytes returned, so a repeat request
 //!   is byte-identical and carries the same `ETag`;
-//! * every asset's `Content-Type`, `Cache-Control` and `PricingBucket` come
-//!   from the catalog in engine state, not from the handler;
+//! * every asset reports the media type of the document it IS, and its
+//!   `Cache-Control` and `PricingBucket` come from the catalog in engine state,
+//!   not from the handler;
 //! * an address the catalog does not carry is a `ResourceNotFoundException`,
 //!   and a parameter outside a documented rule is a `ValidationException`.
 
@@ -121,14 +122,19 @@ pub(crate) fn header(response: &http::Response<Bytes>, name: &str) -> String {
         .to_string()
 }
 
-/// The media type the catalog says a STORED asset (a glyph range, a sprite
-/// file) is delivered with. Read from state rather than written out here, so
-/// these cases pin "a stored asset's media type is the object's, not the
-/// payload's" rather than one spelling of it.
-fn delivered_content_type(emulator: &Emulator) -> String {
-    let catalog = emulator.catalog();
-    let content_type = catalog.lock().asset_delivery.content_type.clone();
-    content_type
+/// The media type a STORED asset at `path` is served with: the type of the
+/// document it IS — the glyph protobuf for a `.pbf` range, the PNG sheet or the
+/// JSON index for the two files of a sprite sheet. Named through the catalog's
+/// constants rather than written out here; the spellings themselves are pinned
+/// by `asset_media_types.rs`.
+fn stored_asset_media_type(path: &str) -> &'static str {
+    if path.ends_with(".pbf") {
+        assets::GLYPH_CONTENT_TYPE
+    } else if path.ends_with(".png") {
+        assets::SPRITE_SHEET_CONTENT_TYPE
+    } else {
+        assets::SPRITE_INDEX_CONTENT_TYPE
+    }
 }
 
 /// The wire error code of a failed response: restJson1 carries it in
@@ -312,20 +318,21 @@ async fn a_style_descriptor_bootstraps_tiles_sprites_and_glyphs() {
                 );
             }
 
-            // The sprite sheet and its index, followed to GetSprites. Both are
-            // stored assets, so both are delivered with the object store's own
-            // media type rather than the media type of what is inside them.
+            // The sprite sheet and its index, followed to GetSprites. The two
+            // files are two different documents, so each is delivered with the
+            // media type of the document it is.
             let sprite = document["sprite"]
                 .as_str()
                 .unwrap_or_else(|| panic!("case {case:?}: a style must declare a sprite URL"));
-            let delivered = delivered_content_type(&emulator);
             for suffix in [".png", ".json"] {
-                let response = emulator.get(&path_of(&format!("{sprite}{suffix}"))).await;
+                let path = path_of(&format!("{sprite}{suffix}"));
+                let response = emulator.get(&path).await;
                 assert_ok(&format!("{case} sprite {suffix}"), &response);
+                let expected = stored_asset_media_type(&path);
                 assert_eq!(
                     header(&response, "content-type"),
-                    delivered,
-                    "case {case:?}: sprite {suffix} must be served as {delivered}"
+                    expected,
+                    "case {case:?}: sprite {suffix} must be served as {expected}"
                 );
             }
 
@@ -1241,13 +1248,13 @@ async fn the_sprite_index_describes_the_sheet_it_is_paired_with() {
                 assert_ok(&case, &index);
                 assert_eq!(
                     header(&sheet, "content-type"),
-                    delivered_content_type(&emulator),
-                    "case {case:?}: a stored sprite file reports the object store's media type"
+                    assets::SPRITE_SHEET_CONTENT_TYPE,
+                    "case {case:?}: the sheet is a PNG and reports the PNG media type"
                 );
                 assert_eq!(
                     header(&index, "content-type"),
-                    delivered_content_type(&emulator),
-                    "case {case:?}: a stored sprite file reports the object store's media type"
+                    assets::SPRITE_INDEX_CONTENT_TYPE,
+                    "case {case:?}: the index is a JSON document and reports the JSON media type"
                 );
                 assert_eq!(
                     header(&sheet, "etag"),
@@ -1351,8 +1358,8 @@ async fn glyph_ranges_decode_for_every_stack_and_range() {
             assert_ok(&case, &response);
             assert_eq!(
                 header(&response, "content-type"),
-                delivered_content_type(&emulator),
-                "case {case:?}: a stored glyph range reports the object store's media type"
+                assets::GLYPH_CONTENT_TYPE,
+                "case {case:?}: a glyph range reports the glyph protobuf's media type"
             );
             assert_eq!(
                 header(&response, "etag"),
@@ -1926,7 +1933,8 @@ async fn two_emulators_serve_identical_assets() {
 // ---------------------------------------------------------------------------
 
 /// The server-side-encryption algorithm the catalog says the asset bucket
-/// reports, read from state for the same reason as [`delivered_content_type`].
+/// reports, read from state rather than written out here so the case pins the
+/// rule and not one spelling of it.
 fn delivered_encryption(emulator: &Emulator) -> String {
     let catalog = emulator.catalog();
     let encryption = catalog.lock().asset_delivery.server_side_encryption.clone();
@@ -1967,8 +1975,9 @@ fn stored_asset_paths() -> Vec<String> {
 }
 
 /// A stored asset is served out of the object store, so every one of them —
-/// every glyph range and every sprite file — reports the object's own media type
-/// and carries the delivery headers of the object version it was read from.
+/// every glyph range and every sprite file — carries the delivery headers of the
+/// object version it was read from, while reporting the media type of the
+/// document it is.
 ///
 /// The version id identifies the stored content: it is the same on a repeat read
 /// of one asset, the same for two assets whose bytes are the same, and different
@@ -1976,7 +1985,6 @@ fn stored_asset_paths() -> Vec<String> {
 #[tokio::test]
 async fn stored_assets_carry_the_object_store_delivery_headers() {
     let emulator = Emulator::new();
-    let delivered = delivered_content_type(&emulator);
     let encryption = delivered_encryption(&emulator);
     // body digest -> the version id served for it, so the one id per content
     // rule is checked across every asset rather than per request.
@@ -1988,8 +1996,8 @@ async fn stored_assets_carry_the_object_store_delivery_headers() {
         assert_ok(&path, &response);
         assert_eq!(
             header(&response, "content-type"),
-            delivered,
-            "case {path:?}: a stored asset reports the object store's media type, got {:?}",
+            stored_asset_media_type(&path),
+            "case {path:?}: a stored asset reports the media type of the document it is, got {:?}",
             header(&response, "content-type")
         );
         assert_eq!(
@@ -2908,10 +2916,17 @@ async fn the_published_shield_offsets_follow_the_plates_before_them() {
     }
 }
 
-/// The index lists a FAMILY together, widest plate first: every pair of names
-/// one of which is a prefix of the other sits in that order on the sheet, which
-/// is why the open city ring is listed before the filled dot and a `-long`
-/// number plate before the plate it widens.
+/// The index lists an icon's WIDTH VARIANTS together with it, widest plate
+/// first: a variant is the same plate drawn wider, named by appending a
+/// hyphen-delimited word to the plate's own name, which is why the open city
+/// ring is listed before the filled dot and a `-long` number plate before the
+/// plate it widens.
+///
+/// An icon whose name merely EXTENDS another's without that hyphen is a
+/// different sign rather than a wider drawing of one (a regulatory sign's United
+/// States plate beside the European one), and the index lists it in its own
+/// place in name order — after the sign whose name it extends, however wide
+/// either of them is.
 #[tokio::test]
 async fn the_index_lists_a_familys_widest_plate_first() {
     let emulator = Emulator::new();
@@ -2927,41 +2942,64 @@ async fn the_index_lists_a_familys_widest_plate_first() {
                 })
                 .collect();
             // Every family the sheet carries, found from the names themselves
-            // rather than from a list: the pairs where one name is a prefix of
-            // the other.
-            let mut pairs = 0_usize;
+            // rather than from a list: the pairs where one name is the other's
+            // name followed by a hyphen and a width word.
+            let mut variants = 0_usize;
+            let mut extensions = 0_usize;
             for left in &boxes {
                 for right in &boxes {
                     if left.0 == right.0 || !right.0.starts_with(&left.0) {
                         continue;
                     }
-                    pairs += 1;
-                    // The wider plate is listed first; where the two plates are
-                    // the same width the shorter name is.
-                    let (first, second) = if left.3 >= right.3 {
-                        (left, right)
+                    if right.0[left.0.len()..].starts_with('-') {
+                        variants += 1;
+                        // The wider plate is listed first; where the two plates
+                        // are the same width the shorter name is.
+                        let (first, second) = if left.3 >= right.3 {
+                            (left, right)
+                        } else {
+                            (right, left)
+                        };
+                        assert!(
+                            (first.1, first.2) < (second.1, second.2),
+                            "case {case:?}: {} is a {}px plate and {} a {}px one, so {} is listed \
+                             first, got {},{} then {},{}",
+                            first.0,
+                            first.3,
+                            second.0,
+                            second.3,
+                            first.0,
+                            first.2,
+                            first.1,
+                            second.2,
+                            second.1
+                        );
                     } else {
-                        (right, left)
-                    };
-                    assert!(
-                        (first.1, first.2) < (second.1, second.2),
-                        "case {case:?}: {} is a {}px plate and {} a {}px one, so {} is listed \
-                         first, got {},{} then {},{}",
-                        first.0,
-                        first.3,
-                        second.0,
-                        second.3,
-                        first.0,
-                        first.2,
-                        first.1,
-                        second.2,
-                        second.1
-                    );
+                        extensions += 1;
+                        // Not a width variant: two signs of their own, listed in
+                        // name order, so the shorter name comes first whatever
+                        // the two widths are.
+                        assert!(
+                            (left.1, left.2) < (right.1, right.2),
+                            "case {case:?}: {} ({}px) is not a width variant of {} ({}px), so it \
+                             is listed in name order after it, got {},{} then {},{}",
+                            right.0,
+                            right.3,
+                            left.0,
+                            left.3,
+                            left.2,
+                            left.1,
+                            right.2,
+                            right.1
+                        );
+                    }
                 }
             }
             assert!(
-                pairs > 10,
-                "case {case:?}: the sheet carries families to order, got {pairs} pairs"
+                variants > 10 && extensions > 10,
+                "case {case:?}: the sheet carries both width variants and names that extend \
+                 another sign's name, got {variants} variant pair(s) and {extensions} extension \
+                 pair(s)"
             );
         }
     }
@@ -3204,16 +3242,16 @@ async fn the_second_row_reports_the_published_plates_and_offsets() {
     }
 }
 
-/// How tall the published sheet's SECOND row is, in style pixels: the row is as
-/// tall as the tallest plate on it, which the published index reports at 35 (the
-/// Saudi national plate, the tallest plate of the sheet). Source: the
+/// How tall the published sheet's SECOND row is, in style pixels: a row is as
+/// tall as the tallest icon packed on it, which on this row is the United
+/// States axle-number restriction sign, reported 40 pixels tall. Source: the
 /// `sprites.json` index the Maps asset endpoint publishes for a sheet.
-const PUBLISHED_SECOND_ROW_HEIGHT: u32 = 35;
+const PUBLISHED_SECOND_ROW_HEIGHT: u32 = 40;
 
-/// Which plate of the second row reaches [`PUBLISHED_SECOND_ROW_HEIGHT`], and
+/// Which icon of the second row reaches [`PUBLISHED_SECOND_ROW_HEIGHT`], and
 /// so sets how far below the second row the third one opens. Source: the
 /// `sprites.json` index the Maps asset endpoint publishes for a sheet.
-const TALLEST_SECOND_ROW_PLATE: &str = "shield-SA:national";
+const TALLEST_SECOND_ROW_PLATE: &str = "shield-hgv-axle_number_restriction_usa";
 
 /// A plate's published footprint reaches PAST the entry it was read for:
 ///
@@ -3281,10 +3319,10 @@ async fn a_published_footprint_reaches_past_the_plate_it_belongs_to() {
                 );
 
                 // The second row's height is the published height of the
-                // TALLEST plate packed on it: no plate on that row exceeds it,
-                // and it is the Saudi plate that reaches it — so the check
-                // rules out a taller plate on the row as well as a shorter
-                // tallest one. The row below then opens at the published
+                // TALLEST icon packed on it: no icon on that row exceeds it,
+                // and it is the United States axle-number sign that reaches it
+                // — so the check rules out a taller icon on the row as well as a
+                // shorter tallest one. The row below then opens at the published
                 // heights of the two rows above it.
                 let mut row_tops: BTreeSet<u32> = BTreeSet::new();
                 let mut second_row_height = 0_u32;

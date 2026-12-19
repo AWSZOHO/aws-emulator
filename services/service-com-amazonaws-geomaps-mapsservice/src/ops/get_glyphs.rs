@@ -8,9 +8,9 @@
 //! bytes are the typeface's glyphs for that range, rasterized as signed
 //! distance fields at that record's metrics (see
 //! [`crate::state::glyph_pbf`]). A range
-//! is served as a STORED object of the asset bucket, so it reports the media
-//! type that bucket stores it with — see `crate::service::wire` for the object
-//! headers that carries.
+//! is served as a STORED object of the asset bucket, so it carries that
+//! bucket's object headers — see `crate::service::wire` — while its media type
+//! is the glyph protobuf's own, the one document this operation serves.
 //!
 //! ## Shape of an operation
 //!
@@ -158,30 +158,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let (start, end) = parse_range(&input.font_unicode_range)?;
 
-        let (font, content_type) = {
+        // A font stack is a fallback list (`Amazon Ember Bold,Noto Sans
+        // Bold`): the first name the catalog has metrics for is the one
+        // measured with, and a stack it knows none of is measured with the
+        // catalog's fallback metrics, because this operation models no
+        // error to refuse it with.
+        let font = {
             let catalog = state.lock();
-            // A font stack is a fallback list (`Amazon Ember Bold,Noto Sans
-            // Bold`): the first name the catalog has metrics for is the one
-            // measured with, and a stack it knows none of is measured with the
-            // catalog's fallback metrics, because this operation models no
-            // error to refuse it with.
-            let font = input
+            input
                 .font_stack
                 .split(',')
                 .map(str::trim)
                 .find_map(|name| catalog.fonts.get(name))
                 .unwrap_or(&catalog.fallback_font)
-                .clone();
-            // A glyph range is a stored object of the asset bucket, so the
-            // media type it is delivered with comes from the asset-delivery
-            // record rather than from the protobuf inside the object.
-            (font, catalog.asset_delivery.content_type.clone())
+                .clone()
         };
 
         let body = assets::glyph_range_bytes(&font, &input.font_stack, start, end);
         Ok(GetGlyphsOutput {
             e_tag: Some(assets::etag(&body)),
-            content_type: Some(content_type),
+            // The body IS a glyph-range protobuf, and this operation serves
+            // nothing else, so the media type it reports is that one.
+            content_type: Some(assets::GLYPH_CONTENT_TYPE.to_string()),
             cache_control: Some(font.cache_control.clone()),
             blob: Some(body),
         })
