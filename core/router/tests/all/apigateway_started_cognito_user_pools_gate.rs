@@ -24,10 +24,12 @@
 //! (`LoggingConfig$LogGroup`) is what makes a run of the backend — or its absence — readable
 //! through `FilterLogEvents`, which is where a client looks to find out whether the backend ran.
 //!
-//! Why a suite that STARTS the binary, beside the in-process suites of the same rule
-//! ([`crate::apigateway_cognito_gate_backend_run_log`] over the assembled router, and the
+//! Why a suite that STARTS the binary, beside the in-process suites of the same rule (the
 //! `service-com-amazonaws-apigateway-backplanecontrolservice` crate's own
-//! `stage_cognito_gate_on_the_served_wire` over a served socket): a client of a published invoke
+//! `stage_cognito_gate_on_the_served_wire` over a served socket,
+//! `stage_cognito_gate_spares_its_backend` over the handler's own SDK write and
+//! `stage_cognito_gate_watched_by_a_filtered_log_read` over the narrowed log read): a client of a
+//! published invoke
 //! address holds no credential of this emulator at all, and the started process is the only place
 //! where the front door's own request authentication, the TLS listener, the api, the pool that
 //! minted the token, the function and the log group its run lands in are all the ones a customer
@@ -38,7 +40,10 @@
 //! The rows differ along what the rule generalises over: WHAT the request presents at the identity
 //! source (nothing at all, the header carrying nothing, a value that is no token, that same value
 //! behind the RFC 6750 bearer scheme, three segments that are no pool's token, the identity token
-//! the named pool minted, and that token behind the bearer scheme), HOW the client addresses the
+//! the named pool minted, that token behind the bearer scheme, the ACCESS token of that same
+//! sign-in — which the pool signed too and which claims its app client in `client_id` rather than
+//! in `aud` — and the identity token of a SECOND pool the authorizer's `providerARNs` do not name,
+//! which is verifiable and still authorizes nobody here), HOW the client addresses the
 //! stage (every addressing of a deployed stage this data plane claims — the api's own
 //! `{api-id}.execute-api.{region}.amazonaws.com` host, and, for a client that resolves that host
 //! nowhere and so carries in the PATH what it cannot carry in the host, the reserved
@@ -84,6 +89,12 @@ const VERB: &str = "GET";
 const POOL_NAME: &str = "started-cognito-gate-pool";
 const USERNAME: &str = "started-gate-user";
 const GOOD_PASSWORD: &str = "Str0ng-Passw0rd!";
+
+/// A SECOND pool, which the authorizer's `providerARNs` do NOT name: a token it minted is a
+/// verifiable token of an issuer this gate does not accept, which is a different refusal class from
+/// a value that is no token at all.
+const FOREIGN_POOL_NAME: &str = "started-cognito-gate-other-pool";
+const FOREIGN_USERNAME: &str = "started-gate-other-user";
 
 /// The header the authorizer declares as its identity source, and the query parameter every
 /// request carries its own marker in — which is what the handler prints, so one logged line names
@@ -153,6 +164,11 @@ enum Presented {
     IdToken,
     /// That same token behind the bearer scheme.
     BearerIdToken,
+    /// The ACCESS token of that same sign-in, which the same pool signed and which claims its app
+    /// client in `client_id` rather than in `aud`.
+    AccessToken,
+    /// The identity token of a pool this authorizer's `providerARNs` do NOT name.
+    ForeignIdToken,
 }
 
 /// How a row addresses the deployed stage — the four addressings of one this data plane claims.
@@ -244,6 +260,18 @@ const ROWS: &[Row] = &[
         addressed: Addressing::OwnHost,
         runs: true,
     },
+    Row {
+        case: "another pool's identity token, which this authorizer does not list",
+        presented: Presented::ForeignIdToken,
+        addressed: Addressing::ReservedPrefix,
+        runs: false,
+    },
+    Row {
+        case: "the ACCESS token of the same sign-in, once the group holds several runs",
+        presented: Presented::AccessToken,
+        addressed: Addressing::ReservedPrefix,
+        runs: true,
+    },
 ];
 
 /// One signed API Gateway control-plane call that has to answer `expected`, and its body parsed.
@@ -295,16 +323,17 @@ fn as_str(what: &str, body: &Value, member: &str) -> String {
         .unwrap_or_else(|| panic!("setup {what:?}: must carry a non-empty {member:?}, got {body}"))
 }
 
-/// What one pool's sign-in produced: the pool's ARN and the identity token of that sign-in.
+/// What one pool's sign-in produced: the pool's ARN and the two tokens of that sign-in.
 struct SignedIn {
     pool_arn: String,
     id_token: String,
+    access_token: String,
 }
 
 /// Mint one pool, one app client and one confirmed user, and sign that user in — so the token the
 /// admitted rows present is one the pool ITSELF minted and signed.
-fn signed_in_user(emulator: &Started) -> SignedIn {
-    let pool = cognito(emulator, "CreateUserPool", &json!({ "PoolName": POOL_NAME }));
+fn signed_in_user(emulator: &Started, pool_name: &str, username: &str) -> SignedIn {
+    let pool = cognito(emulator, "CreateUserPool", &json!({ "PoolName": pool_name }));
     let pool_id = as_str("CreateUserPool", &pool["UserPool"], "Id");
     let pool_arn = as_str("CreateUserPool", &pool["UserPool"], "Arn");
     let client = cognito(
@@ -312,7 +341,7 @@ fn signed_in_user(emulator: &Started) -> SignedIn {
         "CreateUserPoolClient",
         &json!({
             "UserPoolId": pool_id,
-            "ClientName": format!("{POOL_NAME}-client"),
+            "ClientName": format!("{pool_name}-client"),
             // The flow the sign-in below uses, plus the refresh flow AWS requires beside any
             // other `ALLOW_` flow.
             "ExplicitAuthFlows": ["ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"],
@@ -322,14 +351,14 @@ fn signed_in_user(emulator: &Started) -> SignedIn {
     cognito(
         emulator,
         "AdminCreateUser",
-        &json!({ "UserPoolId": pool_id, "Username": USERNAME }),
+        &json!({ "UserPoolId": pool_id, "Username": username }),
     );
     cognito(
         emulator,
         "AdminSetUserPassword",
         &json!({
             "UserPoolId": pool_id,
-            "Username": USERNAME,
+            "Username": username,
             "Password": GOOD_PASSWORD,
             "Permanent": true,
         }),
@@ -341,7 +370,7 @@ fn signed_in_user(emulator: &Started) -> SignedIn {
             "UserPoolId": pool_id,
             "ClientId": client_id,
             "AuthFlow": "ADMIN_USER_PASSWORD_AUTH",
-            "AuthParameters": { "USERNAME": USERNAME, "PASSWORD": GOOD_PASSWORD },
+            "AuthParameters": { "USERNAME": username, "PASSWORD": GOOD_PASSWORD },
         }),
     );
     let id_token = as_str(
@@ -349,9 +378,15 @@ fn signed_in_user(emulator: &Started) -> SignedIn {
         &authenticated["AuthenticationResult"],
         "IdToken",
     );
+    let access_token = as_str(
+        "AdminInitiateAuth",
+        &authenticated["AuthenticationResult"],
+        "AccessToken",
+    );
     SignedIn {
         pool_arn,
         id_token,
+        access_token,
     }
 }
 
@@ -671,7 +706,10 @@ fn a_started_emulator_answers_every_request_to_a_pool_gated_rest_stage() {
     let emulator = Started::start();
     let role_arn = execution_role(&emulator);
     let function_arn = deployed_function(&emulator, &role_arn);
-    let signed_in = signed_in_user(&emulator);
+    let signed_in = signed_in_user(&emulator, POOL_NAME, USERNAME);
+    // The pool the authorizer does NOT list, so one of its tokens is a verifiable token of an
+    // issuer this gate does not accept.
+    let foreign = signed_in_user(&emulator, FOREIGN_POOL_NAME, FOREIGN_USERNAME);
     let api = deployed_api(&emulator, &signed_in.pool_arn, &function_arn);
 
     let bearer_token = format!("Bearer {}", signed_in.id_token);
@@ -688,6 +726,8 @@ fn a_started_emulator_answers_every_request_to_a_pool_gated_rest_stage() {
             Presented::ThreeSegments => Some(THREE_SEGMENTS),
             Presented::IdToken => Some(&signed_in.id_token),
             Presented::BearerIdToken => Some(&bearer_token),
+            Presented::AccessToken => Some(&signed_in.access_token),
+            Presented::ForeignIdToken => Some(&foreign.id_token),
         };
         let tail = format!("/{STAGE}/{RESOURCE_PATH}?{MARKER_PARAMETER}={marker}");
         let (host, path) = match row.addressed {

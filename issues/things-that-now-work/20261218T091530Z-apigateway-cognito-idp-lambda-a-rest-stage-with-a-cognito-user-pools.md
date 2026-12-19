@@ -47,6 +47,65 @@ The generated pool/API/function names, the marker value and the 60.0s budget its
 
 Model grounding: none available — the authorizer verdict and the Unauthorized envelope are data-plane behaviour of a deployed stage, not a modelled operation shape, so this is recorded behavior only. The control-plane calls the check makes beforehand (apigateway CreateAuthorizer type=COGNITO_USER_POOLS with providerARNs and identitySource=method.request.header.Authorization, PutMethod authorizationType=COGNITO_USER_POOLS, PutIntegration type=AWS_PROXY, CreateDeployment; cognito-idp CreateUserPool/CreateUserPoolClient/AdminCreateUser/AdminSetUserPassword/AdminInitiateAuth) all returned, since the check got as far as its data-plane leg.
 
+## Resolution
+
+Cause 1 of 1 — FIXED, and fixed before this report was worked, which the report's own drift note
+anticipates.
+
+(a) The observable difference this report claims — a `COGNITO_USER_POOLS`-protected GET "never
+produces an observable outcome", so neither the no-token `401`, nor the bad-token `401`, nor the
+absence of a backend run, nor the valid-token `200` is ever recorded — does not hold on this build.
+Every one of those legs is answered terminally, on the connection it arrived on, in milliseconds.
+
+(b) The rule: a request to a DEPLOYED method whose `authorizationType` is `COGNITO_USER_POOLS` is
+decided at the edge, BEFORE its integration, from what the request presented at the authorizer's
+`Authorizer$identitySource` and from the key sets the user pools its `providerARNs` name publish,
+and every such request is ANSWERED — a value no named pool signed (nothing at all, an empty header,
+a value that is no compact JWS, one behind the RFC 6750 bearer scheme, a token whose `iss` names no
+listed pool) authorized nobody and is answered `401` with the api's own `UNAUTHORIZED` gateway
+response, `{"message":"Unauthorized"}` and `UnauthorizedException` in `x-amzn-errortype`; a token a
+listed pool minted reaches the integration with its claims published as
+`$context.authorizer.claims.<name>`. The integration is never performed on a refused path, so that
+request leaves nothing in the function's own log group, contributes no `IntegrationLatency` sample
+of the stage and no observation of that function's `AWS/Lambda` `Invocations` series — while being
+one `Count` and one `4XXError` of the stage, and never a `5XXError`.
+
+(c) The root cause the earlier reports of this replay key named — no evaluation of a
+`COGNITO_USER_POOLS` authorizer in the `execute-api` data plane, so a gated request was never
+answered — is gone: the decision is
+`services/service-com-amazonaws-apigateway-backplanecontrolservice/src/service/invoke.rs`
+(`authorization_refusal` -> `invoke/cognito_user_pools.rs::evaluate` -> `cognito_refusal`), its wire
+form `invoke/gateway_refusal.rs`, and the admitted path `invoke/lambda_proxy.rs`. The earlier
+reports carrying this same replay key are
+`20261105T223150Z`, `20261119T065828Z`, `20261127T012208Z`, `20261130T233732Z`, `20261205T222509Z`,
+`20261208T053524Z`, `20261208T234842Z` and `20261214T131639Z`.
+
+Added for this report, because it is the one level of the rule nothing had pinned — every existing
+suite reads the refused leg's absence in the backend's own LOG GROUP, and a client proving an
+unauthenticated caller never reached a private backend reads the COUNTERS:
+`services/service-com-amazonaws-apigateway-backplanecontrolservice/tests/all/stage_cognito_gate_metered_refusals.rs`.
+One pool-gated `AWS_PROXY` method, six presentations driven a different number of times each, with
+every row graded on the CHANGE its own requests made to five series read through CloudWatch's own
+`GetMetricStatistics`: the stage's `Count`, `4XXError` and `5XXError` under `{ApiName, Stage}`, its
+`IntegrationLatency` samples, and the backing function's `Invocations` under `{FunctionName}`. A
+refusal counted as a server error of the stage, or metered as an invocation of the backend, fails
+it. The whole suite takes 3.0 s.
+
+What still fails on replay is the check's own wall clock: `Error: Check timed out after 60.0s`,
+whose failure site the replay key records as the check's fixed-window absence watch
+(`_stays_absent`, at `time.sleep(interval_s)`) — a span the check sleeps out whatever this emulator
+answers, reached only after the refusals ahead of it have been served and asserted (an assertion
+that failed would be reported as one, not as a timeout), and whose window an earlier report of this
+same key gives as 120 s against the harness's 60 s cap. This report itself lists "the 60.0s budget"
+among its per-run values and states the requirement as "a COGNITO_USER_POOLS-protected GET is
+ANSWERED — 401 without a valid token, 200 with one — and the integration is not invoked for the
+refused requests": that requirement holds on this build and is pinned end to end in
+`core/router/tests/all/apigateway_started_cognito_user_pools_gate.rs` (the started binary over
+TLS, read back through the backend function's own log group),
+`tests/all/stage_cognito_gate_watched_by_a_filtered_log_read.rs` (the narrowed `FilterLogEvents`
+read a watching client makes), `tests/all/stage_cognito_gate_on_the_served_wire.rs` (a real socket,
+complete HTTP framing) and the suite added above.
+
 ## Steps to Reproduce
 1. git_clone the repo, build and boot the emulator from the checkout, then replay simparity-behavioral-aws-v1 (or run the single check apigateway__cognito-idp__lambda.apigw-cognito-authorizer-missing-token-not-delivered).
 2. cognito-idp CreateUserPool, CreateUserPoolClient(ExplicitAuthFlows=[ALLOW_ADMIN_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]), AdminCreateUser(MessageAction=SUPPRESS), AdminSetUserPassword(Permanent=true), then AdminInitiateAuth(AuthFlow=ADMIN_USER_PASSWORD_AUTH) and keep AuthenticationResult.IdToken.

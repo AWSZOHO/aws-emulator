@@ -38,7 +38,7 @@
 //! [`crate::apigateway_stage_access_log_destination_delivery`] pins the DELIVERY itself — one
 //! event per answered request into the destination the `accessLogSettings` name, and the
 //! stream and page readings of it — and
-//! [`crate::apigateway_cognito_authorizer_spares_the_proxy_lambda`] pins the same
+//! [`crate::apigateway_started_cognito_user_pools_gate`] pins the same
 //! refused-leg-spares-the-backend shape for a `COGNITO_USER_POOLS` gate. What only this suite
 //! reaches is the LAMBDA authorizer's own decision on the assembled router: that the policy a
 //! function RETURNED decides the method, that each of the three answers it can earn is given

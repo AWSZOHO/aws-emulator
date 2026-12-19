@@ -23,14 +23,13 @@
 //! readable through `FilterLogEvents`, which is where a client looks to find out whether the
 //! backend ran at all.
 //!
-//! What the neighbouring assembled-router suites pin, and this one does not repeat:
+//! What the neighbouring suites pin, and this one does not repeat:
 //! [`crate::apigateway_cognito_user_pools_authorizer`] pins WHICH refusal each class of
-//! presented value earns behind a `MOCK` integration,
-//! [`crate::apigateway_cognito_authorizer_spares_the_proxy_lambda`] pins that a refused leg
-//! leaves the backing function uninvoked as the handler's own SDK call reports it, and
-//! [`crate::apigateway_cognito_gate_backend_run_log`] pins the same read where a client reads
-//! it, the function's own log group. All three gate a method whose integration target is there
-//! and runnable. What only this suite reaches is the INDEPENDENCE in the rule: the refusal is
+//! presented value earns behind a `MOCK` integration, and
+//! [`crate::apigateway_started_cognito_user_pools_gate`] pins — over the STARTED binary — that a
+//! refused leg leaves the backing function uninvoked where a client reads it, the function's own
+//! log group. Both gate a method whose integration target is there and runnable. What only this
+//! suite reaches is the INDEPENDENCE in the rule: the refusal is
 //! owed by records this emulator already holds, so it is reached without the integration's
 //! target being consulted at all — a gated method whose `AWS_PROXY` uri names a function that
 //! was never created refuses exactly as the served one does, rather than answering a failure of

@@ -33,7 +33,7 @@
 //! What the neighbouring suites already pin, and this one does not repeat:
 //! [`crate::cognito_claims_issuer_is_served_by_this_emulator`] pins the same claim behind a
 //! `MOCK` integration's mapping template, and
-//! [`crate::apigateway_cognito_authorizer_spares_the_proxy_lambda`] pins WHICH legs of a gated
+//! [`crate::apigateway_started_cognito_user_pools_gate`] pins WHICH legs of a gated
 //! proxy method reach the function at all. What only this suite reaches is the value a
 //! handler itself READS out of the proxy event — the one a customer's code dereferences — and
 //! that this emulator answers at it.
