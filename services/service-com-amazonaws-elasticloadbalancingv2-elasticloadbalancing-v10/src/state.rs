@@ -205,6 +205,15 @@ pub use service_managed_load_balancers::{
     SERVICE_MANAGED_LOAD_BALANCER_TYPE,
 };
 
+/// The per-workload routing another emulated service puts on a load balancer it manages, and
+/// the one seam it creates and releases that routing through.
+pub mod service_managed_listener_rules;
+
+pub use service_managed_listener_rules::{
+    provision_service_managed_listener_rule, release_service_managed_listener_rule,
+    ServiceManagedListenerRule, ServiceManagedListenerRuleSpec,
+};
+
 /// The values this service derives for every load balancer it holds, whoever asked for it.
 pub mod load_balancer_minting;
 

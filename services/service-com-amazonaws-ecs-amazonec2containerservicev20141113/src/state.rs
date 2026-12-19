@@ -758,6 +758,11 @@ pub use page_token_form::*;
 mod task_definition_capabilities;
 pub use task_definition_capabilities::*;
 
+/// The container-definition members the TASK's own network namespace owns, and the refusal a
+/// registration that states one under `awsvpc` earns.
+mod awsvpc_container_members;
+pub use awsvpc_container_members::*;
+
 /// The task placement CONSTRAINTS a placement is held to: the one task per container
 /// instance a `distinctInstance` constraint caps a group at, and the hosts a task it leaves
 /// unplaced is reported as rejected on.
@@ -4659,6 +4664,15 @@ pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// ([`settle_gateway_infrastructure`]), so it holds only what one delete left behind and is
     /// bounded by the gateways themselves.
     pub gateway_albs_awaiting_release: Vec<GatewayManagedAlb>,
+    /// The per-ROUTE infrastructure the routes this account no longer holds had, waiting to be
+    /// released from the services that hold those resources ([`gateways`]).
+    ///
+    /// A route that is gone takes its own record with it, so this is what is left to release
+    /// its listener rule, target group, certificate and service ingress rule by: the entries
+    /// are taken off by the pass that writes those services
+    /// ([`settle_gateway_route_resources`]), so it holds only what the routes of one pass left
+    /// behind and is bounded by the routes themselves.
+    pub gateway_route_resources_awaiting_release: Vec<GatewayRouteManagedResources>,
     /// `(principalArn, settingName)` -> the account setting value stored for that ONE
     /// principal by `PutAccountSetting`. An entry here shadows the account-wide default
     /// for that principal alone (`ListAccountSettings$effectiveSettings`: "the account

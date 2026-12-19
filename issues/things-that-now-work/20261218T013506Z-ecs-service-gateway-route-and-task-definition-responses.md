@@ -106,3 +106,28 @@ Cause 3: replay fixture ecs-gateway-route-describe-for-connected-service step ta
 Cause 4: replay fixture ecs-awsvpc-task-definition-refuses-extra-hosts-and-dns-servers step task#4 (RegisterTaskDefinition) and read $.taskDefinition.requiresAttributes — the com.amazonaws.ecs.capability.docker-remote-api.1.17 entry is absent — and $.taskDefinition.revision / taskDefinitionArn, which run ahead of AWS's revision because earlier registrations in the family that AWS refuses with 400 were accepted and consumed revision numbers. Also replay ecs-register-task-definition-awsvpc-refuses-container-hostname step task#3.
 
 All four causes must be closed and all listed fixture#step pairs re-replayed before this issue is submitted.
+
+## Resolution
+
+Causes 1 and 2 (`availabilityZoneRebalancing` on every Service body, and the empty `services` list)
+were already closed on mainline before this issue was picked up: their four keys replay `fixed`.
+
+Cause 3 is closed: a gateway now provisions, per route, the listener rule and target group in
+Elastic Load Balancing, the certificate in AWS Certificate Manager (held with the load balancer
+whose published host it covers) and the ingress rule in the service's own Amazon EC2 security
+group, and reports their ARNs beside the `https://` URL of the address its load balancer is
+dialled at. All four `DescribeGatewayRoute` keys replay `fixed` and the
+ecs-gateway-route-describe-for-connected-service fixture replays clean.
+
+Cause 4 is closed for both halves this report names: `RegisterTaskDefinition` refuses the
+container members an `awsvpc` task's own elastic network interface owns (`extraHosts`,
+`dnsServers`, `dnsSearchDomains` and `hostname`) with the status, class and message AWS answers,
+so such a registration consumes no revision of the family, and `requiresAttributes` carries the
+`com.amazonaws.ecs.capability.docker-remote-api.1.17` a container's own hostname requires. The
+two fixtures of that cluster still diverge at one later step on a DIFFERENT derived entry,
+`com.amazonaws.ecs.capability.docker-remote-api.1.21`, which is owned by
+20261213T144959Z-ecs-task-definition-responses-render-requiresattributes-with-docker.md (key
+`ecs|RegisterTaskDefinition|2xx->2xx|…docker-remote-api.1.21`) and
+20261216T235015Z-ecs-registertaskdefinition-accepts-container-definitions-aws-refuses-so.md (key
+`ecs|RegisterTaskDefinition|2xx->2xx|$.taskDefinition.requiresAttributes`): those two issues own
+which revisions carry that entry, and it is left to them.

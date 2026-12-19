@@ -159,6 +159,15 @@ pub struct GatewayRouteRecord {
     pub service_container_port_name: String,
     /// `GatewayRouteStatus` the route is in.
     pub status: String,
+    /// The infrastructure the gateway has created FOR THIS ROUTE — its listener rule, the
+    /// target group that rule forwards to, the certificate the listener presents for the host
+    /// the route is reached at and the ingress rule the gateway manages on the service's own
+    /// security group ([`super::GatewayRouteManagedResources`]).
+    ///
+    /// `None` until that work is done: the gateway creates it as part of creating the route,
+    /// so a route still reporting [`GATEWAY_ROUTE_CREATE_IN_PROGRESS`] has none of it yet, and
+    /// a route whose gateway has allocated no load balancer has nothing to put it on.
+    pub managed_resources: Option<super::GatewayRouteManagedResources>,
     /// When the creation of the route's infrastructure falls due, for a route the gateway is
     /// still creating. The status is the CLOCK's from the instant the route exists
     /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::advance_gateway_routes`]), so
@@ -193,17 +202,21 @@ impl GatewayRouteRecord {
     /// ([`Self::summary`]), read off the same stored record, so the read and the listing cannot
     /// disagree about one route.
     ///
-    /// `serviceUrl` is "the URL that the gateway uses to route ingress traffic to the service",
-    /// a name in a domain the gateway publishes the service at; this emulator serves no such
-    /// name, so the member is left unreported rather than carrying an address no client can
-    /// reach.
+    /// `serviceUrl` is "the URL for accessing the service, including the `https://` scheme":
+    /// the address the gateway publishes this route's service at, which is the address this
+    /// emulator answers that gateway's load balancer at ([`super::route_resources`]). A route
+    /// whose infrastructure is still being created has none yet, and reports no URL rather than
+    /// an address nothing answers.
     pub fn view(&self, resources: Vec<GatewayRouteAlbResources>) -> GatewayRoute {
         GatewayRoute {
             gateway_route_arn: Some(self.arn.clone()),
             service_arn: Some(self.service_arn.clone()),
             service_container_port_name: Some(self.service_container_port_name.clone()),
             status: Some(self.status.clone()),
-            service_url: None,
+            service_url: self
+                .managed_resources
+                .as_ref()
+                .map(|managed| managed.service_url.clone()),
             // Grouped by gateway TYPE, as every report of gateway-managed infrastructure is:
             // this service's one gateway type is the host-based shared Application Load
             // Balancer, which is the one member `GatewayRouteResources` declares.
@@ -335,6 +348,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 // work does and reaches [`GATEWAY_ROUTE_ACTIVE`] once it falls due.
                 status: GATEWAY_ROUTE_CREATE_IN_PROGRESS.to_string(),
                 active_due_at: Some(now + TRANSITION_SPAN),
+                // The infrastructure the gateway creates for the route arrives with that work,
+                // through the pass that writes the services holding it
+                // ([`super::settle_gateway_route_resources`]).
+                managed_resources: None,
             };
             self.gateway_routes.insert(route.key, record);
         }
@@ -357,7 +374,21 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .into_iter()
             .map(|route| route.key)
             .collect();
-        self.gateway_routes.retain(|key, _| owed.contains(key));
+        // A route nothing holds any longer takes its own infrastructure with it: the resources
+        // the gateway created for it are queued for release here, under this store's own lock,
+        // and given back by the pass that writes the services holding them
+        // ([`super::settle_gateway_route_resources`]).
+        let gone: Vec<GatewayRouteKey> = self
+            .gateway_routes
+            .keys()
+            .filter(|key| !owed.contains(*key))
+            .cloned()
+            .collect();
+        for key in gone {
+            if let Some(mut removed) = self.gateway_routes.remove(&key) {
+                self.release_gateway_route_resources_of(&mut removed);
+            }
+        }
         for route in self.gateway_routes.values_mut() {
             if let Some(due) = route.active_due_at {
                 if due <= now {

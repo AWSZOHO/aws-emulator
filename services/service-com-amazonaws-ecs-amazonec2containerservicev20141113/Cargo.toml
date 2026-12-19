@@ -38,6 +38,13 @@ service-com-amazonaws-servicediscovery-route53autonaming-v20170314 = { workspace
 # resources, held in its own store in the shared engine, so this is a cross-service READ
 # rather than a copy kept here. No cycle: that crate depends on no service crate.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# The AWS Certificate Manager service, which OWNS the certificate a GATEWAY presents for the
+# host it publishes a service at: the gateway obtains one for that host through that service's
+# own writer seam
+# (`…acm…::state::provision_service_managed_certificate`), so the `acmCertificateArn` a gateway
+# route reports is a certificate that service's own `DescribeCertificate` answers for rather
+# than an ARN nothing resolves. No cycle: that crate does not depend on this one.
+service-com-amazonaws-acm-certificatemanager = { workspace = true }
 # The Amazon ECR service, which SERVES the image pull a launched task's containers need:
 # whether the task's execution role may pull, whether the registry holds the image the
 # reference names, and the upstream import a pull through cache rule makes on the first pull

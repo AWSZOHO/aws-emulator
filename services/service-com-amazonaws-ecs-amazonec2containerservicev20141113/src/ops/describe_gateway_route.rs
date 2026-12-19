@@ -234,7 +234,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // route's traffic, each reported through the resources the services that own them hold
         // for it. A gateway that has allocated none yet — a route whose creation is still under
         // way — reports no group rather than an ARN nothing resolves.
-        let resources = crate::state::gateway_route_alb_resources(&*self.engine, &albs);
+        let resources = crate::state::gateway_route_alb_resources(
+            &*self.engine,
+            &albs,
+            route.managed_resources.as_ref(),
+        );
         Ok(DescribeGatewayRouteOutput {
             gateway_route: Some(route.view(resources)),
         })

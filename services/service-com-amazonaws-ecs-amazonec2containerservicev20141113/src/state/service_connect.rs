@@ -392,7 +392,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
 /// `PortMapping$name` is "the name that you use in the `serviceConnectConfiguration` ... of a
 /// service", so this is the one place a Service Connect entry's `portName` is resolved to a
 /// port.
-fn named_port_mapping(
+pub(super) fn named_port_mapping(
     definition: &TaskDefinitionRecord,
     port_name: &str,
 ) -> Option<(Option<String>, i32)> {

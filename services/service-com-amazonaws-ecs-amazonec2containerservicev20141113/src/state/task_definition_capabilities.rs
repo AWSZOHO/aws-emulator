@@ -34,6 +34,16 @@ pub const ATTRIBUTE_ECR_AUTH: &str = "com.amazonaws.ecs.capability.ecr-auth";
 /// container agent permission to make Amazon Web Services API calls on your behalf").
 pub const ATTRIBUTE_EXECUTION_ROLE_ECR_PULL: &str = "ecs.capability.execution-role-ecr-pull";
 
+/// The Docker remote-API version a container instance needs to give ONE container of a task a
+/// hostname of its own, as the agent publishes its API versions
+/// (`com.amazonaws.ecs.capability.docker-remote-api.<version>`): `ContainerDefinition$hostname`
+/// "maps to `Hostname` in the docker container create command and the `--hostname` option to
+/// docker run", so only an instance speaking an API that carries that option can run such a
+/// container. RECORDED pairing — a revision whose container names a hostname carries this
+/// version, and one that names none carries it for no other reason.
+pub const ATTRIBUTE_DOCKER_REMOTE_API_1_17: &str =
+    "com.amazonaws.ecs.capability.docker-remote-api.1.17";
+
 /// The Docker remote-API version that carries log-driver OPTIONS, as the agent publishes
 /// its API versions (`com.amazonaws.ecs.capability.docker-remote-api.<version>`): a
 /// container whose `logConfiguration` passes `options` to its driver needs an instance
@@ -156,6 +166,17 @@ pub(super) fn container_required_attributes(
     if container.health_check.is_some() {
         require(out, ATTRIBUTE_CONTAINER_HEALTH_CHECK.to_string());
     }
+    // A container given a hostname of its own needs an instance whose runtime API carries that
+    // option ([`ATTRIBUTE_DOCKER_REMOTE_API_1_17`]). A blank name names no hostname, the same
+    // reading every other member a feature is derived from is given.
+    if container
+        .hostname
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|hostname| !hostname.is_empty())
+    {
+        require(out, ATTRIBUTE_DOCKER_REMOTE_API_1_17.to_string());
+    }
     if declares_startup_ordering(container) {
         require(out, ATTRIBUTE_CONTAINER_ORDERING.to_string());
     }
@@ -254,7 +275,9 @@ impl TaskDefinitionRecord {
     /// attribute of the secret store it names; an S3 `environmentFiles` entry needs
     /// [`ATTRIBUTE_ENV_FILES_S3`]; a privileged container needs
     /// [`ATTRIBUTE_PRIVILEGED_CONTAINER`]; a `firelensConfiguration` needs the log-router
-    /// capability of the router kind it names ([`ATTRIBUTE_FIRELENS_PREFIX`]); a
+    /// capability of the router kind it names ([`ATTRIBUTE_FIRELENS_PREFIX`]); a container given
+    /// a `hostname` of its own needs the runtime API version that carries that option
+    /// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_17`]); a
     /// `linuxParameters` that mounts a `tmpfs` or sizes the container's `/dev/shm` needs
     /// the API version those mounts arrived in ([`ATTRIBUTE_DOCKER_REMOTE_API_1_22`]); a
     /// `taskRoleArn` needs [`ATTRIBUTE_TASK_IAM_ROLE`]; a container the agent PROBES

@@ -54,10 +54,11 @@ const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 const INVALID_ROUTE_ARN: &str = "The gateway route ARN is invalid";
 const ROUTE_NOT_FOUND: &str = "Gateway route not found.";
 
-/// A router carrying Amazon ECS beside the two services that OWN the resources a gateway
-/// manages, over one shared engine: Elastic Load Balancing v2, which holds the load balancer and
-/// its listener, and Amazon EC2, which holds the network they run in and the security group
-/// attached to them.
+/// A router carrying Amazon ECS beside the three services that OWN the resources a gateway
+/// manages, over one shared engine: Elastic Load Balancing v2, which holds the load balancer, its
+/// listener and the per-route rule on it; Amazon EC2, which holds the network they run in and the
+/// security groups attached to them; and AWS Certificate Manager, which holds the certificate the
+/// listener presents for the host a route is reached at.
 fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     seed_awsvpc_subnets(&engine);
@@ -73,6 +74,9 @@ fn emulator() -> MultiServiceRouter {
             Arc::clone(&engine),
         ),
     );
+    router.register_service(
+        service_com_amazonaws_acm_certificatemanager::EmulatedService::new(Arc::clone(&engine)),
+    );
     router.register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(engine));
     router
 }
@@ -81,7 +85,16 @@ fn emulator() -> MultiServiceRouter {
 /// per row of [`SERVICES`] — each declaring the gateway connector that puts the gateway into
 /// use. Answers the gateway's ARN.
 async fn environment(case: &str) -> (MultiServiceRouter, String) {
-    let router = emulator();
+    environment_placed_in(emulator(), awsvpc_network_configuration(), case).await
+}
+
+/// The same environment, built on `router` with its services placed by `network_configuration` —
+/// which is what decides the security group the gateway manages each route's ingress rule in.
+async fn environment_placed_in(
+    router: MultiServiceRouter,
+    network_configuration: Value,
+    case: &str,
+) -> (MultiServiceRouter, String) {
     let cluster = create_cluster(&router, CLUSTER, case).await;
     let created = ok(
         &router,
@@ -130,7 +143,7 @@ async fn environment(case: &str) -> (MultiServiceRouter, String) {
                 "serviceName": name,
                 "taskDefinition": FAMILY,
                 "desiredCount": 0,
-                "networkConfiguration": awsvpc_network_configuration(),
+                "networkConfiguration": network_configuration.clone(),
                 "gatewayConnectors": [{ "portName": port_name }],
             }),
             case,
@@ -416,4 +429,308 @@ async fn a_route_read_refuses_a_value_that_addresses_no_route() {
             "case {case:?}: expected the ARN {identifier:?} to name no route of this account"
         );
     }
+}
+
+/// One `x-amz-json-1.1` call to AWS Certificate Manager through the shared router, the way a
+/// client makes it: the certificate a route reports is read back through THAT service's own API,
+/// never out of a store by hand.
+async fn acm(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16, Value) {
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", "acm.us-west-2.amazonaws.com")
+        .header("content-type", "application/x-amz-json-1.1")
+        .header("x-amz-target", format!("CertificateManager.{operation}"))
+        .header(
+            "authorization",
+            "AWS4-HMAC-SHA256 Credential=AKIDECSTEST/20260101/us-west-2\
+             /acm/aws4_request, SignedHeaders=host;x-amz-target, Signature=00",
+        )
+        .body(bytes::Bytes::from(body.to_string()))
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let payload = response.into_body();
+    let parsed = if payload.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(&payload)
+            .unwrap_or_else(|_| json!({ "__unparsed": String::from_utf8_lossy(&payload) }))
+    };
+    (status, parsed)
+}
+
+/// A security group of the account's own, created through Amazon EC2's own API in a VPC of its
+/// own: the group a service's `awsvpcConfiguration` places its tasks in, and so the group the
+/// gateway manages that service's route ingress rule in.
+async fn service_security_group(router: &MultiServiceRouter, case: &str) -> String {
+    let vpc = crate::ecs_wire::ec2(
+        router,
+        "CreateVpc",
+        &[("CidrBlock", "10.0.0.0/16")],
+        case,
+    )
+    .await;
+    let vpc_id = crate::ecs_wire::xml_element(&vpc, "vpcId")
+        .unwrap_or_else(|| panic!("case {case:?}: expected Amazon EC2 to create a VPC, got {vpc}"));
+    let group = crate::ecs_wire::ec2(
+        router,
+        "CreateSecurityGroup",
+        &[
+            ("GroupName", "route-resources-service"),
+            ("GroupDescription", "the group the service runs in"),
+            ("VpcId", vpc_id.as_str()),
+        ],
+        case,
+    )
+    .await;
+    crate::ecs_wire::xml_element(&group, "groupId").unwrap_or_else(|| {
+        panic!("case {case:?}: expected Amazon EC2 to create a security group, got {group}")
+    })
+}
+
+/// The route's own resources, once the gateway has created them — looked for until it has, since
+/// that work is the CLOCK's, exactly as the load balancer they sit on is ([`poll_until`]).
+async fn settled_route_resources(
+    router: &MultiServiceRouter,
+    route_arn: &str,
+    case: &str,
+) -> Value {
+    poll_until(
+        case,
+        "the route to report the infrastructure the gateway manages for it",
+        || describe_route(router, route_arn, case),
+        |answered| {
+            answered["gatewayRoute"]["resources"]["hostSharedAlb"][0]["listenerRuleArn"].is_string()
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_route_reports_the_resources_the_gateway_provisioned_for_it() {
+    let case = "the per-route infrastructure a gateway manages";
+    // The group is created before the services are, so the services really place their tasks in a
+    // group Amazon EC2 holds — the group the gateway's ingress rule goes in.
+    let router = emulator();
+    let group_id = service_security_group(&router, case).await;
+    let placement = json!({
+        "awsvpcConfiguration": {
+            "subnets": [crate::ecs_wire::AWSVPC_SUBNET],
+            "securityGroups": [group_id],
+        }
+    });
+    let (router, gateway) = environment_placed_in(router, placement, case).await;
+    let gateway_groups = settled_gateway_groups(&router, &gateway, case).await;
+    let load_balancer = string(&gateway_groups[0], "loadBalancerArn", case);
+    let listener = string(&gateway_groups[0], "listenerArn", case);
+
+    // The address the gateway's load balancer publishes, as the service that owns it reports it:
+    // the URL every route of that gateway is reached at is that address under `https://`.
+    let described = elb_call(
+        &router,
+        "DescribeLoadBalancers",
+        &[("LoadBalancerArns.member.1", load_balancer.as_str())],
+    )
+    .await;
+    let dns_name = first_text(&described.1, "DNSName").unwrap_or_default();
+
+    // The rules the gateway's listener carries, as Elastic Load Balancing answers for them.
+    let rules = elb_call(
+        &router,
+        "DescribeRules",
+        &[("ListenerArn", listener.as_str())],
+    )
+    .await;
+    let held_rule_arns = crate::ecs_wire::xml_elements(&rules.1, "RuleArn");
+
+    // EVERY route of the gateway, whichever service holds it and whichever port it targets,
+    // reports resources of its OWN — and each one resolves in the service that holds it.
+    let routes = routes_of(&router, &gateway, case).await;
+    let mut rule_arns: Vec<String> = Vec::new();
+    let mut certificate_arns: Vec<String> = Vec::new();
+    for route in &routes {
+        let route_arn = string(route, "gatewayRouteArn", case);
+        let answered = settled_route_resources(&router, &route_arn, case).await;
+        let reported = &answered["gatewayRoute"];
+
+        // `serviceUrl`: "The URL for accessing the service, including the `https://` scheme" —
+        // the address the gateway's load balancer publishes.
+        let service_url = string(reported, "serviceUrl", case);
+        assert_eq!(
+            service_url,
+            format!("https://{dns_name}"),
+            "case {case:?}: expected the route {route_arn} to be reached at the address its \
+             gateway's load balancer publishes, got {service_url:?}"
+        );
+
+        let groups = route_groups(&answered, case);
+        let rule_arn = string(&groups[0], "listenerRuleArn", case);
+        assert!(
+            held_rule_arns.contains(&rule_arn),
+            "case {case:?}: expected Elastic Load Balancing to hold the listener rule {rule_arn} \
+             of {route_arn}, it holds {held_rule_arns:?}"
+        );
+        rule_arns.push(rule_arn);
+
+        // The certificate the listener presents for that host is one AWS Certificate Manager
+        // answers for, and it covers the host the route is reached at.
+        let certificate_arn = string(&groups[0], "acmCertificateArn", case);
+        let (status, certificate) = acm(
+            &router,
+            "DescribeCertificate",
+            json!({ "CertificateArn": certificate_arn }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected AWS Certificate Manager to hold {certificate_arn}, got \
+             {certificate}"
+        );
+        assert_eq!(
+            certificate["Certificate"]["Status"].as_str(),
+            Some("ISSUED"),
+            "case {case:?}: expected the gateway's certificate to be issued, got {certificate}"
+        );
+        certificate_arns.push(certificate_arn);
+
+        // "The ARN of the service security group in which the gateway manages the ingress rule
+        // for this route": the group the SERVICE places its tasks in, which Amazon EC2 holds.
+        let service_group_arn = string(&groups[0], "serviceSecurityGroupArn", case);
+        assert!(
+            service_group_arn.ends_with(&format!("security-group/{group_id}")),
+            "case {case:?}: expected the route {route_arn} to name the group {group_id} its \
+             service runs in, got {service_group_arn}"
+        );
+        let group_xml = crate::ecs_wire::ec2(
+            &router,
+            "DescribeSecurityGroups",
+            &[("GroupId.1", group_id.as_str())],
+            case,
+        )
+        .await;
+        assert_eq!(
+            crate::ecs_wire::xml_element(&group_xml, "groupId").as_deref(),
+            Some(group_id.as_str()),
+            "case {case:?}: expected Amazon EC2 to hold the service group {group_id}, got \
+             {group_xml}"
+        );
+        // And the rule the gateway manages in it admits the port the route targets, from the
+        // group the gateway's own load balancer runs under.
+        let rules_of_the_group = crate::ecs_wire::ec2(
+            &router,
+            "DescribeSecurityGroupRules",
+            &[
+                ("Filter.1.Name", "group-id"),
+                ("Filter.1.Value.1", group_id.as_str()),
+            ],
+            case,
+        )
+        .await;
+        assert!(
+            !crate::ecs_wire::xml_elements(&rules_of_the_group, "securityGroupRuleArn").is_empty(),
+            "case {case:?}: expected the gateway's own ingress rule in {group_id}, got \
+             {rules_of_the_group}"
+        );
+    }
+
+    // One listener rule per ROUTE, each forwarding to that route's own target group, and ONE
+    // certificate for the whole gateway: the host is the name its one load balancer publishes, so
+    // every route carried over it is reached under that certificate.
+    rule_arns.sort();
+    rule_arns.dedup();
+    assert_eq!(
+        rule_arns.len(),
+        routes.len(),
+        "case {case:?}: expected one listener rule per route, got {rule_arns:?}"
+    );
+    certificate_arns.sort();
+    certificate_arns.dedup();
+    assert_eq!(
+        certificate_arns.len(),
+        1,
+        "case {case:?}: expected the routes of one gateway to be reached under the certificate \
+         of its one published host, got {certificate_arns:?}"
+    );
+
+    // And the certificate is the LOAD BALANCER's, not one route's: taking one service of the two
+    // away takes its route and that route's own rule with it, and leaves the surviving route
+    // reporting a certificate AWS Certificate Manager still answers for.
+    let (gone, surviving) = {
+        let route_of = |name: &str| {
+            routes
+                .iter()
+                .find(|route| string(route, "serviceArn", case).ends_with(&format!("/{name}")))
+                .map(|route| string(route, "gatewayRouteArn", case))
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: expected a route for the service {name}, got {routes:?}")
+                })
+        };
+        (route_of(SERVICES[0].0), route_of(SERVICES[1].0))
+    };
+    ok(
+        &router,
+        "DeleteService",
+        json!({ "cluster": CLUSTER, "service": SERVICES[0].0, "force": true }),
+        case,
+    )
+    .await;
+    // The removal is the CLOCK's, so it is looked for until the route the deleted service held is
+    // gone — which is the refusal that read models for a route this account no longer holds.
+    poll_until(
+        case,
+        "the route of the deleted service to be gone",
+        || {
+            let gone = gone.clone();
+            let asked = &router;
+            async move {
+                let (_status, parsed) = crate::ecs_wire::answered(
+                    asked,
+                    "DescribeGatewayRoute",
+                    json!({ "gatewayRouteArn": gone }),
+                )
+                .await;
+                parsed
+            }
+        },
+        |answered| {
+            answered["__type"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(RESOURCE_NOT_FOUND)
+        },
+    )
+    .await;
+    let after = describe_route(&router, &surviving, case).await;
+    let left = route_groups(&after, case);
+    let kept = string(&left[0], "acmCertificateArn", case);
+    assert_eq!(
+        kept, certificate_arns[0],
+        "case {case:?}: expected the surviving route to keep the gateway's certificate, got \
+         {after}"
+    );
+    let (status, certificate) = acm(
+        &router,
+        "DescribeCertificate",
+        json!({ "CertificateArn": kept }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected AWS Certificate Manager to still hold {kept} once one route of \
+         the gateway is gone, got {certificate}"
+    );
+    let still_held = elb_call(
+        &router,
+        "DescribeRules",
+        &[("ListenerArn", listener.as_str())],
+    )
+    .await;
+    let held_now = crate::ecs_wire::xml_elements(&still_held.1, "RuleArn");
+    let kept_rule = string(&left[0], "listenerRuleArn", case);
+    assert!(
+        held_now.contains(&kept_rule),
+        "case {case:?}: expected Elastic Load Balancing to still hold the surviving route's rule \
+         {kept_rule}, it holds {held_now:?}"
+    );
 }

@@ -111,6 +111,9 @@ mod private_ca;
 mod projections;
 mod public_delegation;
 mod public_issuance;
+/// The certificates another emulated service puts in this account on the account's behalf,
+/// and the one seam it issues and releases them through.
+pub mod service_managed_certificates;
 mod sort_keys;
 mod validation_zone;
 
@@ -121,6 +124,10 @@ pub use leaf_key_material::*;
 pub use private_ca::*;
 pub use projections::*;
 pub use public_issuance::*;
+pub use service_managed_certificates::{
+    provision_service_managed_certificate, release_service_managed_certificate,
+    ServiceManagedCertificateSpec,
+};
 pub use sort_keys::*;
 pub use validation_zone::*;
 

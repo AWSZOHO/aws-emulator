@@ -48,6 +48,11 @@ pub use cluster_associations::*;
 mod infrastructure;
 pub use infrastructure::*;
 
+/// The infrastructure a gateway manages for ONE ROUTE: the listener rule, target group,
+/// certificate and service ingress rule behind the host that route is reached at.
+mod route_resources;
+pub use route_resources::*;
+
 /// The resource-type segment a gateway's ARN carries.
 pub const GATEWAY_RESOURCE_TYPE: &str = "gateway";
 

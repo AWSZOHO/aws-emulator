@@ -123,6 +123,13 @@ pub struct GatewayManagedAlb {
     /// That group when the GATEWAY created it, which is then released with the load balancer;
     /// `None` when the group is one the account supplied, which the gateway does not own.
     pub managed_security_group: Option<String>,
+    /// The certificate this load balancer's listener PRESENTS, as AWS Certificate Manager minted
+    /// its ARN — the one the gateway obtained for the host it publishes.
+    ///
+    /// Held HERE rather than on each route: the host is the load balancer's own published name,
+    /// so one certificate covers every route carried over it, and it lives exactly as long as the
+    /// load balancer does. `None` where no AWS Certificate Manager is mounted to hold one.
+    pub certificate_arn: Option<String>,
 }
 
 impl GatewayManagedAlb {
@@ -164,29 +171,41 @@ impl GatewayManagedAlb {
 /// the lock order the rest of this module keeps (see the module's LOCK ORDER note).
 ///
 /// The members this emulator reports nothing for are the ones it holds no resource for: a
-/// gateway's listener presents no certificate (`acmCertificateArn`), and neither the per-route
-/// listener rules (`listenerRuleArn`, `testListenerRuleArns`) nor the ingress rule on a
-/// service's own security group (`serviceSecurityGroupArn`) are resources any service of this
-/// emulator holds — "for the current state of a resource, describe it with the corresponding
-/// Amazon Web Services service", so an ARN reported here is one that service answers for.
+/// gateway's listener carries a per-route rule only once the ROUTE's own infrastructure has been
+/// created ([`super::route_resources`]), which is what `managed` carries, and the test listener
+/// rules (`testListenerRuleArns`) belong to a progressive deployment this emulator runs none of —
+/// "for the current state of a resource, describe it with the corresponding Amazon Web Services
+/// service", so an ARN reported here is one that service answers for. The CERTIFICATE is the load
+/// balancer's own ([`GatewayManagedAlb::certificate_arn`]), since the host it covers is the name
+/// that load balancer publishes.
 pub fn gateway_route_alb_resources<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     albs: &[GatewayManagedAlb],
+    managed: Option<&super::GatewayRouteManagedResources>,
 ) -> Vec<crate::ops::types::GatewayRouteAlbResources> {
     albs.iter()
-        .map(|alb| crate::ops::types::GatewayRouteAlbResources {
-            load_balancer_arn: Some(alb.load_balancer_arn.clone()),
-            listener_arn: alb.listener_arn.clone(),
-            load_balancer_security_groups: Some(
-                alb.security_group
-                    .iter()
-                    .filter_map(|group| security_group_resources(engine, group))
-                    .collect(),
-            ),
-            acm_certificate_arn: None,
-            listener_rule_arn: None,
-            test_listener_rule_arns: None,
-            service_security_group_arn: None,
+        .map(|alb| {
+            // The route's own resources are reported against the load balancer they were
+            // created on, so a gateway that has since allocated another reports that one's
+            // resources and not the gone one's.
+            let of_this_alb =
+                managed.filter(|managed| managed.load_balancer_arn == alb.load_balancer_arn);
+            crate::ops::types::GatewayRouteAlbResources {
+                load_balancer_arn: Some(alb.load_balancer_arn.clone()),
+                listener_arn: alb.listener_arn.clone(),
+                load_balancer_security_groups: Some(
+                    alb.security_group
+                        .iter()
+                        .filter_map(|group| security_group_resources(engine, group))
+                        .collect(),
+                ),
+                acm_certificate_arn: alb.certificate_arn.clone(),
+                listener_rule_arn: of_this_alb
+                    .and_then(|managed| managed.listener_rule_arn.clone()),
+                test_listener_rule_arns: None,
+                service_security_group_arn: of_this_alb
+                    .and_then(|managed| managed.service_security_group_arn.clone()),
+            }
         })
         .collect()
 }
@@ -382,6 +401,10 @@ pub async fn settle_gateway_infrastructure<Eng: ::std::marker::Send + ::std::mar
         (store.gateway_albs_owed(), store.gateway_albs_to_release())
     };
     if owed.is_empty() && released.is_empty() {
+        // No load balancer is owed or owed back, which says nothing about the per-ROUTE
+        // resources on the ones already allocated: a route that has just reported itself
+        // created is owed its own ([`super::route_resources`]).
+        super::settle_gateway_route_resources(engine, now).await;
         return;
     }
     // The load balancers nothing uses any more go FIRST, so an account at the load balancer
@@ -402,6 +425,11 @@ pub async fn settle_gateway_infrastructure<Eng: ::std::marker::Send + ::std::mar
             release_gateway_alb(engine, &allocated, now);
         }
     }
+    // The per-ROUTE infrastructure sits on the load balancers above, so it is settled after
+    // them and in the same pass: a route carrying traffic over a load balancer that has just
+    // been allocated is owed its own rule, certificate and ingress rule from that instant
+    // ([`super::route_resources`]).
+    super::settle_gateway_route_resources(engine, now).await;
 }
 
 /// Create ONE gateway's load balancer — its security group in Amazon EC2's inventory and the
@@ -447,6 +475,23 @@ async fn provision_gateway_alb<Eng: ::std::marker::Send + ::std::marker::Sync + 
         }
         return None;
     };
+    // The certificate the gateway's listener PRESENTS for the host it publishes: the host is the
+    // load balancer's own published name, so the certificate is obtained once the load balancer
+    // exists and is held beside it ([`super::route_resources::published_load_balancer_address`]).
+    let certificate_arn = super::published_load_balancer_address(
+        engine,
+        &provisioned.load_balancer_arn,
+    )
+    .and_then(|published| {
+        ::service_com_amazonaws_acm_certificatemanager::state::provision_service_managed_certificate(
+            engine,
+            &::service_com_amazonaws_acm_certificatemanager::state::ServiceManagedCertificateSpec {
+                domain_name: published.name,
+                region: wanted.region.clone(),
+            },
+            now,
+        )
+    });
     Some(GatewayManagedAlb {
         load_balancer_arn: provisioned.load_balancer_arn,
         listener_arn: provisioned.listener_arn,
@@ -457,6 +502,7 @@ async fn provision_gateway_alb<Eng: ::std::marker::Send + ::std::marker::Sync + 
             .clone()
             .or_else(|| provisioned.security_groups.first().cloned()),
         managed_security_group,
+        certificate_arn,
     })
 }
 
@@ -468,6 +514,14 @@ fn release_gateway_alb<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
     now: SystemTime,
 ) {
     elb::release_service_managed_load_balancer(engine, &alb.load_balancer_arn, now);
+    // The certificate its listener presented covers the host THIS load balancer published, so it
+    // goes with it.
+    if let Some(certificate_arn) = &alb.certificate_arn {
+        ::service_com_amazonaws_acm_certificatemanager::state::release_service_managed_certificate(
+            engine,
+            certificate_arn,
+        );
+    }
     // Only the group the GATEWAY created: one the account supplied is the account's own and
     // outlives the load balancer it governed.
     if let Some(group) = &alb.managed_security_group {

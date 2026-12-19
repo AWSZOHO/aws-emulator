@@ -666,6 +666,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // The members the TASK's own network namespace owns — the host entries, the
+            // resolvers and the hostname the interface's namespace carries — which a container
+            // cannot ask for under the mode that allocates that interface
+            // ([`crate::state::awsvpc_container_member_violation`]). Weighed here, before any
+            // revision is allocated, so a registration Amazon ECS refuses advances the family's
+            // revision counter by nothing.
+            if let Some(message) =
+                crate::state::awsvpc_container_member_violation(&network_mode, definition)
+            {
+                return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
             // "If the network mode is set to none, you cannot specify port mappings in
             // your container definitions, and the tasks containers do not have external
             // connectivity."
