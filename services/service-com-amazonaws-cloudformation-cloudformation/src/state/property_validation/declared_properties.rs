@@ -218,6 +218,29 @@ pub const DECLARED_PROPERTIES: &[DeclaredProperties] = &[
         resource_type: crate::state::template::ECR_PULL_TIME_UPDATE_EXCLUSION,
         declared: &["PrincipalArn"],
     },
+    // `AWS::AutoScaling::LifecycleHook`: the `PutLifecycleHook` members the type passes straight
+    // through under the same names
+    // ([`crate::state::provisioner::auto_scaling_group_children`] maps them), plus the
+    // `LifecycleHookName` CloudFormation may generate — the whole of the type's property set,
+    // the schema marking none of them read-only. The values Amazon EC2 Auto Scaling COMPUTES for
+    // a hook are not among them: that service's own `LifecycleHook` shape also reports a
+    // `GlobalTimeout` ("the maximum time, in seconds, that an instance can remain in a wait
+    // state", which it derives from the heartbeat), and the type publishes no property for it,
+    // so a declaration stating one states a member the type does not have.
+    DeclaredProperties {
+        resource_type:
+            crate::state::provisioner::auto_scaling_group_children::AUTOSCALING_LIFECYCLE_HOOK,
+        declared: &[
+            "AutoScalingGroupName",
+            "DefaultResult",
+            "HeartbeatTimeout",
+            "LifecycleHookName",
+            "LifecycleTransition",
+            "NotificationMetadata",
+            "NotificationTargetARN",
+            "RoleARN",
+        ],
+    },
     // `AWS::CloudFormation::WaitConditionHandle` publishes NO property at all ("this type has
     // no properties"), so every member a declaration of it carries is one the type does not
     // have.

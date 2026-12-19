@@ -104,6 +104,18 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // asks for a DIFFERENT application, which CloudFormation replaces. (The type declares no
         // name of its own, so [`name_is_create_only`] has nothing to catch here.)
         APPLICATION_INSIGHTS_APPLICATION => &["ResourceGroupName"],
+        // An Amazon EC2 Auto Scaling SCALING POLICY keeps the GROUP it steers: every call of
+        // that service on a policy takes the group beside the policy's name, `PutScalingPolicy`
+        // fixes it ("the name of the Auto Scaling group"), and a policy on another group is
+        // another policy — the group it was on would keep the one this resource put there. So a
+        // declaration naming another group asks for a DIFFERENT policy, which CloudFormation
+        // replaces, while every other property of the type is one that upsert applies IN PLACE,
+        // the policy keeping the ARN it was created with. (The policy's NAME is not catalogued
+        // here: it is read off the declaration by [`name_is_create_only`], as every name
+        // property is.)
+        crate::state::provisioner::auto_scaling_policies::AUTOSCALING_SCALING_POLICY => {
+            &["AutoScalingGroupName"]
+        }
         // A CodeArtifact PACKAGE GROUP is identified by the PATTERN it matches, inside the
         // domain that holds it: `CreatePackageGroup` fixes all three — `UpdatePackageGroup`
         // takes a group's contact information and description and no member for any of them —

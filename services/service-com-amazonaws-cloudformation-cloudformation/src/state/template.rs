@@ -2859,11 +2859,17 @@ fn required_name_suffix(
 /// resource's name would make a template that changes it ask for a DIFFERENT resource, when
 /// what AWS does with such a change is send the provider an `Update` and let the provider's
 /// own answer decide whether that update replaced anything.
+///
+/// A candidate the type's schema marks READ-ONLY is not one either
+/// ([`read_only_properties`]): such a property is no input to any call the type makes, so the
+/// value a declaration states for it reaches nothing and the name the resource carries is
+/// CloudFormation's own to generate — a template that states it does not name the resource.
 pub fn name_property_candidates(resource_type: &str) -> Vec<String> {
     if crate::state::resource_types::is_custom_resource(resource_type) {
         return Vec::new();
     }
     let segment = resource_type.rsplit("::").next().unwrap_or_default();
+    let read_only = read_only_properties(resource_type);
     declared_name_property(resource_type)
         .map(ToString::to_string)
         .into_iter()
@@ -2872,6 +2878,7 @@ pub fn name_property_candidates(resource_type: &str) -> Vec<String> {
             "Name".to_string(),
             format!("{segment}Identifier"),
         ])
+        .filter(|property| !read_only.contains(&property.as_str()))
         .collect()
 }
 
@@ -3150,9 +3157,19 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
 }
 
 /// Every property of one declaration whose change RECREATES the resource: the name it takes
-/// its identity from, where the type's own name is create-only ([`name_is_create_only`]),
-/// the type's other replacement properties ([`replacement_properties`]), and the ones this
-/// DECLARATION itself puts in that position ([`declared_replacement_properties`]).
+/// its identity from, where the type's own name is create-only ([`name_is_create_only`]), the
+/// properties that SCOPE that name ([`name_scope_properties`]), the type's other replacement
+/// properties ([`replacement_properties`]), and the ones this DECLARATION itself puts in that
+/// position ([`declared_replacement_properties`]).
+///
+/// A property that scopes the name is in that position by construction: the owning service
+/// addresses such a resource INSIDE the parent that property names (a lifecycle hook inside its
+/// Auto Scaling group, a log stream inside its log group), so a declaration naming another
+/// parent asks for a resource the one that exists cannot become — which is exactly the reading
+/// the deployment makes of the two records
+/// ([`crate::state::replacing_update`]'s `moved_to_another_parent` and
+/// [`crate::state::provisioning::is_same_resource`], which compare that same scope). Reading
+/// it here as well is what keeps the preview and the deployment from disagreeing.
 ///
 /// The one reading of "Update requires: `Replacement`" a change set's `RequiresRecreation`
 /// details and a deployment's own replacement decision share, so a preview cannot say a
@@ -3162,6 +3179,11 @@ pub fn replacing_properties(resource_type: &str, properties: &Value) -> Vec<Stri
         .then(|| name_property(resource_type, properties))
         .flatten()
         .into_iter()
+        .chain(
+            name_scope_properties(resource_type)
+                .iter()
+                .map(ToString::to_string),
+        )
         .chain(
             replacement_properties(resource_type)
                 .iter()

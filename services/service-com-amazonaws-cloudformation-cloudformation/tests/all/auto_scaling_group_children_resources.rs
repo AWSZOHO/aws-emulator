@@ -27,6 +27,12 @@
 //! shrunk to the member it cannot be written without, an action on a recurrence and one on an
 //! absolute window, a pool whose state stops its instances and one whose state keeps them
 //! running under a reuse policy.
+//!
+//! A HOOK's name is the declaration's to state (`LifecycleHookName` is a settable property of
+//! its type) while an ACTION's is not (`ScheduledActionName` is read-only: CloudFormation mints
+//! the name and the type publishes it as a return value), so a declaration carrying one is
+//! deployed as though it had not — which is why one action here states a name and is still
+//! published under the minted one.
 
 use std::time::{Duration, Instant};
 
@@ -103,8 +109,9 @@ const TERMINATING: &str = "autoscaling:EC2_INSTANCE_TERMINATING";
 const DEFAULT_HEARTBEAT: &str = "3600";
 const DEFAULT_RESULT: &str = "ABANDON";
 
-/// The name the declaration states for the hook and the action it names, so a case can tell a
-/// declared name from one CloudFormation decided.
+/// The name the declaration states for the hook, so a case can tell a declared name from one
+/// CloudFormation decided — and the name an action's declaration asks for, which is a read-only
+/// property of its type and therefore reaches nothing.
 const DECLARED_HOOK: &str = "asg-children-at-launch";
 const DECLARED_ACTION: &str = "asg-children-nightly";
 
@@ -437,19 +444,22 @@ async fn every_child_a_stack_declares_on_a_group_is_the_one_that_service_reports
     let named_action = output(case, &described, "NamedAction");
     let unnamed_action = output(case, &described, "UnnamedAction");
 
-    // A child whose declaration NAMES it is published under that name; one that leaves the name
-    // to CloudFormation is published under a name it decided, which is not the logical id — and
-    // WHICH name that is, is pinned by the owning service answering for that exact value just
-    // below.
+    // A child whose declaration NAMES it in a property its type publishes is published under
+    // that name; one that leaves the name to CloudFormation is published under a name it
+    // decided, which is not the logical id — and WHICH name that is, is pinned by the owning
+    // service answering for that exact value just below.
     assert_eq!(
-        (named_hook.as_str(), named_action.as_str()),
-        (DECLARED_HOOK, DECLARED_ACTION),
-        "case {case:?}: expected the declared names, got {named_hook:?} and {named_action:?}"
+        named_hook.as_str(),
+        DECLARED_HOOK,
+        "case {case:?}: expected the hook's declared name, got {named_hook:?}"
     );
-    for (logical_id, generated) in [("UnnamedHook", &unnamed_hook), ("UnnamedAction", &unnamed_action)]
-    {
+    for (logical_id, generated) in [
+        ("UnnamedHook", &unnamed_hook),
+        ("NamedAction", &named_action),
+        ("UnnamedAction", &unnamed_action),
+    ] {
         assert!(
-            !generated.is_empty() && generated != logical_id,
+            !generated.is_empty() && generated != logical_id && generated != DECLARED_ACTION,
             "case {case:?}: expected a name CloudFormation generated for {logical_id}, got \
              {generated:?}"
         );

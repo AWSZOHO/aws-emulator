@@ -288,6 +288,22 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
             crate::state::provisioner::lake_formation_permissions::RESOURCE_IDENTIFIER_PROPERTY,
         ],
     },
+    // `AWS::AutoScaling::ScheduledAction`: the `ScheduledActionName` the action is held under.
+    // The type publishes it as a return value alone — "Ref returns the scheduled action name"
+    // and `Fn::GetAtt ScheduledActionName` reads it — and its property reference documents no
+    // name a declaration may state: CloudFormation DECIDES the name and
+    // `PutScheduledUpdateGroupAction` is made under the one it minted
+    // ([`crate::state::provisioner::auto_scaling_group_children`] sends that name, never the
+    // declaration's). So a template that carries one is deployed as though it had not, and what
+    // the stack publishes for the action is the minted name
+    // ([`super::naming_rules::minted_name_segments`] is the form it takes). (The LIFECYCLE
+    // HOOK beside it is NOT this case: its `LifecycleHookName` is a settable property, so the
+    // hook is created under the name the declaration states.)
+    ReadOnlyProperties {
+        resource_type:
+            crate::state::provisioner::auto_scaling_group_children::AUTOSCALING_SCHEDULED_ACTION,
+        read_only: &[SCHEDULED_ACTION_NAME],
+    },
     // `AWS::SQS::Queue`: the two values Amazon SQS computes for a queue — the `QueueUrl` it
     // serves the queue at, which is also this type's primary identifier, and the `Arn` built
     // from it. Neither is a member of `CreateQueue` or `SetQueueAttributes`: a queue's
@@ -395,6 +411,11 @@ const APIGATEWAY_DOCUMENTATION_PART_ID: &str = "DocumentationPartId";
 /// read-only properties: the url that service serves the queue at and the ARN built from it.
 const SQS_QUEUE_URL: &str = "QueueUrl";
 const SQS_QUEUE_ARN: &str = "Arn";
+
+/// The name Amazon EC2 Auto Scaling holds a scheduled action under, which
+/// `AWS::AutoScaling::ScheduledAction` publishes as its one read-only property: CloudFormation
+/// mints it and the action's `Ref` returns it.
+const SCHEDULED_ACTION_NAME: &str = "ScheduledActionName";
 
 /// The read-only properties a type's own HANDLER REFUSES a declaration for, rather than
 /// ignoring — one row per type that has any.

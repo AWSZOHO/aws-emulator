@@ -489,6 +489,19 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
             == crate::state::provisioning::application_auto_scaling::APPLICATION_AUTO_SCALING_SCALABLE_TARGET
         || resource_type
             == crate::state::provisioning::application_auto_scaling::APPLICATION_AUTO_SCALING_SCALING_POLICY
+        // An Amazon EC2 Auto Scaling SCALING POLICY is one more, from the same side: "Ref
+        // returns the Amazon Resource Name (ARN) of the scaling policy"
+        // (`AWS::AutoScaling::ScalingPolicy`, Return values), and that ARN is the one
+        // `PutScalingPolicy` MINTS — it carries a value Amazon EC2 Auto Scaling draws per policy
+        // beside the group and the policy name
+        // ([`crate::state::provisioner::auto_scaling_policies`] reads it back off that service),
+        // so no naming rule here could compute it and it is the one handle `ExecutePolicy` and
+        // `DeletePolicy` resolve to a policy by on their own. The policy's NAME is still
+        // CloudFormation's — that is what the put is made under — and the identity in force is
+        // the ARN that service answered, which is what an in-place edit of the policy must leave
+        // standing.
+        || resource_type
+            == crate::state::provisioner::auto_scaling_policies::AUTOSCALING_SCALING_POLICY
         // An Amazon Athena NAMED QUERY is one more: `CreateNamedQuery` takes the query's
         // `Name`, the database and the SQL and no identifier of its own, and answers the
         // `NamedQueryId` Athena minted, which is what "Ref returns the named query ID"

@@ -859,6 +859,11 @@ pub(super) fn generated_name(
         GENERATED_NAME_DIGEST_CHARS,
         Alphabet::Upper,
     );
+    // ...and a type whose minted name carries FIXED-WIDTH segments of the two takes that form
+    // ([`minted_name_segments`]), whatever the stack name and the logical id are long.
+    if let Some(segments) = minted_name_segments(resource_type) {
+        return segmented_minted_name(segments, logical_id, scope, &unique, suffix, rules);
+    }
     let Some(rules) = rules else {
         return format!("{}-{logical_id}-{unique}{suffix}", scope.stack_name);
     };
@@ -931,6 +936,92 @@ pub(super) fn issued_record_identity(
 /// How many hexadecimal characters an [`issued_record_identity`] is built from: the 32 of a
 /// 128-bit identifier, which the 8-4-4-4-12 grouping lays out.
 const ISSUED_IDENTITY_DIGEST_CHARS: usize = 32;
+
+/// How many characters of the STACK NAME and of the LOGICAL ID the name CloudFormation MINTS
+/// for a resource of a type carries, where that name is built from fixed-width segments of the
+/// two rather than from both in full.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct MintedSegments {
+    /// How many of the stack name's first characters the name carries.
+    stack_characters: usize,
+    /// How many of the logical id's first characters it carries.
+    logical_characters: usize,
+}
+
+/// The fixed-width segments the name CloudFormation mints for a resource of `resource_type`
+/// carries, or `None` for a type whose minted name carries the stack name and the logical id in
+/// full ([`generated_name`]).
+///
+/// `<stack name>-<logical id>-<unique id>` is the form CloudFormation documents for itself, and
+/// most types take it. A few are minted from SHORTENED segments instead, whatever the two are
+/// long: an `AWS::AutoScaling::ScheduledAction` is held under the stack name's first
+/// [`SCHEDULED_ACTION_STACK_CHARACTERS`] characters, the logical id's first
+/// [`SCHEDULED_ACTION_LOGICAL_CHARACTERS`] and the unique segment — the form such an action's
+/// name is recorded under in the behavioral corpus `simparity-behavioral-aws-v1` (check
+/// `autoscaling__cloudformation.deploy-scheduled-action-name-minted-not-template-set`, whose
+/// action resolves in Amazon EC2 Auto Scaling under exactly that form). That type's name is one
+/// a declaration cannot state at all ([`super::read_only_properties`]), so the minted name is
+/// the only name such a resource ever carries.
+///
+/// Deliberately PARTIAL and fail-safe, as every per-type catalogue in this crate is: a type no
+/// row names takes the full stack-scoped form. A row is added for a type whose own recorded
+/// minted name shows its segments.
+pub(super) fn minted_name_segments(resource_type: &str) -> Option<MintedSegments> {
+    match resource_type {
+        crate::state::provisioner::auto_scaling_group_children::AUTOSCALING_SCHEDULED_ACTION => {
+            Some(MintedSegments {
+                stack_characters: SCHEDULED_ACTION_STACK_CHARACTERS,
+                logical_characters: SCHEDULED_ACTION_LOGICAL_CHARACTERS,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The two widths an `AWS::AutoScaling::ScheduledAction`'s minted name carries, read off the
+/// recorded name [`minted_name_segments`] cites.
+const SCHEDULED_ACTION_STACK_CHARACTERS: usize = 6;
+const SCHEDULED_ACTION_LOGICAL_CHARACTERS: usize = 5;
+
+/// The stack name's and the logical id's leading `segments` characters joined with the unique
+/// segment: the name CloudFormation mints for a resource of a type whose minted name carries
+/// fixed-width segments of the two ([`minted_name_segments`]).
+///
+/// The unique segment is never what the widths give up — it is what keeps two resources of one
+/// stack, and two stacks of one name, apart — and it is derived from the FULL stack id and
+/// logical id ([`generated_name`]), so two resources whose shortened segments coincide still
+/// carry different names. A segment the widths CUT gives up a trailing hyphen too, for the
+/// reason [`shortened_to`] does: a name carrying two hyphens together is one several owning
+/// services refuse.
+///
+/// `suffix` is what the owning service requires on the name of the declared variant, and
+/// `rules` the character set such a name is held to — both applied exactly as
+/// [`generated_name`] applies them to the full form.
+fn segmented_minted_name(
+    segments: MintedSegments,
+    logical_id: &str,
+    scope: StackScope<'_>,
+    unique: &str,
+    suffix: &str,
+    rules: Option<NameRules>,
+) -> String {
+    let cut = |segment: &str, characters: usize| -> String {
+        let shortened: String = segment.chars().take(characters).collect();
+        match shortened.chars().count() < segment.chars().count() {
+            true => shortened.trim_end_matches('-').to_string(),
+            false => shortened,
+        }
+    };
+    let name = format!(
+        "{}-{}-{unique}",
+        cut(scope.stack_name, segments.stack_characters),
+        cut(logical_id, segments.logical_characters),
+    );
+    match rules {
+        Some(rules) => format!("{}{suffix}", within(name, rules.characters)),
+        None => format!("{name}{suffix}"),
+    }
+}
 
 /// The prefix the RESOURCE PROVIDER of `resource_type` puts in front of the name it generates
 /// for a resource the template does not name, or `None` for a type whose unnamed resource takes
@@ -1414,6 +1505,18 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
             Some("StatementName")
         }
         "AWS::BedrockAgentCore::Runtime" => Some("AgentRuntimeName"),
+        // Amazon EC2 Auto Scaling's `PutScalingPolicy` takes the policy's own name as its
+        // `PolicyName` member — "the name of the policy", the name `DescribePolicies`,
+        // `ExecutePolicy` and `DeletePolicy` address a policy by beside the group that holds it
+        // — so `AWS::AutoScaling::ScalingPolicy` publishes `PolicyName`, where the type's last
+        // segment is `ScalingPolicy`: neither `ScalingPolicyName` nor `Name` finds it, and a
+        // generated `<stack>-<logical id>-<unique id>` would name a policy the declaration did
+        // not ask for. (The policy's IDENTITY is still the ARN that service mints, which is why
+        // [`super::identity_is_service_assigned`] names the type; this is only the name the put
+        // is made under, which is what every reference to the policy BY NAME reads.)
+        crate::state::provisioner::auto_scaling_policies::AUTOSCALING_SCALING_POLICY => {
+            Some("PolicyName")
+        }
         // AWS Chatbot's `CreateCustomAction` takes the action's own name as its `ActionName`
         // member — "this name is included in the Amazon Resource Name (ARN)", which is the
         // handle every later call of that service on an action addresses it by — so
