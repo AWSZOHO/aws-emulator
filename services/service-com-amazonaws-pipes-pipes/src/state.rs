@@ -26,6 +26,10 @@
 //! [`kms_key`] is the one resource a pipe names that is resolved BEFORE the write rather
 //! than settled after it: the customer managed key its data is to be encrypted under, which
 //! KMS owns and which a write naming a key KMS holds none for is refused on.
+//!
+//! [`role_session`] is the other half of acting as the role: the CREDENTIAL the stages call
+//! with, a session of the pipe's `RoleArn`, so the service serving one of those calls resolves
+//! that session as its caller rather than this emulator's own identity.
 
 pub mod bring_up;
 pub mod data_plane;
@@ -33,6 +37,7 @@ pub mod execution_role;
 pub mod kms_key;
 pub mod metrics;
 pub mod request_authorization;
+pub mod role_session;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant, SystemTime};

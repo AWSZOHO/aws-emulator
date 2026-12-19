@@ -427,6 +427,25 @@ pub fn drive_pipe<Eng: Send + Sync + 'static>(
     let Ok(runtime) = ::tokio::runtime::Handle::try_current() else {
         return;
     };
+    // The credential this pipe's stages call with: a session of its own execution role
+    // ([`super::role_session`]). It is opened HERE because minting one needs the emulator's
+    // credential store, which only a call serving a request reaches — the poller below is a
+    // loop the clock runs, and it signs with the session this leaves held. The pipe's record
+    // is read and its guard released first, so the mint takes no store guard of this service.
+    let role_arn = state
+        .lock()
+        .pipes
+        .get(pipe_name)
+        .map(|pipe| pipe.role_arn.clone());
+    if let Some(role_arn) = role_arn {
+        super::role_session::open_for_pipe(
+            &**engine,
+            ctx.credential_store(),
+            &role_arn,
+            pipe_name,
+            SystemTime::now(),
+        );
+    }
     let callback = ctx.callback().clone();
     supervisor::start_poller(&runtime, &callback, &**engine, &state, pipe_name);
     supervisor::keep_pipes_polled(&runtime, &callback, engine, &state);
@@ -497,6 +516,7 @@ async fn poll_pipe(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     mut claim: PollerClaim,
     iam: Option<::engine::ServiceState<super::execution_role::IamState>>,
+    sessions: Option<::engine::ServiceState<super::role_session::PipeRoleSessions>>,
     mut metrics: super::metrics::PipeMetrics,
 ) {
     let pipe_name = claim.pipe.clone();
@@ -511,7 +531,14 @@ async fn poll_pipe(
         pipes: &state,
         pipe: &pipe_name,
     };
-    let mut clients = Clients::default();
+    // WHO each of this poller's calls is made as: a session of the execution role the pipe's
+    // record carries at the moment of that call ([`StageIdentity`]).
+    let mut clients = Clients::acting_as(StageIdentity {
+        pipes: ::engine::ServiceState::clone(&state),
+        iam: iam.clone(),
+        sessions,
+        pipe: pipe_name.clone(),
+    });
     // Where the stream sources this pipe reads have been read up to. The position is the
     // PIPE's and not this task's ([`SourcePositions`]): it is loaded from the pipe's own
     // record here and written back as it moves, so this poller reads ON from where an
@@ -4432,11 +4459,19 @@ fn queue_url(region: &str, account: &str, name: &str) -> String {
 /// The clients the stages reach the other services of this emulator through, built on
 /// first use and then reused.
 ///
-/// Each slot remembers the Region its client was built for, because a resource is
-/// reached in the Region ITS OWN ARN names: a pipe whose source and target are in two
-/// Regions rebuilds the client rather than sending the delivery to the source's Region.
+/// Each slot remembers WHAT its client was built for — the Region it addresses and the
+/// credential it signs with — because both are read at the moment of the call: a resource is
+/// reached in the Region ITS OWN ARN names, so a pipe whose source and target are in two
+/// Regions rebuilds the client rather than sending the delivery to the source's Region, and a
+/// pipe whose execution role `UpdatePipe` has switched calls as a session of the role its
+/// record carries then rather than as the one it carried before.
 #[derive(Default)]
 struct Clients {
+    /// WHO the calls built here are made as, for a poller that acts as a pipe's execution
+    /// role. `None` for a caller that acts as no pipe — the lifecycle's own look at whether a
+    /// source resource is there at all — whose calls present the credential the framework
+    /// hands this emulator's handlers.
+    identity: Option<StageIdentity>,
     sqs: Option<(String, ::aws_sdk_sqs::Client)>,
     sns: Option<(String, ::aws_sdk_sns::Client)>,
     eventbridge: Option<(String, ::aws_sdk_eventbridge::Client)>,
@@ -4446,6 +4481,48 @@ struct Clients {
     kinesis: Option<(String, ::aws_sdk_kinesis::Client)>,
 }
 
+/// WHO one pipe's stages make their calls as: a session of the execution role the pipe's own
+/// record carries ([`super::role_session`]).
+///
+/// It holds the stores that question is answered from rather than an answer, because the
+/// answer is read AT THE MOMENT OF EACH CALL — exactly as the role a call is AUTHORIZED under
+/// is ([`LiveRecord`]), so the two cannot disagree: the pipe's record for the role in force,
+/// the IAM record of that role, and the sessions this emulator holds for it. Each guard is
+/// taken for one read and released, in that order, so no call leaves this process while one
+/// is held.
+#[derive(Clone)]
+struct StageIdentity {
+    pipes: ::engine::ServiceState<ComAmazonawsPipesPipesState>,
+    iam: Option<::engine::ServiceState<super::execution_role::IamState>>,
+    sessions: Option<::engine::ServiceState<super::role_session::PipeRoleSessions>>,
+    pipe: String,
+}
+
+impl StageIdentity {
+    /// The session this pipe's stages call with right now, or `None` where this emulator
+    /// holds none that is good for the role the record carries — in which case the call
+    /// presents the framework's own credential (see [`super::role_session`]).
+    fn session(&self) -> Option<super::role_session::RoleSession> {
+        let role_arn = self
+            .pipes
+            .lock()
+            .pipes
+            .get(&self.pipe)
+            .map(|pipe| pipe.role_arn.clone())?;
+        super::role_session::held_for_pipe(
+            self.sessions.as_ref()?,
+            self.iam.as_ref(),
+            &role_arn,
+            &self.pipe,
+            SystemTime::now(),
+        )
+    }
+}
+
+/// What the SDK records as the source of the credential a stage's call signs with: this
+/// service, which is what opened the session.
+const SESSION_PROVIDER_NAME: &str = "PipesExecutionRole";
+
 /// Build each client the same way: over the in-process callback into this same
 /// emulator, against the called service's endpoint in `region`.
 ///
@@ -4454,6 +4531,13 @@ struct Clients {
 /// connector ([`smithy_server_runtime::EmbeddedEmulator::http_client`]): no socket is
 /// opened and no name is resolved, so a queue, function or workflow a caller named is
 /// reached only if this emulator serves it itself.
+///
+/// The call is SIGNED as a session of the pipe's execution role wherever this emulator holds
+/// one ([`StageIdentity`]), so the service serving it resolves that session as its caller —
+/// which is what a resource policy on the called resource decides against and what a message
+/// a delivery sent records as its sender. Where it holds none the call presents the
+/// credential the framework hands this emulator's handlers, which is what every other
+/// in-process call between two of its services presents.
 ///
 /// The transport is in-process, so each client disables what a network client needs and
 /// this one cannot have: retries, timeouts, stalled-stream protection and identity
@@ -4465,15 +4549,16 @@ macro_rules! callback_client {
             callback: &smithy_server_runtime::EmbeddedEmulator,
             region: &str,
         ) -> &::$sdk::Client {
+            let session = self.identity.as_ref().and_then(StageIdentity::session);
+            let built_for = client_slot(region, session.as_ref());
             if self
                 .$field
                 .as_ref()
-                .is_none_or(|(held, _)| held != region)
+                .is_none_or(|(held, _)| *held != built_for)
             {
                 let config = ::$sdk::Config::builder()
                     .behavior_version(::$sdk::config::BehaviorVersion::latest())
                     .http_client(callback.http_client())
-                    .credentials_provider(callback.aws_credentials_provider())
                     .region(::$sdk::config::Region::new(region.to_string()))
                     .endpoint_url(format!("https://{}.{region}.amazonaws.com", $endpoint))
                     .retry_config(::$sdk::config::retry::RetryConfig::disabled())
@@ -4481,20 +4566,52 @@ macro_rules! callback_client {
                     .identity_cache(::$sdk::config::IdentityCache::no_cache())
                     .stalled_stream_protection(
                         ::$sdk::config::StalledStreamProtectionConfig::disabled(),
-                    )
-                    .build();
-                self.$field = Some((region.to_string(), ::$sdk::Client::from_conf(config)));
+                    );
+                let config = match session {
+                    Some(session) => {
+                        config.credentials_provider(::$sdk::config::Credentials::new(
+                            session.access_key_id,
+                            session.secret_access_key,
+                            Some(session.session_token),
+                            None,
+                            SESSION_PROVIDER_NAME,
+                        ))
+                    }
+                    None => config.credentials_provider(callback.aws_credentials_provider()),
+                };
+                self.$field = Some((built_for, ::$sdk::Client::from_conf(config.build())));
             }
             &self
                 .$field
                 .as_ref()
-                .expect("the client for this region was just built")
+                .expect("the client for this region and identity was just built")
                 .1
         }
     };
 }
 
+/// What one client slot was built for: the Region it addresses and the credential it signs
+/// with, so a call made in another Region or as another identity gets a client of its own.
+///
+/// The access key id NAMES a credential and is no secret of it — the secret and the session
+/// token are written nowhere — and it is what makes two sessions of one role two slots.
+fn client_slot(region: &str, session: Option<&super::role_session::RoleSession>) -> String {
+    match session {
+        Some(session) => format!("{region}/{}", session.access_key_id),
+        None => region.to_string(),
+    }
+}
+
 impl Clients {
+    /// The clients of a poller that acts as one pipe's execution role: every call built here
+    /// is signed as a session of the role that pipe's record carries when the call is made.
+    fn acting_as(identity: StageIdentity) -> Self {
+        Self {
+            identity: Some(identity),
+            ..Self::default()
+        }
+    }
+
     callback_client!(sqs, aws_sdk_sqs, "sqs");
     callback_client!(sns, aws_sdk_sns, "sns");
     // EventBridge publishes its endpoint and signs under `events`.

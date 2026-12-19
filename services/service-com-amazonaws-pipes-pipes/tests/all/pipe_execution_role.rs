@@ -27,7 +27,16 @@
 //! 3. The REST of the configuration is read from that same record: records polled under a
 //!    configuration `UpdatePipe` has since replaced are not delivered under it, but under
 //!    the configuration the pipe carries when the batch is decided.
+//! 4. A stage does not merely ask whether the role MAY make its call: it MAKES it as that
+//!    role, which is to say with the credential of a SESSION of it. So the service serving
+//!    the call resolves that session as its caller — a message a delivery sent carries the
+//!    session's own principal id, `<the role's id>:<session name>`, under the `SenderId`
+//!    attribute a receive reports, and a resource policy on the target that denies one
+//!    pipe's role withholds that pipe's deliveries and no other's. Its rows differ along
+//!    WHICH role the pipe runs as and whether that role is the pipe's alone or shared with
+//!    another pipe, because the identity is the ROLE's and not the pipe's.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -41,7 +50,7 @@ use crate::pipe_data_plane::{
     QUIET,
 };
 use crate::pipe_lifecycle::{call, Reply, REGION};
-use crate::pipe_metrics::{emulator, given_role_stating};
+use crate::pipe_metrics::{emulator, given_role_stating, iam, xml_text};
 
 /// `TargetParameters.InputTemplate`, so a delivered message carries the record's own body
 /// and a row can attribute it: `<$.body>` selects the `body` of the record envelope.
@@ -912,4 +921,315 @@ async fn a_batch_in_flight_is_not_delivered_under_a_configuration_the_pipe_has_l
              which held {left}"
         );
     }
+}
+
+/// The system attribute a receive reports the sender of a message under. Source:
+/// `MessageSystemAttributeName` in the Amazon SQS model, whose values `SenderId` is one of.
+const SENDER_ID: &str = "SenderId";
+
+/// The characters `sts:AssumeRole` admits in a `RoleSessionName`: "a string of characters
+/// consisting of upper- and lower-case alphanumeric characters with no spaces. You can also
+/// include underscores or any of the following characters: =,.@-"
+/// (`AssumeRoleRequest$RoleSessionName`).
+fn is_session_name_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || "_=,.@-+".contains(character)
+}
+
+/// The longest a role session name may be: `RoleSessionName` is `@length(min: 2, max: 64)`.
+const MAX_SESSION_NAME_CHARS: usize = 64;
+
+/// A policy letting its principal use every queue of this account, which is what a pipe's
+/// stages need of the role they act as.
+fn may_use_queues() -> Value {
+    json!([{ "Effect": "Allow", "Action": "sqs:*", "Resource": "*" }])
+}
+
+/// The unique id IAM holds the role `name` under, as `iam:GetRole` reports it — the value the
+/// sender of a message that role sent has to carry.
+async fn role_id(router: &MultiServiceRouter, case: &str, name: &str) -> String {
+    let (status, body) = iam(router, "GetRole", &[("RoleName", name)]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: GetRole answered {status}: {body}"
+    );
+    let id =
+        xml_text(&body, "RoleId").unwrap_or_else(|| panic!("case {case:?}: no RoleId in {body}"));
+    assert!(
+        !id.is_empty(),
+        "case {case:?}: IAM must report a RoleId for {name}"
+    );
+    id
+}
+
+/// Give the queue at `url` the resource policy `document`: "the queue's policy. A valid Amazon
+/// Web Services policy" (`SetQueueAttributes$Attributes`, `Policy`).
+async fn set_queue_policy(router: &MultiServiceRouter, case: &str, url: &str, document: &Value) {
+    let (status, body) = sqs(
+        router,
+        "SetQueueAttributes",
+        &json!({
+            "QueueUrl": url,
+            "Attributes": { "Policy": document.to_string() },
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: SetQueueAttributes answered {status} {body}"
+    );
+}
+
+/// One `ReceiveMessage` of up to ten messages at `url`, each as its body and the `SenderId`
+/// the queue reports for it.
+async fn received_senders(router: &MultiServiceRouter, url: &str) -> Vec<(String, String)> {
+    let (status, body) = sqs(
+        router,
+        "ReceiveMessage",
+        &json!({
+            "QueueUrl": url,
+            "MaxNumberOfMessages": 10,
+            "MessageSystemAttributeNames": [SENDER_ID],
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case receive {url}: ReceiveMessage answered {status} {body}"
+    );
+    body["Messages"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|message| {
+            (
+                message["Body"].as_str().unwrap_or_default().to_string(),
+                message["Attributes"][SENDER_ID]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+/// Every message delivered to `url`, by body, with the sender the queue reports for it —
+/// looked for again until there are at least `want` of them or `budget` has elapsed.
+async fn senders_by_body(
+    router: &MultiServiceRouter,
+    url: &str,
+    want: usize,
+    budget: Duration,
+) -> BTreeMap<String, String> {
+    let deadline = Instant::now() + budget;
+    let mut collected: BTreeMap<String, String> = BTreeMap::new();
+    loop {
+        collected.extend(received_senders(router, url).await);
+        if collected.len() >= want || Instant::now() >= deadline {
+            return collected;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
+/// RULE: a stage MAKES its call as the pipe's execution role, with the credential of a session
+/// of it, so a message a delivery sent carries that session's own principal id under
+/// `SenderId` — the id `iam:GetRole` reports for the role, a colon, and the name of the
+/// session the pipe's stages call under.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delivered_record_names_a_session_of_the_pipes_own_role() {
+    /// One pipe of the table: the role it runs as, and the record it moves.
+    struct Row {
+        case: &'static str,
+        /// The IAM role name, which two rows SHARE so the sender is shown to be the role's.
+        role: &'static str,
+        pipe: &'static str,
+        marker: &'static str,
+    }
+
+    let rows = [
+        Row {
+            case: "the first role's own pipe",
+            role: "sender-role-one",
+            pipe: "sender-pipe-one",
+            marker: "record-one",
+        },
+        Row {
+            case: "a second pipe of that same role",
+            role: "sender-role-one",
+            pipe: "sender-pipe-two",
+            marker: "record-two",
+        },
+        Row {
+            case: "a pipe of another role entirely",
+            role: "sender-role-two",
+            pipe: "sender-pipe-three",
+            marker: "record-three",
+        },
+    ];
+
+    let router = emulator();
+    // ONE target for every pipe, which is what makes the sender the only thing that says
+    // which pipe delivered a record.
+    let (target_url, target_arn) = given_queue(&router, "sender-target").await;
+    // Every pipe is created first and every source then written to, so the rows' settle spans
+    // and delivery waits overlap instead of being paid one after another.
+    let mut expected_prefix: BTreeMap<String, String> = BTreeMap::new();
+    // The roles the rows run as, each created once: two of the rows name the SAME role.
+    let mut roles: BTreeMap<&str, String> = BTreeMap::new();
+    for row in &rows {
+        let (source_url, source_arn) = given_queue(&router, &format!("{}-source", row.pipe)).await;
+        let role_arn = match roles.get(row.role) {
+            Some(held) => held.clone(),
+            None => {
+                let created = given_role(&router, row.case, row.role, may_use_queues()).await;
+                roles.insert(row.role, created.clone());
+                created
+            }
+        };
+        let created = create_pipe(&router, row.pipe, &source_arn, &target_arn, &role_arn).await;
+        assert_eq!(
+            created.status, 200,
+            "case {:?}: CreatePipe answered {} {}",
+            row.case, created.status, created.body
+        );
+        let id = role_id(&router, row.case, row.role).await;
+        expected_prefix.insert(row.marker.to_string(), format!("{id}:"));
+        send(&router, &source_url, &[row.marker.to_string()]).await;
+    }
+
+    let delivered = senders_by_body(&router, &target_url, rows.len(), BUDGET).await;
+    for row in &rows {
+        let sender = delivered.get(row.marker).unwrap_or_else(|| {
+            panic!(
+                "case {:?}: expected the target to hold {}, got {delivered:?}",
+                row.case, row.marker
+            )
+        });
+        let prefix = &expected_prefix[row.marker];
+        assert!(
+            sender.starts_with(prefix.as_str()),
+            "case {:?}: expected a sender under {prefix:?} (the role's own id and a colon), \
+             got {sender:?}",
+            row.case
+        );
+        // What follows the colon is the name of the session the delivery was made under: a
+        // legal `RoleSessionName`, and one that names the pipe it was opened for.
+        let session = &sender[prefix.len()..];
+        assert!(
+            !session.is_empty()
+                && session.chars().count() <= MAX_SESSION_NAME_CHARS
+                && session.chars().all(is_session_name_character),
+            "case {:?}: expected a legal role session name after the colon, got {session:?}",
+            row.case
+        );
+        assert!(
+            session.contains(row.pipe),
+            "case {:?}: expected the session {session:?} to name the pipe {}",
+            row.case,
+            row.pipe
+        );
+    }
+
+    // Two pipes of ONE role report that one role's id and differ only in the session, and a
+    // pipe of another role reports another id altogether: the identity is the ROLE's.
+    let one = &delivered[rows[0].marker];
+    let shared = &delivered[rows[1].marker];
+    let other = &delivered[rows[2].marker];
+    assert_eq!(
+        expected_prefix[rows[0].marker], expected_prefix[rows[1].marker],
+        "case two pipes of one role: this table only says something if they share a role"
+    );
+    assert_ne!(
+        one, shared,
+        "case two pipes of one role: each pipe calls under a session of its own, so the two \
+         senders differ: {one:?} and {shared:?}"
+    );
+    assert_ne!(
+        expected_prefix[rows[0].marker], expected_prefix[rows[2].marker],
+        "case two roles: their ids must differ for this table to say anything"
+    );
+    assert!(
+        !other.starts_with(expected_prefix[rows[0].marker].as_str()),
+        "case two roles: the other role's pipe delivered as {other:?}, which names the first \
+         role"
+    );
+}
+
+/// RULE, from the consumer's side: because a delivery is made as a session of the pipe's own
+/// role, a policy on the target queue that DENIES one pipe's role withholds that pipe's
+/// deliveries and no other's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_target_policy_denying_one_pipes_role_withholds_only_that_pipes_delivery() {
+    let case = "one role denied on the shared target";
+    let router = emulator();
+    let (target_url, target_arn) = given_queue(&router, "denied-target").await;
+    let (open_source, open_source_arn) = given_queue(&router, "denied-source-open").await;
+    let (shut_source, shut_source_arn) = given_queue(&router, "denied-source-shut").await;
+    let open_role = given_role(&router, case, "denied-role-open", may_use_queues()).await;
+    let shut_role = given_role(&router, case, "denied-role-shut", may_use_queues()).await;
+
+    // The target denies the second pipe's role BY NAME: an explicit deny in a resource-based
+    // policy withholds the call however widely the role's own policies grant it.
+    set_queue_policy(
+        &router,
+        case,
+        &target_url,
+        &json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Sid": "DenyOnePipesRole",
+                "Effect": "Deny",
+                "Principal": { "AWS": shut_role },
+                "Action": "sqs:SendMessage",
+                "Resource": target_arn,
+            }],
+        }),
+    )
+    .await;
+
+    for (pipe, source_arn, role) in [
+        ("denied-pipe-open", &open_source_arn, &open_role),
+        ("denied-pipe-shut", &shut_source_arn, &shut_role),
+    ] {
+        let created = create_pipe(&router, pipe, source_arn, &target_arn, role).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: CreatePipe answered {} {} for {pipe}",
+            created.status, created.body
+        );
+    }
+    send(&router, &open_source, &["from-the-open-pipe".to_string()]).await;
+    send(&router, &shut_source, &["from-the-denied-pipe".to_string()]).await;
+
+    // The admitted pipe's record arrives, and its sender names that pipe's own role.
+    let delivered = senders_by_body(&router, &target_url, 1, BUDGET).await;
+    let sender = delivered.get("from-the-open-pipe").unwrap_or_else(|| {
+        panic!("case {case:?}: expected the admitted pipe's record, got {delivered:?}")
+    });
+    let open_id = role_id(&router, case, "denied-role-open").await;
+    assert!(
+        sender.starts_with(&format!("{open_id}:")),
+        "case {case:?}: expected a sender under {open_id:?}, got {sender:?}"
+    );
+
+    // And the denied pipe's record never arrives: it is left on its own source instead. The
+    // window is watched out AFTER the delivery above, so a pipe that was going to deliver
+    // would have.
+    let quiet_until = Instant::now() + QUIET + QUIET;
+    let mut seen = delivered;
+    while Instant::now() < quiet_until {
+        seen.extend(received_senders(&router, &target_url).await);
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+    assert!(
+        !seen.contains_key("from-the-denied-pipe"),
+        "case {case:?}: the target holds the denied pipe's record: {seen:?}"
+    );
+    let left = wait_for_held(&router, &shut_source, 1, BUDGET).await;
+    assert_eq!(
+        left, 1,
+        "case {case:?}: the record the denied pipe could not deliver stays on its source, \
+         which holds {left}"
+    );
 }

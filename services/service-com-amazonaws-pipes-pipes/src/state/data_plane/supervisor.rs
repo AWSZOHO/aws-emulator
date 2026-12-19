@@ -51,6 +51,10 @@ pub(super) fn start_poller<Eng: Send + Sync + 'static>(
     // execution role lives in, and the CloudWatch store the pipe publishes its own metrics
     // to. Resolved once per poller, because neither handle changes.
     let iam = super::super::execution_role::iam_state(engine);
+    // And the sessions of their execution roles this emulator holds, which is what the
+    // stages' calls are SIGNED with ([`super::super::role_session`]): a handle only, because
+    // a poller mints nothing — it calls with the session a lifecycle call left held.
+    let sessions = super::super::role_session::sessions_state(engine);
     let metrics = super::super::metrics::PipeMetrics::new(
         pipe_name,
         super::super::metrics::cloudwatch_state(engine),
@@ -62,7 +66,7 @@ pub(super) fn start_poller<Eng: Send + Sync + 'static>(
     };
     let callback = callback.clone();
     runtime.spawn(async move {
-        poll_pipe(&callback, claim, iam, metrics).await;
+        poll_pipe(&callback, claim, iam, sessions, metrics).await;
     });
 }
 
