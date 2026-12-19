@@ -55,21 +55,34 @@ pub const VALIDATION_MESSAGE_FALLBACK: &str =
 /// the distinction `ValidationExceptionReason`'s own `INVALID_…`/`MISSING_…`
 /// pairs draw.
 ///
-/// One sentence per kind, and the SAME sentence whichever member and whichever
-/// operation the entry is about: the machine-readable part a client branches on
-/// is `reason` and `fields[].name`, which this service does state per member,
-/// so there is no per-member wording to guess.
+/// One sentence per kind, and that sentence whichever member and whichever
+/// operation the entry is about, save where recorded behavior words one rule's
+/// refusal differently ([`FIELD_INVALID_UNPUNCTUATED`]): the machine-readable
+/// part a client branches on is `reason` and `fields[].name`, which this service
+/// does state per member, so there is no per-member wording to guess.
 ///
-/// Each sentence is reproduced as AWS words it for its class, punctuation
-/// included, and the class is decided by WHAT was wrong with the member and
-/// never by WHERE the refusal was raised: ONE unacceptable-value sentence serves
-/// a value that misses a constraint the model declares (refused by the boundary
-/// walk, before any handler runs) and a well-formed value outside the set a rule
-/// of the service itself admits (refused inside a handler, as an unknown
-/// `catalog`, party type, filter name or sort attribute is) alike. The texts are
-/// not one template with a switch: they are fixed strings, so none can be
-/// derived from another.
+/// Each sentence is reproduced as AWS words it, punctuation included. This one
+/// serves a value that misses a constraint the model declares (refused by the
+/// boundary walk, before any handler runs) and a well-formed value outside the
+/// set a rule of the service itself admits (refused inside a handler, as an
+/// unknown `catalog`, party type, filter name or sort attribute is) alike. The
+/// texts are not one template with a switch: they are fixed strings, so none can
+/// be derived from another.
 pub const FIELD_INVALID: &str = "Member is invalid.";
+/// See [`FIELD_INVALID`]. The unacceptable-value sentence WITHOUT a terminating
+/// period, which is how AWS words that class for the refusal rules that state it
+/// this way.
+///
+/// Neither wording can be derived from the other, and neither follows from the
+/// member, the reason or the layer that found the fault: recorded behavior has
+/// one listing's party-type rule answering this sentence while the sibling
+/// listing's party-type rule — the same member, the same reason, the same
+/// `INVALID_PARTY_TYPE` refusal of a well-formed value naming neither party —
+/// answers the punctuated [`FIELD_INVALID`]. So the sentence belongs to the RULE
+/// that refused, and a rule AWS words this way states it at its own refusal
+/// ([`validation_exception_worded`]) instead of this service guessing one
+/// wording for all of them.
+pub const FIELD_INVALID_UNPUNCTUATED: &str = "Member is invalid";
 /// See [`FIELD_INVALID`]. The class for a member whose value this service can
 /// read but cannot RESOLVE: a well-formed identifier naming a resource the
 /// account does not hold — the agreement a payment request is sent under, the
@@ -309,6 +322,31 @@ pub fn validation_message(reason: &str) -> String {
 pub fn validation_exception(reason: &str, path: impl Into<String>) -> ValidationException {
     let path = path.into();
     validation_exception_naming(reason, &[path.as_str()])
+}
+
+/// A `ValidationException` whose single `fields` entry is worded as
+/// `field_message` rather than as the sentence its kind states by default — for
+/// a refusal rule AWS words differently from the rest of this service
+/// ([`FIELD_INVALID_UNPUNCTUATED`]).
+///
+/// The envelope is the one [`validation_exception`] builds: the same `reason`,
+/// the same `message`, the same entry naming the member's own path, and nothing
+/// of the request echoed back. Only the entry's sentence is the caller's to
+/// state, so a rule whose recorded wording differs says so where it refuses
+/// instead of every other refusal of the service having to agree with it.
+pub fn validation_exception_worded(
+    reason: &str,
+    path: impl Into<String>,
+    field_message: &str,
+) -> ValidationException {
+    let path = path.into();
+    ValidationException {
+        fields: Some(vec![ValidationExceptionField {
+            name: path.clone(),
+            message: field_message.to_string(),
+        }]),
+        ..validation_exception(reason, path)
+    }
 }
 
 /// A `ValidationException` for a member whose well-formed value names no

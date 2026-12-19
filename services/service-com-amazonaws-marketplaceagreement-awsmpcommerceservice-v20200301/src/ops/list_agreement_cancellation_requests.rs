@@ -177,10 +177,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the store happens to hold, including nothing at all. The envelope is
         // the service's own: the modelled `INVALID_PARTY_TYPE` reason, which
         // `validation_exception` states as the sentence naming that member.
+        //
+        // The `fields` entry is worded as AWS words THIS rule — the
+        // unacceptable-value sentence without a terminating period
+        // (`crate::state::FIELD_INVALID_UNPUNCTUATED`) — which is recorded
+        // behavior for this listing's party type and differs from the sibling
+        // listing's party-type rule, so the sentence is stated here rather than
+        // taken from the class.
         if !crate::state::PARTY_TYPE_VALUES.contains(&input.party_type.as_str()) {
             return Err(
                 ListAgreementCancellationRequestsErrorModeled::ValidationException(
-                    crate::state::validation_exception("INVALID_PARTY_TYPE", "partyType"),
+                    crate::state::validation_exception_worded(
+                        "INVALID_PARTY_TYPE",
+                        "partyType",
+                        crate::state::FIELD_INVALID_UNPUNCTUATED,
+                    ),
                 )
                 .into(),
             );

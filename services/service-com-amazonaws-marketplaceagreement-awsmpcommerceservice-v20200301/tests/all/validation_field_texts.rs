@@ -2,30 +2,33 @@
 
 //! What a `ValidationExceptionField` entry SAYS about the member it names.
 //!
-//! The rule under test: `ValidationExceptionField$message` is the fixed text of
-//! the class the member failed in, reproduced exactly — one text for a member
-//! that carried a value this service does not admit, one for a member whose
-//! well-formed identifier names no resource of the account, one for a member
-//! that was absent and is required of every request, and one for a member that
-//! was absent and became required only through the `intent` the request stated.
-//! The variable part of the entry is `name`, the rejected member's dotted
-//! request path taken from the request. So the text depends on WHAT was wrong
-//! with the member and not on which member, which operation, which depth it sits
-//! at, or whether the modelled constraint walk or a rule inside a handler is
-//! what refused it.
+//! The rule under test: `ValidationExceptionField$message` is the fixed text
+//! AWS words for the refusal that produced the entry, reproduced exactly — one
+//! text for a member that carried a value this service does not admit, one for a
+//! member whose well-formed identifier names no resource of the account, one for
+//! a member that was absent and is required of every request, and one for a
+//! member that was absent and became required only through the `intent` the
+//! request stated. The variable part of the entry is `name`, the rejected
+//! member's dotted request path taken from the request; nothing of the value is
+//! echoed into the sentence. So the text does not depend on which member, which
+//! depth it sits at, or what the value was — and where recorded behavior words
+//! one refusal RULE differently from the rest of the service, as the party-type
+//! rule of `ListAgreementCancellationRequests` is worded without its terminating
+//! period, that rule's own wording is what it answers.
 //!
 //! Each row differs from the others in what the rule generalises over: the class
 //! of the failure, the constraint missed or the rule broken, the member, the
 //! depth (top level, inside a structure, a member of a list element), the
 //! operation, the reason, and whether the boundary walk or a rule inside a
-//! handler refused the request — including the SAME member refused both ways, so
-//! the sentence is shown not to report where the refusal was raised. The
-//! recorded cases — an unacceptable party type on `ListAgreementPaymentRequests`
-//! and on `ListAgreementCancellationRequests`, a `SearchAgreements` filter
-//! refusal, an `agreementId` that resolves to no agreement on
-//! `SendAgreementPaymentRequest`, the absent per-element agreement identifier on
-//! `UpdatePurchaseOrders`, and the intent-conditional proposal identifier on
-//! `CreateAgreementRequest` — are rows among them.
+//! handler refused the request — including the SAME member refused both ways.
+//! The recorded cases — an unacceptable party type on
+//! `ListAgreementPaymentRequests` and on `ListAgreementCancellationRequests`, a
+//! `SearchAgreements` filter refusal, an `agreementId` that resolves to no
+//! agreement on `SendAgreementPaymentRequest`, the absent per-element agreement
+//! identifier on `UpdatePurchaseOrders`, and the intent-conditional proposal
+//! identifier on `CreateAgreementRequest` — are rows among them, and the two
+//! listings' party-type rules are spanned together in
+//! [`each_listing_words_its_party_type_refusal_as_recorded`].
 //!
 //! The tables at the end carry the unresolved-reference class on its own, over
 //! every operation of this service that RESOLVES an identifier: the five calls
@@ -55,11 +58,15 @@ use crate::payment_requests::agreement_with_variable_term;
 use crate::purchase_order_associations::{order, quote};
 
 /// The fixed text for a member that carried a value this service does not
-/// admit, whichever part of the service refused it: a constraint the model
-/// declares, or a rule of the service itself. Spelled out here rather than
-/// imported, so a change of wording in the service fails this test instead of
-/// silently agreeing with it.
+/// admit, for every refusal rule that words that class WITH a terminating
+/// period. Spelled out here rather than imported, so a change of wording in the
+/// service fails this test instead of silently agreeing with it.
 const FIELD_INVALID: &str = "Member is invalid.";
+/// The same class as [`FIELD_INVALID`], for the refusal rules AWS words without
+/// a terminating period — the party-type rule of the cancellation-request
+/// listing is the one recorded for this service. Spelled out for the reason
+/// [`FIELD_INVALID`] is.
+const FIELD_INVALID_UNPUNCTUATED: &str = "Member is invalid";
 /// The fixed text for a member that was absent from a request every one of which
 /// has to carry it.
 const FIELD_MISSING: &str = "Member is required.";
@@ -74,6 +81,8 @@ enum Class {
     InvalidConstraint,
     /// The value is well formed, and a rule of the service does not admit it.
     Unacceptable,
+    /// The same, for a rule AWS words without the terminating period.
+    UnacceptableUnpunctuated,
     /// The value is a well-formed identifier naming no resource of the account,
     /// so there is nothing for the call to act on.
     UnresolvedReference,
@@ -90,6 +99,7 @@ impl Class {
             // admit is one class of failure however the service came to refuse
             // it — a constraint the model declares, or a rule of its own.
             Self::InvalidConstraint | Self::Unacceptable => FIELD_INVALID,
+            Self::UnacceptableUnpunctuated => FIELD_INVALID_UNPUNCTUATED,
             Self::UnresolvedReference => FIELD_INVALID_REFERENCE,
             Self::Absent => FIELD_MISSING,
             Self::AbsentForIntent => FIELD_MISSING_FOR_INTENT,
@@ -203,8 +213,9 @@ fn rows() -> Vec<Row> {
         Row {
             // The SAME member and the same reason as the service-rule row
             // below, failing the constraint its shape declares instead
-            // (`PartyType` is `@pattern ^[A-Za-z]+$`): the text follows what
-            // refused the value, not the member it was about.
+            // (`PartyType` is `@pattern ^[A-Za-z]+$`): the boundary walk words
+            // this class with its terminating period, as recorded for a member
+            // outside the pattern its shape declares.
             case: "a party type outside the pattern its shape declares",
             operation: "ListAgreementCancellationRequests",
             request: json!({"partyType": "Not A Party!"}),
@@ -215,13 +226,17 @@ fn rows() -> Vec<Row> {
         },
         // A well-formed value a rule of the service itself does not accept.
         Row {
+            // Recorded behavior for THIS listing's party-type rule: the
+            // unacceptable-value sentence without the terminating period, where
+            // the payment-request listing's row below — the same member, the
+            // same value and the same reason — carries it.
             case: "a party type naming neither party",
             operation: "ListAgreementCancellationRequests",
             request: json!({"partyType": "Bystander"}),
             reason: "INVALID_PARTY_TYPE",
             message: "Provided party type is invalid.",
             field: "partyType",
-            class: Class::Unacceptable,
+            class: Class::UnacceptableUnpunctuated,
         },
         Row {
             case: "a catalog this marketplace does not expose",
@@ -580,6 +595,129 @@ async fn a_field_entry_states_the_fixed_text_of_its_class() {
             answer.body
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// The two listings that carry `partyType`, and the sentence each one words
+// ---------------------------------------------------------------------------
+
+/// The party types both listings admit: "Use `Proposer` to list cancellation
+/// requests where you are the seller, or `Acceptor` to list cancellation
+/// requests where you are the buyer" (`smithy_query(query="operation",
+/// operation="ListAgreementCancellationRequests,ListAgreementPaymentRequests")`).
+/// Spelled out here so a listing that admits something else fails this test.
+const ADMITTED_PARTY_TYPES: &[&str] = &["Proposer", "Acceptor"];
+
+/// Party types that satisfy everything `PartyType` declares — `@length(1, 32)`
+/// and `^[A-Za-z]+$` (`smithy_query(query="operation",
+/// operation="ListAgreementCancellationRequests")`) — and name neither party, so
+/// each is refused by the listing's own rule and not by the boundary walk: an
+/// unrelated word, an admitted value in the wrong case, a prefix of one, a
+/// suffixed one, and the longest value the member admits.
+fn party_types_naming_neither_party() -> Vec<(&'static str, String)> {
+    vec![
+        ("an unrelated word", "Bystander".to_string()),
+        (
+            "an admitted value in the wrong case",
+            "proposer".to_string(),
+        ),
+        ("a prefix of an admitted value", "Accept".to_string()),
+        ("an admitted value with a suffix", "Acceptors".to_string()),
+        ("the longest PartyType, 32 characters", "P".repeat(32)),
+    ]
+}
+
+/// The sentence the single `fields` entry of an answer states.
+fn field_text(answer: &Answer) -> String {
+    fields(answer)
+        .first()
+        .map(|(_, message)| message.clone())
+        .unwrap_or_default()
+}
+
+/// Each of the two listings that carry `partyType` words its party-type refusal
+/// as AWS words THAT listing's rule: the cancellation-request listing states the
+/// unacceptable-value sentence without a terminating period and the
+/// payment-request listing states it with one, over every form a party type
+/// naming neither party takes — while the status, the error code, the reason and
+/// the member named are the same on both, and an admitted value is still
+/// reported rather than refused.
+#[tokio::test]
+async fn each_listing_words_its_party_type_refusal_as_recorded() {
+    let router = emulator();
+
+    // (the listing, the sentence recorded for its party-type rule)
+    for (operation, expected) in [
+        (
+            "ListAgreementCancellationRequests",
+            FIELD_INVALID_UNPUNCTUATED,
+        ),
+        ("ListAgreementPaymentRequests", FIELD_INVALID),
+    ] {
+        // The refusal comes from the value naming neither party, not from the
+        // member being read at all: every admitted value is reported.
+        for admitted in ADMITTED_PARTY_TYPES {
+            let answer = call(&router, operation, json!({"partyType": admitted})).await;
+            assert_eq!(
+                answer.status, 200,
+                "case {admitted:?} ({operation}): an admitted party type is reported, got {} \
+                 with {:?}",
+                answer.status, answer.body
+            );
+        }
+
+        for (case, value) in party_types_naming_neither_party() {
+            let answer = call(&router, operation, json!({"partyType": value})).await;
+            assert_eq!(
+                answer.status, 400,
+                "case {case:?} ({operation}): expected HTTP 400, got {} with {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.error_code(),
+                "ValidationException",
+                "case {case:?} ({operation}): expected error code ValidationException, got {:?}",
+                answer.body
+            );
+            assert_eq!(
+                answer.reason(),
+                "INVALID_PARTY_TYPE",
+                "case {case:?} ({operation}): expected reason INVALID_PARTY_TYPE, got {:?}",
+                answer.body
+            );
+            assert_eq!(
+                fields(&answer),
+                vec![("partyType".to_string(), expected.to_string())],
+                "case {case:?} ({operation}): expected one entry at \"partyType\" reading \
+                 {expected:?}, got {:?}",
+                answer.body
+            );
+        }
+    }
+
+    // ONE request, refused by both listings on the same rule for the same
+    // reason: nothing about the request decides the wording, so the two
+    // sentences differ, and differ only in the terminating period.
+    let refused = json!({"partyType": "Bystander"});
+    let cancellation = call(
+        &router,
+        "ListAgreementCancellationRequests",
+        refused.clone(),
+    )
+    .await;
+    let payment = call(&router, "ListAgreementPaymentRequests", refused).await;
+    let (cancellation_text, payment_text) = (field_text(&cancellation), field_text(&payment));
+    assert_ne!(
+        cancellation_text, payment_text,
+        "case \"one request refused by both listings\": the two listings word this refusal \
+         differently, got {cancellation_text:?} and {payment_text:?}"
+    );
+    assert_eq!(
+        cancellation_text,
+        payment_text.trim_end_matches('.'),
+        "case \"one request refused by both listings\": the two sentences differ only in the \
+         terminating period, got {cancellation_text:?} and {payment_text:?}"
+    );
 }
 
 /// The texts are each other's contrast: ONE member, refused in four ways, reads
