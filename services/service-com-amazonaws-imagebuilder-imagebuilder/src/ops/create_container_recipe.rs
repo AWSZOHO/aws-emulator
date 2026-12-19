@@ -22,7 +22,10 @@
 //!   ([`crate::state::ComAmazonawsImagebuilderImagebuilderState::resolve_recipe_components`]);
 //! * the recipe is stored carrying the ONE platform it builds for, which "Container recipes
 //!   support only the Linux and Windows platforms" narrows
-//!   ([`crate::state::container_recipe_platform`]);
+//!   ([`crate::state::container_recipe_platform`]), and a base image whose platform cannot be
+//!   derived — one served by the ECR Public registry — has to be accompanied by the
+//!   `platformOverride` that states it
+//!   ([`crate::state::platform_override_required_message`]);
 //! * the ARN is derived from a NORMALIZED form of the name plus the version, so a second
 //!   create of one name+version pair is `ResourceAlreadyExistsException`, naming the recipe
 //!   that already carries that ARN;
@@ -215,10 +218,11 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-imagebuilder-imagebuild
 //
 // `InvalidParameterCombinationException` is widened in for a third reason: the request can
 // carry a COMBINATION of parameters no one value of which is wrong —
-// `dockerfileTemplateData` and `dockerfileTemplateUri` exclude each other — and this SERVICE
-// models that shape for "a combination of parameters that isn't valid" (HTTP 400, declared
-// in `types/shared_types.rs` and listed by `CreateComponent` for the same kind of pair),
-// while this operation's own `errors` list omits it.
+// `dockerfileTemplateData` and `dockerfileTemplateUri` exclude each other, and a base image
+// whose platform cannot be derived requires the `platformOverride` that states it — and this
+// SERVICE models that shape for "a combination of parameters that isn't valid" (HTTP 400,
+// declared in `types/shared_types.rs` and listed by `CreateComponent` for the same kind of
+// pair), while this operation's own `errors` list omits it.
 #[smithy_macros::operation_error(
     "com.amazonaws.imagebuilder#CreateContainerRecipe",
     extra_errors = [
@@ -361,6 +365,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refused(
                 crate::state::unsupported_container_platform_message(),
             ));
+        }
+
+        // A recipe builds for ONE platform, and `platformOverride` is what "specifies the
+        // operating system platform when you use a custom base image": a base image served by
+        // the ECR Public registry says nothing about the platform it was built for, so a
+        // request naming one and no override states the recipe's platform nowhere. That is a
+        // combination of parameters that cannot hold together — neither value is wrong on its
+        // own — so it is the parameter-combination class, and nothing is stored.
+        if input.platform_override.is_none()
+            && crate::state::is_ecr_public_parent_image(&input.parent_image)
+        {
+            return Err(
+                CreateContainerRecipeErrorModeled::InvalidParameterCombinationException(
+                    InvalidParameterCombinationException {
+                        message: Some(crate::state::platform_override_required_message()),
+                    },
+                )
+                .into(),
+            );
         }
 
         // "A recipe can contain a maximum of 20 build and test components in any

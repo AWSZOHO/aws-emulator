@@ -236,8 +236,8 @@ pub fn hold_management_event(call: ServedApiCall) {
 ///
 /// Called as the LAST thing before the refusal is answered, with nothing awaited in between,
 /// for the reason `PENDING_RECORD` states.
-pub fn hold_refused_before_dispatch<S: AuditedService + ?Sized>(
-    recorder: &S,
+pub fn hold_refused_before_dispatch(
+    recorder: &dyn AuditedService,
     ctx: &OperationContext<'_>,
     operation: &'static str,
     kind: CallKind,
@@ -292,8 +292,13 @@ pub struct RefusedCall<'a> {
 ///
 /// Called as the LAST thing before the refusal is answered, with nothing awaited in between,
 /// for the reason `PENDING_RECORD` states.
-pub fn hold_refused<S: AuditedService + ?Sized>(
-    recorder: &S,
+///
+/// `recorder` is taken as the TRAIT rather than as a type parameter: this body reads nothing
+/// but the trait's own methods, and a body per recording service of the workspace is paid for
+/// in full by the one integration-test binary that links every service crate at once,
+/// unoptimised. A caller still passes `&<its own service>`, which coerces here.
+pub fn hold_refused(
+    recorder: &dyn AuditedService,
     ctx: &OperationContext<'_>,
     refused: RefusedCall<'_>,
 ) {
@@ -956,9 +961,11 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
 /// [`AuditedOperation::served_call`] and handed over as [`Answered`]. One service serves
 /// many operations, so this is what keeps the size of a binary linking every service of
 /// this workspace a count of its SERVICES rather than of their operations.
-struct ServedCall<'a, S> {
-    /// The service that records the call.
-    service: &'a S,
+struct ServedCall<'a> {
+    /// The service that records the call, reached as the TRAIT: the body below asks nothing
+    /// else of it, so one copy of that body serves every recording service of this workspace
+    /// instead of one copy per service.
+    service: &'a dyn AuditedService,
     /// The modelled name of the operation that served it — `O::NAME`, which every lookup
     /// this service's own tables make is keyed by.
     operation: &'static str,
@@ -985,7 +992,7 @@ struct Answered<'a> {
     detail: &'a (dyn Fn() -> serde_json::Map<String, serde_json::Value> + 'a),
 }
 
-impl<S: AuditedService> ServedCall<'_, S> {
+impl ServedCall<'_> {
     /// The record of the call just served.
     fn record(
         &self,
@@ -1198,8 +1205,11 @@ impl<W: ErasedOperation, S: AuditedService> ErasedOperation for RecordedCall<W, 
 }
 
 /// Serve `inner` and then write the record its handler HELD, as [`RecordedCall`] does it.
-fn recorded_run<'r, S: AuditedService>(
-    service: &'r S,
+///
+/// `service` is reached as the TRAIT for the reason [`ServedCall`] states: this body asks
+/// nothing else of it, so it is compiled once rather than once per recording service.
+fn recorded_run<'r>(
+    service: &'r dyn AuditedService,
     inner: &'r dyn ErasedOperation,
     svc: &'r dyn Service,
     req: &'r RtRequest,

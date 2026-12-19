@@ -136,6 +136,10 @@ pub use recipes::*;
 mod container_recipe;
 pub use container_recipe::*;
 
+/// What a container-recipe listing asks for, and what one of its entries reports.
+mod container_recipe_listing;
+pub use container_recipe_listing::*;
+
 /// The refusal classes this service answers that its own model does not declare.
 mod recorded_refusals;
 pub use recorded_refusals::*;

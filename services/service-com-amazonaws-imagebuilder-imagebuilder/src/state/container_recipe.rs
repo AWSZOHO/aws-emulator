@@ -68,6 +68,13 @@ pub const DOCKERFILE_TEMPLATE_URI_MEMBER: &str = "dockerfileTemplateUri";
 /// The member an overriding platform arrives in, as the API addresses it.
 pub const PLATFORM_OVERRIDE_MEMBER: &str = "platformOverride";
 
+/// The registry host every image of the Amazon ECR Public registry is addressed under.
+///
+/// ECR Public serves all of its repositories from one registry, addressed as
+/// `public.ecr.aws/<registry alias>/<repository>[:<tag>|@<digest>]`, so a base image hosted
+/// there is exactly a container image URI whose registry component is this host.
+const ECR_PUBLIC_REGISTRY_HOST: &str = "public.ecr.aws";
+
 /// Whether a stored recipe's Dockerfile template data is encrypted at rest, from the modelled
 /// `encrypted` member: "Image Builder encrypts all Dockerfile template data at rest, so this
 /// value is always true. This field is retained for backward compatibility".
@@ -263,7 +270,9 @@ pub fn container_recipe_arn(region: &str, name: &str, version: &str) -> String {
 /// * otherwise the base image the recipe builds from, read by the ONE reading of a parent
 ///   image this service has ([`super::parent_image_platform`]) and NARROWED to the two
 ///   platforms a container recipe supports ([`CONTAINER_RECIPE_PLATFORMS`]) — so a base image
-///   that names neither builds for the remaining one.
+///   that names neither builds for the remaining one. A base image nothing can be derived
+///   from at all is refused by the create instead ([`is_ecr_public_parent_image`]), so no such
+///   value reaches here.
 #[must_use]
 pub fn container_recipe_platform(
     platform_override: Option<&str>,
@@ -277,6 +286,43 @@ pub fn container_recipe_platform(
         PLATFORM_WINDOWS => PLATFORM_WINDOWS.to_string(),
         _ => PLATFORM_LINUX.to_string(),
     }
+}
+
+/// Whether `parent_image` names a container image served by the Amazon ECR Public registry.
+///
+/// A container recipe's base image "can be an Image Builder image resource ARN or a container
+/// image URI from a registry", and a registry URI names its registry FIRST — the host before
+/// the first `/`, optionally with a port. So a base image is one of ECR Public's exactly when
+/// that host is [`ECR_PUBLIC_REGISTRY_HOST`] (compared without regard to case, as a host is)
+/// and a repository is named after it. A value carrying no registry at all
+/// (`amazonlinux:latest`, which names a library image of the default registry) is none of
+/// them, and neither is an Image Builder image ARN.
+#[must_use]
+pub fn is_ecr_public_parent_image(parent_image: &str) -> bool {
+    let Some((registry, repository)) = parent_image.split_once('/') else {
+        return false;
+    };
+    let host = registry.split(':').next().unwrap_or_default();
+    host.eq_ignore_ascii_case(ECR_PUBLIC_REGISTRY_HOST) && !repository.is_empty()
+}
+
+/// Why a create naming a base image whose platform cannot be derived, without a
+/// `platformOverride` that states it, is refused.
+///
+/// `platformOverride` "specifies the operating system platform when you use a custom base
+/// image", and an image served by the public registry tells Image Builder nothing about the
+/// platform it was built for — so the recipe's one platform
+/// ([`container_recipe_platform`]) has to come from the request, and a request that states it
+/// nowhere carries a combination of parameters that cannot hold together rather than a wrong
+/// value. Stated in the sentence this service states every refused parameter in, naming the
+/// member the base image arrived in; the requirement clause is fixed text.
+#[must_use]
+pub fn platform_override_required_message() -> String {
+    ::service_common::validation_message::parameter_value_mismatch(
+        super::PARENT_IMAGE_MEMBER,
+        "You must specify a platform override when using ECR Public Repositories as your \
+         parent image.",
+    )
 }
 
 /// A deterministic rendering of the creation parameters one `CreateContainerRecipe` request
@@ -566,6 +612,81 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
+    }
+
+    /// RULE: a base image is ECR Public's exactly when its registry host is the public
+    /// registry's, and a create naming one with no platform override is refused with the
+    /// sentence that names the member the base image arrived in.
+    #[test]
+    fn the_public_registry_host_is_what_names_an_ecr_public_base_image() {
+        // (case, the parentImage, whether it is an ECR Public image)
+        let rows: &[(&str, &str, bool)] = &[
+            (
+                "a public gallery image",
+                "public.ecr.aws/amazonlinux/amazonlinux:2023",
+                true,
+            ),
+            (
+                "a public gallery image with no tag",
+                "public.ecr.aws/docker/library/busybox",
+                true,
+            ),
+            (
+                "a public gallery image addressed by digest",
+                "public.ecr.aws/docker/library/nginx@sha256:0123456789abcdef",
+                true,
+            ),
+            (
+                "the registry host in upper case, which a host is read without regard to",
+                "PUBLIC.ECR.AWS/docker/library/nginx:1.27",
+                true,
+            ),
+            (
+                "the registry host carrying a port",
+                "public.ecr.aws:443/docker/library/nginx:1.27",
+                true,
+            ),
+            (
+                "the registry host naming no repository",
+                "public.ecr.aws/",
+                false,
+            ),
+            ("the registry host by itself", "public.ecr.aws", false),
+            (
+                "a library image of the default registry",
+                "amazonlinux:latest",
+                false,
+            ),
+            (
+                "an image of the account's own private registry",
+                "000000000000.dkr.ecr.us-west-2.amazonaws.com/team-a/my-repo:latest",
+                false,
+            ),
+            (
+                "another registry whose path mentions the public one",
+                "registry.example.com/public.ecr.aws/nginx:1.27",
+                false,
+            ),
+            (
+                "an Image Builder image ARN",
+                "arn:aws:imagebuilder:us-west-2:aws:image/amazon-linux-2-x86/x.x.x",
+                false,
+            ),
+        ];
+        for (case, parent_image, expected) in rows {
+            let actual = is_ecr_public_parent_image(parent_image);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected {expected} for {parent_image:?}, got {actual}"
+            );
+        }
+        let refusal = platform_override_required_message();
+        assert_eq!(
+            refusal,
+            "The value supplied for parameter 'parentImage' is not valid. You must specify a \
+             platform override when using ECR Public Repositories as your parent image.",
+            "case \"the refusal sentence\": got {refusal:?}"
+        );
     }
 
     /// RULE: two requests render alike only when every creation parameter is the same, which

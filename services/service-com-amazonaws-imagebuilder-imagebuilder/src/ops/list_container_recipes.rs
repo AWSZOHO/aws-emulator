@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListContainerRecipes
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListContainerRecipes`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListContainerRecipes::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the container recipes this service's state holds, as one page of
+//! `ContainerRecipeSummary`.
+//!
+//! The rules it follows, each from the modelled documentation quoted beside it:
+//!
+//! * `owner` says whose recipes to report — "You can omit this field to return container
+//!   recipes belonging to your account" — so an omitted owner is `Self`, and an owner whose
+//!   resources this emulator holds none of reports an empty page;
+//! * `filters` accepts the four names the member lists (`containerType`, `name`,
+//!   `parentImage`, `platform`), case-sensitively, and any other name is refused rather than
+//!   ignored ([`crate::state::CONTAINER_RECIPE_FILTER_NAMES`]);
+//! * `maxResults` bounds the page, with the documented default of 25 entries when the request
+//!   names none, and a page that does not exhaust the listing answers with a `nextToken` that
+//!   continues it — a token this operation did not issue for this listing is refused.
+//!
+//! A pure read: it answers from the store and writes nothing a later caller sees. The page
+//! token CARRIES the position it continues rather than being filed in the store, so listing
+//! one page cannot change what a later caller observes.
 //!
 //! ## Shape of an operation
 //!
@@ -108,13 +118,24 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-imagebuilder-imagebuild
 // here — hence the `ListContainerRecipesError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.imagebuilder#ListContainerRecipes")]
+// `InvalidParameterValueException` is widened in through `extra_errors` for the reason
+// `ListImageRecipes` widens it: the SERVICE models that shape (a client error, `@httpError`
+// 400 — "The value that you provided for the specified parameter is invalid.") and other
+// operations declare it, while this operation's own error list does not. It is the class
+// Image Builder refuses a parameter of this request with, which is what a filter naming a
+// member this listing does not filter on, and a continuation token this listing did not
+// issue, each are.
+#[smithy_macros::operation_error(
+    "com.amazonaws.imagebuilder#ListContainerRecipes",
+    extra_errors = ["InvalidParameterValueException"]
+)]
 #[derive(Debug)]
 pub enum ListContainerRecipesErrorModeled {
     CallRateLimitExceededException(CallRateLimitExceededException),
     ClientException(ClientException),
     ForbiddenException(ForbiddenException),
     InvalidPaginationTokenException(InvalidPaginationTokenException),
+    InvalidParameterValueException(InvalidParameterValueException),
     InvalidRequestException(InvalidRequestException),
     ServiceException(ServiceException),
     ServiceUnavailableException(ServiceUnavailableException),
@@ -171,18 +192,143 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListContainerRecipes` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListContainerRecipesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListContainerRecipes"))
+        // The `Ownership` enum, the `maxResults` range, the filter list's 1..10 bound and the
+        // token's length have all been refused past by the centralized walk before this body
+        // runs.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListContainerRecipesErrorModeled::ServiceException(ServiceException {
+                message: Some(crate::state::store_unavailable_message()),
+            })
+        })?;
+
+        let region = crate::state::request_region(ctx.parts());
+
+        // The secret this store authenticates its page tokens under, taken off the store so
+        // a `nextToken` is minted and read back as the opaque value this store issued.
+        let page_token_key = state.lock().page_token_key;
+
+        // Each filter names one member and the values it admits. A filter that left either
+        // member out is reported as the parameter the request omitted, and a name this
+        // operation does not filter on is refused rather than ignored: a filter nothing
+        // applies would answer with recipes the caller did not ask for.
+        for filter in input.filters.iter().flatten() {
+            let Some(name) = filter.name.as_deref() else {
+                return Err(crate::scaffolded::Scaffolded::unmodeled(
+                    crate::state::MISSING_PARAMETERS_CODE,
+                    crate::state::MISSING_PARAMETERS_STATUS,
+                    crate::state::missing_filter_member_message(crate::state::FILTER_NAME_MEMBER),
+                ));
+            };
+            if filter.values.as_ref().is_none_or(|values| values.is_empty()) {
+                return Err(crate::scaffolded::Scaffolded::unmodeled(
+                    crate::state::MISSING_PARAMETERS_CODE,
+                    crate::state::MISSING_PARAMETERS_STATUS,
+                    crate::state::missing_filter_member_message(crate::state::FILTER_VALUES_MEMBER),
+                ));
+            }
+            if !crate::state::CONTAINER_RECIPE_FILTER_NAMES.contains(&name) {
+                return Err(
+                    ListContainerRecipesErrorModeled::InvalidParameterValueException(
+                        InvalidParameterValueException {
+                            message: Some(crate::state::unsupported_filter_message(
+                                Self::NAME,
+                                crate::state::CONTAINER_RECIPE_FILTER_NAMES,
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // Which listing this page belongs to: the owner and the filters, so a token issued
+        // for one listing is refused for another.
+        let mut cursor = crate::state::PageCursor {
+            operation: crate::state::LIST_CONTAINER_RECIPES_OPERATION.to_string(),
+            region: region.clone(),
+            query: crate::state::container_recipe_query_fingerprint(
+                input.owner.as_deref(),
+                input.filters.as_deref(),
+            ),
+            after: String::new(),
+        };
+        let after = match input.next_token.as_deref() {
+            None => String::new(),
+            Some(token) => match crate::state::decode_page_token(&page_token_key, token, &cursor) {
+                Some(after) => after,
+                None => {
+                    return Err(
+                        ListContainerRecipesErrorModeled::InvalidParameterValueException(
+                            InvalidParameterValueException {
+                                message: Some(crate::state::invalid_pagination_token_message()),
+                            },
+                        )
+                        .into(),
+                    )
+                }
+            },
+        };
+
+        // "You can omit this field to return container recipes belonging to your account",
+        // and the only recipes this store holds are the ones a caller created — so a request
+        // for any other ownership reports none of them, without walking the store at all.
+        let owned_by_caller = input
+            .owner
+            .as_deref()
+            .unwrap_or(crate::state::OWNERSHIP_SELF)
+            == crate::state::OWNERSHIP_SELF;
+        if !owned_by_caller {
+            return Ok(ListContainerRecipesOutput {
+                request_id: Some(crate::state::new_request_id()),
+                container_recipe_summary_list: Some(Vec::new()),
+                next_token: None,
+            });
+        }
+
+        // A page carries at most `maxResults` entries, held to the modelled maximum, and at
+        // most the documented default when the request names no page size.
+        let page_size = input
+            .max_results
+            .and_then(|requested| usize::try_from(requested).ok())
+            .unwrap_or(crate::state::DEFAULT_LIST_PAGE_SIZE)
+            .clamp(1, crate::state::MAX_LIST_PAGE_SIZE);
+
+        // A pure read: the guard is taken, this page is copied out as modelled summaries, and
+        // nothing is written. The store is keyed by the ARN each entry reports, so walking it
+        // IS the listing's order and a token's position in it is stable.
+        let store = state.lock();
+        let mut matching = store
+            .container_recipes
+            .iter()
+            .filter(|(arn, record)| record.region == region && arn.as_str() > after.as_str())
+            .filter(|(_, record)| {
+                input.filters.iter().flatten().all(|filter| {
+                    filter.name.as_deref().is_some_and(|name| {
+                        record.admits_filter(name, filter.values.as_deref().unwrap_or_default())
+                    })
+                })
+            });
+        let page: Vec<ContainerRecipeSummary> = matching
+            .by_ref()
+            .take(page_size)
+            .map(|(_, record)| record.summary())
+            .collect();
+        // A `nextToken` is answered only when a recipe this page did not carry remains.
+        let remaining = matching.next().is_some();
+        let next_token = page
+            .last()
+            .filter(|_| remaining)
+            .and_then(|last| last.arn.clone())
+            .map(|last| {
+                cursor.after = last;
+                crate::state::encode_page_token(&page_token_key, &cursor)
+            });
+        drop(store);
+
+        Ok(ListContainerRecipesOutput {
+            request_id: Some(crate::state::new_request_id()),
+            container_recipe_summary_list: Some(page),
+            next_token,
+        })
     }
 }

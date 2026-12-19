@@ -141,7 +141,18 @@ pub async fn read_object(
 /// the caller's request is not what is at fault. It is warned about, because a deployment
 /// where no object can be read is worth noticing.
 pub fn answered_refusal<E: ProvideErrorMetadata + ::std::fmt::Debug>(error: &E) -> ObjectRead {
-    let Some(code) = error.code() else {
+    // Only the ONE read of the error's metadata is about its type; the classification is
+    // [`refusal_naming`]'s, which names no type, so it is compiled once for this crate
+    // rather than once per SDK error type whose refusal reaches here — and this workspace's
+    // one integration-test binary links every service crate at once, unoptimised, where a
+    // body per error type of every caller is paid for in full.
+    refusal_naming(error.code(), error)
+}
+
+/// [`answered_refusal`] for a refusal already read as the error CODE it names and the value
+/// its `Debug` renders, so the classification is one body for every caller.
+fn refusal_naming(code: Option<&str>, error: &dyn ::std::fmt::Debug) -> ObjectRead {
+    let Some(code) = code else {
         ::tracing::warn!(
             error = ?error,
             "nothing answered an object read: this emulator has no Amazon S3 to read from"
