@@ -16,6 +16,13 @@
 //! `tests/all/stop_after_custom_action_run.rs`, which drives the same pipeline through the
 //! helpers this suite publishes.
 //!
+//! Which run gets the turn at the custom action's stage is part of that rule rather than a
+//! race: the turn at a boundary something CLOSED goes to the newest run that has caught up
+//! there, so a row that closes the boundary waits for the runs the newest overtook to report
+//! `Superseded` before it releases the hold — the catch-up is a step the clock owes, and
+//! waiting for it to be observable is what keeps the turn from being decided by how fast the
+//! host runs.
+//!
 //! The harness is the execution plane's own (`tests/all/execution_engine.rs`), so these
 //! pipelines run their real source actions through the emulated S3 service and every
 //! assertion goes through the router.
@@ -301,24 +308,27 @@ pub(crate) async fn stop(
 #[tokio::test]
 async fn a_worker_driven_run_settles_and_a_later_stop_is_refused() {
     // (case, starts made behind the creation's run, whether the build stage is held,
-    //  the status the runs that are not the worker's reach)
-    let rows: Vec<(&str, usize, bool, &str)> = vec![
+    //  which of the runs gets the turn at that stage, the status the others reach)
+    let rows: Vec<(&str, usize, bool, usize, &str)> = vec![
         (
             "the run the creation started, nothing behind it",
             0,
             false,
+            0,
             "Succeeded",
         ),
         (
             "one start behind it, the build stage held and released",
             1,
             true,
+            1,
             "Superseded",
         ),
         (
             "two starts behind it, the build stage held and released",
             2,
             true,
+            2,
             "Superseded",
         ),
         (
@@ -327,11 +337,12 @@ async fn a_worker_driven_run_settles_and_a_later_stop_is_refused() {
             "one start behind it, nothing held",
             1,
             false,
+            0,
             "InProgress",
         ),
     ];
 
-    for (row, (case, starts, hold, others)) in rows.into_iter().enumerate() {
+    for (row, (case, starts, hold, turn, others)) in rows.into_iter().enumerate() {
         let emulator = Emulator::new();
         let pipeline = format!("worker-{row}");
         let provider = format!("WorkerBuilder{row}");
@@ -353,20 +364,32 @@ async fn a_worker_driven_run_settles_and_a_later_stop_is_refused() {
         }
         wait_until_every_run_has_run_its_source_stage(&emulator, &pipeline, &runs, case).await;
 
+        // Which run gets the turn at the custom action's stage: the newest run that has
+        // CAUGHT UP at a boundary something closed, and the run the pipeline was already
+        // carrying where nothing closed it. Every run that did not get the turn is waited
+        // for HERE, before the hold is released: a run that has only just left the stage
+        // before it has not caught up at the next boundary yet, so releasing the hold
+        // without waiting for the overtaking to be observable would leave which run gets
+        // the turn to how fast the host runs rather than to the rule. The wait is for the
+        // CONDITION with a generous deadline, as every wait in this suite is; where nothing
+        // closes the boundary it is satisfied at once, because there the turn is the one
+        // the run already in the stage holds and no run has to overtake another for it.
+        let driver = runs[turn].clone();
+        for run in runs.iter().filter(|run| **run != driver) {
+            wait_for_status(&emulator, &pipeline, run, others, case).await;
+        }
+
         if hold {
             transition(&emulator, &pipeline, true).await;
         }
 
-        // The job the engine queued names the run that reached the custom action, and that
-        // run is the one still in progress.
+        // The job the engine queued belongs to the run that got the turn at the custom
+        // action, and that run is the one still in progress.
         let job = poll_for_job(&emulator, &provider, case).await;
-        let driver = job["data"]["pipelineContext"]["pipelineExecutionId"]
-            .as_str()
-            .unwrap_or_else(|| panic!("case {case:?}: a job names the run it belongs to: {job}"))
-            .to_string();
-        assert!(
-            runs.contains(&driver),
-            "case {case:?}: the job belongs to a run of this pipeline, got {driver} of {runs:?}"
+        assert_eq!(
+            job["data"]["pipelineContext"]["pipelineExecutionId"],
+            json!(driver),
+            "case {case:?}: the job belongs to the run that got the turn, got {job}"
         );
         assert_eq!(
             status_of(&emulator, &pipeline, &driver).await,
@@ -397,8 +420,14 @@ async fn a_worker_driven_run_settles_and_a_later_stop_is_refused() {
             "case {case:?}: the worker's result is the build stage's outcome, got {:?}",
             action_statuses(&emulator, &pipeline, &driver, BUILD_STAGE).await
         );
+        // The runs that did not get the turn keep what they reached: the worker's result
+        // retires its own run and nothing else.
         for run in runs.iter().filter(|run| **run != driver) {
-            wait_for_status(&emulator, &pipeline, run, others, case).await;
+            assert_eq!(
+                status_of(&emulator, &pipeline, run).await,
+                others,
+                "case {case:?}: the run {run} that did not get the turn keeps its status"
+            );
         }
 
         // A stop addressed at a run that is no longer in progress cannot be served,
