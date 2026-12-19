@@ -91,7 +91,7 @@ fn emulator() -> MultiServiceRouter {
 
 /// An Amazon S3 client over this emulator's own in-process callback — the very seam a build's
 /// upload travels over, so what this suite reads back is what the build really put there.
-fn s3(router: &MultiServiceRouter) -> aws_sdk_s3::Client {
+pub(crate) fn s3(router: &MultiServiceRouter) -> aws_sdk_s3::Client {
     let callback = smithy_server_runtime::EmbeddedEmulator::from_router(router.clone());
     let config = aws_sdk_s3::Config::builder()
         .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
@@ -111,7 +111,12 @@ fn s3(router: &MultiServiceRouter) -> aws_sdk_s3::Client {
 }
 
 /// Create the bucket one row's artifacts are bound for.
-async fn create_bucket(case: &str, router: &MultiServiceRouter, bucket: &str) {
+///
+/// `pub(crate)` with [`keys_held`] and [`s3`]: the suite that drives two builds of one project
+/// at the SAME destination key (`concurrent_builds_to_one_artifact_key.rs`) reads the store the
+/// same way, so the object it asserts on is read through the seam a build's own upload travels
+/// over rather than a second client of its own.
+pub(crate) async fn create_bucket(case: &str, router: &MultiServiceRouter, bucket: &str) {
     s3(router)
         .create_bucket()
         .bucket(bucket)
@@ -155,7 +160,7 @@ async fn object_body(router: &MultiServiceRouter, bucket: &str, key: &str) -> Op
 }
 
 /// Every key `bucket` holds, as Amazon S3's own listing reports them.
-async fn keys_held(case: &str, router: &MultiServiceRouter, bucket: &str) -> Vec<String> {
+pub(crate) async fn keys_held(case: &str, router: &MultiServiceRouter, bucket: &str) -> Vec<String> {
     let listed = s3(router)
         .list_objects_v2()
         .bucket(bucket)

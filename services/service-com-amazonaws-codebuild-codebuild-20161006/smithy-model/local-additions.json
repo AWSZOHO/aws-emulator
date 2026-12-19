@@ -42,7 +42,7 @@
       "members": {
         "type": { "target": "com.amazonaws.codebuild#EnvironmentType", "traits": { "smithy.api#required": {} } },
         "image": { "target": "com.amazonaws.codebuild#NonEmptyString", "traits": { "smithy.api#required": {} } },
-        "computeType": { "target": "com.amazonaws.codebuild#ComputeType", "traits": { "smithy.api#required": {} } },
+        "computeType": { "target": "com.amazonaws.codebuild#ComputeType", "traits": { "smithy.api#default": "BUILD_GENERAL1_SMALL" } },
         "computeConfiguration": { "target": "com.amazonaws.codebuild#ComputeConfiguration" },
         "fleet": { "target": "com.amazonaws.codebuild#ProjectFleet" },
         "environmentVariables": { "target": "com.amazonaws.codebuild#EnvironmentVariables" },

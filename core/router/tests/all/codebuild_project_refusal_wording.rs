@@ -1,29 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The sentence each CodeBuild project refusal states, driven across the two services one
-//! half of it spans.
+//! The sentence a CodeBuild refusal of a SERVICE ROLE states, driven across the two services
+//! it spans.
 //!
 //! RULE: an HTTP status, an error code and an error MESSAGE are all part of a refusal's
 //! contract, and CodeBuild words the message per error class: its fixed text stands as the
-//! service writes it, and the only variable part is what that operation itself interpolates
-//! — the identifier the request sent, or the ARN the request resolves to in the region it is
-//! signed for. So the refusals below are asserted on the whole sentence: the role a request
-//! hands CodeBuild to run as is refused with the three numbered conditions AWS states and no
-//! part of the request quoted back, while the four operations that address ONE project each
-//! state their OWN absence sentence rather than one shared template.
+//! service writes it, and the only variable part is what that operation itself interpolates.
+//! So the refusal below is asserted on the whole sentence: the role a request hands CodeBuild
+//! to run as is refused with the three numbered conditions AWS states and no part of the
+//! request quoted back, wherever a role is resolved.
 //!
-//! The role half of that rule spans two services — CodeBuild resolves the role against the
-//! ACCOUNT's IAM records — which is why this suite lives here and creates every role through
-//! IAM's own `CreateRole` on the engine that serves CodeBuild, so what the check reads is the
-//! document IAM persisted.
+//! That rule spans two services — CodeBuild resolves the role against the ACCOUNT's IAM
+//! records — which is why this suite lives here and creates every role through IAM's own
+//! `CreateRole` on the engine that serves CodeBuild, so what the check reads is the document
+//! IAM persisted. The sentence each operation states for an absent PROJECT needs CodeBuild
+//! alone, so it is asserted in that crate's own suites, over the same table of absent-name
+//! forms (`tests/all/absent_resource_wording.rs` for the cache reset, the visibility change
+//! and the project-management family, `tests/all/absent_resource_preconditions.rs` for the
+//! ARN a build start quotes) rather than a second time here, where every service of the
+//! workspace is linked.
 //!
 //! The rows differ along what the rule generalises over: WHY the role cannot be assumed
 //! (this account holds no such role, its trust policy names another service, it denies this
-//! one, it names this one for another action), WHICH operation resolves the role (a
-//! project's own `serviceRole` and one build's `serviceRoleOverride`), WHICH operation
-//! addresses the absent project, and the form of the project name (the shortest the modelled
-//! pattern allows, each permitted punctuation, a long one, a held project's name in another
-//! case).
+//! one, it names this one for another action), and WHICH operation resolves the role (a
+//! project's own `serviceRole` and one build's `serviceRoleOverride`).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -49,46 +49,6 @@ const UNASSUMABLE_SERVICE_ROLE: &str = "CodeBuild is not authorized to perform: 
                                         1) The provided service role exists, 2) The role \
                                         name is case-sensitive and matches exactly, and 3) \
                                         The role has the necessary trust policy configured.";
-
-/// What the operation that empties ONE project's build cache states for a project this
-/// account does not hold: the absence sentence with the name the request sent quoted after
-/// it, terminated.
-fn cache_reset_absence(project: &str) -> String {
-    format!("Project does not exist: {project}.")
-}
-
-/// What the operation that changes a project's build visibility states for the same absence:
-/// the sentence alone, terminated, with neither the ARN it was addressed by nor the name
-/// inside it.
-const VISIBILITY_ABSENCE: &str = "Project does not exist.";
-
-/// What an operation that MANAGES a project's configuration states for the same absence: the
-/// sentence unterminated, naming nothing of the request.
-const MANAGEMENT_ABSENCE: &str = "Project does not exist";
-
-/// What the operation that STARTS a build states for the same absence: its own wording, with
-/// the ARN the requested name resolves to in the region the call is signed for.
-fn start_absence(project: &str) -> String {
-    format!("Project cannot be found: {}", project_arn(project))
-}
-
-/// Project names a request can address, spanning the forms the modelled `ProjectName` takes:
-/// the shortest it allows, each permitted punctuation, a long one, and a held project's name
-/// in another case.
-///
-/// From `smithy_query(query="shape",shape="ProjectName")`:
-/// `^[A-Za-z0-9][A-Za-z0-9\-_]{1,149}$`, length 2-150.
-const ABSENT_PROJECTS: [&str; 5] = [
-    "ab",
-    "absent-project",
-    "absent_project",
-    "a0123456789012345678901234567890123456789012345678901234567890123456789",
-    "HELD-PROJECT",
-];
-
-/// The project this account DOES hold, so every refusal above is decided by the name asked
-/// about and not by the account holding nothing at all.
-const HELD_PROJECT: &str = "held-project";
 
 /// One emulator carrying both services over ONE shared engine, exactly as the production
 /// router builds them.
@@ -225,14 +185,6 @@ fn create_project_body(name: &str, service_role: &str) -> Value {
         },
         "serviceRole": service_role,
     })
-}
-
-/// The ARN a project `name` of this account is addressed by in the signed region.
-fn project_arn(name: &str) -> String {
-    format!(
-        "arn:aws:codebuild:{REGION}:{}:project/{name}",
-        engine::EMULATOR_ACCOUNT_ID
-    )
 }
 
 /// RULE: a request that hands CodeBuild a service role it cannot assume is refused with 400
@@ -414,177 +366,5 @@ async fn an_unassumable_service_role_states_awss_own_three_conditions() {
         created["project"]["serviceRole"].as_str(),
         Some(own_role.as_str()),
         "the project runs as the role it was created with, got {created}"
-    );
-}
-
-/// RULE: each operation that addresses ONE project states, for a project this account does
-/// not hold, the sentence CodeBuild words for THAT operation — the cache reset quotes the
-/// name it was given and terminates it, the visibility change states the sentence alone
-/// (quoting neither the ARN it was addressed by nor the name inside it), a management call
-/// states it unterminated, and a build start quotes the ARN the name resolves to — so no one
-/// template can serve them and a message-matching client sees the same bytes AWS answers
-/// with.
-///
-/// The rows cross all four operations with every form of an absent project name, and the
-/// visibility change is asked about two different absent ARNs to prove its sentence does not
-/// vary with the project at all.
-#[tokio::test]
-async fn each_absent_project_refusal_states_only_what_that_operation_interpolates() {
-    let router = emulator();
-    let role = role_with_trust(
-        &router,
-        "codebuild-absence-role",
-        &trust_allowing(&["codebuild.amazonaws.com"]),
-    )
-    .await;
-    let (status, created) = codebuild(
-        &router,
-        "CreateProject",
-        create_project_body(HELD_PROJECT, &role),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "CreateProject {HELD_PROJECT:?}: expected 200, got {status} with {created}"
-    );
-
-    for project in ABSENT_PROJECTS {
-        let case = format!("InvalidateProjectCache for {project:?}");
-        let cache = refusal(
-            &router,
-            &case,
-            "InvalidateProjectCache",
-            json!({"projectName": project}),
-            "ResourceNotFoundException",
-        )
-        .await;
-        assert_eq!(
-            cache,
-            cache_reset_absence(project),
-            "case {case:?}: expected the name the request sent, quoted and terminated, got \
-             {cache:?}"
-        );
-        assert!(
-            !cache.contains("arn:"),
-            "case {case:?}: the name is quoted as sent, not as an ARN, got {cache:?}"
-        );
-
-        let case = format!("UpdateProjectVisibility for {project:?}");
-        let visibility = refusal(
-            &router,
-            &case,
-            "UpdateProjectVisibility",
-            json!({"projectArn": project_arn(project), "projectVisibility": "PRIVATE"}),
-            "ResourceNotFoundException",
-        )
-        .await;
-        assert_eq!(
-            visibility, VISIBILITY_ABSENCE,
-            "case {case:?}: expected the terminated sentence alone, got {visibility:?}"
-        );
-        assert!(
-            !visibility.contains("arn:") && !visibility.contains(project),
-            "case {case:?}: the sentence names neither the project nor its ARN, got \
-             {visibility:?}"
-        );
-
-        let case = format!("UpdateProject for {project:?}");
-        let management = refusal(
-            &router,
-            &case,
-            "UpdateProject",
-            json!({"name": project}),
-            "ResourceNotFoundException",
-        )
-        .await;
-        assert_eq!(
-            management, MANAGEMENT_ABSENCE,
-            "case {case:?}: expected the unterminated sentence, got {management:?}"
-        );
-
-        let case = format!("StartBuild for {project:?}");
-        let start = refusal(
-            &router,
-            &case,
-            "StartBuild",
-            json!({"projectName": project}),
-            "ResourceNotFoundException",
-        )
-        .await;
-        assert_eq!(
-            start,
-            start_absence(project),
-            "case {case:?}: expected the ARN the name resolves to, got {start:?}"
-        );
-
-        // Four operations, four sentences for the SAME absent project: the wording is per
-        // operation rather than one shared template.
-        let sentences: BTreeSet<String> = [cache, visibility, management, start].into();
-        assert_eq!(
-            sentences.len(),
-            4,
-            "case {project:?}: each operation states its own sentence, got {sentences:?}"
-        );
-    }
-
-    // The visibility change's sentence does not vary with the project it was asked about:
-    // two different absent ARNs, including one that is not even a project ARN of this
-    // account, state the same bytes.
-    let addressed: [(&str, String); 2] = [
-        ("another absent project's ARN", project_arn("second-absent")),
-        (
-            "an absent project's ARN in another region",
-            format!(
-                "arn:aws:codebuild:eu-west-1:{}:project/third-absent",
-                engine::EMULATOR_ACCOUNT_ID
-            ),
-        ),
-    ];
-    for (case, arn) in &addressed {
-        let stated = refusal(
-            &router,
-            case,
-            "UpdateProjectVisibility",
-            json!({"projectArn": arn, "projectVisibility": "PUBLIC_READ"}),
-            "ResourceNotFoundException",
-        )
-        .await;
-        assert_eq!(
-            stated, VISIBILITY_ABSENCE,
-            "case {case:?}: the sentence is the same for every absent project, got {stated:?}"
-        );
-    }
-
-    // The controls: the project this account DOES hold is acted on rather than refused, so
-    // every row above was decided by the name asked about.
-    let (status, reset) = codebuild(
-        &router,
-        "InvalidateProjectCache",
-        json!({"projectName": HELD_PROJECT}),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "InvalidateProjectCache for the held project: expected 200, got {status} with {reset}"
-    );
-    let (status, changed) = codebuild(
-        &router,
-        "UpdateProjectVisibility",
-        json!({"projectArn": project_arn(HELD_PROJECT), "projectVisibility": "PRIVATE"}),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "UpdateProjectVisibility for the held project: expected 200, got {status} with {changed}"
-    );
-    let (status, updated) = codebuild(
-        &router,
-        "UpdateProject",
-        json!({"name": HELD_PROJECT, "description": "changed"}),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "UpdateProject for the held project: expected 200, got {status} with {updated}"
     );
 }

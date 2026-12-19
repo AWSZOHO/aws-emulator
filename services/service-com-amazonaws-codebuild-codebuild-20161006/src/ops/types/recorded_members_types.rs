@@ -32,6 +32,15 @@
 //! `tests/all/local_model_additions.rs` and `tests/all/refreshed_environment_value_sets.rs`
 //! pin from the two sides.
 //!
+//! One member of that same build environment is restated with a different REQUIREMENT from
+//! the snapshot's, for the same reason — the snapshot does not describe what the wire does:
+//! `ProjectEnvironment$computeType` is restated with the compute CodeBuild resolves for an
+//! environment that names none, where the snapshot marks the member `@required`. A request
+//! that omits the member is served, so the requirement the snapshot states is not one the
+//! service applies; a value OUTSIDE the declared set is refused exactly as before, by the
+//! same validating walk, and every other member of the shape keeps the snapshot's own
+//! requirement.
+//!
 //! The VALUES are not decided here: they are computed from the record being reported, in
 //! `crate::state` and the handlers that read it.
 //!
@@ -92,6 +101,12 @@ pub struct BuildArtifacts {
 pub struct ProjectEnvironment {
     pub r#type: String,
     pub image: String,
+    /// The compute an environment RUNS ON. Declared with the value CodeBuild resolves for
+    /// an environment that names none, rather than as a member the request has to carry:
+    /// an omitted compute is filled in by the service, so the member is non-`Option` here
+    /// and every record reports the compute it would run on (see
+    /// `smithy-model/LOCAL-ADDITIONS.md`). A value the type does not declare is still
+    /// refused by the validating walk, which is what the declared value set is for.
     pub compute_type: String,
     pub compute_configuration: Option<ComputeConfiguration>,
     pub fleet: Option<ProjectFleet>,

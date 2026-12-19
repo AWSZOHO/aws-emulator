@@ -40,7 +40,11 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::query_wire::{element, elements, form_encode};
 
 /// The region every request below is signed for.
-const REGION: &str = "eu-central-1";
+///
+/// `pub(crate)` with the harness below: the suite that pins what a build's artifacts are
+/// SEALED with (`codebuild_artifact_encryption.rs`) drives the same services over the same
+/// wire, so it addresses the same Region rather than restating one of its own.
+pub(crate) const REGION: &str = "eu-central-1";
 
 /// How long a poll waits for the transition the clock owes a build. Far above the span the
 /// service itself allots a build, because what is being waited for is the CONDITION (the

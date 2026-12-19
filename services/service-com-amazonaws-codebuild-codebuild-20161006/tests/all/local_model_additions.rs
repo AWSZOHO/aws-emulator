@@ -22,7 +22,10 @@
 //! of the snapshot is compared against it, shape by shape, so a refreshed snapshot that
 //! declares one of these members, adds a member the overlay does not restate, or changes a
 //! target, value set or constraint fails here rather than silently narrowing what this
-//! service reports.
+//! service reports. The one member the overlay restates with the value the service RESOLVES
+//! for a request that omits it, where the snapshot marks the member `@required`
+//! ([`SERVED_DEFAULTS`]), is pinned there from both sides; what that default does on the
+//! wire is `project_environment_compute_default.rs`.
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_codebuild_codebuild_20161006::state;
@@ -66,6 +69,16 @@ const LOCAL_MEMBERS: &[(&str, &[&str])] = &[
         &["webhookDeletedStatus"],
     ),
 ];
+
+/// The members the overlay deliberately restates with the value CodeBuild RESOLVES for a
+/// request that omits them, where the snapshot marks them `@required`: the service serves
+/// such a request, so the published requirement is not one its wire applies
+/// (`smithy-model/LOCAL-ADDITIONS.md`). One row per (shape, member, resolved value).
+const SERVED_DEFAULTS: &[(&str, &str, &str)] = &[(
+    "com.amazonaws.codebuild#ProjectEnvironment",
+    "computeType",
+    "BUILD_GENERAL1_SMALL",
+)];
 
 /// The structure shapes the overlay declares only so codegen can classify a member that
 /// targets one: their own members are generated from the snapshot, beside every other
@@ -406,8 +419,45 @@ fn without_added(declaration: &Value, added: &[&str]) -> Value {
     restated
 }
 
+/// `declared` with every member of `shape_id` the overlay resolves a value for restated as
+/// the SNAPSHOT states it — after pinning the deviation from both sides, so the comparison
+/// below still holds the overlay to the snapshot everywhere else.
+///
+/// Both directions are asserted here: the overlay has to state the resolved value and no
+/// `@required`, and the snapshot has to still state the `@required` that value stands in
+/// for — a refresh that drops it means the published model now agrees with the wire and the
+/// local relaxation should give way to the modelled member.
+fn with_served_defaults_restated(shape_id: &str, declared: &Value, modelled: &Value) -> Value {
+    let mut restated = declared.clone();
+    for (_, member, resolved) in SERVED_DEFAULTS
+        .iter()
+        .filter(|(carrier, _, _)| *carrier == shape_id)
+    {
+        let stated = &declared["members"][member]["traits"];
+        assert_eq!(
+            stated["smithy.api#default"],
+            json!(resolved),
+            "{shape_id}${member} must be restated with the value the service resolves, got {stated}"
+        );
+        assert!(
+            stated["smithy.api#required"].is_null(),
+            "{shape_id}${member} must not be restated as required: a request that omits it is \
+             served, got {stated}"
+        );
+        let required = &modelled["members"][member]["traits"]["smithy.api#required"];
+        assert!(
+            !required.is_null(),
+            "the snapshot no longer requires {shape_id}${member}, so the local relaxation \
+             should give way to the modelled member"
+        );
+        restated["members"][member]["traits"] =
+            modelled["members"][member]["traits"].clone();
+    }
+    restated
+}
+
 #[test]
-fn the_overlay_restates_the_snapshot_exactly_but_for_the_members_it_adds() {
+fn the_overlay_restates_the_snapshot_exactly_but_for_what_it_adds_and_resolves() {
     let snapshot = model_shapes(SNAPSHOT);
     let overlay = model_shapes(OVERLAY);
     let restated = overlay
@@ -460,8 +510,10 @@ fn the_overlay_restates_the_snapshot_exactly_but_for_the_members_it_adds() {
         // Everything else the overlay states for the shape — its type, its own traits, and
         // every member it restates with that member's target and constraints — must be
         // exactly what the snapshot states.
+        let restated_declaration =
+            with_served_defaults_restated(shape_id, &without_added(declared, added), modelled);
         assert_eq!(
-            without_docs(&without_added(declared, added)),
+            without_docs(&restated_declaration),
             without_docs(modelled),
             "{shape_id} must be restated as the snapshot declares it, got {}",
             without_added(declared, added)
