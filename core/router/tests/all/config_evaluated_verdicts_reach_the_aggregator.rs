@@ -430,6 +430,21 @@ fn evaluator_stack(verdicts: &[(&str, &str)]) -> String {
                         "Action": "sts:AssumeRole",
                     }],
                 },
+                // What the evaluator's own handler calls: the delivery of its verdict back
+                // to Config, which the execution role has to allow — a call a handler makes
+                // is made BY THIS ROLE, and Config authorizes it against the role's own
+                // policies before it records anything.
+                "Policies": [{
+                    "PolicyName": "evaluator",
+                    "PolicyDocument": {
+                        "Version": "2012-10-17",
+                        "Statement": [{
+                            "Effect": "Allow",
+                            "Action": "config:PutEvaluations",
+                            "Resource": "*",
+                        }],
+                    },
+                }],
             },
         }),
     );

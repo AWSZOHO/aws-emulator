@@ -23,7 +23,8 @@
 //! - `override_operation` — EDITED HERE: the key and the handler stay the generated
 //!   table's, but every modelled operation is served through [`WithSubmittedValues`], so
 //!   a request refused before its handler ran quotes the value the CALLER submitted
-//!   rather than the framework's elided rendering of it.
+//!   rather than the framework's elided rendering of it, and every one of them is served
+//!   behind IAM's authorization decision ([`authorization`], and the section below).
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -40,6 +41,21 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! ## The authorization layer every handler runs under
+//!
+//! AWS decides authorization at the IAM layer, in front of the service: a caller whose
+//! identity-based policies do not grant the action — or that an explicit `Deny` covers —
+//! is refused `AccessDeniedException` and the call performs nothing, so a refused delete
+//! leaves the resource behind and a refused write stores nothing. That decision is a
+//! property of the request's identity, the action it names and the resource it addresses
+//! rather than of what a handler goes on to do, so it is taken ONCE for every operation of
+//! this service, in [`WithSubmittedValues`] through the one gate [`authorization`] holds,
+//! and nowhere else.
+//!
+//! It is taken on the requests this service can READ: the resource a request is judged
+//! against is the one its input names, so a body no modelled input can be read from keeps
+//! the request layers' own refusals below.
 //!
 //! ## This service's edited seam: how a broken constraint is stated
 //!
@@ -147,11 +163,27 @@ use smithy_server_runtime::{
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+// Whether IAM lets the caller perform the action a request names, decided in front of
+// every operation of this service (see the module docs below).
+pub mod authorization;
 mod enum_value_sets;
 // This service's request-DESERIALIZATION layer: a body value the modelled member it is
 // bound to cannot be read from is the PROTOCOL's own marshalling failure rather than a
 // constraint break, and is answered under its own error class.
 pub mod unreadable_values;
+
+/// The error code this service answers a request its caller is not authorized to perform
+/// with, and the status that refusal carries.
+///
+/// `AccessDeniedException` at HTTP 400 is the AUTHORIZATION layer's answer rather than one
+/// of this service's modelled errors — no operation of this model declares an
+/// access-denied shape — so it is rendered through the same refusal channel every other
+/// pre-dispatch refusal of this `awsJson1_1` service is rendered through, which keeps the
+/// envelope the protocol's.
+const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
+/// See [`ACCESS_DENIED_EXCEPTION`]. Restated here only to classify the telemetry row for a
+/// refusal this file answers.
+const ACCESS_DENIED_STATUS: u16 = 400;
 
 /// The error code this service answers a request-validation failure with.
 ///
@@ -1086,12 +1118,14 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
 /// routing key `ServerHttpProtocol::routing_key` resolves and the generated table is
 /// keyed by, read off the operation rather than typed again here.
 macro_rules! wrap_operations {
-    ($table:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
+    ($table:expr, $gate:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
             $table.add_operation(
                 <crate::ops::$module::$operation<Eng> as Operation>::NAME,
                 ::std::boxed::Box::new(
-                    WithSubmittedValues::of::<crate::ops::$module::$operation<Eng>>(),
+                    WithSubmittedValues::of::<crate::ops::$module::$operation<Eng>>(
+                        ::std::sync::Arc::clone($gate),
+                    ),
                 ) as ::std::boxed::Box<dyn ErasedOperation>,
             );
         )+
@@ -1107,12 +1141,14 @@ macro_rules! wrap_operations {
 /// — this model declares over a hundred, and a walk instantiated per operation is paid for
 /// in every binary that links this crate.
 macro_rules! wrap_service_validated_operations {
-    ($table:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
+    ($table:expr, $gate:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
             $table.add_operation(
                 <crate::ops::$module::$operation<Eng> as Operation>::NAME,
                 ::std::boxed::Box::new(
-                    WithSubmittedValues::printing::<crate::ops::$module::$operation<Eng>>(),
+                    WithSubmittedValues::printing::<crate::ops::$module::$operation<Eng>>(
+                        ::std::sync::Arc::clone($gate),
+                    ),
                 ) as ::std::boxed::Box<dyn ErasedOperation>,
             );
         )+
@@ -1125,8 +1161,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
+            with_submitted_values: Self::quoting_submitted_values(&engine),
             entry: crate::ServiceDefinition::new(engine),
-            with_submitted_values: Self::quoting_submitted_values(),
         }
     }
 
@@ -1135,10 +1171,26 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// the operations a recording happened to cover. The inline test
     /// `every_modelled_operation_quotes_the_submitted_value` holds this list to the
     /// model's own surface.
-    fn quoting_submitted_values() -> OperationRoutingTable {
+    fn quoting_submitted_values(engine: &Arc<Eng>) -> OperationRoutingTable {
         let mut table = OperationRoutingTable::new();
+        // IAM's decision, as ONE closure over the shared engine for the whole service
+        // rather than one per operation: it is handed the operation's own name and input
+        // schema per request, so the gate below is compiled once however many operations
+        // this model declares (see [`AuthorizationGate`]).
+        let engine = Arc::clone(engine);
+        let gate: Arc<AuthorizationGate> = Arc::new(move |req, ctx, operation, input| {
+            authorization::authorize(
+                &*engine,
+                ctx,
+                operation,
+                input,
+                req.body().bytes().unwrap_or_default(),
+            )
+            .err()
+        });
         wrap_operations!(
             table,
+            &gate,
             associate_resource_types::AssociateResourceTypes,
             batch_get_aggregate_resource_config::BatchGetAggregateResourceConfig,
             batch_get_resource_config::BatchGetResourceConfig,
@@ -1245,6 +1297,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // holds to the model's own surface.
         wrap_service_validated_operations!(
             table,
+            &gate,
             delete_stored_query::DeleteStoredQuery,
             get_stored_query::GetStoredQuery,
             list_stored_queries::ListStoredQueries,
@@ -1269,13 +1322,22 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// alone, never the request they came from — so the restoring step happens here, per
 /// operation, where the input can be re-read.
 ///
-/// Zero-sized per operation: the wrapper holds no engine and no operation instance, only
-/// what the walk needs of the operation — its routing key, its input schema, and the walk
-/// over that input ([`CollectingWalk`]). It is ONE type for the whole service rather than
-/// one per operation, so the walk below is compiled once however many operations the model
+/// Zero-sized per operation but for the handle on the ONE authorization gate of this
+/// service: the wrapper holds no engine and no operation instance, only what the walk needs
+/// of the operation — its routing key, its input schema, and the walk over that input
+/// ([`CollectingWalk`]). It is ONE type for the whole service rather than one per
+/// operation, so the walk below is compiled once however many operations the model
 /// declares; a request it does not refuse is handed to the one instance the generated
 /// routing table built from the shared engine, so there is no second instance of any
 /// operation and no second store.
+///
+/// # The authorization decision this wrapper takes in front of the handler
+///
+/// AWS decides authorization at the IAM layer, ahead of the service looking at what a
+/// handler would do, so the decision belongs to the request rather than to any one
+/// operation: it is taken here for every modelled operation, through the one gate
+/// [`authorization`] holds, and nowhere else. It is asked AFTER the request has been read,
+/// because the resource IAM judges the action against is a member OF that request.
 ///
 /// Nothing else is re-implemented and no check is repeated with different words: the
 /// violations come from the framework's own machinery (the protocol's deserializer and
@@ -1294,28 +1356,48 @@ struct WithSubmittedValues {
     input: &'static aws_smithy_schema::Schema,
     /// The collecting walk over that input ([`CollectingWalk`]).
     collect: CollectingWalk,
+    /// The one authorization gate of this service ([`AuthorizationGate`]), shared by every
+    /// wrapper rather than built per operation.
+    gate: Arc<AuthorizationGate>,
 }
 
 impl WithSubmittedValues {
     /// The wrapper for one operation type, read off that type rather than typed again.
-    fn of<Op: Operation>() -> Self {
+    fn of<Op: Operation>(gate: Arc<AuthorizationGate>) -> Self {
         Self {
             name: Op::NAME,
             input: Op::INPUT_SCHEMA,
             collect: collecting_walk::<Op>,
+            gate,
         }
     }
 
     /// [`Self::of`] for an operation Config validates in its own service code: the same
     /// wrapper over the walk that RENDERS the value a clause quotes ([`printing_walk`]).
-    fn printing<Op: Operation>() -> Self {
+    fn printing<Op: Operation>(gate: Arc<AuthorizationGate>) -> Self {
         Self {
             name: Op::NAME,
             input: Op::INPUT_SCHEMA,
             collect: printing_walk::<Op>,
+            gate,
         }
     }
 }
+
+/// IAM's decision for one request, over the shared engine the gate was built from: `Some`
+/// carries the refusal, `None` means the caller may perform the action.
+///
+/// A closure rather than a function pointer because it CARRIES that engine, and one closure
+/// for the whole service rather than one per operation: the operation's own name and input
+/// schema are passed per request, so nothing about it depends on the operation type.
+type AuthorizationGate = dyn for<'r> Fn(
+        &'r RtRequest,
+        &'r OperationContext<'r>,
+        &'static str,
+        &'static aws_smithy_schema::Schema,
+    ) -> Option<authorization::Denied>
+    + Send
+    + Sync;
 
 impl ErasedOperation for WithSubmittedValues {
     fn run<'r>(
@@ -1328,7 +1410,15 @@ impl ErasedOperation for WithSubmittedValues {
         // reached through a function pointer ([`CollectingWalk`]): this service declares
         // over a hundred operations and the rest of the walk is the same for all of them,
         // so [`serving_one_operation`] is compiled ONCE rather than once per operation.
-        serving_one_operation(svc, req, ctx, self.name, self.input, self.collect)
+        serving_one_operation(
+            svc,
+            req,
+            ctx,
+            self.name,
+            self.input,
+            self.collect,
+            &*self.gate,
+        )
     }
 
     /// `None` — the framework reads the schemes off the MODELLED operation the request's
@@ -1405,12 +1495,14 @@ fn printing_walk<Op: Operation>(
     (violations, lists)
 }
 
-/// Serve one modelled operation through the two refusals this file owns, then through the
-/// generated operation itself.
+/// Serve one modelled operation through the refusals this file owns — the two request
+/// layers and then IAM's authorization decision — and then through the generated operation
+/// itself.
 ///
-/// `name` and `input` are the operation's own routing key and input schema, and `collect` is
-/// the walk over that input ([`CollectingWalk`]) — passed in rather than read off a type
-/// parameter, so this body is ONE compiled walk for the whole service.
+/// `name` and `input` are the operation's own routing key and input schema, `collect` is
+/// the walk over that input ([`CollectingWalk`]) and `gate` IAM's decision
+/// ([`AuthorizationGate`]) — all passed in rather than read off a type parameter, so this
+/// body is ONE compiled walk for the whole service.
 fn serving_one_operation<'r>(
     svc: &'r dyn Service,
     req: &'r RtRequest,
@@ -1418,6 +1510,7 @@ fn serving_one_operation<'r>(
     name: &'static str,
     input: &'static aws_smithy_schema::Schema,
     collect: CollectingWalk,
+    gate: &'r AuthorizationGate,
 ) -> BoxFuture<'r, RtResponse> {
     Box::pin(async move {
         let started = std::time::Instant::now();
@@ -1471,6 +1564,35 @@ fn serving_one_operation<'r>(
             // request, so a refusal answered here is not a hole in the telemetry
             // series.
             record_refusal(ctx, name, started.elapsed());
+            return response;
+        }
+        // IAM's decision, taken before the operation reads or writes anything: whether the
+        // caller may perform the action at all is a fact of the CREDENTIAL the request
+        // presented and the policies in force on the principal it speaks for rather than of
+        // the store the handler would read ([`authorization`]). A refused request never
+        // reaches the handler, so it mints nothing, deletes nothing and reports nothing.
+        if let Some(denied) = gate(req, ctx, name, input) {
+            let response = {
+                let definition = svc.definition();
+                definition.refusal_response(
+                    // An authorization refusal names no member of the request, so it is
+                    // rendered from an empty violation list: the envelope and the status
+                    // stay the protocol's, and the code and the sentence are this layer's.
+                    ProtocolError::Invalid(Vec::new()),
+                    Some(Refused {
+                        code: ACCESS_DENIED_EXCEPTION.to_string(),
+                        message: denied.message(),
+                    }),
+                    req,
+                )
+            };
+            record_refusal_under(
+                ctx,
+                name,
+                started.elapsed(),
+                ACCESS_DENIED_STATUS,
+                ACCESS_DENIED_EXCEPTION,
+            );
             return response;
         }
         // Nothing to state: the request is served by the generated operation, which

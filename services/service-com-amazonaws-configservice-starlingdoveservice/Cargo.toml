@@ -109,8 +109,17 @@ rand = "0.9"
 md-5 = "0.10"
 # `service-common` carries the workspace's ONE evaluation of an IAM policy document
 # (`iam_authorization`), which is how `PutDeliveryChannel` decides whether the delivery
-# bucket's own policy allows Config to deliver into it.
+# bucket's own policy allows Config to deliver into it, and how the authorization layer in
+# front of every operation decides whether the caller's own policies allow the action
+# (`service::authorization`).
 service-common = { path = "../common" }
+# IAM and AWS STS, for the authorization decision taken in front of every operation: the
+# principal a request speaks for is the session AWS STS minted its credential for (or the
+# IAM user that owns a long-term key), and what that principal may do is the documents the
+# IAM store holds for it — so both services' state TYPES are needed to read them
+# (`service::authorization`).
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # `futures-util`: Config invokes a change-triggered rule's evaluator once per configuration
 # item and those invocations are independent of one another, so a pass makes a bounded
 # number of them AT ONCE with this crate's `join_all` rather than waiting for one
@@ -141,8 +150,8 @@ service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 # IAM is mounted beside Config where the suite is about the configuration recorder's own
 # role: Config assumes that role to deliver, and the question is put to IAM itself, so
-# without IAM mounted there is nothing to answer it.
-service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# without IAM mounted there is nothing to answer it. (IAM is a regular dependency too, for
+# the policies the authorization layer reads; it is listed there, not here.)
 # CloudFormation is mounted beside Config where the suite PROVISIONS the delivery pipeline
 # the way a client does — a stack declaring the delivery bucket, its Config bucket policy
 # and the recorder's role — so the bucket, the policy and the role the delivery is judged
