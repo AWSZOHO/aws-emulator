@@ -53,6 +53,13 @@ const CLUSTER_ARN_MEMBER: &str = "clusterArn";
 /// behind, an absence included — and which the cluster-keyed families never carry.
 const PARAMETER_FAULT_FRAMING: &str = "Invalid parameter";
 
+/// The whole message the REPLICATOR surface answers an unresolvable reference with: the
+/// service's sentence behind that framing over the member at fault, written out here rather
+/// than imported, so an assertion cannot agree with a constant that is wrong.
+fn framed_absence(member: &str) -> String {
+    format!("{PARAMETER_FAULT_FRAMING} {member}: {ABSENT_SENTENCE}")
+}
+
 /// A `CurrentVersion` of the shape this service mints, for the drawn cases whose delete
 /// quotes one beside the reference — which is never what an unresolvable reference is
 /// answered about.
@@ -211,9 +218,10 @@ fn drawn_references() -> Vec<DrawnReference> {
 }
 
 /// Assert `reply` reported the absence the rule calls for: the status and class the model
-/// gives the shape, `expected` as the WHOLE message, and `member` named in
-/// `invalidParameter`.
-fn assert_absent(reply: &Reply, case: &str, member: &str, expected: &str) {
+/// gives the shape, `expected` as the WHOLE message, `member` named in `invalidParameter`, and
+/// the surface's framing in front of the service's sentence exactly where the rule puts it
+/// (`frames`).
+fn assert_absent(reply: &Reply, case: &str, member: &str, expected: &str, frames: bool) {
     assert_eq!(
         (reply.status, reply.error_code(), reply.error_message()),
         (404, "NotFoundException", expected),
@@ -232,6 +240,13 @@ fn assert_absent(reply: &Reply, case: &str, member: &str, expected: &str) {
          {ABSENT_SENTENCE:?}, got {:?}",
         reply.error_message()
     );
+    assert_eq!(
+        reply.error_message().starts_with(PARAMETER_FAULT_FRAMING),
+        frames,
+        "case {case}: expected the framing {PARAMETER_FAULT_FRAMING:?} to be {}, got {:?}",
+        if frames { "stated" } else { "absent" },
+        reply.error_message()
+    );
 }
 
 /// RULE: every replicator-keyed operation answers a drawn reference that resolves to no
@@ -245,7 +260,7 @@ async fn a_drawn_replicator_reference_that_resolves_to_nothing_names_the_member_
     let emulator = Emulator::new();
     // The whole message a replicator-keyed refusal of an absence carries: this surface's
     // framing of the member it was handed, in front of the service's one fixed sentence.
-    let framed = format!("{PARAMETER_FAULT_FRAMING} {REPLICATOR_ARN_MEMBER}: {ABSENT_SENTENCE}");
+    let framed = framed_absence(REPLICATOR_ARN_MEMBER);
     let drawn = drawn_references();
     assert_eq!(
         drawn.len(),
@@ -261,7 +276,7 @@ async fn a_drawn_replicator_reference_that_resolves_to_nothing_names_the_member_
             for (operation, method, uri) in reference.requests(&arn) {
                 let case = format!("{drawn_case} / {operation} at {endpoint}");
                 let reply = emulator.call_in(endpoint, method, &uri, None).await;
-                assert_absent(&reply, &case, REPLICATOR_ARN_MEMBER, &framed);
+                assert_absent(&reply, &case, REPLICATOR_ARN_MEMBER, &framed, true);
             }
             // The EDGE of the rule, on a reference of the same form: a cluster-keyed reader
             // resolves every MSK resource ARN as the cluster reference it was handed, and
@@ -277,7 +292,7 @@ async fn a_drawn_replicator_reference_that_resolves_to_nothing_names_the_member_
                     None,
                 )
                 .await;
-            assert_absent(&reply, &case, CLUSTER_ARN_MEMBER, ABSENT_SENTENCE);
+            assert_absent(&reply, &case, CLUSTER_ARN_MEMBER, ABSENT_SENTENCE, false);
         }
     }
 }

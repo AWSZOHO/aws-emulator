@@ -42,9 +42,9 @@ const ROLE_MAPPINGS_MAX: usize = 10;
 
 /// The shape one `RoleMappings` value is
 /// (`smithy_query(query="shape",shape="RoleMappingMap")`: value `RoleMapping`), printed
-/// inside the clause as the class of that shape under the namespace this service's model
-/// declares it in.
-const PRINTED_VALUE_CLASS: &str = "com.amazonaws.cognitoidentity.RoleMapping";
+/// inside the clause as the class of that shape under the package the validation layer in
+/// front of this service holds such a value in.
+const PRINTED_VALUE_CLASS: &str = "com.amazonaws.cognito.identity.model.RoleMapping";
 
 /// The Amazon Cognito user pool the fixture pool is fronted by, named the way
 /// `SetIdentityPoolRolesInput$RoleMappings` documents one

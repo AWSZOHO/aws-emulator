@@ -38,12 +38,15 @@ use ::service_common::validation_message::{map_entry_count, string_hash};
 use ::smithy_server_runtime::{Violation, ViolationKind};
 use aws_smithy_runtime_api::http::Request as RtRequest;
 
-/// The package the layer in front of this service prints a modelled shape's class from: the
-/// namespace this service's own model declares its shapes in
+/// The package the layer in front of this service prints a modelled shape's class from.
+///
+/// It is the package of the class THAT LAYER holds the value in rather than the namespace this
+/// service's model declares the shape under
 /// (`smithy_query(query="shape",shape="RoleMapping")` answers
-/// `com.amazonaws.cognitoidentity#RoleMapping`), which is the one identification of that
-/// class the emulator holds.
-const PRINTED_CLASS_PACKAGE: &str = "com.amazonaws.cognitoidentity";
+/// `com.amazonaws.cognitoidentity#RoleMapping`): a refusal quoting such a value names it under
+/// this package, so the clause states the class a caller is really answered with. The SIMPLE
+/// name is the model's ([`VALUE_SHAPES`]).
+const PRINTED_CLASS_PACKAGE: &str = "com.amazonaws.cognito.identity.model";
 
 /// The greatest number of entries one clause quotes.
 ///
