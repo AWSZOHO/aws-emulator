@@ -131,7 +131,7 @@ async fn a_put_that_names_a_template_and_what_the_template_supplies_is_refused()
         (
             "a template and SourceLastUpdatedTimestampFormat",
             definition(json!({
-                "TemplateId": "Zendesk-User",
+                "TemplateId": "Zendesk-users",
                 "SourceLastUpdatedTimestampFormat": "yyyy-MM-dd'T'HH:mm:ssX",
             })),
             vec!["SourceLastUpdatedTimestampFormat"],

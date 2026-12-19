@@ -18,15 +18,21 @@
 //! `PutProfileObjectType` refuses a request that carries the template AND the members the
 //! template supplies.
 //!
-//! WHAT THE CATALOG IS BUILT FROM. The catalog holds two kinds of template.
+//! WHAT THE CATALOG IS BUILT FROM. The catalog holds two kinds of template, and the order
+//! it publishes them in is the SERVICE's own ([`CATALOG_ORDER`]): a published catalog is
+//! reference data, so its membership and its order are the service's rather than this
+//! crate's, and neither follows from the identifiers.
 //!
 //! The STANDARD object types are the ones the service itself defines, one per standard
 //! OBJECT the model's `StandardIdentifier` enum names
-//! (`smithy_query(query="shape", shape="StandardIdentifier")`), each published under the
+//! (`smithy_query(query="shape", shape="StandardIdentifier")`) plus the CONTACT of the
+//! contact centre, which the enum names no value for, each published under the
 //! object's own name with the leading underscore a standard type carries and with NO
 //! source application or source object, because it reads none
 //! ([`STANDARD_TEMPLATE_CATALOG`]). These are the templates a caller names to create one
-//! of the standard types.
+//! of the standard types, and the model makes `SourceName` and `SourceObject` optional
+//! exactly so a template that reads no source application can be reported without them
+//! (`smithy_query(query="shape", shape="ListProfileObjectTypeTemplateItem")`).
 //!
 //! The CONNECTOR templates are one per (source application, source object) pair this
 //! service's own API names:
@@ -38,8 +44,23 @@
 //!   external application such as Segment or Shopify ... SegmentIdentify,
 //!   ShopifyCreateCustomers, ShopifyUpdateCustomers, ShopifyCreateDraftOrders,
 //!   ShopifyUpdateDraftOrders, ShopifyCreateOrders, and ShopifyUpdatedOrders"), the
-//!   contact records of the contact centre the service is part of, and the web analytics
-//!   whose clickstream is one of the standard objects above;
+//!   contact records of the contact centre the service is part of, the outbound CAMPAIGNS
+//!   of that contact centre — one per channel a campaign writes an event on — and the web
+//!   analytics whose clickstream is one of the standard objects above;
+//! * the objects are the ones the service's PREDEFINED SEARCH KEYS name, each key being
+//!   the identifier of one source object: `_ctrContactId`, `_marketoLeadId`,
+//!   `_salesforceAccountId`, `_salesforceContactId`, `_salesforceAssetId`,
+//!   `_zendeskUserId`, `_zendeskExternalId`, `_zendeskTicketId`, `_serviceNowSystemId`,
+//!   `_serviceNowIncidentId`, `_segmentUserId`, `_shopifyCustomerId`, `_shopifyOrderId`
+//!   (`SearchProfiles$KeyName`, [`super::PREDEFINED_SEARCH_KEYS`]). Each template's UNIQUE
+//!   key is therefore the predefined key of the object it reads, so a profile an ingested
+//!   object attaches to is afterwards searchable by exactly the key the API publishes for
+//!   that source.
+//!
+//! A connector template's `TemplateId` is its source application and its source object
+//! joined by a hyphen, and the source object is spelled as that application's own API
+//! spells it — `Salesforce-Account` for an application whose objects are named in upper
+//! camel case, `Zendesk-users` for one whose objects are named in lower case and plural.
 //! * the objects are the ones the service's PREDEFINED SEARCH KEYS name, each key being
 //!   the identifier of one source object: `_ctrContactId`, `_marketoLeadId`,
 //!   `_salesforceAccountId`, `_salesforceContactId`, `_salesforceAssetId`,
@@ -162,33 +183,33 @@ impl super::StoredObjectType {
 /// `ListProfileObjectTypeTemplates` walks them in, so a caller that pages the catalog and
 /// indexes it positionally reads the same catalog the service publishes.
 ///
-/// That order is the service's own, not an alphabetical one: the STANDARD object types the
-/// service defines come first, in the order they are stated below, and a connector template
-/// whose source IS one of those standard objects is published with it rather than among the
-/// connector templates ([`sources_standard_object`]). The remaining connector templates
-/// follow, in `TemplateId` order.
+/// The order is the service's own and is neither alphabetical nor derivable from the
+/// entries, so it is stated as one list ([`CATALOG_ORDER`]) beside the two tables that
+/// define what each entry IS ([`STANDARD_TEMPLATE_CATALOG`] and [`TEMPLATE_CATALOG`]).
 pub fn object_type_templates() -> Vec<ObjectTypeTemplate> {
-    let mut catalog = Vec::with_capacity(STANDARD_TEMPLATE_CATALOG.len() + TEMPLATE_CATALOG.len());
-    for standard in STANDARD_TEMPLATE_CATALOG {
-        catalog.push(built_standard_template(standard));
-        catalog.extend(
+    CATALOG_ORDER
+        .iter()
+        .filter_map(|template_id| built_published_template(template_id))
+        .collect()
+}
+
+/// The template the catalog defines under `template_id`, whichever of the two tables
+/// defines it, or `None` for an identifier neither does.
+///
+/// The order and the tables are held to naming exactly the same templates by
+/// [`tests::the_published_order_names_every_defined_template_once`], so a `None` here is a
+/// broken table rather than a reachable answer.
+fn built_published_template(template_id: &str) -> Option<ObjectTypeTemplate> {
+    STANDARD_TEMPLATE_CATALOG
+        .iter()
+        .find(|standard| standard.template_id == template_id)
+        .map(built_standard_template)
+        .or_else(|| {
             TEMPLATE_CATALOG
                 .iter()
-                .filter(|connector| sources_standard_object(connector, standard))
-                .map(built_template),
-        );
-    }
-    catalog.extend(
-        TEMPLATE_CATALOG
-            .iter()
-            .filter(|connector| {
-                !STANDARD_TEMPLATE_CATALOG
-                    .iter()
-                    .any(|standard| sources_standard_object(connector, standard))
-            })
-            .map(built_template),
-    );
-    catalog
+                .find(|connector| connector.template_id == template_id)
+                .map(built_template)
+        })
 }
 
 /// Every published template with the pagination cursor of its position in the catalog, in
@@ -214,21 +235,63 @@ pub fn object_type_template_catalog() -> Vec<(String, ObjectTypeTemplate)> {
 /// earlier one for being shorter.
 const CATALOG_CURSOR_WIDTH: usize = 6;
 
-/// Whether `connector`'s source IS the standard object type `standard` defines: its
-/// `SourceName` is that object type's own name, which the service writes with a leading
-/// underscore.
-fn sources_standard_object(connector: &TemplateSpec, standard: &StandardTemplateSpec) -> bool {
-    connector
-        .source_name
-        .eq_ignore_ascii_case(standard.template_id.trim_start_matches('_'))
-}
+/// The published catalog's ORDER: every template the service publishes, as the catalog
+/// walks them.
+///
+/// The order is the SERVICE's own: it is neither alphabetical nor derivable from the
+/// entries, so it is stated here as one list. The standard object types the service
+/// defines come first, with the connector template of the web analytics clickstream
+/// published beside the standard object that clickstream feeds and the contact of the
+/// contact centre closing them; the campaign channels follow; and the remaining connector
+/// templates close the catalog, each application's objects together.
+const CATALOG_ORDER: &[&str] = &[
+    "_profile",
+    "_asset",
+    "_case",
+    "_order",
+    "_device",
+    "_webAnalytics",
+    "WebAnalytics-Clickstream",
+    "_communicationRecord",
+    "_airPreference",
+    "_hotelPreference",
+    "_airBooking",
+    "_airSegment",
+    "_hotelReservation",
+    "_hotelStayRevenue",
+    "_loyalty",
+    "_loyaltyTransaction",
+    "_loyaltyPromotion",
+    "_contact",
+    "Campaign-Email",
+    "Campaign-SMS",
+    "Campaign-Telephony",
+    "Campaign-WhatsApp",
+    "Campaign-WebNotification",
+    "Campaign-Orchestration",
+    "Marketo-Lead",
+    "Salesforce-Account",
+    "Salesforce-Asset",
+    "Salesforce-Contact",
+    "Segment-Identify",
+    "Zendesk-users",
+    "Zendesk-tickets",
+    "CTR",
+    "CTR-NoInferred",
+    "ServiceNow-Incident",
+    "ServiceNow-System_User",
+    "Shopify-Customer",
+    "Shopify-DraftOrder",
+    "Shopify-Order",
+];
 
 /// The template `template_id` names, or `None` for an identifier the service publishes no
 /// template for.
 pub fn object_type_template(template_id: &str) -> Option<ObjectTypeTemplate> {
-    object_type_templates()
-        .into_iter()
-        .find(|template| template.template_id == template_id)
+    CATALOG_ORDER
+        .contains(&template_id)
+        .then(|| built_published_template(template_id))
+        .flatten()
 }
 
 /// The `ResourceNotFoundException` message the template READ words an identifier the
@@ -339,8 +402,9 @@ struct StandardTemplateSpec {
     template_id: &'static str,
     /// The `StandardIdentifier` an object of this type is keyed by beside `UNIQUE` — the
     /// value of the model's own enum that names this object
-    /// (`smithy_query(query="shape", shape="StandardIdentifier")`).
-    standard_identifier: &'static str,
+    /// (`smithy_query(query="shape", shape="StandardIdentifier")`), or `None` for a
+    /// standard object the enum names no value for, which is then keyed as `UNIQUE` alone.
+    standard_identifier: Option<&'static str>,
 }
 
 /// One standard object type as a template: the object's own identifier as its single field,
@@ -364,7 +428,7 @@ fn built_standard_template(spec: &StandardTemplateSpec) -> ObjectTypeTemplate {
         source_object: None,
         // An object that identifies a person has a profile to create when it matches none;
         // every other standard object records something a profile already held did.
-        allow_profile_creation: spec.standard_identifier == super::IDENTIFIER_PROFILE,
+        allow_profile_creation: spec.standard_identifier == Some(super::IDENTIFIER_PROFILE),
         store_only: false,
         // The timestamp format is the SOURCE application's own, and a standard object has
         // no source application.
@@ -384,23 +448,26 @@ fn built_standard_template(spec: &StandardTemplateSpec) -> ObjectTypeTemplate {
         keys: HashMap::from([(
             format!("_{field_name}"),
             vec![ObjectTypeKey {
-                standard_identifiers: Some(vec![
-                    super::IDENTIFIER_UNIQUE.to_string(),
-                    spec.standard_identifier.to_string(),
-                ]),
+                standard_identifiers: Some(
+                    std::iter::once(super::IDENTIFIER_UNIQUE.to_string())
+                        .chain(spec.standard_identifier.map(str::to_string))
+                        .collect(),
+                ),
                 field_names: Some(vec![field_name]),
             }],
         )]),
     }
 }
 
-/// The STANDARD object types the service defines, in the order the catalog publishes them.
+/// The STANDARD object types the service defines, stated in the order the catalog
+/// publishes them ([`CATALOG_ORDER`] is what publishes it).
 ///
 /// There is one per standard OBJECT the model's `StandardIdentifier` enum names
 /// (`smithy_query(query="shape", shape="StandardIdentifier")`): `PROFILE`, `ASSET`, `CASE`,
 /// `ORDER`, `DEVICE`, `WEB_ANALYTICS`, `COMMUNICATION_RECORD`, `AIR_PREFERENCE`,
 /// `HOTEL_PREFERENCE`, `AIR_BOOKING`, `AIR_SEGMENT`, `HOTEL_RESERVATION`,
-/// `HOTEL_STAY_REVENUE`, `LOYALTY`, `LOYALTY_TRANSACTION` and `LOYALTY_PROMOTION`. The
+/// `HOTEL_STAY_REVENUE`, `LOYALTY`, `LOYALTY_TRANSACTION` and `LOYALTY_PROMOTION`, plus the
+/// CONTACT of the contact centre, which the enum names no value for. The
 /// enum's other values — `UNIQUE`, `SECONDARY`, `LOOKUP_ONLY` and `NEW_ONLY` — name the
 /// ROLE a key plays rather than an object, so the service defines no object type for them.
 ///
@@ -409,72 +476,80 @@ fn built_standard_template(spec: &StandardTemplateSpec) -> ObjectTypeTemplate {
 const STANDARD_TEMPLATE_CATALOG: &[StandardTemplateSpec] = &[
     StandardTemplateSpec {
         template_id: "_profile",
-        standard_identifier: super::IDENTIFIER_PROFILE,
+        standard_identifier: Some(super::IDENTIFIER_PROFILE),
     },
     StandardTemplateSpec {
         template_id: "_asset",
-        standard_identifier: "ASSET",
+        standard_identifier: Some("ASSET"),
     },
     StandardTemplateSpec {
         template_id: "_case",
-        standard_identifier: "CASE",
+        standard_identifier: Some("CASE"),
     },
     StandardTemplateSpec {
         template_id: "_order",
-        standard_identifier: "ORDER",
+        standard_identifier: Some("ORDER"),
     },
     StandardTemplateSpec {
         template_id: "_device",
-        standard_identifier: "DEVICE",
+        standard_identifier: Some("DEVICE"),
     },
     StandardTemplateSpec {
         template_id: "_webAnalytics",
-        standard_identifier: "WEB_ANALYTICS",
+        standard_identifier: Some("WEB_ANALYTICS"),
     },
     StandardTemplateSpec {
         template_id: "_communicationRecord",
-        standard_identifier: "COMMUNICATION_RECORD",
+        standard_identifier: Some("COMMUNICATION_RECORD"),
     },
     StandardTemplateSpec {
         template_id: "_airPreference",
-        standard_identifier: "AIR_PREFERENCE",
+        standard_identifier: Some("AIR_PREFERENCE"),
     },
     StandardTemplateSpec {
         template_id: "_hotelPreference",
-        standard_identifier: "HOTEL_PREFERENCE",
+        standard_identifier: Some("HOTEL_PREFERENCE"),
     },
     StandardTemplateSpec {
         template_id: "_airBooking",
-        standard_identifier: "AIR_BOOKING",
+        standard_identifier: Some("AIR_BOOKING"),
     },
     StandardTemplateSpec {
         template_id: "_airSegment",
-        standard_identifier: "AIR_SEGMENT",
+        standard_identifier: Some("AIR_SEGMENT"),
     },
     StandardTemplateSpec {
         template_id: "_hotelReservation",
-        standard_identifier: "HOTEL_RESERVATION",
+        standard_identifier: Some("HOTEL_RESERVATION"),
     },
     StandardTemplateSpec {
         template_id: "_hotelStayRevenue",
-        standard_identifier: "HOTEL_STAY_REVENUE",
+        standard_identifier: Some("HOTEL_STAY_REVENUE"),
     },
     StandardTemplateSpec {
         template_id: "_loyalty",
-        standard_identifier: "LOYALTY",
+        standard_identifier: Some("LOYALTY"),
     },
     StandardTemplateSpec {
         template_id: "_loyaltyTransaction",
-        standard_identifier: "LOYALTY_TRANSACTION",
+        standard_identifier: Some("LOYALTY_TRANSACTION"),
     },
     StandardTemplateSpec {
         template_id: "_loyaltyPromotion",
-        standard_identifier: "LOYALTY_PROMOTION",
+        standard_identifier: Some("LOYALTY_PROMOTION"),
+    },
+    // The contact of the contact centre the service is part of: the object a contact
+    // record is summarised as. The model's `StandardIdentifier` enum names no value for
+    // it, so an object of this type is keyed as the one that identifies it and nothing
+    // else.
+    StandardTemplateSpec {
+        template_id: "_contact",
+        standard_identifier: None,
     },
 ];
 
-/// The CONNECTOR templates, each reading one source application's object, in `TemplateId`
-/// order.
+/// The CONNECTOR templates, each reading one source application's object, stated in
+/// `TemplateId` order — the order they are PUBLISHED in is [`CATALOG_ORDER`]'s.
 ///
 /// The `_source` member names and the timestamp patterns are each source application's
 /// own; the `_profile.` members are the standard profile model's
@@ -482,14 +557,179 @@ const STANDARD_TEMPLATE_CATALOG: &[StandardTemplateSpec] = &[
 /// service's predefined search keys ([`super::PREDEFINED_SEARCH_KEYS`]), so an object
 /// ingested through a template is searchable by the key the API publishes for its source.
 const TEMPLATE_CATALOG: &[TemplateSpec] = &[
+    // The outbound campaigns of the contact centre: one template per CHANNEL a campaign
+    // reaches a customer on, each named for the event the campaign writes on that channel
+    // (`Campaign-Email`, `Campaign-SMS`, `Campaign-Telephony`, `Campaign-WhatsApp`,
+    // `Campaign-WebNotification` and `Campaign-Orchestration`, the event types the campaign
+    // service's own API names). A campaign event records what a campaign did to a profile
+    // the domain already holds, so none of them infers a profile, and each is keyed by the
+    // contact it was delivered as.
+    TemplateSpec {
+        template_id: "Campaign-Email",
+        source_name: "Campaign",
+        source_object: "Email",
+        allow_profile_creation: false,
+        timestamp_format: "yyyy-MM-dd'T'HH:mm:ssZ",
+        fields: &[
+            (
+                "campaignId",
+                "Attributes.CampaignId",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "contactId",
+                "Attributes.ContactId",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "customerEndpoint.Address",
+                "EmailAddress",
+                CONTENT_TYPE_EMAIL_ADDRESS,
+            ),
+        ],
+        keys: &[
+            ("_ctrContactId", &["UNIQUE"], &["contactId"]),
+            ("_email", &["PROFILE"], &["customerEndpoint.Address"]),
+        ],
+    },
+    TemplateSpec {
+        template_id: "Campaign-Orchestration",
+        source_name: "Campaign",
+        source_object: "Orchestration",
+        allow_profile_creation: false,
+        timestamp_format: "yyyy-MM-dd'T'HH:mm:ssZ",
+        fields: &[
+            (
+                "campaignId",
+                "Attributes.CampaignId",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "contactId",
+                "Attributes.ContactId",
+                super::CONTENT_TYPE_STRING,
+            ),
+        ],
+        keys: &[("_ctrContactId", &["UNIQUE"], &["contactId"])],
+    },
+    TemplateSpec {
+        template_id: "Campaign-SMS",
+        source_name: "Campaign",
+        source_object: "SMS",
+        allow_profile_creation: false,
+        timestamp_format: "yyyy-MM-dd'T'HH:mm:ssZ",
+        fields: &[
+            (
+                "campaignId",
+                "Attributes.CampaignId",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "contactId",
+                "Attributes.ContactId",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "customerEndpoint.Address",
+                "MobilePhoneNumber",
+                CONTENT_TYPE_PHONE_NUMBER,
+            ),
+        ],
+        keys: &[
+            ("_ctrContactId", &["UNIQUE"], &["contactId"]),
+            ("_phone", &["PROFILE"], &["customerEndpoint.Address"]),
+        ],
+    },
+    TemplateSpec {
+        template_id: "Campaign-Telephony",
+        source_name: "Campaign",
+        source_object: "Telephony",
+        allow_profile_creation: false,
+        timestamp_format: "yyyy-MM-dd'T'HH:mm:ssZ",
+        fields: &[
+            (
+                "campaignId",
+                "Attributes.CampaignId",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "contactId",
+                "Attributes.ContactId",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "customerEndpoint.Address",
+                "PhoneNumber",
+                CONTENT_TYPE_PHONE_NUMBER,
+            ),
+        ],
+        keys: &[
+            ("_ctrContactId", &["UNIQUE"], &["contactId"]),
+            ("_phone", &["PROFILE"], &["customerEndpoint.Address"]),
+        ],
+    },
+    TemplateSpec {
+        template_id: "Campaign-WebNotification",
+        source_name: "Campaign",
+        source_object: "WebNotification",
+        allow_profile_creation: false,
+        timestamp_format: "yyyy-MM-dd'T'HH:mm:ssZ",
+        fields: &[
+            (
+                "campaignId",
+                "Attributes.CampaignId",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "contactId",
+                "Attributes.ContactId",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "customerEndpoint.Address",
+                "Attributes.WebNotificationEndpoint",
+                super::CONTENT_TYPE_STRING,
+            ),
+        ],
+        keys: &[("_ctrContactId", &["UNIQUE"], &["contactId"])],
+    },
+    TemplateSpec {
+        template_id: "Campaign-WhatsApp",
+        source_name: "Campaign",
+        source_object: "WhatsApp",
+        allow_profile_creation: false,
+        timestamp_format: "yyyy-MM-dd'T'HH:mm:ssZ",
+        fields: &[
+            (
+                "campaignId",
+                "Attributes.CampaignId",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "contactId",
+                "Attributes.ContactId",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "customerEndpoint.Address",
+                "MobilePhoneNumber",
+                CONTENT_TYPE_PHONE_NUMBER,
+            ),
+        ],
+        keys: &[
+            ("_ctrContactId", &["UNIQUE"], &["contactId"]),
+            ("_phone", &["PROFILE"], &["customerEndpoint.Address"]),
+        ],
+    },
     // The contact records of the contact centre: `_ctrContactId` is the predefined key
     // naming one contact, and the customer's endpoint is the number it reached the centre
     // from. The pair of templates differs only in whether a record that matches no profile
-    // infers one, which is what the second identifier states.
+    // infers one, which is what the second identifier states. The source the service names
+    // for both is the contact trace record itself.
     TemplateSpec {
         template_id: "CTR",
-        source_name: "Connect",
-        source_object: "ContactTraceRecord",
+        source_name: "CTR",
+        source_object: "CTR",
         allow_profile_creation: true,
         timestamp_format: "yyyy-MM-dd'T'HH:mm:ssZ",
         fields: &[
@@ -517,8 +757,8 @@ const TEMPLATE_CATALOG: &[TemplateSpec] = &[
     },
     TemplateSpec {
         template_id: "CTR-NoInferred",
-        source_name: "Connect",
-        source_object: "ContactTraceRecord",
+        source_name: "CTR",
+        source_object: "CTR",
         allow_profile_creation: false,
         timestamp_format: "yyyy-MM-dd'T'HH:mm:ssZ",
         fields: &[
@@ -821,9 +1061,9 @@ const TEMPLATE_CATALOG: &[TemplateSpec] = &[
         ],
     },
     TemplateSpec {
-        template_id: "Zendesk-Ticket",
+        template_id: "Zendesk-tickets",
         source_name: "Zendesk",
-        source_object: "Ticket",
+        source_object: "tickets",
         allow_profile_creation: false,
         timestamp_format: "yyyy-MM-dd'T'HH:mm:ssZ",
         fields: &[
@@ -850,9 +1090,9 @@ const TEMPLATE_CATALOG: &[TemplateSpec] = &[
         ],
     },
     TemplateSpec {
-        template_id: "Zendesk-User",
+        template_id: "Zendesk-users",
         source_name: "Zendesk",
-        source_object: "User",
+        source_object: "users",
         allow_profile_creation: true,
         timestamp_format: "yyyy-MM-dd'T'HH:mm:ssZ",
         fields: &[
@@ -977,51 +1217,39 @@ mod tests {
         }
     }
 
-    /// The catalog is published in the SERVICE's order: every standard object type it
-    /// defines first, each followed by the connector template whose source is that object,
-    /// then the remaining connector templates in `TemplateId` order. Each identifier is
-    /// published once, and the cursors a page resumes at ascend with that order.
+    /// The catalog is published in the SERVICE's order: the one list that states it names
+    /// every template the two tables define, exactly once, and nothing else — so a template
+    /// the crate defines is reachable through the listing and through a read, and the
+    /// cursors a page resumes at ascend with that order.
     #[test]
-    fn the_catalog_is_published_in_the_services_order_and_lists_each_one_once() {
+    fn the_published_order_names_every_defined_template_once() {
         let listed: Vec<String> = object_type_templates()
             .iter()
             .map(|template| template.template_id.clone())
             .collect();
-
-        let mut expected: Vec<String> = Vec::new();
-        for standard in STANDARD_TEMPLATE_CATALOG {
-            expected.push(standard.template_id.to_string());
-            expected.extend(
-                TEMPLATE_CATALOG
-                    .iter()
-                    .filter(|connector| sources_standard_object(connector, standard))
-                    .map(|connector| connector.template_id.to_string()),
-            );
-        }
-        let mut connectors: Vec<String> = TEMPLATE_CATALOG
-            .iter()
-            .filter(|connector| {
-                !STANDARD_TEMPLATE_CATALOG
-                    .iter()
-                    .any(|standard| sources_standard_object(connector, standard))
-            })
-            .map(|connector| connector.template_id.to_string())
-            .collect();
-        connectors.sort();
-        expected.extend(connectors);
+        let ordered: Vec<String> = CATALOG_ORDER.iter().map(|id| (*id).to_string()).collect();
 
         assert_eq!(
-            listed, expected,
-            "the catalog must be published in the service's own order"
+            listed, ordered,
+            "every identifier the published order names must define a template, and the \
+             catalog must report them in that order"
         );
 
-        let mut once = listed.clone();
-        once.sort();
-        once.dedup();
+        let mut defined: Vec<&str> = STANDARD_TEMPLATE_CATALOG
+            .iter()
+            .map(|standard| standard.template_id)
+            .chain(
+                TEMPLATE_CATALOG
+                    .iter()
+                    .map(|connector| connector.template_id),
+            )
+            .collect();
+        defined.sort_unstable();
+        let mut published: Vec<&str> = CATALOG_ORDER.to_vec();
+        published.sort_unstable();
         assert_eq!(
-            once.len(),
-            listed.len(),
-            "the catalog must publish each identifier once, got {listed:?}"
+            published, defined,
+            "the published order must name every defined template exactly once"
         );
 
         let cursors: Vec<String> = object_type_template_catalog()
@@ -1075,11 +1303,15 @@ mod tests {
                 "case {case:?}: a standard object type is listed by its identifier alone"
             );
             assert!(
-                template.keys.values().flatten().any(|key| key
-                    .standard_identifiers
-                    .iter()
+                standard.standard_identifier.is_none_or(|identifier| template
+                    .keys
+                    .values()
                     .flatten()
-                    .any(|identifier| identifier == standard.standard_identifier)),
+                    .any(|key| key
+                        .standard_identifiers
+                        .iter()
+                        .flatten()
+                        .any(|named| named == identifier))),
                 "case {case:?}: the standard object type must be keyed by the standard \
                  identifier the model names for it ({:?}), got {:?}",
                 standard.standard_identifier,
