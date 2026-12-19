@@ -156,8 +156,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ARN names is `crate::state`'s one resolution of a caller-supplied `ResourceArn`,
         // so this read addresses exactly the resource a tag write addresses: a value that is
         // no ARN of this service is refused as bad input, and an ARN of this service naming
-        // no stored record is refused in the words that resource kind's own reader refuses a
-        // missing one with.
+        // no stored record is refused as missing — each worded for the `ResourceArn` the
+        // request gave, the only resource this call addressed.
         //
         // The tags reported are the ones the record itself carries — the ones its create
         // recorded — in the order they were recorded. A resource carrying none reports the

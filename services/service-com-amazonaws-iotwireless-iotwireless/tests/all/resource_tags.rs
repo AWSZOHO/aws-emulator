@@ -16,10 +16,9 @@
 //!   resource carrying none;
 //! * the resource an ARN names is the one that carries that ARN, so an ARN of this service
 //!   that no stored record carries — an unminted key, a resource a delete removed, the same
-//!   resource in another Region — is a 404 worded as that kind's own reader words a missing
-//!   one;
+//!   resource in another Region — is a 404 worded for the ARN the request gave;
 //! * a value that is no ARN of this service's namespace addresses nothing this API can
-//!   reach, so it is refused as bad input before any lookup.
+//!   reach, so it is refused as bad input before any lookup, naming that value back.
 //!
 //! The wire harness is the one every suite in this crate shares: `tests/all/*.rs` are
 //! modules of ONE test target, so `router`, `call`, `error_code` and `call_signed_for` come
@@ -42,10 +41,19 @@ use service_com_amazonaws_iotwireless_iotwireless::state::DEFAULT_REGION;
 const TAGGABLE_RESOURCE_TYPES: &[&str] =
     service_com_amazonaws_iotwireless_iotwireless::state::TAGGABLE_RESOURCE_TYPES;
 
-/// The sentence a `ResourceArn` that is no ARN of this service is refused with — this
-/// service's one text for a request value whose form it could not read. Spelled out here
-/// rather than imported, so a changed sentence fails this suite.
-const MALFORMED_ARN_MESSAGE: &str = "Bad Request";
+/// The sentence a `ResourceArn` that is no ARN of this service is refused with: the fixed
+/// text, then the rejected value itself. Spelled out here rather than imported, so a changed
+/// sentence fails this suite.
+fn invalid_arn_message(resource_arn: &str) -> String {
+    format!("Invalid ARN {resource_arn}")
+}
+
+/// The sentence an ARN of this service that reaches no stored resource is refused with: the
+/// fixed text, then the `ResourceArn` the request gave. Spelled out here rather than
+/// imported, for the same reason.
+fn arn_not_found_message(resource_arn: &str) -> String {
+    format!("Cannot complete the step because resource is not found, with resource ARN {resource_arn}")
+}
 
 /// The IAM role a destination and a FUOTA task name.
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/iotwireless-tags";
@@ -62,30 +70,6 @@ struct Kind {
     resource_type: &'static str,
     /// The create body, apart from `Tags`.
     body: Value,
-    /// The sentence a 404 about a resource of this kind carries, for the key `key`.
-    not_found: fn(key: &str) -> String,
-    /// The `(ResourceId, ResourceType)` pair that 404 reports, if any.
-    members: fn(key: &str, resource_type: &str) -> Option<(String, String)>,
-}
-
-/// The sentence every kind this service addresses by `Id` without a fixed text of its own
-/// is refused with: the template that spells the resource type and the requested id out.
-fn type_and_id_message(resource_type: &str, key: &str) -> String {
-    format!(
-        "Cannot complete the step because resource is not found, with resource type \
-         {resource_type}, resource Id {key}"
-    )
-}
-
-/// The kinds that report both optional members: the ones whose refusal names a resource by
-/// type and id.
-fn type_and_id_members(key: &str, resource_type: &str) -> Option<(String, String)> {
-    Some((key.to_string(), resource_type.to_string()))
-}
-
-/// The kinds whose refusal names no resource at all, so neither optional member is set.
-fn no_members(_key: &str, _resource_type: &str) -> Option<(String, String)> {
-    None
 }
 
 /// Every taggable kind, each created with a name unique to `suffix` so one router can hold
@@ -102,48 +86,36 @@ fn kinds(suffix: &str, destination: &str) -> Vec<Kind> {
                 "Expression": format!("rule-{suffix}"),
                 "RoleArn": ROLE_ARN,
             }),
-            not_found: |_key| "Destination doesn't exist".to_string(),
-            members: no_members,
         },
         Kind {
             case: "wireless device",
             uri: "/wireless-devices",
             resource_type: "WirelessDevice",
             body: json!({ "Type": "LoRaWAN", "DestinationName": destination }),
-            not_found: |_key| "WirelessDevice record not found".to_string(),
-            members: type_and_id_members,
         },
         Kind {
             case: "wireless gateway",
             uri: "/wireless-gateways",
             resource_type: "WirelessGateway",
             body: json!({ "LoRaWAN": {} }),
-            not_found: |_key| "Wireless Gateway doesn't exist".to_string(),
-            members: no_members,
         },
         Kind {
             case: "device profile",
             uri: "/device-profiles",
             resource_type: "DeviceProfile",
             body: json!({ "LoRaWAN": {} }),
-            not_found: |key| type_and_id_message("DeviceProfile", key),
-            members: type_and_id_members,
         },
         Kind {
             case: "service profile",
             uri: "/service-profiles",
             resource_type: "ServiceProfile",
             body: json!({ "LoRaWAN": {} }),
-            not_found: |key| type_and_id_message("ServiceProfile", key),
-            members: type_and_id_members,
         },
         Kind {
             case: "multicast group",
             uri: "/multicast-groups",
             resource_type: "MulticastGroup",
             body: json!({ "LoRaWAN": { "RfRegion": "US915", "DlClass": "ClassC" } }),
-            not_found: |key| type_and_id_message("MulticastGroup", key),
-            members: type_and_id_members,
         },
         Kind {
             case: "fuota task",
@@ -154,8 +126,6 @@ fn kinds(suffix: &str, destination: &str) -> Vec<Kind> {
                 "FirmwareUpdateImage": "s3://fuota-images/tags.bin",
                 "FirmwareUpdateRole": ROLE_ARN,
             }),
-            not_found: |key| type_and_id_message("FuotaTask", key),
-            members: type_and_id_members,
         },
         Kind {
             case: "wireless gateway task definition",
@@ -165,16 +135,12 @@ fn kinds(suffix: &str, destination: &str) -> Vec<Kind> {
                 "AutoCreateTasks": false,
                 "Update": { "UpdateDataSource": "s3://gateway-firmware/tags.bin" },
             }),
-            not_found: |key| type_and_id_message("WirelessGatewayTaskDefinition", key),
-            members: type_and_id_members,
         },
         Kind {
             case: "network analyzer configuration",
             uri: "/network-analyzer-configurations",
             resource_type: "NetworkAnalyzerConfiguration",
             body: json!({ "Name": format!("TagCfg{suffix}") }),
-            not_found: |key| format!("Configuration {key} is not exist"),
-            members: no_members,
         },
     ]
 }
@@ -353,8 +319,8 @@ async fn a_resources_tags_read_back_for_every_taggable_kind() {
 }
 
 /// An ARN of this service that no stored record carries names no resource: an unminted key,
-/// a resource a delete removed, and the same resource in another Region are each a 404
-/// worded as that kind's own reader words a missing one.
+/// a resource a delete removed, and the same resource in another Region are each a 404 worded
+/// for the `ResourceArn` the request gave.
 #[tokio::test]
 async fn an_arn_no_stored_record_carries_is_not_found() {
     let router = router();
@@ -379,23 +345,19 @@ async fn an_arn_no_stored_record_carries_is_not_found() {
             "ResourceNotFoundException",
             "case {case:?}: expected ResourceNotFoundException, got {answered}"
         );
-        let message = (kind.not_found)(UNMINTED_KEY);
+        let message = arn_not_found_message(&arn);
         assert_eq!(
             answered["Message"].as_str(),
             Some(message.as_str()),
             "case {case:?}: expected Message {message:?}, got {answered}"
         );
-        let members = (kind.members)(UNMINTED_KEY, kind.resource_type);
         assert_eq!(
             (
                 answered["ResourceId"].as_str(),
                 answered["ResourceType"].as_str()
             ),
-            (
-                members.as_ref().map(|(id, _)| id.as_str()),
-                members.as_ref().map(|(_, used)| used.as_str())
-            ),
-            "case {case:?}: expected members {members:?}, got {answered}"
+            (Some(UNMINTED_KEY), Some(kind.resource_type)),
+            "case {case:?}: expected the kind and key the ARN spells, got {answered}"
         );
 
         // A real resource of this kind, whose tags do read back, is then addressed by an
@@ -438,6 +400,14 @@ async fn an_arn_no_stored_record_carries_is_not_found() {
             error_code(&answered),
             "ResourceNotFoundException",
             "case {case:?}: expected ResourceNotFoundException, got {answered}"
+        );
+        // The refusal names the ARN THE REQUEST gave, Region and all — not the one the
+        // create minted, which the store does hold.
+        let message = arn_not_found_message(&elsewhere);
+        assert_eq!(
+            answered["Message"].as_str(),
+            Some(message.as_str()),
+            "case {case:?}: expected Message {message:?}, got {answered}"
         );
     }
 }
@@ -521,6 +491,12 @@ async fn a_deleted_resources_arn_reports_no_tags() {
             "ResourceNotFoundException",
             "case {case:?}: expected ResourceNotFoundException, got {answered}"
         );
+        let message = arn_not_found_message(&arn);
+        assert_eq!(
+            answered["Message"].as_str(),
+            Some(message.as_str()),
+            "case {case:?}: expected Message {message:?}, got {answered}"
+        );
     }
 }
 
@@ -580,10 +556,11 @@ async fn a_value_that_is_no_resource_arn_of_this_service_is_refused() {
             "ValidationException",
             "case {case:?}: expected ValidationException, got {answered}"
         );
+        let message = invalid_arn_message(&value);
         assert_eq!(
             answered["Message"].as_str(),
-            Some(MALFORMED_ARN_MESSAGE),
-            "case {case:?}: expected Message {MALFORMED_ARN_MESSAGE:?}, got {answered}"
+            Some(message.as_str()),
+            "case {case:?}: expected Message {message:?}, got {answered}"
         );
     }
 

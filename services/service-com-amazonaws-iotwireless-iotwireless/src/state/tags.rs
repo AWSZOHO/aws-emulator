@@ -16,8 +16,12 @@
 //! and account hold it. A value that is not an ARN of this service's own namespace can name
 //! no resource of this API at all, so it is refused as bad INPUT before any lookup; an ARN
 //! of this namespace that no stored record carries names a resource the account does not
-//! hold, so it is refused as missing — in the very words the kind's own reader refuses a
-//! missing one with, so one resource reads the same whichever operation addressed it.
+//! hold, so it is refused as missing.
+//!
+//! Either refusal is WORDED FOR THE ARN the request gave: these operations address a
+//! resource by `ResourceArn` and by nothing else, so the one input a caller can correct is
+//! the value the refusal names back, rather than the type-and-id pair an id-addressed reader
+//! of the same resource would name.
 //!
 //! The ARN itself is read by the workspace's one caller-supplied-ARN parse,
 //! [`::service_common::arn`], so this service does not decide for itself what an ARN is.
@@ -103,49 +107,45 @@ pub const TAGGABLE_RESOURCE_TYPES: &[&str] = &[
 /// service's API can address: not a well-formed ARN at all, one naming another vendor, or
 /// one naming no resource kind this service mints.
 ///
-/// The sentence is [`MALFORMED_IDENTIFIER_MESSAGE`] — the one text this service refuses a
-/// request value whose FORM it could not read with — rather than a second wording of the
-/// same error class, and it interpolates nothing: the refusal is of the request, so it
-/// discloses neither the value nor which resources exist.
+/// The sentence names the rejected ARN back — [`INVALID_ARN_MESSAGE_PREFIX`] followed by the
+/// request's own `ResourceArn` value, verbatim — because `ResourceArn` is the only input an
+/// ARN-addressed operation takes, so the refusal has to say WHICH value it would not read.
+/// It discloses nothing but what the request itself carried.
 #[must_use]
-pub fn invalid_resource_arn() -> ValidationException {
+pub fn invalid_resource_arn(resource_arn: &str) -> ValidationException {
     ValidationException {
-        message: Some(MALFORMED_IDENTIFIER_MESSAGE.to_string()),
+        message: Some(format!("{INVALID_ARN_MESSAGE_PREFIX}{resource_arn}")),
     }
 }
 
-/// The `ResourceNotFoundException` body for an ARN of this service naming a resource of
-/// kind `resource_type`, keyed `resource_id`, that the account does not hold.
+/// The fixed text an ARN-addressed operation refuses a `ResourceArn` it could not read as an
+/// ARN of this service with; the one variable part that follows is the rejected value itself.
+pub const INVALID_ARN_MESSAGE_PREFIX: &str = "Invalid ARN ";
+
+/// The fixed text an ARN-addressed operation refuses an ARN of this service that reaches no
+/// stored resource with; the one variable part that follows is the request's `ResourceArn`.
+pub const ARN_NOT_FOUND_MESSAGE_PREFIX: &str =
+    "Cannot complete the step because resource is not found, with resource ARN ";
+
+/// The `ResourceNotFoundException` body for an ARN of this service that reaches no stored
+/// resource: `resource_arn` as the request gave it, with the kind and key its resource
+/// segment spells carried on the optional members.
 ///
-/// Each kind's own refusal, so a resource a tag call cannot resolve is refused in exactly
-/// the words that kind's reader refuses a missing one with; a kind outside
-/// [`TAGGABLE_RESOURCE_TYPES`] never reaches here (it is refused as invalid input), and the
-/// fallback words it the way this service words the class generally.
+/// The sentence is worded for the ARN — [`ARN_NOT_FOUND_MESSAGE_PREFIX`] followed by that one
+/// value — and NOT in the words the kind's own id-addressed reader refuses a missing resource
+/// with: an ARN-addressed call supplied no type-and-id pair, so naming one back tells a
+/// caller about a value it never sent and cannot correlate with the ARN it did. The same
+/// wording serves every kind, which is why it takes no per-kind branch.
 #[must_use]
 pub fn tagged_resource_not_found(
+    resource_arn: &str,
     resource_type: &str,
     resource_id: &str,
 ) -> ResourceNotFoundException {
-    match resource_type {
-        DESTINATION_RESOURCE_TYPE => destination_not_found(),
-        WIRELESS_DEVICE_RESOURCE_TYPE => wireless_device_not_found(resource_id),
-        WIRELESS_GATEWAY_RESOURCE_TYPE => wireless_gateway_not_found(),
-        DEVICE_PROFILE_RESOURCE_TYPE => device_profile_not_found(resource_id),
-        MULTICAST_GROUP_RESOURCE_TYPE => multicast_group_not_found(resource_id),
-        FUOTA_TASK_RESOURCE_TYPE => fuota_task_not_found(resource_id),
-        WIRELESS_GATEWAY_TASK_DEFINITION_RESOURCE_TYPE => {
-            wireless_gateway_task_definition_not_found(resource_id)
-        }
-        NETWORK_ANALYZER_CONFIGURATION_RESOURCE_TYPE => {
-            network_analyzer_configuration_not_found(resource_id)
-        }
-        // A service profile's refusal is the type-and-id sentence itself, as its own reader
-        // words it; stated here rather than left to the fallback so every listed kind names
-        // its own wording and the fallback stays unreachable.
-        SERVICE_PROFILE_RESOURCE_TYPE => {
-            resource_not_found(SERVICE_PROFILE_RESOURCE_TYPE, resource_id)
-        }
-        other => resource_not_found(other, resource_id),
+    ResourceNotFoundException {
+        message: Some(format!("{ARN_NOT_FOUND_MESSAGE_PREFIX}{resource_arn}")),
+        resource_id: Some(resource_id.to_string()),
+        resource_type: Some(resource_type.to_string()),
     }
 }
 
@@ -164,11 +164,15 @@ impl ComAmazonawsIotwirelessIotwirelessState {
         resource_arn: &str,
     ) -> Result<TaggedResource, UnreachableTaggedResource> {
         let Some(arn) = ::service_common::arn::parse_of(resource_arn, ARN_SERVICE) else {
-            return Err(UnreachableTaggedResource::Invalid(invalid_resource_arn()));
+            return Err(UnreachableTaggedResource::Invalid(invalid_resource_arn(
+                resource_arn,
+            )));
         };
         let resource_type = arn.resource_type();
         if !TAGGABLE_RESOURCE_TYPES.contains(&resource_type) {
-            return Err(UnreachableTaggedResource::Invalid(invalid_resource_arn()));
+            return Err(UnreachableTaggedResource::Invalid(invalid_resource_arn(
+                resource_arn,
+            )));
         }
         // The resource's own key: everything the resource segment carries after the kind.
         // An ARN naming a kind but no key at all resolves to nothing, like any other key the
@@ -231,7 +235,11 @@ impl ComAmazonawsIotwirelessIotwirelessState {
             .filter(|(stored, _)| *stored == resource_arn)
             .map(|(_, resolved)| resolved)
             .ok_or_else(|| {
-                UnreachableTaggedResource::NotFound(tagged_resource_not_found(resource_type, key))
+                UnreachableTaggedResource::NotFound(tagged_resource_not_found(
+                    resource_arn,
+                    resource_type,
+                    key,
+                ))
             })
     }
 
@@ -367,13 +375,114 @@ mod tests {
         ];
 
         for (case, arn) in cases {
+            let expected = format!("{INVALID_ARN_MESSAGE_PREFIX}{arn}");
             match store.resolve_tagged_resource(&arn) {
                 Err(UnreachableTaggedResource::Invalid(refusal)) => assert_eq!(
                     refusal.message.as_deref(),
-                    Some(MALFORMED_IDENTIFIER_MESSAGE),
-                    "case {case:?}: expected this service's own validation sentence, got {refusal:?}"
+                    Some(expected.as_str()),
+                    "case {case:?}: expected the refusal to name {arn:?} back as {expected:?}, \
+                     got {refusal:?}"
                 ),
                 other => panic!("case {case:?}: expected invalid input for {arn:?}, got {other:?}"),
+            }
+        }
+    }
+
+    /// RULE: an operation addressed by a `ResourceArn` words its refusals for THAT value, so
+    /// an ARN of this service reaching no stored record is a not-found naming the ARN the
+    /// request gave — the same sentence whatever kind, Region or key the ARN spells, with the
+    /// kind and key its resource segment carries on the optional members.
+    ///
+    /// The rows span what the rule generalises over: every taggable kind, each in its own
+    /// Region and under its own form of key (a name, a hyphenated uuid, an upper-cased one,
+    /// a key with punctuation), none of which the wording may depend on.
+    #[test]
+    fn an_arn_of_this_service_reaching_no_record_is_refused_with_that_arn() {
+        let store = ComAmazonawsIotwirelessIotwirelessState::default();
+        let cases: Vec<(&str, &str, &str, String)> = vec![
+            (
+                "destination",
+                DESTINATION_RESOURCE_TYPE,
+                "Dest-1",
+                destination_arn("us-east-1", "Dest-1"),
+            ),
+            (
+                "wireless device",
+                WIRELESS_DEVICE_RESOURCE_TYPE,
+                "97402c0b-e1fc-4234-bb80-dda3a015a5f8",
+                wireless_device_arn("eu-west-1", "97402c0b-e1fc-4234-bb80-dda3a015a5f8"),
+            ),
+            (
+                "wireless gateway",
+                WIRELESS_GATEWAY_RESOURCE_TYPE,
+                "3F2B1A0C-4D5E-6789-ABCD-EF0123456789",
+                wireless_gateway_arn("ap-south-1", "3F2B1A0C-4D5E-6789-ABCD-EF0123456789"),
+            ),
+            (
+                "device profile",
+                DEVICE_PROFILE_RESOURCE_TYPE,
+                "0d8f1a2b-3c4d-5e6f-7a8b-9c0d1e2f3a4b",
+                device_profile_arn("us-west-2", "0d8f1a2b-3c4d-5e6f-7a8b-9c0d1e2f3a4b"),
+            ),
+            (
+                "service profile",
+                SERVICE_PROFILE_RESOURCE_TYPE,
+                "5e6d7f80-9a1b-4c2d-8e3f-a0b1c2d3e4f5",
+                service_profile_arn("sa-east-1", "5e6d7f80-9a1b-4c2d-8e3f-a0b1c2d3e4f5"),
+            ),
+            (
+                "multicast group",
+                MULTICAST_GROUP_RESOURCE_TYPE,
+                "a1b2c3d4-e5f6-4789-8abc-def012345678",
+                multicast_group_arn("eu-central-1", "a1b2c3d4-e5f6-4789-8abc-def012345678"),
+            ),
+            (
+                "fuota task",
+                FUOTA_TASK_RESOURCE_TYPE,
+                "b2c3d4e5-f607-4890-9abc-def012345678",
+                fuota_task_arn("ca-central-1", "b2c3d4e5-f607-4890-9abc-def012345678"),
+            ),
+            (
+                "wireless gateway task definition",
+                WIRELESS_GATEWAY_TASK_DEFINITION_RESOURCE_TYPE,
+                "c3d4e5f6-0718-4901-8abc-def012345678",
+                wireless_gateway_task_definition_arn(
+                    "ap-northeast-1",
+                    "c3d4e5f6-0718-4901-8abc-def012345678",
+                ),
+            ),
+            (
+                "network analyzer configuration",
+                NETWORK_ANALYZER_CONFIGURATION_RESOURCE_TYPE,
+                "Cfg_1.probe",
+                network_analyzer_configuration_arn("us-east-2", "Cfg_1.probe"),
+            ),
+        ];
+        assert_eq!(
+            cases.len(),
+            TAGGABLE_RESOURCE_TYPES.len(),
+            "every taggable kind must be covered: {TAGGABLE_RESOURCE_TYPES:?}"
+        );
+
+        for (case, resource_type, key, arn) in cases {
+            let expected = format!("{ARN_NOT_FOUND_MESSAGE_PREFIX}{arn}");
+            match store.resolve_tagged_resource(&arn) {
+                Err(UnreachableTaggedResource::NotFound(refusal)) => {
+                    assert_eq!(
+                        refusal.message.as_deref(),
+                        Some(expected.as_str()),
+                        "case {case:?}: expected Message {expected:?}, got {refusal:?}"
+                    );
+                    assert_eq!(
+                        (
+                            refusal.resource_type.as_deref(),
+                            refusal.resource_id.as_deref()
+                        ),
+                        (Some(resource_type), Some(key)),
+                        "case {case:?}: expected the kind and key the ARN spells, got {refusal:?}"
+                    );
+                }
+                other => panic!("case {case:?}: expected a not-found for {arn:?}, got {other:?}"),
             }
         }
     }
