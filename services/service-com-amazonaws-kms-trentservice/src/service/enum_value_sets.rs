@@ -516,6 +516,136 @@ mod tests {
         }
     }
 
+    /// Every enumerated type this model declares, named beside the values a member targeting
+    /// it admits: `src/ops/types/shared_types.rs` carries one `*_VALUES` constant per
+    /// enumerated shape, generated from the model, so this is the whole catalogue the
+    /// derivation above is reached with — not only the types a recording covers.
+    const EVERY_MODELLED_TYPE: &[(&str, &[&str])] = &[
+        ("AlgorithmSpec", shared_types::ALGORITHM_SPEC_VALUES),
+        (
+            "ConnectionErrorCodeType",
+            shared_types::CONNECTION_ERROR_CODE_TYPE_VALUES,
+        ),
+        ("ConnectionStateType", shared_types::CONNECTION_STATE_TYPE_VALUES),
+        ("CustomKeyStoreType", shared_types::CUSTOM_KEY_STORE_TYPE_VALUES),
+        (
+            "CustomerMasterKeySpec",
+            shared_types::CUSTOMER_MASTER_KEY_SPEC_VALUES,
+        ),
+        ("DataKeyPairSpec", shared_types::DATA_KEY_PAIR_SPEC_VALUES),
+        ("DataKeySpec", shared_types::DATA_KEY_SPEC_VALUES),
+        ("DryRunModifierType", shared_types::DRY_RUN_MODIFIER_TYPE_VALUES),
+        (
+            "EncapsulationAlgorithmSpec",
+            shared_types::ENCAPSULATION_ALGORITHM_SPEC_VALUES,
+        ),
+        (
+            "EncryptionAlgorithmSpec",
+            shared_types::ENCRYPTION_ALGORITHM_SPEC_VALUES,
+        ),
+        ("ExpirationModelType", shared_types::EXPIRATION_MODEL_TYPE_VALUES),
+        ("GrantOperation", shared_types::GRANT_OPERATION_VALUES),
+        ("ImportState", shared_types::IMPORT_STATE_VALUES),
+        ("ImportType", shared_types::IMPORT_TYPE_VALUES),
+        ("IncludeKeyMaterial", shared_types::INCLUDE_KEY_MATERIAL_VALUES),
+        (
+            "KeyAgreementAlgorithmSpec",
+            shared_types::KEY_AGREEMENT_ALGORITHM_SPEC_VALUES,
+        ),
+        (
+            "KeyEncryptionMechanism",
+            shared_types::KEY_ENCRYPTION_MECHANISM_VALUES,
+        ),
+        (
+            "KeyLastUsageTrackingOperation",
+            shared_types::KEY_LAST_USAGE_TRACKING_OPERATION_VALUES,
+        ),
+        ("KeyManagerType", shared_types::KEY_MANAGER_TYPE_VALUES),
+        ("KeyMaterialState", shared_types::KEY_MATERIAL_STATE_VALUES),
+        ("KeySpec", shared_types::KEY_SPEC_VALUES),
+        ("KeyState", shared_types::KEY_STATE_VALUES),
+        ("KeyUsageType", shared_types::KEY_USAGE_TYPE_VALUES),
+        ("MacAlgorithmSpec", shared_types::MAC_ALGORITHM_SPEC_VALUES),
+        ("MessageType", shared_types::MESSAGE_TYPE_VALUES),
+        ("MultiRegionKeyType", shared_types::MULTI_REGION_KEY_TYPE_VALUES),
+        ("OriginType", shared_types::ORIGIN_TYPE_VALUES),
+        ("ResourceOwnerType", shared_types::RESOURCE_OWNER_TYPE_VALUES),
+        ("RotationType", shared_types::ROTATION_TYPE_VALUES),
+        (
+            "SigningAlgorithmSpec",
+            shared_types::SIGNING_ALGORITHM_SPEC_VALUES,
+        ),
+        ("WrappingKeySpec", shared_types::WRAPPING_KEY_SPEC_VALUES),
+        (
+            "XksProxyConnectivityType",
+            shared_types::XKS_PROXY_CONNECTIVITY_TYPE_VALUES,
+        ),
+    ];
+
+    /// The values a refusal of a member targeting the type named `name` states: the type's own
+    /// declared membership, except for the three types the front door is recorded publishing
+    /// another set for.
+    fn published_membership(
+        name: &str,
+        declared: &'static [&'static str],
+    ) -> &'static [&'static str] {
+        match name {
+            "DataKeyPairSpec" => ASYMMETRIC_KEY_SPEC_SET_ORDER,
+            "DataKeySpec" => DATA_KEY_SPEC_PUBLISHED_LISTING,
+            "AlgorithmSpec" => WRAPPING_ALGORITHM_PUBLISHED_LISTING,
+            _ => declared,
+        }
+    }
+
+    /// WHICH values a listing holds is settled for every enumerated type of this model, not
+    /// only the ones a recording covers: a refusal states the type's own modelled membership
+    /// unless the front door publishes another set for it, so passing through the derivation
+    /// can neither gain nor lose a value. And the listing belongs to the TYPE: the same values
+    /// stated at another member path, at any depth, are listed identically.
+    #[test]
+    fn every_modelled_type_keeps_the_membership_it_publishes() {
+        for (name, declared) in EVERY_MODELLED_TYPE.iter().copied() {
+            let stated = listed(&as_this_service_states(&refused("aMember", declared)));
+            let values: Vec<&str> = stated.iter().map(String::as_str).collect();
+            let expected = published_membership(name, declared);
+            assert_eq!(
+                as_a_set(&values),
+                as_a_set(expected),
+                "case {name:?}: expected exactly {expected:?}, got {stated:?}"
+            );
+
+            let nested = listed(&as_this_service_states(&refused("aList.0.member", declared)));
+            assert_eq!(
+                nested, stated,
+                "case {name:?}: expected the same listing at every member, got {nested:?} \
+                 beside {stated:?}"
+            );
+        }
+    }
+
+    /// A row of either table keys on the membership of exactly ONE of this model's enumerated
+    /// types, so a published set can neither miss the type it was written for nor restate a
+    /// type it was not.
+    #[test]
+    fn a_row_keys_on_exactly_one_modelled_type() {
+        for (key, _) in BUILT_ENUM_VALUE_SETS
+            .iter()
+            .chain(PUBLISHED_ENUM_VALUE_SETS.iter())
+        {
+            let matched: Vec<&str> = EVERY_MODELLED_TYPE
+                .iter()
+                .filter(|(_, declared)| as_a_set(declared) == as_a_set(key))
+                .map(|(name, _)| *name)
+                .collect();
+            assert_eq!(
+                matched.len(),
+                1,
+                "the row keyed on {key:?} must key on exactly one modelled type, got \
+                 {matched:?}"
+            );
+        }
+    }
+
     /// Nothing but the value set moves: the member path, the echoed value and every other
     /// violation class come back as the framework reported them.
     #[test]

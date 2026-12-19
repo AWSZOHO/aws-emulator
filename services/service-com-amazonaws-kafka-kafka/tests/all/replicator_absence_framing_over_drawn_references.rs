@@ -50,6 +50,10 @@ const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
 /// The wire name of the member a cluster-keyed reader carries its target's ARN in.
 const CLUSTER_ARN_MEMBER: &str = "clusterArn";
 
+/// The framing the replicator surface states what it refuses about a parameter's VALUE
+/// behind, which an absence never carries.
+const PARAMETER_FAULT_FRAMING: &str = "Invalid parameter";
+
 /// A `CurrentVersion` of the shape this service mints, for the drawn cases whose delete
 /// quotes one beside the reference — which is never what an unresolvable reference is
 /// answered about.
@@ -231,6 +235,11 @@ fn assert_absent(reply: &Reply, case: &str, member: &str, expected: &str) {
          {ABSENT_SENTENCE:?}, got {:?}",
         reply.error_message()
     );
+    assert!(
+        !reply.error_message().contains(PARAMETER_FAULT_FRAMING),
+        "case {case}: an absence is never framed by {PARAMETER_FAULT_FRAMING:?}, got {:?}",
+        reply.error_message()
+    );
 }
 
 /// RULE: every replicator-keyed operation answers a drawn reference that resolves to no
@@ -239,7 +248,7 @@ fn assert_absent(reply: &Reply, case: &str, member: &str, expected: &str) {
 /// endpoint answers, and whether or not a version is quoted beside it — while the
 /// cluster-keyed reader of the SAME value states that sentence naming its own member.
 #[tokio::test(flavor = "current_thread")]
-async fn a_drawn_replicator_reference_that_resolves_to_nothing_frames_the_member_at_fault() {
+async fn a_drawn_replicator_reference_that_resolves_to_nothing_names_the_member_at_fault() {
     let emulator = Emulator::new();
     // An absence is the fixed sentence alone, whichever member the surface was handed: what
     // differs between the two surfaces is the member they name at fault, not the text.
@@ -263,8 +272,8 @@ async fn a_drawn_replicator_reference_that_resolves_to_nothing_frames_the_member
             }
             // The EDGE of the rule, on a reference of the same form: a cluster-keyed reader
             // resolves every MSK resource ARN as the cluster reference it was handed, and
-            // reports the absence in the service's sentence alone, naming the member IT
-            // carries.
+            // reports the absence in that same sentence, naming the member IT carries — so
+            // the two surfaces differ in the attribution, not in the text.
             let edge = reference.own_account_reference(endpoint);
             let case = format!("{drawn_case} / DescribeClusterV2 on {edge} at {endpoint}");
             let reply = emulator
