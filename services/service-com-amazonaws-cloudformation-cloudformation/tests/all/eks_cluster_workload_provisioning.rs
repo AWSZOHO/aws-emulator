@@ -73,7 +73,7 @@ const ZONES: [&str; 3] = ["us-east-1a", "us-east-1b", "us-east-1c"];
 /// One Amazon EKS call over the `restJson1` wire its model declares, on the method and URI
 /// that operation's own `@http` binding names, signed for `eks` — that model's own
 /// `sigv4Name` — in the Region the stack's resources live in.
-async fn eks(
+pub(crate) async fn eks(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -153,14 +153,14 @@ fn strings_of(value: &Value) -> Vec<String> {
 
 /// A role ARN of the account this emulator serves, which is what a cluster's `RoleArn` and a
 /// node group's `NodeRole` are.
-fn role_arn(name: &str) -> String {
+pub(crate) fn role_arn(name: &str) -> String {
     format!("arn:aws:iam::{}:role/{name}", engine::emulator_account_id())
 }
 
 /// The network half of a template: the VPC and the subnets, each created in EC2 by the stack
 /// itself, so a cluster's and a node group's subnet ids are ids EC2 assigned rather than
 /// values a template invented.
-fn network_resources(subnet_count: usize) -> serde_json::Map<String, Value> {
+pub(crate) fn network_resources(subnet_count: usize) -> serde_json::Map<String, Value> {
     let mut resources = serde_json::Map::new();
     resources.insert(
         VPC_ID.to_string(),
@@ -186,7 +186,7 @@ fn network_resources(subnet_count: usize) -> serde_json::Map<String, Value> {
 }
 
 /// The references a declaration makes to the first `count` subnets of a template.
-fn subnet_refs(count: usize) -> Value {
+pub(crate) fn subnet_refs(count: usize) -> Value {
     Value::Array(
         (0..count)
             .map(|index| json!({ "Ref": SUBNET_IDS[index] }))
