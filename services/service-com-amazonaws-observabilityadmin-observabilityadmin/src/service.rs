@@ -48,13 +48,26 @@
 //! reports or any of this service's modelled errors. [`front_door`] owns that rule and
 //! states why it lives in the definition rather than in a handler or in
 //! `override_refusal`.
+//!
+//! ## The input-validation door behind it
+//!
+//! A request that breaks the model's own rules is refused before any handler runs, and two of
+//! those rules are broken while the request is READ — a `@required` member it omits, and a
+//! union-typed member it does not set exactly one variant of — so the read stops at the first
+//! and the refusal `override_refusal` is handed states only that one, at a position that
+//! skips the variant of a union. [`input_refusal`] is the door that states every one of them,
+//! in front of every modelled operation, and [`constraint_refusal`] is the ONE renderer both
+//! it and `override_refusal` word a refusal with.
 
+mod constraint_refusal;
 mod front_door;
+mod input_refusal;
 
 use front_door::FrontDoorDefinition;
 use smithy_server_runtime::{
     http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The `com-amazonaws-observabilityadmin-observabilityadmin` emulated service: the generated [`ServiceDefinition`] plus
@@ -67,6 +80,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// itself wrapped: the authentication layer's, which it states as the front door's own
     /// HTTP 401 ([`front_door`]).
     entry: FrontDoorDefinition<crate::ServiceDefinition<Eng>>,
+    /// One door per modelled operation, keyed by the routing key the model names that
+    /// operation by ([`input_refusal`]): where the generated read stops at the first rule the
+    /// request broke, the door states every one of them. Built once here, never per request;
+    /// each entry holds the operation's TYPE only, so this is a table of names rather than a
+    /// second set of operations.
+    refusals: HashMap<&'static str, Box<dyn ErasedOperation>>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -74,9 +93,12 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
-        Self {
-            entry: FrontDoorDefinition::new(crate::ServiceDefinition::new(engine)),
-        }
+        // The generated entry is built first: its routing table holds the one instance of
+        // each generated operation, which is what each door reads the auth schemes of the
+        // operation it fronts from.
+        let entry = FrontDoorDefinition::new(crate::ServiceDefinition::new(engine));
+        let refusals = input_refusal::refusal_table::<Eng>(&entry);
+        Self { entry, refusals }
     }
 }
 
@@ -102,27 +124,33 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // Every modelled operation is served behind the door that states every rule of the
+        // model a request broke ([`input_refusal`]), because the generated read reports only
+        // the first of the two it finds while READING and the refusal seam below is handed no
+        // request to find the rest in. The door delegates every other request — including
+        // every one this service serves — to the generated operation in the routing table,
+        // which stays the only thing that answers it.
+        //
+        // A request that names no modelled operation has nothing to read: the routing failure
+        // is the answer it gets.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.refusals.get(key).map(|door| &**door)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording for those.
+        // service reword it. This endpoint words that class itself — every clause states the
+        // member's position alone and the clauses are ordered by member path — through the
+        // ONE renderer behind every operation ([`constraint_refusal`]), which the door in
+        // front of each operation words its own refusals with too, so the two cannot differ.
         //
-        // An authentication refusal is declined HERE on purpose: this endpoint answers it
+        // An authentication refusal is declined THERE on purpose: this endpoint answers it
         // with a status and an envelope of its own (see the module docs and
         // [`front_door`]), and this seam can replace only the code and the message — a
         // wording chosen here would keep the framework's 403 and its modelled-error
         // envelope, which is not what the layer in front of this service states.
-        let _ = refusal;
-        None
+        constraint_refusal::constraint_refusal(refusal)
     }
 
     fn override_routing_error(

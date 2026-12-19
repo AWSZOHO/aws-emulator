@@ -37,7 +37,16 @@
 //!    form it took, a repeated `ClientToken` with different parameters is a
 //!    `ValidationException`, an `ExpectedVersion` the store does not hold is a
 //!    `ConflictException` naming both versions, and every refusal leaves the store
-//!    exactly as it was.
+//!    exactly as it was;
+//! 7. a request the MODEL's own rules refuse is answered with the constraint report AWS
+//!    states for this endpoint: every clause names the member's POSITION ALONE — the value
+//!    the request carried there appears nowhere in it, and neither does the `null` the
+//!    framework writes for a member that was absent — the clauses are ordered by member
+//!    path and counted by the envelope, and a member reached through the VARIANT of a
+//!    union is named at the position the request wrote it under. A create that names no
+//!    supported provider is the service's OWN `ValidationException`, whose sentence is
+//!    carried by the capital-`M` `Message` the shape declares rather than by the lowercase
+//!    `message` the constraint report travels under.
 //!
 //! The sentences and the `ResourceType` values asserted below are written out rather
 //! than read from the service's constants, so a change to either is a failure here.
@@ -1093,7 +1102,7 @@ async fn an_identifier_that_names_no_connector_is_a_404_everywhere() {
             );
             assert_eq!(
                 member(&response, "Message"),
-                "Connector not found",
+                "The specified connector does not exist.",
                 "case {case:?} at {uri}: expected the fixed sentence, got {response:?}"
             );
             assert_eq!(
@@ -1319,4 +1328,362 @@ async fn an_enrichment_start_or_stop_the_state_forbids_is_refused() {
             "case {case:?}: expected ValidationException, got {response:?}"
         );
     }
+}
+
+/// Two identifiers of the form `AzureConnectorConfiguration`'s members admit (`@length`
+/// 36..36 and the GUID `@pattern`), so a configuration carrying both breaks no rule.
+const TENANT_IDENTIFIER: &str = "11111111-2222-3333-4444-555555555555";
+const CLIENT_IDENTIFIER: &str = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+
+/// A connector identifier of the form `ConnectorIdentifier` admits (`^[a-z0-9]+$` or an
+/// ARN), so a read carrying it is refused for the member under test and nothing else.
+const CONNECTOR_IDENTIFIER: &str = "a1b2c3d4e5";
+
+/// A `CreateConnector` body whose other members all satisfy the model, so a refusal of one
+/// of them is a refusal of `configuration` alone.
+fn connector_create(configuration: Value) -> Value {
+    json!({
+        "Name": "azure-connector",
+        "RoleArn": ROLE_ARN,
+        "ConnectorConfiguration": configuration,
+    })
+}
+
+/// The configuration a create carries when it names the one provider the union declares,
+/// with both identifiers the provider's shape requires.
+fn azure_configuration() -> Value {
+    json!({ "Azure": { "TenantIdentifier": TENANT_IDENTIFIER, "ClientIdentifier": CLIENT_IDENTIFIER } })
+}
+
+/// A `ListResourcesByConnector` body whose two required members are satisfied, so a refusal
+/// of it is a refusal of the paging member alone. `Selector` names one variant of each union
+/// it reaches, and every member inside the innermost one is optional.
+fn resources_by_connector(max_results: Value) -> Value {
+    json!({
+        "ConnectorIdentifier": CONNECTOR_IDENTIFIER,
+        "Selector": { "Azure": { "Subscriptions": {} } },
+        "MaxResults": max_results,
+    })
+}
+
+/// The sentence a constraint report carries: the LOWERCASE `message` member the framework
+/// layer states its text under, which is what tells a client that layer answered rather than
+/// one of this service's own modelled shapes (whose text is in `Message`).
+fn reported(body: &Value) -> String {
+    member(body, "message")
+}
+
+/// Every clause of this endpoint's constraint report names the member's POSITION and never
+/// the value the request carried there, whatever the rule that was broken.
+///
+/// The rows span the classes a clause can be about — a value above a declared maximum, below
+/// a declared minimum, outside an enumerated type's value set, and longer than a declared
+/// length — over two paging members with different bounds and two operations, so what is
+/// pinned is the rendering rather than one member or one operation. The bounds and the value
+/// set are the model's:
+/// `smithy_query(query="operation",operation="ListConnectors,ListResourcesByConnector,\
+/// GetConnectorTelemetrySetup,CreateConnector")`.
+#[tokio::test]
+async fn every_constraint_clause_states_the_member_position_alone() {
+    let emulator = emulator();
+    let over_long_name = "a".repeat(257);
+    let rows: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "a page size above the maximum ListConnectors declares",
+            "/ListConnectors",
+            json!({ "MaxResults": 101 }),
+            "1 validation error detected: Value at 'maxResults' failed to satisfy constraint: \
+             Member must have value less than or equal to 100"
+                .to_string(),
+        ),
+        (
+            "a page size below the minimum ListConnectors declares",
+            "/ListConnectors",
+            json!({ "MaxResults": 0 }),
+            "1 validation error detected: Value at 'maxResults' failed to satisfy constraint: \
+             Member must have value greater than or equal to 1"
+                .to_string(),
+        ),
+        (
+            "a page size below the minimum ListResourcesByConnector declares",
+            "/ListResourcesByConnector",
+            resources_by_connector(json!(0)),
+            "1 validation error detected: Value at 'maxResults' failed to satisfy constraint: \
+             Member must have value greater than or equal to 1"
+                .to_string(),
+        ),
+        (
+            "a page size above the maximum ListResourcesByConnector declares",
+            "/ListResourcesByConnector",
+            resources_by_connector(json!(1001)),
+            "1 validation error detected: Value at 'maxResults' failed to satisfy constraint: \
+             Member must have value less than or equal to 1000"
+                .to_string(),
+        ),
+        (
+            "a setup format no value of the enum names",
+            "/GetConnectorTelemetrySetup",
+            json!({ "ConnectorIdentifier": CONNECTOR_IDENTIFIER, "Format": "TERRAFORM" }),
+            "1 validation error detected: Value at 'format' failed to satisfy constraint: \
+             Member must satisfy enum value set: [BICEP]"
+                .to_string(),
+        ),
+        (
+            "the enum's own value in the wrong case",
+            "/GetConnectorTelemetrySetup",
+            json!({ "ConnectorIdentifier": CONNECTOR_IDENTIFIER, "Format": "bicep" }),
+            "1 validation error detected: Value at 'format' failed to satisfy constraint: \
+             Member must satisfy enum value set: [BICEP]"
+                .to_string(),
+        ),
+        (
+            "a connector name longer than the model admits",
+            "/CreateConnector",
+            json!({
+                "Name": over_long_name,
+                "RoleArn": ROLE_ARN,
+                "ConnectorConfiguration": azure_configuration(),
+            }),
+            "1 validation error detected: Value at 'name' failed to satisfy constraint: \
+             Member must have length less than or equal to 256"
+                .to_string(),
+        ),
+    ];
+    for (case, uri, body, expected) in rows {
+        let (status, response) = call(&emulator, HOME_REGION, uri, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} {response:?}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {response:?}"
+        );
+        assert_eq!(
+            reported(&response),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            reported(&response)
+        );
+    }
+}
+
+/// A member the request left out is stated at the position the request would have written it
+/// under — every container it sits inside named, the VARIANT of a union among them — and
+/// EVERY one of them is stated, however many the request omitted.
+///
+/// The rows span what the rule generalises over: how many members were omitted, how deep they
+/// sit (a member of the operation's own input shape, and one reached through a union
+/// variant), and which operation took the request. The required members are the model's:
+/// `smithy_query(query="operation",operation="CreateConnector,CreateTelemetryRule")` and
+/// `smithy_query(query="shape",shape="ConnectorConfiguration,AzureConnectorConfiguration")`.
+#[tokio::test]
+async fn every_omitted_member_is_stated_where_the_request_would_carry_it() {
+    let emulator = emulator();
+    let rows: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "both identifiers the provider requires, omitted",
+            "/CreateConnector",
+            connector_create(json!({ "Azure": {} })),
+            "2 validation errors detected: Value at \
+             'connectorConfiguration.azure.clientIdentifier' failed to satisfy constraint: \
+             Member must not be null; Value at \
+             'connectorConfiguration.azure.tenantIdentifier' failed to satisfy constraint: \
+             Member must not be null"
+                .to_string(),
+        ),
+        (
+            "the client identifier alone, omitted",
+            "/CreateConnector",
+            connector_create(json!({ "Azure": { "TenantIdentifier": TENANT_IDENTIFIER } })),
+            "1 validation error detected: Value at \
+             'connectorConfiguration.azure.clientIdentifier' failed to satisfy constraint: \
+             Member must not be null"
+                .to_string(),
+        ),
+        (
+            "the tenant identifier alone, omitted",
+            "/CreateConnector",
+            connector_create(json!({ "Azure": { "ClientIdentifier": CLIENT_IDENTIFIER } })),
+            "1 validation error detected: Value at \
+             'connectorConfiguration.azure.tenantIdentifier' failed to satisfy constraint: \
+             Member must not be null"
+                .to_string(),
+        ),
+        (
+            "two members of the create's own input shape, omitted",
+            "/CreateConnector",
+            json!({ "ConnectorConfiguration": azure_configuration() }),
+            "2 validation errors detected: Value at 'name' failed to satisfy constraint: \
+             Member must not be null; Value at 'roleArn' failed to satisfy constraint: \
+             Member must not be null"
+                .to_string(),
+        ),
+        (
+            "both members a telemetry-rule create requires, omitted",
+            "/CreateTelemetryRule",
+            json!({}),
+            "2 validation errors detected: Value at 'rule' failed to satisfy constraint: \
+             Member must not be null; Value at 'ruleName' failed to satisfy constraint: \
+             Member must not be null"
+                .to_string(),
+        ),
+    ];
+    for (case, uri, body, expected) in rows {
+        let (status, response) = call(&emulator, HOME_REGION, uri, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} {response:?}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {response:?}"
+        );
+        assert_eq!(
+            reported(&response),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            reported(&response)
+        );
+    }
+}
+
+/// A create that names no supported provider is refused with the service's OWN
+/// `ValidationException`: the fixed sentence under the capital-`M` `Message` the shape
+/// declares, with nothing of the request in it and no clause of the constraint report.
+///
+/// The rows span the ways a request can name no provider the union declares: the member set
+/// to no variant at all, and set to one the service does not support.
+#[tokio::test]
+async fn a_create_naming_no_supported_provider_states_the_services_own_sentence() {
+    let emulator = emulator();
+    let rows: Vec<(&str, Value)> = vec![
+        ("no variant at all", json!({})),
+        (
+            "a provider the service does not support",
+            json!({ "Gcp": { "ProjectIdentifier": "telemetry" } }),
+        ),
+    ];
+    for (case, configuration) in rows {
+        let (status, response) = call(
+            &emulator,
+            HOME_REGION,
+            "/CreateConnector",
+            &connector_create(configuration),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} {response:?}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {response:?}"
+        );
+        assert_eq!(
+            member(&response, "Message"),
+            "Exactly one supported provider configuration must be set.",
+            "case {case:?}: expected the fixed sentence, got {response:?}"
+        );
+        assert_eq!(
+            reported(&response),
+            "<absent>",
+            "case {case:?}: expected no framework constraint report beside it, got {response:?}"
+        );
+    }
+}
+
+/// The report is stated for what the model refuses and for nothing else: a request whose
+/// values all sit inside their declared bounds reaches the operation that serves it, which
+/// answers it in its own words.
+///
+/// The rows are each paging member at both of its own published bounds, which is where an
+/// off-by-one in the check would show, plus the member left out altogether. A read whose
+/// connector no record answers is served all the same: its 404 is the HANDLER's answer, which
+/// is what shows the request got past the door.
+#[tokio::test]
+async fn a_request_inside_every_declared_bound_is_served() {
+    let emulator = emulator();
+    let rows: Vec<(&str, &str, Value, u16)> = vec![
+        (
+            "the smallest page ListConnectors admits",
+            "/ListConnectors",
+            json!({ "MaxResults": 1 }),
+            200,
+        ),
+        (
+            "the largest page ListConnectors admits",
+            "/ListConnectors",
+            json!({ "MaxResults": 100 }),
+            200,
+        ),
+        ("no page size at all", "/ListConnectors", json!({}), 200),
+        (
+            "the smallest page ListResourcesByConnector admits",
+            "/ListResourcesByConnector",
+            resources_by_connector(json!(1)),
+            404,
+        ),
+        (
+            "the largest page ListResourcesByConnector admits",
+            "/ListResourcesByConnector",
+            resources_by_connector(json!(1000)),
+            404,
+        ),
+    ];
+    for (case, uri, body, expected) in rows {
+        let (status, response) = call(&emulator, HOME_REGION, uri, &body).await;
+        assert_eq!(
+            status, expected,
+            "case {case:?}: expected the request to be served with {expected}, got {status} \
+             {response:?}"
+        );
+        assert_ne!(
+            error_code(&response),
+            "ValidationException",
+            "case {case:?}: expected no constraint refusal, got {response:?}"
+        );
+    }
+}
+
+/// A create the model admits is still served through the door: the connector it stores is
+/// read back through `GetConnector`, so the refusals above cannot be a layer that refuses
+/// everything.
+#[tokio::test]
+async fn a_create_the_model_admits_reaches_the_handler() {
+    let emulator = emulator();
+    let (status, created) = call(
+        &emulator,
+        HOME_REGION,
+        "/CreateConnector",
+        &connector_create(azure_configuration()),
+    )
+    .await;
+    assert_eq!(status, 201, "expected 201, got {status} {created:?}");
+    let arn = created
+        .get("Connector")
+        .and_then(|connector| connector.get("Arn"))
+        .and_then(Value::as_str)
+        .unwrap_or("<absent>")
+        .to_string();
+    let (status, read) = call(
+        &emulator,
+        HOME_REGION,
+        "/GetConnector",
+        &json!({ "ConnectorIdentifier": arn }),
+    )
+    .await;
+    assert_eq!(status, 200, "expected 200, got {status} {read:?}");
+    assert_eq!(
+        read.get("Connector")
+            .and_then(|connector| connector.get("Arn"))
+            .and_then(Value::as_str)
+            .unwrap_or("<absent>"),
+        arn,
+        "case {:?}: expected the stored connector, got {read:?}",
+        "a create the model admits"
+    );
 }

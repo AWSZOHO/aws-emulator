@@ -290,16 +290,18 @@ fn one_reading(
     Some((walk, read))
 }
 
-/// `violations` with EVERY omitted required member stated, where the read could only
-/// report the first one.
+/// `violations` with EVERY omitted required member stated, each at the position the walk
+/// spells for it, where the read could only report the first one at the position its own
+/// unwinding spelled.
 ///
 /// A no-op unless the framework's walk reported exactly one absence and this walk found
-/// more: anything else — a value outside a constraint, an absence this walk agrees is the
-/// only one, a request neither could read — keeps the framework's own violations exactly as
-/// they were reported.
+/// members of its own: anything else — a value outside a constraint, a request neither could
+/// read — keeps the framework's own violations exactly as they were reported. A walk that
+/// agrees the one absence is the only one still answers THIS walk's path for it, which is the
+/// one that names every container the member sits inside, the variant of a union among them.
 #[must_use]
 pub fn stating_every_absence(violations: Vec<Violation>, omitted: &[String]) -> Vec<Violation> {
-    if omitted.len() < 2 || !states_one_absence(&violations) {
+    if omitted.is_empty() || !states_one_absence(&violations) {
         return violations;
     }
     omitted.iter().map(|path| absence(path.clone())).collect()
@@ -482,6 +484,7 @@ impl ShapeDeserializer for Reading<'_, '_> {
     ) -> Result<(), SerdeError> {
         let at = self.at.clone();
         let walk = self.walk;
+        let variants = matches!(schema.shape_type(), ShapeType::Union);
         let stated: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
         let outcome = self.inner.read_struct(schema, &mut |member, inner| {
             walk.read_a_position();
@@ -493,7 +496,7 @@ impl ShapeDeserializer for Reading<'_, '_> {
                 at: at_member,
                 member: member.member_name().unwrap_or_default().to_string(),
             };
-            consumer(member, &mut nested)
+            within_variant(consumer(member, &mut nested), variants, member)
         });
         let stated = stated.into_inner();
         // "Exactly one variant must be set" is the rule a discriminated union carries, and
@@ -760,6 +763,35 @@ impl ShapeDeserializer for Supplying<'_> {
     }
 }
 
+/// A read that failed inside the VARIANT of a union, named by the variant it failed inside.
+///
+/// Every other container names itself as a failure travels out of it — the generated
+/// structure read, the list read and the map read each prepend their own segment
+/// (`aws_smithy_schema_server::within_member` and its siblings), which is what makes an
+/// absent member report its whole trail from the operation input inwards. A union's read is
+/// the one that prepends nothing, so a member absent from the shape a variant targets would
+/// be reported one segment short, at a position no request body carries
+/// (`<union member>.<member>` for what the caller sent as
+/// `<union member>.<variant>.<member>`). The segment is pushed here, where the variant being
+/// read is the one thing known, so the path this walk collects places exactly where the
+/// request wrote the value.
+///
+/// Only a failure that CARRIES a path is re-rooted (`within_member` touches an absent member
+/// and nothing else), and only a union contributes a variant segment, so every other read and
+/// every other failure passes through as it was raised.
+fn within_variant(
+    outcome: Result<(), SerdeError>,
+    variants: bool,
+    member: &Schema,
+) -> Result<(), SerdeError> {
+    match (outcome, variants, member.member_name()) {
+        (Err(failed), true, Some(variant)) => Err(::aws_smithy_schema_server::within_member(
+            failed, variant,
+        )),
+        (outcome, _, _) => outcome,
+    }
+}
+
 /// The dotted path of `member` inside the position at `at`, spelled the way a clause spells
 /// a member. A schema carrying no member name — a collection's own sub-member — adds no
 /// segment of its own.
@@ -806,6 +838,11 @@ fn joined(at: &str, segment: &str) -> String {
 /// refusal rendering (`Service::override_refusal` over
 /// `ErasedServiceDefinition::refusal_response`), so a refusal stating three absences and one
 /// stating a single value outside its bound are the same envelope, code and clause wording.
+///
+/// A service whose own answer to what this walk finds BESIDE the absences is a whole response
+/// — a union set other than exactly once, which no violation can carry — attaches it as a
+/// [`FurtherRefusal`] ([`StatingEveryAbsence::serving_further`]), so the wiring stays here and
+/// only the sentence is the service's.
 pub struct StatingEveryAbsence<Op: Operation> {
     /// The operation this wrapper stands in front of, carried as a type alone.
     operation: std::marker::PhantomData<fn() -> Op>,
@@ -814,6 +851,33 @@ pub struct StatingEveryAbsence<Op: Operation> {
     /// ([`ErasedOperation::auth_schemes`]), so standing in front of an operation cannot
     /// change what authentication its requests are held to.
     auth_schemes: Option<&'static [&'static str]>,
+    /// What the SERVICE answers for what this walk finds beside the absences, or `None` for
+    /// an operation whose refusals are the absences alone — in which case a request that
+    /// breaks no rule is not read a second time at all.
+    further: Option<FurtherRefusal>,
+}
+
+/// A refusal of one request that no [`Violation`] can carry, answered WHOLE by the service
+/// that attached it: a union-typed member set other than exactly once is the case this exists
+/// for, since a union's arity is no constraint and so appears in no violation list.
+///
+/// Handed the codec the request is served in — so the answer is serialized in the service's
+/// own envelope, exactly as one of its handlers' errors is — and what the request left
+/// [`Unstated`]. `None` declines, leaving the request to the layers behind the door.
+///
+/// A function POINTER, not a boxed closure: what a service answers here is a property of the
+/// service rather than of one request, so it carries no state and one table entry costs no
+/// allocation.
+pub type FurtherRefusal = fn(&dyn ServerHttpProtocol, &Unstated) -> Option<RtResponse>;
+
+/// What this wrapper refuses a request with, when it has something the sequence behind it
+/// cannot state.
+enum Unserved {
+    /// Every `@required` member the request omitted, as violations for the service's own
+    /// refusal wording.
+    Absences(Vec<Violation>),
+    /// The whole response the service's [`FurtherRefusal`] answered.
+    Answered(RtResponse),
 }
 
 impl<Op: Operation> StatingEveryAbsence<Op> {
@@ -821,12 +885,20 @@ impl<Op: Operation> StatingEveryAbsence<Op> {
     /// holds under this key.
     #[must_use]
     pub fn new(served: &dyn ErasedServiceDefinition) -> Self {
+        Self::stating(served, None)
+    }
+
+    /// The wrapper for `Op`, with `further` answering what this walk finds beside the
+    /// absences.
+    #[must_use]
+    fn stating(served: &dyn ErasedServiceDefinition, further: Option<FurtherRefusal>) -> Self {
         Self {
             operation: std::marker::PhantomData,
             auth_schemes: served
                 .routing_table()
                 .get(Op::NAME)
                 .and_then(ErasedOperation::auth_schemes),
+            further,
         }
     }
 
@@ -841,26 +913,53 @@ impl<Op: Operation> StatingEveryAbsence<Op> {
         (Op::NAME, Box::new(Self::new(served)))
     }
 
-    /// The absences this wrapper states a clause each for, and `None` for every request the
-    /// framework's own sequence already states in full.
+    /// [`serving`](Self::serving), with the service's own answer to what this walk finds
+    /// beside the absences attached ([`FurtherRefusal`]).
     ///
-    /// The re-reading walk is asked ONLY where the collecting walk reported exactly one
-    /// absence, which is where a read that stopped at the first missing member can be hiding
-    /// the others: a request with no violation at all, with several, or with one that is not
-    /// an absence pays for no second read.
-    async fn stated_absences(
+    /// Attached PER OPERATION, so an operation whose input cannot reach what `further`
+    /// answers about is registered without it and a request of it that breaks no rule is
+    /// never read a second time.
+    #[must_use]
+    pub fn serving_further(
+        served: &dyn ErasedServiceDefinition,
+        further: FurtherRefusal,
+    ) -> (&'static str, Box<dyn ErasedOperation>)
+    where
+        Op: 'static,
+    {
+        (Op::NAME, Box::new(Self::stating(served, Some(further))))
+    }
+
+    /// What this wrapper refuses `req` with, and `None` for every request the framework's own
+    /// sequence already states in full — including every one the service serves.
+    ///
+    /// The re-reading walk is asked ONLY where something can be hidden from the collecting
+    /// walk ([`worth_walking`]): exactly ONE absence, which is where a read that stopped at
+    /// the first missing member hides the rest, and NO violation at all, where a union's
+    /// arity is what is left — and that second case is also the request the service SERVES, so
+    /// it is read again only for an operation whose own answer to that arity is attached
+    /// ([`FurtherRefusal`]).
+    async fn unserved(
         protocol: &dyn ServerHttpProtocol,
         req: &RtRequest,
-    ) -> Option<Vec<Violation>> {
+        further: Option<FurtherRefusal>,
+    ) -> Option<Unserved> {
         let violations = crate::validation::refusing_violations::<Op>(protocol, req);
-        if violations.is_empty() || !worth_walking(&violations) {
+        if !worth_walking(&violations) || (violations.is_empty() && further.is_none()) {
             return None;
         }
         let unstated = unstated_members::<Op>(protocol, req).await;
-        let stated = stating_every_absence(violations, &unstated.omitted);
-        // One absence is what the framework reports for itself; more than one is what only
-        // the walk above can state.
-        (stated.len() > 1).then_some(stated)
+        let stated = stating_every_absence(violations.clone(), &unstated.omitted);
+        // Answered here only where this walk has something ELSE to say than the framework
+        // already said: more absences than the read reached, or the one it reached at the
+        // position every container it sits inside names. A request the two walks state alike
+        // is left to the framework's own sequence, which answers it in the same words.
+        if stated != violations {
+            return Some(Unserved::Absences(stated));
+        }
+        further
+            .and_then(|further| further(protocol, &unstated))
+            .map(Unserved::Answered)
     }
 }
 
@@ -873,16 +972,25 @@ impl<Op: Operation> ErasedOperation for StatingEveryAbsence<Op> {
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
             let protocol = svc.definition().wire_protocol(req).protocol();
-            if let Some(violations) = Self::stated_absences(protocol, req).await {
+            match Self::unserved(protocol, req, self.further).await {
                 // Rendered exactly as the framework renders the refusal it would have given
                 // for one of these absences: the protocol's own envelope and status, over
                 // the code and message this service words its constraint clauses with.
-                return match svc.override_refusal(&Refusal::Invalid(violations.clone())) {
-                    Some(chosen) => crate::front_door::worded_rejection(svc, req, violations, chosen),
-                    None => svc
-                        .definition()
-                        .refusal_response(ProtocolError::Invalid(violations), None, req),
-                };
+                Some(Unserved::Absences(violations)) => {
+                    return match svc.override_refusal(&Refusal::Invalid(violations.clone())) {
+                        Some(chosen) => {
+                            crate::front_door::worded_rejection(svc, req, violations, chosen)
+                        }
+                        None => svc.definition().refusal_response(
+                            ProtocolError::Invalid(violations),
+                            None,
+                            req,
+                        ),
+                    };
+                }
+                // The service answered this one whole, in its own envelope.
+                Some(Unserved::Answered(response)) => return response,
+                None => {}
             }
             // Nothing hidden here: the request is served by the generated operation, which
             // owns deserialize -> validate -> handle -> serialize and every modelled error,
@@ -908,8 +1016,77 @@ impl<Op: Operation> ErasedOperation for StatingEveryAbsence<Op> {
 
 #[cfg(test)]
 mod tests {
-    use super::{absence, joined, stating_every_absence, supplied_already, worth_walking};
+    use super::{
+        absence, joined, stating_every_absence, supplied_already, within_variant, worth_walking,
+    };
+    use aws_smithy_schema::serde::SerdeError;
+    use aws_smithy_schema::{Schema, ShapeId, ShapeType};
     use aws_smithy_schema_server::constraints::{path, Violation, ViolationKind};
+
+    /// One row of the re-rooting table: the case, the outcome one read returned, whether the
+    /// container it returned from was a union, and the position the failure then reports.
+    type Rerooted = (&'static str, Result<(), SerdeError>, bool, Option<String>);
+
+    /// A member schema named `Azure`, standing for one variant of a union.
+    const VARIANT: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "smithy.example#Configuration$Azure",
+            "smithy.example",
+            "Azure",
+        ),
+        ShapeType::Structure,
+        "Azure",
+        0,
+    );
+
+    /// The member path a failed read reports, or `None` when it reports no path.
+    fn reported(outcome: Result<(), SerdeError>) -> Option<String> {
+        match outcome {
+            Err(SerdeError::MissingMember { member_name }) => Some(member_name),
+            _ => None,
+        }
+    }
+
+    /// RULE: a read that failed inside a union VARIANT reports the variant's own segment in
+    /// front of the position it failed at, because a union's own read prepends none; a read
+    /// that failed anywhere else, and a failure carrying no position at all, are reported
+    /// exactly as they were raised.
+    #[test]
+    fn a_read_that_failed_inside_a_variant_names_the_variant() {
+        let absent = || {
+            Err(SerdeError::MissingMember {
+                member_name: "tenantIdentifier".to_string(),
+            })
+        };
+        let rows: Vec<Rerooted> = vec![
+            (
+                "an absence inside a union variant",
+                absent(),
+                true,
+                Some("azure.tenantIdentifier".to_string()),
+            ),
+            (
+                "the same absence inside a structure, which names itself",
+                absent(),
+                false,
+                Some("tenantIdentifier".to_string()),
+            ),
+            (
+                "a failure carrying no position",
+                Err(SerdeError::custom("unreadable")),
+                true,
+                None,
+            ),
+            ("a read that succeeded", Ok(()), true, None),
+        ];
+        for (case, outcome, variants, expected) in rows {
+            let stated = reported(within_variant(outcome, variants, &VARIANT));
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected the position {expected:?}, got {stated:?}"
+            );
+        }
+    }
 
     /// One row of the replacement table: the case, the violations the framework reported,
     /// the members the walk found, and the paths the refusal then states.
@@ -965,9 +1142,10 @@ mod tests {
         }
     }
 
-    /// RULE: the violations are replaced by one clause per omitted member only where the
-    /// framework reported a single absence and the walk found more; every other pairing
-    /// keeps the framework's own violations exactly as reported.
+    /// RULE: the violations are replaced by one clause per omitted member wherever the
+    /// framework reported a single absence and the walk found members of its own — so the
+    /// positions stated are the walk's, which name every container the member sits inside;
+    /// every other pairing keeps the framework's own violations exactly as reported.
     #[test]
     fn every_omitted_member_replaces_the_single_absence_and_nothing_else() {
         let one = vec![absence("entries.1.member.source".to_string())];
@@ -987,6 +1165,12 @@ mod tests {
                 one.clone(),
                 vec!["entries.1.member.source".to_string()],
                 vec!["entries.1.member.source".to_string()],
+            ),
+            (
+                "one absence the walk places inside a union variant",
+                vec![absence("connectorConfiguration.tenantIdentifier".to_string())],
+                vec!["connectorConfiguration.azure.tenantIdentifier".to_string()],
+                vec!["connectorConfiguration.azure.tenantIdentifier".to_string()],
             ),
             (
                 "one absence and a walk that found none",

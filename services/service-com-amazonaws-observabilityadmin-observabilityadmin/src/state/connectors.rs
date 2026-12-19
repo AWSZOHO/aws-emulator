@@ -52,9 +52,10 @@ pub const CONNECTOR_NAME_RESOURCE_TYPE: &str = "Name";
 pub const CONNECTOR_MANIFEST_RESOURCE_TYPE: &str = "TelemetryManifest";
 
 /// The `ResourceNotFoundException` message for a request naming a connector no record
-/// answers: fixed text, with no part of the request in it, in the form this service's
-/// other read refusals take ([`PIPELINE_NOT_FOUND_MESSAGE`]).
-pub const CONNECTOR_NOT_FOUND_MESSAGE: &str = "Connector not found";
+/// answers: fixed text, with no part of the request in it — the identifier the request
+/// carried is reported in `ResourceId`, the member modelled for it, and the sentence names
+/// the RESOURCE the request asked about rather than the value it named it by.
+pub const CONNECTOR_NOT_FOUND_MESSAGE: &str = "The specified connector does not exist.";
 
 /// The `ResourceNotFoundException` message for a read of the telemetry manifest of a
 /// connector that carries none, which `GetConnectorTelemetryManifest` documents as the
