@@ -2693,7 +2693,17 @@ pub struct MLUserDataEncryption {
     pub kms_key_id: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#PartitionIndex")]
+// `skip_validation = ["Keys", "IndexName"]`: RECORDED, the partition-index surface serves an
+// index whose key or name is outside the `@length` the type those members target declares
+// (`NameString`, length 1..255) — the registration reaches the table, which answers over the
+// table's OWN partition columns ("IndexKeys not a part of PartitionColumns", the sentence in
+// `crate::state::partition_indexes::messages`) for a key it does not partition by, whatever
+// that key's width. So the bound is not a precondition this surface enforces, and the members
+// are judged by the operation that read them.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#PartitionIndex",
+    skip_validation = ["Keys", "IndexName"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct PartitionIndex {
     pub keys: Vec<String>,

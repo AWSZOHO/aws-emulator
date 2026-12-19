@@ -163,6 +163,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx.parts());
 
+        // The registry holds a `Description` to the character set the type that member
+        // targets declares, in its own sentence naming the parameter
+        // (`crate::service::registry_description_refusal`), and answers it before the registry
+        // is resolved or written — the boundary validator cannot apply that expression, so a
+        // description outside it would otherwise be stored.
+        if let Some(message) =
+            crate::service::registry_description_refusal(Some(input.description.as_str()))
+        {
+            return Err(invalid_input(message));
+        }
+
         // The registry this update addresses is resolved first: `RegistryId` may name it by
         // name or by ARN, and a reference that names neither is a bad parameter rather than
         // a miss. The ONE resolution every schema-registry operation shares.
@@ -190,9 +201,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(registry_not_found(&input));
         };
 
-        // `Description` is `@required` and its length and pattern are refused at the
-        // boundary, so what reaches here is the description the registry carries from now
-        // on. `UpdatedTime` moves with it, because the registry itself has changed.
+        // `Description` is `@required` and its length is refused at the boundary, and its
+        // character set above, so what reaches here is the description the registry carries
+        // from now on. `UpdatedTime` moves with it, because the registry itself has changed.
         registry.description = Some(input.description.clone());
         registry.updated_time = now;
         ::tracing::info!(

@@ -127,6 +127,39 @@ pub fn invalid_data_catalog_id(catalog_id: &str) -> Option<String> {
     (!is_data_catalog_id(catalog_id)).then(|| messages::CATALOG_ID_INVALID.to_string())
 }
 
+/// The size limit the Data Catalog holds a `CatalogId` to, in BYTES: the limit the sentence
+/// it refuses one with states ([`messages::catalog_id_above_size_limit`]), which is also the
+/// maximum the member's modelled type declares (`CatalogIdString`, `@length` max 255). The
+/// catalog measures the id as the BYTES it is carried as rather than as characters, which is
+/// what that sentence states.
+pub const CATALOG_ID_SIZE_LIMIT_BYTES: usize = 255;
+
+/// The refusal a `CatalogId` past [`CATALOG_ID_SIZE_LIMIT_BYTES`] earns, or `None` for an id
+/// inside that limit.
+///
+/// What the limit is measured over is the QUALIFIED id — the account whose Data Catalog holds
+/// the catalog, the account separator, then the catalog's own path ([`child_catalog_id`], the
+/// form [`parse_catalog_reference`] reads an id apart into and the one this service names a
+/// catalog by) — because that is the id the catalog resolves and stores, whichever half the
+/// request spelled: an id naming the path alone is qualified with the account it is served
+/// for, and one that already carries an account prefix measures the same either way. So the
+/// path a request may name is the limit minus the qualification the catalog adds to it.
+///
+/// The CATALOG holds this member to that size itself, in its own sentence, rather than
+/// leaving it to the request boundary: the operations whose recordings show that sentence
+/// carry the member off the centralized constraint walk (`skip_validation` on their input
+/// shapes in `src/ops/types/`) and ask this instead, before the id is resolved — so an id
+/// past the limit is a verdict on the REQUEST, ahead of the grammar verdict
+/// ([`invalid_data_catalog_id`]) and of the catalog's own miss ([`catalog_refusal`]). An
+/// operation that models no `InvalidInputException` cannot state it, and keeps the
+/// boundary's own refusal of the member's modelled `@length`.
+pub fn catalog_id_size_refusal(catalog_id: &str) -> Option<String> {
+    let reference = parse_catalog_reference(catalog_id);
+    let qualified = child_catalog_id(&reference.account_id, &reference.name);
+    (qualified.len() > CATALOG_ID_SIZE_LIMIT_BYTES)
+        .then(|| messages::catalog_id_above_size_limit(CATALOG_ID_SIZE_LIMIT_BYTES))
+}
+
 /// The first segment of the catalog path `name` that is no catalog NAME at all, or `None`
 /// when every segment is one.
 ///
@@ -612,11 +645,16 @@ pub(super) fn glue_arn_for_account(region: &str, account_id: &str, resource: &st
 /// The AUTHORIZATION refusal alone, for the operations whose modelled error set has no
 /// entity miss in it: `CreateDatabase`, `CreateConnection`, `BatchDeleteConnection`,
 /// `SearchTables`, `GetDataCatalogEncryptionSettings`,
-/// `PutDataCatalogEncryptionSettings`, `GetCatalogImportStatus` and `ImportCatalogToGlue`
+/// `PutDataCatalogEncryptionSettings` and `ImportCatalogToGlue`
 /// model no `EntityNotFoundException`, so a catalog that does not exist cannot be reported
 /// to their callers as a missing entity — an error code outside an operation's modelled
 /// set is one no strongly typed client can map — and the one thing they can state about a
 /// `CatalogId` that is not this account's own is that the caller may not act on it.
+///
+/// `GetCatalogImportStatus` is NOT among them, though it models the same error set: RECORDED,
+/// that read judges its `CatalogId` in no way and reports the record held for it
+/// (`crate::ops::get_catalog_import_status`), while the import that WRITES into a catalog
+/// states this refusal.
 ///
 /// Every other catalog-addressed operation goes through [`catalog_refusal`], which tells
 /// the missing catalog and the foreign one apart; the sentence here is the same one that

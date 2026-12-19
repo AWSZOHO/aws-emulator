@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#GetCatalogImportStatusRequest")]
+// `skip_validation = ["CatalogId"]`: RECORDED, this read serves a `CatalogId` outside the
+// `@length` its modelled type declares (`CatalogIdString`, length 1..255) — the migration
+// status is reported for the catalog the request addressed whatever that id's width. So the
+// bound is not a precondition this surface enforces, and the member is judged by the
+// operation that read it (`crate::ops::get_catalog_import_status`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#GetCatalogImportStatusRequest",
+    skip_validation = ["CatalogId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetCatalogImportStatusInput {
     pub catalog_id: Option<String>,

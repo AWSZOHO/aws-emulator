@@ -1520,6 +1520,21 @@ pub const CATALOG_ID_INVALID: &str = "Catalog id is invalid. The catalog id must
      prepended with the account id prefix and can only contain lowercase letters, numbers, \
      underscores, and slashes.";
 
+/// A request whose `CatalogId` is LONGER than the size the Data Catalog admits for that
+/// member ([`super::CATALOG_ID_SIZE_LIMIT_BYTES`]).
+///
+/// RECORDED template: fixed text naming the member as the MODEL spells it, plus one variable
+/// part — the limit, stated as the number of BYTES the id may not exceed, which is how the
+/// catalog words this check. The id itself is withheld, so the refusal discloses nothing of
+/// the request back to it. It is a verdict on the REQUEST, so it is answered as the
+/// operation's modelled `InvalidInputException` before the catalog is resolved, ahead of both
+/// the grammar verdict ([`CATALOG_ID_INVALID`]) and the catalog miss ([`CATALOG_NOT_FOUND`]);
+/// an operation that models no such error keeps the constraint validator's own refusal of the
+/// member's modelled `@length`, which is the same bound stated in the cross-service wording.
+pub fn catalog_id_above_size_limit(limit: usize) -> String {
+    format!("CatalogId cannot exceed the size limit of {limit} bytes")
+}
+
 /// A `DeleteCatalog` whose `CatalogId` addresses the account's own Data Catalog — the
 /// catalog every account HAS, which holds the catalogs a create registers and is not
 /// one of them.

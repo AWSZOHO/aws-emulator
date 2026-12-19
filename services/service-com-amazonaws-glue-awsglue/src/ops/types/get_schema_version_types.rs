@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#GetSchemaVersionInput")]
+// `skip_validation = ["SchemaVersionId"]`: RECORDED, the registry serves a `SchemaVersionId`
+// outside the form its modelled type declares (`SchemaVersionIdString`, length 36..36 and a
+// hexadecimal `@pattern`) — the read looks the id up and answers the schema miss for an id no
+// stored version carries. So the form is not a precondition this surface enforces, and the
+// member is judged by the operation that read it (`crate::ops::get_schema_version`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#GetSchemaVersionInput",
+    skip_validation = ["SchemaVersionId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetSchemaVersionInput {
     pub schema_id: Option<SchemaId>,

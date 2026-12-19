@@ -764,7 +764,7 @@ pub fn attribute_outside_set(attributes: &[String], admitted: &[&str]) -> bool {
 pub const HASH_STRING_PATTERN: &str =
     r"^[\u0020-\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF\t]*$";
 
-/// Whether `value` satisfies [`HASH_STRING_PATTERN`].
+/// Whether `character` is one [`HASH_STRING_PATTERN`] admits.
 ///
 /// The expression admits a tab and the three Unicode ranges it spells: U+0020..U+D7FF,
 /// U+E000..U+FFFD, and the astral planes, which it writes as the UTF-16 surrogate pair
@@ -772,6 +772,14 @@ pub const HASH_STRING_PATTERN: &str =
 /// (U+10000..U+10FFFF). So every other character is outside it: a control character below
 /// U+0020 other than a tab — a newline, a carriage return — and the two non-characters
 /// U+FFFE and U+FFFF.
+fn is_modelled_text_character(character: char) -> bool {
+    matches!(character,
+        '\t' | '\u{0020}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
+}
+
+/// Whether `value` satisfies [`HASH_STRING_PATTERN`].
+///
+/// Which characters the expression admits is [`is_modelled_text_character`].
 ///
 /// It is checked HERE, in the operation that reads the member, because the boundary
 /// validator cannot: the framework's regex engine does not compile an expression spelling a
@@ -779,10 +787,28 @@ pub const HASH_STRING_PATTERN: &str =
 /// (`vendor/smithy-schema-server/src/constraints.rs`).
 #[must_use]
 pub fn is_modelled_hash_string(value: &str) -> bool {
-    value.chars().all(|character| {
-        matches!(character,
-            '\t' | '\u{0020}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
-    })
+    value.chars().all(is_modelled_text_character)
+}
+
+/// The expression `DescriptionString` — the shape every description member of this service
+/// targets — declares, as the model writes it
+/// (`smithy_query(query="shape",shape="DescriptionString")`): the ranges
+/// [`HASH_STRING_PATTERN`] spells, plus the two line-break characters a description may
+/// carry, which a name may not.
+pub const DESCRIPTION_STRING_PATTERN: &str =
+    r"^[\u0020-\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF\r\n\t]*$";
+
+/// Whether `value` satisfies [`DESCRIPTION_STRING_PATTERN`].
+///
+/// Checked here for the reason [`is_modelled_hash_string`] states — the boundary validator
+/// compiles neither expression — and the difference between the two is the line breaks: a
+/// description may be written over several lines, and every other control character is
+/// outside the expression just as it is outside a name's.
+#[must_use]
+pub fn is_modelled_description_string(value: &str) -> bool {
+    value
+        .chars()
+        .all(|character| matches!(character, '\r' | '\n') || is_modelled_text_character(character))
 }
 
 /// The constraint refusal a value outside [`HASH_STRING_PATTERN`] earns at `member_path`,
@@ -994,8 +1020,9 @@ fn named_member(path: &str) -> &str {
 /// Every violation of the set has to be one this function words, so a request that ALSO broke
 /// a constraint the validator answers keeps that envelope rather than losing the clause to
 /// this sentence; the first one states the refusal, as a service that checks its members one
-/// at a time states it. A `@pattern` violation is none of these: what the registry words here
-/// is the BOUND a member's value was outside of.
+/// at a time states it. What the registry words here is the REQUIREMENT a member's value was
+/// outside of, whichever class states it — the bound of a page size, a definition or a name,
+/// and the character set a registry's and a schema set's name is spelled from.
 fn schema_registry_bound_message(operation: &str, violations: &[Violation]) -> Option<String> {
     if violations.is_empty()
         || !violations
@@ -1051,8 +1078,42 @@ fn registry_bound_message(operation: &str, violation: &Violation) -> Option<Stri
                 named_member(path),
             ))
         }
+        // A registry's or a schema set's NAME carrying a character the type they are named by
+        // does not admit (`SchemaRegistryNameString`'s `@pattern`), stated with the member the
+        // request carried it at and the value withheld. RECORDED: the registry answers this in
+        // the operation's own class, exactly as it answers the bound above, so the two checks
+        // of one member read as one API's.
+        (path, ViolationKind::Pattern(_))
+            if SCHEMA_REGISTRY_NAME_PATHS.contains(&named_member(path))
+                && SCHEMA_REGISTRY_NAME_OPERATIONS.contains(&operation) =>
+        {
+            Some(crate::state::messages::parameter_value_not_valid(
+                named_member(path),
+            ))
+        }
         _ => None,
     }
+}
+
+/// The PARAMETER the schema registry names a `Description` by in its own refusal sentence,
+/// which is that member spelled as the registry's API spells a parameter.
+const DESCRIPTION_PARAMETER: &str = "description";
+
+/// The registry's own refusal of a `Description` carrying a character the type that member
+/// targets does not admit ([`is_modelled_description_string`]), or `None` for one inside the
+/// expression and for a request that carries none.
+///
+/// RECORDED: the registry answers this in the operation's own `InvalidInputException`,
+/// carrying the same sentence it refuses a NAME outside its own character set with
+/// ([`registry_bound_message`]) — so one API words one check once, over the member it is
+/// about. It is asked in the operation that reads the member, for the reason
+/// [`is_modelled_hash_string`] states: the boundary validator compiles neither expression,
+/// and a pattern it cannot compile admits every value.
+#[must_use]
+pub fn registry_description_refusal(description: Option<&str>) -> Option<String> {
+    description
+        .filter(|description| !is_modelled_description_string(description))
+        .map(|_| crate::state::messages::parameter_value_not_valid(DESCRIPTION_PARAMETER))
 }
 
 // ---------------------------------------------------------------------------

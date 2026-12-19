@@ -8,7 +8,9 @@
 //! identity is reported in place of the person who initiated a migration — and the instant
 //! that status was stamped, which is the instant an `ImportCatalogToGlue` was served here
 //! where one was. A pure read — it stores nothing, so two reads with no import between
-//! them answer the same.
+//! them answer the same — and one that refuses no `CatalogId`: the record is reported for
+//! the id the request names, and an id no import has migrated reports the completion the
+//! service states by default.
 //!
 //! ## Shape of an operation
 //!
@@ -76,17 +78,12 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `GetCatalogImportStatusError` alias below. `AccessDeniedException`
-// comes with the extra_errors list because a `CatalogId` of another account is refused
-// as unauthorized, exactly as the other catalog-addressed reads of this service refuse
-// one.
-#[smithy_macros::operation_error(
-    "com.amazonaws.glue#GetCatalogImportStatus",
-    extra_errors = ["AccessDeniedException"]
-)]
+// here — hence the `GetCatalogImportStatusError` alias below. The model declares no client
+// error for this read, and it needs none: RECORDED, the status is reported for whatever
+// `CatalogId` the request names, so there is no input this read refuses.
+#[smithy_macros::operation_error("com.amazonaws.glue#GetCatalogImportStatus")]
 #[derive(Debug)]
 pub enum GetCatalogImportStatusErrorModeled {
-    AccessDeniedException(AccessDeniedException),
     InternalServiceException(InternalServiceException),
     OperationTimeoutException(OperationTimeoutException),
 }
@@ -140,7 +137,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetCatalogImportStatusErrorModeled::InternalServiceException(
@@ -152,22 +149,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
-        // A `CatalogId` this emulator holds no Data Catalog under names another account's
-        // catalog, which is reachable only through that catalog's own resource policy: the
-        // caller holds no grant on it, so the read is refused as unauthorized before any
-        // status is reported (see `crate::state::foreign_catalog_refusal`).
-        if let Some(message) = crate::state::foreign_catalog_refusal(
-            &catalog_id,
-            &crate::state::request_region(ctx.parts()),
-            Self::NAME,
-        ) {
-            return Err(GetCatalogImportStatusErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: Some(message),
-                },
-            )
-            .into());
-        }
+        // RECORDED: this read judges the `CatalogId` it was given in no way at all — neither
+        // its size (the member is off the centralized constraint walk, `skip_validation` on
+        // this operation's input shape in `src/ops/types/`), nor its grammar, nor which
+        // account's Data Catalog it addresses. It reports the migration record held for that
+        // id, and an id no import has migrated reports the completion the service states by
+        // default, which is what the whole surface answers for a catalog nothing was imported
+        // into. The WRITE that migrates a catalog (`crate::ops::import_catalog_to_glue`) is
+        // the surface that judges whose catalog it is, because it stores into it.
 
         // Reporting only: the migration record comes out of the store exactly as the last
         // import left it, and a catalog no import has migrated reports its completion

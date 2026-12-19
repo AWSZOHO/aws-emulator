@@ -193,6 +193,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx.parts());
 
+        // The registry holds a `Description` to the character set the type that member
+        // targets declares, in its own sentence naming the parameter
+        // (`crate::service::registry_description_refusal`), and answers it before the schema
+        // set is resolved or written — the boundary validator cannot apply that expression,
+        // so a description outside it would otherwise be stored.
+        if let Some(message) =
+            crate::service::registry_description_refusal(input.description.as_deref())
+        {
+            return Err(invalid_input(message));
+        }
+
         // The schema set this update addresses is resolved first: `SchemaId` may name it by
         // name or by ARN, and a reference that names neither is a bad parameter rather than
         // a miss. The ONE resolution every schema-registry operation shares.

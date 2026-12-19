@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#CreatePartitionIndexRequest")]
+// `skip_validation` over every member this request ADDRESSES its index by: RECORDED, the
+// partition-index surface serves a value outside the `@length` the type those members target
+// declares (`NameString`/`CatalogIdString`, length 1..255) — the request reaches the catalog
+// lookup, which answers the entity miss for a name no database or table is held under. So the
+// bound is not a precondition this surface enforces, and the members are judged by the
+// operation that read them (`crate::ops::create_partition_index`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#CreatePartitionIndexRequest",
+    skip_validation = ["CatalogId", "DatabaseName", "TableName"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreatePartitionIndexInput {
     pub catalog_id: Option<String>,

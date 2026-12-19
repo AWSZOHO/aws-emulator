@@ -244,6 +244,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
         let region = crate::state::request_region(ctx.parts());
+        // The SIZE of the `CatalogId` is the catalog's own check, stated in its own sentence
+        // and measured before the id is resolved: the member is off the centralized
+        // constraint walk on this operation (`skip_validation` on its input shape in
+        // `src/ops/types/`), because the catalog refuses an id past the limit itself
+        // (`crate::state::catalog_id_size_refusal`) rather than through the boundary's
+        // cross-service wording.
+        if let Some(message) = crate::state::catalog_id_size_refusal(&catalog_id) {
+            return Err(CreatePartitionIndexErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
         // The CATALOG the request addresses is resolved and judged BEFORE the database and
         // the table inside it are looked up, so a request addressing no catalog this endpoint
         // serves is never reported as a missing database: a `CatalogId` that is no Data

@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#DeleteConnectionRequest")]
+// `skip_validation = ["ConnectionName"]`: RECORDED, the delete serves a connection name
+// outside the `@length` its modelled type declares (`NameString`, length 1..255) — the
+// request reaches the lookup, which answers the connection miss. `CatalogId` keeps the
+// boundary's walk: this operation models no `InvalidInputException`, so it cannot state the
+// catalog's own size sentence (`crate::state::catalog_id_size_refusal`), and the recording
+// shows that member refused in the cross-service constraint wording instead.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#DeleteConnectionRequest",
+    skip_validation = ["ConnectionName"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DeleteConnectionInput {
     pub catalog_id: Option<String>,

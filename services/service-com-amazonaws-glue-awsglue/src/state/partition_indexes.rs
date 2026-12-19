@@ -181,6 +181,14 @@ pub enum IndexDeleteRefusal {
 pub mod messages {
     use super::MAX_INDEXES_PER_TABLE;
 
+    /// An index whose `Keys` carries a key with NO value at all — a member supplied empty.
+    ///
+    /// RECORDED constant, and the whole message: an index key names a partition column of the
+    /// table, and nothing names no column, so the catalog states the requirement itself rather
+    /// than reporting a column it could not find. It names neither the index, the table nor the
+    /// position in the list — there is no value to name.
+    pub const KEY_NULL_OR_EMPTY: &str = "Key cannot be null or empty.";
+
     /// A key an index names that the table does not partition by: an index indexes "the name
     /// of a partition key" (`KeySchemaElement$Name`), so a column that is not one of the
     /// table's partition keys names nothing to index.
@@ -673,6 +681,13 @@ pub fn resolve_indexes(
         let mut keys: Vec<KeySchemaElement> = Vec::new();
         let mut named: HashSet<&str> = HashSet::new();
         for key in &index.keys {
+            // The same requirement the registration on an existing table states
+            // ([`resolve_index`]): a key with no value names no partition column.
+            if key.is_empty() {
+                return Err(IndexRefusal::Invalid(
+                    messages::KEY_NULL_OR_EMPTY.to_string(),
+                ));
+            }
             if !named.insert(key.as_str()) {
                 return Err(IndexRefusal::Invalid(messages::key_named_twice(
                     table_name,
@@ -786,6 +801,16 @@ pub fn resolve_index(
 
     let mut named: HashSet<&str> = HashSet::new();
     for key in &index.keys {
+        // A key with no value at all names no partition column, so the catalog states the
+        // requirement itself ahead of the columns it could not resolve: the member is off the
+        // centralized constraint walk (`skip_validation` on `PartitionIndex` in
+        // `src/ops/types/`), because the surface serves a key past that member's modelled
+        // maximum.
+        if key.is_empty() {
+            return Err(IndexRefusal::Invalid(
+                messages::KEY_NULL_OR_EMPTY.to_string(),
+            ));
+        }
         if !named.insert(key.as_str()) {
             return Err(IndexRefusal::Invalid(messages::key_named_twice(
                 table_name,

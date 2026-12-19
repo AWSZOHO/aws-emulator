@@ -238,6 +238,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx.parts());
 
+        // The registry holds a `Description` to the character set the type that member
+        // targets declares, in its own sentence naming the parameter
+        // (`crate::service::registry_description_refusal`), and answers it before anything is
+        // resolved or written — the boundary validator cannot apply that expression, so a
+        // description outside it would otherwise be stored.
+        if let Some(message) =
+            crate::service::registry_description_refusal(input.description.as_deref())
+        {
+            return Err(CreateSchemaErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
         // Which registry this create writes into. A `RegistryId` the caller sent must
         // resolve ("One of RegistryArn or RegistryName has to be provided"); no
         // `RegistryId` at all means the default registry, which this operation documents.

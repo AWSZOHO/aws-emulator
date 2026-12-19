@@ -178,6 +178,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx.parts());
 
+        // The registry holds a `Description` to the character set the type that member
+        // targets declares, in its own sentence naming the parameter
+        // (`crate::service::registry_description_refusal`), and answers it before anything is
+        // written — the boundary validator cannot apply that expression, so a description
+        // outside it would otherwise be stored.
+        if let Some(message) =
+            crate::service::registry_description_refusal(input.description.as_deref())
+        {
+            return Err(CreateRegistryErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // Everything the clock already owed the stored registries is materialised first, so a

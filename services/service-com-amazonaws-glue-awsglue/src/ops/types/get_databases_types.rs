@@ -16,9 +16,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 // enum, or an attribute that is no member of the attribute enum, is a Glue input error
 // (`InvalidInputException`, prose in `Message`) rather than the cross-service
 // `ValidationException`. The handler judges both (`crate::ops::get_databases`).
+//
+// `MaxResults` carries it for the reason `GetTablesRequest`'s own `MaxResults` does:
+// RECORDED, this listing SERVES a page size past the `@range` its modelled type declares — the
+// page is answered at the ceiling the listing publishes ([`crate::ops::get_databases`] clamps
+// it), so that range is not a precondition this surface enforces. `CatalogId` carries it
+// because the CATALOG holds that member to its own size itself, in its own sentence
+// (`crate::state::catalog_id_size_refusal`), which this operation models the error for.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#GetDatabasesRequest",
-    skip_validation = ["ResourceShareType", "AttributesToGet"]
+    skip_validation = ["ResourceShareType", "AttributesToGet", "MaxResults", "CatalogId"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct GetDatabasesInput {

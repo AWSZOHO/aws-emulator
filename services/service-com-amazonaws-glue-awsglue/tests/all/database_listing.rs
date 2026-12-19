@@ -535,31 +535,32 @@ async fn a_catalog_nothing_wrote_into_lists_the_one_it_carries_and_another_accou
     );
 }
 
+/// RECORDED: this listing SERVES a page size outside the `@range` its modelled type declares —
+/// the page is answered at the ceiling the listing publishes rather than refused — so the range
+/// bounds the request model and not what the surface accepts. Each published bound is served
+/// too, and every page carries the databases the catalog holds.
 #[tokio::test]
-async fn max_results_is_served_at_its_published_bounds_and_refused_past_them() {
+async fn max_results_is_served_at_and_past_its_modelled_bounds() {
     let router = emulator();
     given_database(&router, &json!({ "Name": "bounded_db" })).await;
 
-    // `MaxResults` targets `CatalogGetterPageSize`, range 1..100.
-    for accepted in [1, 100] {
+    // `MaxResults` targets `CatalogGetterPageSize`, range 1..100: the rows sit at both
+    // published bounds, below the minimum, one past the maximum and far past it.
+    for page_size in [0, 1, 100, 101, 1_000] {
         let (status, body) = call(
             &router,
             "GetDatabases",
-            &json!({ "MaxResults": accepted }),
+            &json!({ "MaxResults": page_size }),
         )
         .await;
         assert_eq!(
             status, 200,
-            "case MaxResults {accepted}: a published bound must be served, got {status} with \
-             {body}"
+            "case MaxResults {page_size}: the page size must be served, got {status} with {body}"
         );
-    }
-    for refused in [0, 101] {
-        let (status, body) = call(&router, "GetDatabases", &json!({ "MaxResults": refused })).await;
-        assert_eq!(
-            status, 400,
-            "case MaxResults {refused}: a value outside the modelled range must be refused, \
-             got {status} with {body}"
+        assert!(
+            !listed_names(&body).is_empty(),
+            "case MaxResults {page_size}: the page must carry the databases the catalog holds, \
+             got {body}"
         );
     }
 }

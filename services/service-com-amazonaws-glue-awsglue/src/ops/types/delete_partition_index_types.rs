@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#DeletePartitionIndexRequest")]
+// `skip_validation` over every member this request addresses its index by, for the reason
+// `CreatePartitionIndexRequest` carries it: the surface serves a value outside the `@length`
+// those members' types declare, so the request reaches the lookup and the operation that read
+// them answers (`crate::ops::delete_partition_index`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#DeletePartitionIndexRequest",
+    skip_validation = ["CatalogId", "DatabaseName", "TableName", "IndexName"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DeletePartitionIndexInput {
     pub catalog_id: Option<String>,

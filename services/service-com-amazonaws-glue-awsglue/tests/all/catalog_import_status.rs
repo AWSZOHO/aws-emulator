@@ -12,8 +12,9 @@
 //! identity is never put in their place. A Data Catalog this account holds is a Glue Data
 //! Catalog, so its migration is complete whether an import ran against it or not; an
 //! import stamps the instant the status reports; the read reports, so it never changes what
-//! a later read sees; and a `CatalogId` this account does not hold is refused by both
-//! operations rather than served or created.
+//! a later read sees; and a `CatalogId` this account does not hold is refused by the IMPORT,
+//! which writes into the catalog it names, while the READ judges that member in no way and
+//! reports the record held for it.
 //!
 //! Each suite is a TABLE whose rows differ along what the rule generalises over: whether
 //! the request names its `CatalogId` or lets it default, whether an import has run, how
@@ -250,54 +251,67 @@ async fn a_later_import_replaces_the_recorded_migration() {
     }
 }
 
-/// A `CatalogId` this emulator holds no Data Catalog under belongs to another account, so
-/// both operations refuse it with HTTP 400 `AccessDeniedException` naming the catalog the
-/// request addressed — and the refused import writes nothing, so this account's own catalog
-/// reports no migration of its own.
+/// A `CatalogId` this emulator holds no Data Catalog under belongs to another account, so the
+/// IMPORT — which writes into the catalog it names — refuses it with HTTP 400
+/// `AccessDeniedException` naming the catalog the request addressed, and writes nothing, so
+/// this account's own catalog reports no migration of its own.
+///
+/// The READ is the other side of that rule, and RECORDED as such: it judges the `CatalogId` it
+/// is given in no way at all — it reports the record held for that id, which for an id no
+/// import has migrated is the completion the service states by default — so the same ids it
+/// refuses the import are SERVED by the status read.
 #[tokio::test]
-async fn a_catalog_id_this_account_does_not_hold_is_refused_by_both_operations() {
+async fn a_catalog_id_this_account_does_not_hold_is_refused_by_the_import_and_served_by_the_read()
+{
     // Ids that are not this emulator's account: another twelve-digit account, a shorter
-    // one, and a name-shaped id.
-    let foreign_ids = ["210987654321", "1234", "other-catalog"];
+    // one, a name-shaped id, and a long one the member's modelled length still admits.
+    let foreign_ids = [
+        "210987654321".to_string(),
+        "1234".to_string(),
+        "other-catalog".to_string(),
+        format!("other-catalog-{}", "x".repeat(200)),
+    ];
 
-    for foreign in foreign_ids {
+    for foreign in &foreign_ids {
         let router = emulator();
         let stamped_before = assert_service_authored(
             &format!("{foreign:?} before the refusals"),
             &import_status(&router, &json!({})).await,
         );
 
-        let requests: Vec<(&str, Value)> = vec![
-            ("GetCatalogImportStatus", json!({ "CatalogId": foreign })),
-            ("ImportCatalogToGlue", json!({ "CatalogId": foreign })),
-        ];
+        let (status, body) = call(
+            &router,
+            "ImportCatalogToGlue",
+            &json!({ "CatalogId": foreign }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {foreign:?}: expected the import to answer 400, got {status} with {body}"
+        );
+        assert!(
+            error_code(&body).contains("AccessDeniedException"),
+            "case {foreign:?}: expected AccessDeniedException from the import, got {body}"
+        );
+        let message = error_message(&body);
+        assert!(
+            message.contains(foreign.as_str()),
+            "case {foreign:?}: the refusal is built from the request, so it must name the \
+             CatalogId it refused, got {message:?}"
+        );
 
-        for (operation, request) in &requests {
-            let (status, body) = call(&router, operation, request).await;
-            assert_eq!(
-                status, 400,
-                "case {foreign:?} / {operation}: expected 400, got {status} with {body}"
-            );
-            assert!(
-                error_code(&body).contains("AccessDeniedException"),
-                "case {foreign:?} / {operation}: expected AccessDeniedException, got {body}"
-            );
-            let message = error_message(&body);
-            assert!(
-                message.contains(foreign),
-                "case {foreign:?} / {operation}: the refusal is built from the request, so it \
-                 must name the CatalogId it refused, got {message:?}"
-            );
-        }
+        // The READ of the same id is served, and reports the catalog's default record.
+        let reported = import_status(&router, &json!({ "CatalogId": foreign })).await;
+        assert_service_authored(&format!("the read of {foreign:?}"), &reported);
 
         // The refused import stored nothing: this account's catalog still carries the
         // status it had before, stamp and all.
-        let reported = import_status(&router, &json!({})).await;
-        let stamped_after = assert_service_authored(&format!("{foreign:?}"), &reported);
+        let own = import_status(&router, &json!({})).await;
+        let stamped_after = assert_service_authored(&format!("{foreign:?}"), &own);
         assert_eq!(
             stamped_after, stamped_before,
             "case {foreign:?}: a refused import must leave this account's catalog alone; \
-             expected the stamp {stamped_before}, got {reported}"
+             expected the stamp {stamped_before}, got {own}"
         );
     }
 }
