@@ -493,6 +493,43 @@ pub(super) fn withholds_call(
     ))
 }
 
+/// Whether those documents withhold the call `action` on a resource that is NAMED BY SEVERAL
+/// ARN FORMS — the forms `forms` lists, every one of which names the same thing.
+///
+/// A policy is written with whichever form its author reached for, so a resource several ARNs
+/// name is granted by a statement carrying any of them: the call is withheld only while no form
+/// of it is permitted. An explicit `Deny` about ANY form withholds it whatever another form is
+/// granted, because a deny written with one spelling of a resource is a deny about that
+/// resource — the order IAM decides in, where "an explicit deny in any policy overrides any
+/// allows".
+///
+/// `None` for the same reason [`withholds_call`] answers `None`: nothing of the kind can be
+/// shown about the role. The DECISION per form is that same [`call_is_withheld`], so one form
+/// and a single-resource call are decided alike.
+pub(super) fn withholds_call_on_any_form(
+    iam: &IamState,
+    role_arn: &str,
+    action: &str,
+    forms: &[String],
+) -> Option<bool> {
+    let role = RolePolicies::read(iam, role_arn)?;
+    let decided = |resource: &String| {
+        iam::identity_decision_prepared(&role.documents, &iam::Request::new(action, resource, &[]))
+    };
+    if forms.iter().any(|form| decided(form) == Decision::Denied) {
+        return Some(true);
+    }
+    Some(forms.iter().all(|resource| {
+        call_is_withheld(
+            &role.documents,
+            role.boundary.as_deref(),
+            role.uncarried,
+            action,
+            resource,
+        )
+    }))
+}
+
 /// The identity-based documents in force on ONE role, read ONCE: a decision about several
 /// calls of the same role — the reads consuming one event source takes — walks these rather
 /// than parsing the store's documents again per call.

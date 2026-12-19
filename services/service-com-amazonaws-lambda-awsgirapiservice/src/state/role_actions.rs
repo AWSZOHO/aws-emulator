@@ -17,7 +17,7 @@
 //! is withheld on evidence this emulator does not have: a role the IAM store holds no record
 //! for, and a store that cannot be read at all, show nothing and withhold nothing.
 
-use super::event_source_authorization::{withholds_call, IamState};
+use super::event_source_authorization::{withholds_call, withholds_call_on_any_form, IamState};
 
 /// The FIRST of `actions` the role `role_arn` may not perform on `resource`, or `None` when
 /// it may perform all of them — or when nothing of the kind can be shown.
@@ -34,5 +34,23 @@ pub(super) fn withheld_action(
     actions
         .iter()
         .find(|(action, _)| withholds_call(iam, role_arn, action, resource).unwrap_or(false))
+        .map(|(_, named)| *named)
+}
+
+/// [`withheld_action`] for a call whose resource is named by SEVERAL ARN forms, every one of
+/// which names the same thing: a statement carrying any of them is a statement about that
+/// resource ([`withholds_call_on_any_form`], which also states how a `Deny` written with one
+/// form is read).
+pub(super) fn withheld_action_on_any_form(
+    iam: &IamState,
+    role_arn: &str,
+    forms: &[String],
+    actions: &[(String, &'static str)],
+) -> Option<&'static str> {
+    actions
+        .iter()
+        .find(|(action, _)| {
+            withholds_call_on_any_form(iam, role_arn, action, forms).unwrap_or(false)
+        })
         .map(|(_, named)| *named)
 }

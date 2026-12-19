@@ -22,6 +22,16 @@
 //! not an invocation failure: the answer to `Invoke` is the handler's, whatever became of
 //! the log.
 //!
+//! Each of those calls is judged against the resource IT is made on, in every ARN form that
+//! names that resource: the function's own log group for the group-level create
+//! ([`group_arn_forms`]), and a stream of that group for the two calls that open and write one
+//! ([`stream_arn_forms`]). A log group is named by two ARNs — the group on its own and the
+//! group with everything under it — and a grant on a group is a grant on the streams it holds,
+//! so a least-privilege role whose logs statement is scoped to the function's own group, or to
+//! a stream ARN inside it, delivers that function's log exactly as a wildcard grant does. A
+//! statement scoped to ANOTHER group names none of those resources and so delivers nothing
+//! here, which is what the scope of such a grant is worth.
+//!
 //! That decision belongs to the RUN: it is read off the role once, when the invocation is
 //! accepted and before the handler runs ([`log_target`], which every invocation surface calls
 //! to build the run's [`LogTarget`]), and the lines a run wrote are its own from then on. So
@@ -88,7 +98,8 @@ pub struct LogEvent {
 pub struct LogGrants {
     /// `logs:CreateLogGroup` on the function's log group.
     pub create_log_group: bool,
-    /// `logs:CreateLogStream` on it.
+    /// `logs:CreateLogStream` on that group's streams, which is what the call that opens one
+    /// is made on.
     pub create_log_stream: bool,
     /// `logs:PutLogEvents` on its streams.
     pub put_log_events: bool,
@@ -165,30 +176,59 @@ fn grants<Eng: Send + Sync + 'static>(
         };
     };
     let iam = iam.lock();
-    // The resource each call is made on, as CloudWatch Logs' own IAM reference names it: a
-    // group-level call on the group, and a write on the group's streams. The grant AWS's own
-    // `AWSLambdaBasicExecutionRole` carries — the group's ARN with its streams under it —
-    // covers both.
-    let group = ::engine::emulator_arn(LOGS_NAMESPACE, region, &format!("log-group:{log_group}:*"));
-    let streams = ::engine::emulator_arn(
-        LOGS_NAMESPACE,
-        region,
-        &format!("log-group:{log_group}:log-stream:*"),
-    );
+    // The resource each call is made on: the function's own log group for the group-level
+    // create, and a stream of that group for the two calls that open and write one — each in
+    // EVERY ARN form that names it ([`group_arn_forms`], [`stream_arn_forms`]), because a
+    // policy is written with whichever of those forms its author reached for. The grant AWS's
+    // own `AWSLambdaBasicExecutionRole` carries — the group's ARN with its streams under it —
+    // covers all three calls, and so does a grant written on the group itself.
+    let group = group_arn_forms(region, log_group);
+    let streams = stream_arn_forms(region, log_group);
     // The decision over them is the one reading of the documents in force on a role this
     // crate states (`crate::state::role_actions` over
     // `crate::state::event_source_authorization`), so this gate and the ones on an event
     // source, a VPC attachment and an invocation record's destination answer alike. A role
     // nothing is known about withholds nothing, which leaves the call to be made.
-    let may = |action: &'static str, resource: &str| {
+    let may = |action: &'static str, forms: &[String]| {
         let asked = [(format!("{LOGS_NAMESPACE}:{action}"), action)];
-        crate::state::role_actions::withheld_action(&iam, role_arn, resource, &asked).is_none()
+        crate::state::role_actions::withheld_action_on_any_form(&iam, role_arn, forms, &asked)
+            .is_none()
     };
     LogGrants {
         create_log_group: may(CREATE_LOG_GROUP, &group),
-        create_log_stream: may(CREATE_LOG_STREAM, &group),
+        create_log_stream: may(CREATE_LOG_STREAM, &streams),
         put_log_events: may(PUT_LOG_EVENTS, &streams),
     }
+}
+
+/// Every ARN form that names the log GROUP `log_group` of `region`: the group on its own, and
+/// the group together with everything under it — the `:*` form a client reads a group's `arn`
+/// off `DescribeLogGroups` in. Both name the SAME group, so a statement carrying either is a
+/// statement about it.
+fn group_arn_forms(region: &str, log_group: &str) -> Vec<String> {
+    vec![
+        ::engine::emulator_arn(LOGS_NAMESPACE, region, &format!("log-group:{log_group}")),
+        ::engine::emulator_arn(LOGS_NAMESPACE, region, &format!("log-group:{log_group}:*")),
+    ]
+}
+
+/// Every ARN form that names A STREAM OF that group, which is what the two calls that open and
+/// write an invocation's stream are made on: the stream form scoped inside the group, beside
+/// the group's own forms ([`group_arn_forms`]) — a grant on a log group is a grant on the
+/// streams it holds, which is what makes a least-privilege grant written on the function's own
+/// group deliver that function's log.
+///
+/// The stream form names the group's streams rather than ONE of them: which stream a run writes
+/// to belongs to the execution environment that serves it, and is settled after this reading is
+/// taken, so the group's streams are the narrowest resource this decision can be about.
+fn stream_arn_forms(region: &str, log_group: &str) -> Vec<String> {
+    let mut forms = vec![::engine::emulator_arn(
+        LOGS_NAMESPACE,
+        region,
+        &format!("log-group:{log_group}:log-stream:*"),
+    )];
+    forms.extend(group_arn_forms(region, log_group));
+    forms
 }
 
 /// The events of one run's log: the opening frame at the instant the run started, the
