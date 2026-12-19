@@ -287,12 +287,9 @@ impl Edit {
                 403,
                 Some("MissingAuthenticationTokenException".to_owned()),
                 None,
-                // The one default body the endpoint terminates with a newline; the
-                // customization deployed below renders its own template with none.
-                format!(
-                    "{}\n",
-                    gateway_body("message", "\"Missing Authentication Token\"")
-                ),
+                // The uncustomized body of this response type: the rendered document and
+                // nothing after it, like the customization deployed below.
+                gateway_body("message", "\"Missing Authentication Token\""),
             ),
             _ => (200, None, None, SERVED_BODY.to_owned()),
         }

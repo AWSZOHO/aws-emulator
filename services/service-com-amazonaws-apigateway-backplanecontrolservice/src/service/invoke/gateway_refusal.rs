@@ -466,25 +466,6 @@ pub(super) const SERVICE_SERIALIZED_RESPONSE_TYPES: [&str; 6] = [
     DEFAULT_5XX,
 ];
 
-/// The gateway response types whose own DEFAULT body API Gateway TERMINATES with a single
-/// newline.
-///
-/// A gateway response body is the bytes the endpoint sends, and the endpoint does not write
-/// every one of them the same way: the body it renders from a developer's own
-/// `responseTemplates` is that template rendered and nothing after it, and so is the default
-/// body of all but the response type below, whose uncustomized body the endpoint writes with a
-/// terminating `\n` after the closing brace. A client comparing or hashing the refusal sees
-/// the bytes the service sends, so the terminator is part of the rendering rather than
-/// something a reader is expected to trim.
-///
-/// One list, read by [`default_refusal_body`] beside
-/// [`SERVICE_SERIALIZED_RESPONSE_TYPES`], so which types are terminated is stated once.
-pub(super) const NEWLINE_TERMINATED_RESPONSE_TYPES: [&str; 1] = [MISSING_AUTHENTICATION_TOKEN_TYPE];
-
-/// The line terminator [`NEWLINE_TERMINATED_RESPONSE_TYPES`] appends to the default body of
-/// the types it names.
-pub(super) const DEFAULT_BODY_TERMINATOR: &str = "\n";
-
 /// The gateway response type an over-sized payload is refused through; see
 /// [`request_too_large`].
 pub(super) const REQUEST_TOO_LARGE_TYPE: &str = "REQUEST_TOO_LARGE";
@@ -1183,10 +1164,10 @@ fn mapped_gateway_parameter(value: &str, call: Option<&TemplateInputs>) -> Optio
 /// what API Gateway sends: the bodies the service serializes itself carry a space after the
 /// separator ([`SERVICE_SERIALIZED_RESPONSE_TYPES`], written by [`serialized_envelope`]),
 /// while the ones its GATEWAY-RESPONSE template renders carry none, so a client comparing or
-/// hashing the payload sees the bytes the service sends. The TERMINATOR is part of it too:
-/// the default body of a response type the endpoint terminates
-/// ([`NEWLINE_TERMINATED_RESPONSE_TYPES`]) carries one `\n` after the rendered document, and
-/// every other default body is the document and nothing after it.
+/// hashing the payload sees the bytes the service sends. Nothing follows the rendered
+/// document: a gateway response body is the template's rendering and no line terminator after
+/// it, whichever response type it is answered through and whether the api customized the
+/// template or the endpoint rendered its own default.
 /// The member name is written as a JSON string and the sentence is quoted the way that
 /// serializer quotes one ([`serialized_sentence`]).
 pub(super) fn default_refusal_body(refusal: &GatewayRefusal) -> Vec<u8> {
@@ -1204,12 +1185,7 @@ pub(super) fn default_refusal_body(refusal: &GatewayRefusal) -> Vec<u8> {
     // The message as the response type's own default template renders it, so a class the
     // gateway sets none for answers the JSON `null` that template produces.
     let message = refusal.quoted_message();
-    let terminator = if NEWLINE_TERMINATED_RESPONSE_TYPES.contains(&refusal.response_type) {
-        DEFAULT_BODY_TERMINATOR
-    } else {
-        ""
-    };
-    format!("{{{member}:{message}}}{terminator}").into_bytes()
+    format!("{{{member}:{message}}}").into_bytes()
 }
 
 /// One sentence under one member, serialized the way API Gateway serializes a body it

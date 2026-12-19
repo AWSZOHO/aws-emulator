@@ -60,9 +60,8 @@ const BAD_GATEWAY: u16 = 502;
 /// The document the endpoint answers a request that addresses no method of the deployment
 /// with, as that gateway response type's own default template renders it: the COMPACT
 /// serialization — no space after the member separator, which is what tells this rendering
-/// from the one the service writes itself — followed by the single newline the endpoint
-/// terminates this response type's own default body with.
-const NO_SUCH_METHOD_BODY: &str = "{\"message\":\"Missing Authentication Token\"}\n";
+/// from the one the service writes itself — with nothing after the document.
+const NO_SUCH_METHOD_BODY: &str = r#"{"message":"Missing Authentication Token"}"#;
 
 /// The media type every one of those answers declares.
 const JSON: &str = "application/json";
@@ -294,8 +293,8 @@ async fn a_proxy_integration_fault_carries_the_services_own_envelope_and_frames_
     // The two renderings are distinct ON THE WIRE, weighed on the bytes those rows were really
     // answered with: the document the gateway serializes ITSELF carries the space after the
     // member separator, while the one its gateway response's own default template rendered is
-    // the compact rendering of the same kind of document — followed, for the one response type
-    // the endpoint terminates, by that type's own newline and nothing else.
+    // the compact rendering of the same kind of document — and neither carries anything after
+    // the document.
     let rendering = |case: &str| -> (String, String) {
         let body = answered_bodies
             .iter()
@@ -319,9 +318,8 @@ async fn a_proxy_integration_fault_carries_the_services_own_envelope_and_frames_
     );
     let (templated, templated_compacted) = rendering(ROWS[ROWS.len() - 1].case);
     assert_eq!(
-        templated,
-        format!("{templated_compacted}\n"),
+        templated, templated_compacted,
         "a body a gateway response's own default template rendered must be the compact one, \
-         carrying this response type's own terminator and nothing else after the document"
+         with nothing after the document"
     );
 }

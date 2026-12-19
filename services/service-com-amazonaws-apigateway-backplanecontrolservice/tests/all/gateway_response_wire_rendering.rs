@@ -15,9 +15,8 @@
 //! * the default body a gateway response carries is the bytes API Gateway sends, which for
 //!   the two responses the REQUEST VALIDATOR produces carry a space after the member
 //!   separator, and for the bodies rendered from a response type's own default template carry
-//!   no space — only the one type whose default body the endpoint terminates carries a
-//!   newline after the document, and the `Content-Length` the answer announces is that body's
-//!   own byte length;
+//!   no space — none of them carries anything after the document, and the `Content-Length` the
+//!   answer announces is that body's own byte length;
 //! * a developer's own response template is served as written, over the forms a template
 //!   takes — including one whose own text ends with a line terminator, which is carried as
 //!   written, so the serializer neither appends a terminator nor strips one the template
@@ -443,8 +442,7 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
             headers: &[],
             payload: "",
             status: 403,
-            // The one default body the endpoint terminates with a newline.
-            body: "{\"message\":\"Missing Authentication Token\"}\n",
+            body: r#"{"message":"Missing Authentication Token"}"#,
         },
         Case {
             name: "a stage the api does not hold",

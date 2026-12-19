@@ -678,8 +678,7 @@ async fn the_integration_stages_own_answers_carry_the_services_serialization() {
             path: "/nowhere",
             headers: &[],
             status: 403,
-            // The one default body the endpoint terminates with a newline.
-            body: "{\"message\":\"Missing Authentication Token\"}\n",
+            body: r#"{"message":"Missing Authentication Token"}"#,
             error_type: Some("MissingAuthenticationTokenException"),
         },
         Row {

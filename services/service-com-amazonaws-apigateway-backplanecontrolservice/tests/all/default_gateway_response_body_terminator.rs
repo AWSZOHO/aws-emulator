@@ -1,33 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How a gateway-response body ENDS on the wire: which answers of the `execute-api` data plane
-//! carry a line terminator after the rendered document and which carry nothing at all.
+//! How a gateway-response body ENDS on the wire: what, if anything, the `execute-api` data
+//! plane sends after the rendered document.
 //!
 //! THE RULE UNDER TEST, one level above any one api:
 //!
-//! > The body of a refusal is the rendered document plus the terminator its own gateway
-//! > RESPONSE TYPE carries: the uncustomized body of the response type a request the endpoint
-//! > could place no credential or no route for is answered through is sent with a single `\n`
-//! > after the document, and every other body the plane sends — the uncustomized body of any
-//! > other response type, a body a developer's own `responseTemplates` rendered, and an
-//! > integration's own answer — is sent as the document and nothing after it. The
-//! > `Content-Length` the answer announces is the body's own byte count either way, so a
-//! > client that compares the bytes, hashes them or reads the length off the response sees
-//! > what the endpoint sent.
+//! > The body of a refusal is the rendered document and nothing after it — no line terminator
+//! > is appended, whichever gateway RESPONSE TYPE the refusal is answered through and whether
+//! > the body came from that type's own default template or from a `responseTemplates` entry
+//! > the api declared — and an integration's own answer is likewise sent as written. The
+//! > `Content-Length` the answer announces is the body's own byte count, so a client that
+//! > compares the bytes, hashes them or reads the length off the response sees what the
+//! > endpoint sent.
 //!
 //! Why it matters: a refusal body is a requirement, and a client that compares it byte for
-//! byte, appends to it, or trusts the length it announced cannot normalise the difference
-//! away — the terminator belongs to one response type's own default rendering and to no other
-//! answer, so stripping or appending one across the plane is wrong in both directions.
+//! byte, appends to it, or trusts the length it announced cannot normalise a byte the service
+//! never sent away — and the stage's own access log reports that same byte count as
+//! `$context.responseLength`.
 //!
-//! The rows span what the rule generalises over: HOW the terminated refusal is earned (an
-//! `AWS_IAM` method reached with no credential at all, and a route the deployment holds no
-//! method for), the OTHER default bodies a 403 of the same stage carries (a key-required
-//! method reached with no key, a stage the api does not hold), the answer of a method that is
-//! SERVED, and — across three apis standing the same routes up — what the api declares for the
-//! terminated response type: nothing, a `PutGatewayResponse` carrying a response template of
-//! its own, and one carrying a status code ALONE, which leaves the type's own default body in
-//! force under a status the developer chose.
+//! The rows span what the rule generalises over: HOW a refusal of the type a call carrying no
+//! placeable credential or route earns is reached (an `AWS_IAM` method reached with no
+//! credential at all, and a route the deployment holds no method for), the OTHER default
+//! bodies a 403 of the same stage carries (a key-required method reached with no key, a stage
+//! the api does not hold), the answer of a method that is SERVED, and — across three apis
+//! standing the same routes up — what the api declares for that response type: nothing, a
+//! `PutGatewayResponse` carrying a response template of its own, and one carrying a status code
+//! ALONE, which leaves the type's own default body in force under a status the developer chose.
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -43,16 +41,15 @@ use crate::stage_edge_admission::{invoke_bytes, Answered};
 const STAGE: &str = "term";
 
 /// The gateway response type a request the endpoint could place no credential or no route for
-/// is answered through, which is the one type whose own DEFAULT body the endpoint terminates.
-const TERMINATED_TYPE: &str = "MISSING_AUTHENTICATION_TOKEN";
+/// is answered through.
+const REFUSED_TYPE: &str = "MISSING_AUTHENTICATION_TOKEN";
 
-/// The document that response type's own default template renders, and the terminator the
-/// endpoint writes after it. Recorded behaviour of the `execute-api` data plane, which no
+/// The document that response type's own default template renders, which is the whole of the
+/// body it is served as. Recorded behaviour of the `execute-api` data plane, which no
 /// Smithy model covers (`smithy_query(query="shape",
 /// shape="com.amazonaws.apigateway#GatewayResponseType")` carries the type's values only, and
 /// nothing of any body).
-const TERMINATED_DOCUMENT: &str = "{\"message\":\"Missing Authentication Token\"}";
-const TERMINATOR: &str = "\n";
+const REFUSED_DOCUMENT: &str = "{\"message\":\"Missing Authentication Token\"}";
 
 /// The document the endpoint answers the OTHER 403s of this suite with — a key-required method
 /// reached with no key (`INVALID_API_KEY`) and a stage the api does not hold (`ACCESS_DENIED`)
@@ -66,16 +63,16 @@ const SERVED_DOCUMENT: &str = "{\"served\":\"open\"}";
 /// reaches the caller as the template wrote it.
 const CUSTOM_DOCUMENT: &str = "{\"refused\":\"no route\"}";
 
-/// The status codes the two customizations answer the terminated type under: a developer's own
+/// The status codes the two customizations answer the refused type under: a developer's own
 /// choice either way, so the two are told apart by more than their bodies.
 const TEMPLATED_STATUS: u16 = 404;
 const STATUS_ONLY_STATUS: u16 = 451;
 
-/// The status the terminated type carries where the api declares none of its own, as the
+/// The status the refused type carries where the api declares none of its own, as the
 /// Developer Guide's gateway response table lists it for this type.
 const DEFAULT_STATUS: u16 = 403;
 
-/// What an api of this suite declares for [`TERMINATED_TYPE`].
+/// What an api of this suite declares for [`REFUSED_TYPE`].
 #[derive(Debug, Clone, Copy)]
 enum Declared {
     /// Nothing: the type keeps its own default body and status.
@@ -109,30 +106,24 @@ impl Declared {
         }
     }
 
-    /// The status and body the terminated refusals earn under this declaration.
+    /// The status and body the refusals of that type earn under this declaration.
     fn refusal(self) -> (u16, String) {
         match self {
-            Self::Nothing => (
-                DEFAULT_STATUS,
-                format!("{TERMINATED_DOCUMENT}{TERMINATOR}"),
-            ),
+            Self::Nothing => (DEFAULT_STATUS, REFUSED_DOCUMENT.to_string()),
             // A developer's own template is rendered and NOTHING is appended to it.
             Self::Template => (TEMPLATED_STATUS, CUSTOM_DOCUMENT.to_string()),
-            // A status alone leaves the type's own default body in force, terminator and all.
-            Self::StatusOnly => (
-                STATUS_ONLY_STATUS,
-                format!("{TERMINATED_DOCUMENT}{TERMINATOR}"),
-            ),
+            // A status alone leaves the type's own default body in force.
+            Self::StatusOnly => (STATUS_ONLY_STATUS, REFUSED_DOCUMENT.to_string()),
         }
     }
 }
 
 /// What a row expects.
 enum Answer {
-    /// The refusal of the terminated response type, whose status and body the api's own
+    /// The refusal of the response type the api customizes, whose status and body its own
     /// declaration decides ([`Declared::refusal`]).
-    TerminatedType,
-    /// A status and a body of this row's own, which no declaration of the terminated type
+    RefusedType,
+    /// A status and a body of this row's own, which no declaration of that type
     /// changes.
     Fixed(u16, &'static str),
 }
@@ -151,13 +142,13 @@ const ROWS: &[Row] = &[
         case: "the AWS_IAM method reached with no credential at all",
         verb: "GET",
         path: "signed",
-        answer: Answer::TerminatedType,
+        answer: Answer::RefusedType,
     },
     Row {
         case: "a route the deployment holds no method for",
         verb: "GET",
         path: "nowhere",
-        answer: Answer::TerminatedType,
+        answer: Answer::RefusedType,
     },
     Row {
         case: "a key-required method reached with no key",
@@ -174,14 +165,14 @@ const ROWS: &[Row] = &[
 ];
 
 #[tokio::test]
-async fn a_default_gateway_response_body_carries_its_own_types_terminator() {
+async fn a_default_gateway_response_body_ends_at_the_rendered_document() {
     let gateway = Gateway::new();
     for declared in [Declared::Nothing, Declared::Template, Declared::StatusOnly] {
         let api = deployed_api(&gateway, declared).await;
         for row in ROWS {
             let case = format!("{} under a {} api", row.case, declared.name());
             let (status, expected) = match row.answer {
-                Answer::TerminatedType => declared.refusal(),
+                Answer::RefusedType => declared.refusal(),
                 Answer::Fixed(status, body) => (status, body.to_string()),
             };
             let answered = invoke_bytes(
@@ -197,7 +188,7 @@ async fn a_default_gateway_response_body_carries_its_own_types_terminator() {
         }
 
         // A stage the api does not hold is refused with the api's records unread, so no
-        // declaration of the terminated type reaches it: the same answer under all three.
+        // declaration of that response type reaches it: the same answer under all three.
         let answered = invoke_bytes(
             &gateway,
             &api,
@@ -217,8 +208,7 @@ async fn a_default_gateway_response_body_carries_its_own_types_terminator() {
 }
 
 /// Assert the status, the body byte for byte, and that the length the answer ANNOUNCES is that
-/// body's own byte count — which a terminator left out of the count would understate and one
-/// appended to a body that carries none would overstate.
+/// body's own byte count — which a byte appended past the rendered document would overstate.
 fn assert_framed(case: &str, answered: &Answered, status: u16, body: &str) {
     assert_eq!(
         answered.status, status,
@@ -242,12 +232,12 @@ fn assert_framed(case: &str, answered: &Answered, status: u16, body: &str) {
 }
 
 /// An api carrying the three routes the rows address — the `AWS_IAM` method, the key-required
-/// method and the open one — with `declared` stored for the terminated response type BEFORE
+/// method and the open one — with `declared` stored for the refused response type BEFORE
 /// the api is deployed, so the stage serves that declaration.
 async fn deployed_api(gateway: &Gateway, declared: Declared) -> String {
     let (api, root) = create_api(
         gateway,
-        &format!("gateway-response-terminator-{}", declared.name()),
+        &format!("gateway-response-framing-{}", declared.name()),
     )
     .await;
     // The served route: a `MOCK` integration, the one type that needs no backend.
@@ -281,13 +271,13 @@ async fn deployed_api(gateway: &Gateway, declared: Declared) -> String {
         let answer = gateway
             .call(
                 "PUT",
-                &format!("/restapis/{api}/gatewayresponses/{TERMINATED_TYPE}"),
+                &format!("/restapis/{api}/gatewayresponses/{REFUSED_TYPE}"),
                 Some(customization),
             )
             .await;
         assert_eq!(
             answer.status, 201,
-            "case PutGatewayResponse({TERMINATED_TYPE}, {}): expected 201, got {} with {:?}",
+            "case PutGatewayResponse({REFUSED_TYPE}, {}): expected 201, got {} with {:?}",
             declared.name(),
             answer.status,
             answer.body
