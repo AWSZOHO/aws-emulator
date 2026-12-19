@@ -255,6 +255,12 @@ pub use harness_hooks::*;
 mod harness_tool_use;
 pub use harness_tool_use::*;
 
+/// The SKILL side of that plane: [`ConfiguredSkill`], where one configured skill keeps its
+/// instructions, and [`fetched_skill_instructions`], the fetch made with the harness's
+/// execution role, which refuses the invocation when the permissions in force withhold it.
+mod harness_skill_fetch;
+pub use harness_skill_fetch::*;
+
 /// What a served turn of that plane STATES: [`computed_answer_clauses`], the clauses the
 /// loop computed from the conversation in front of it, and [`returned_tool_results`], the
 /// results the caller handed back for the requests a previous turn made.
@@ -372,6 +378,12 @@ pub use code_interpreter_trust_store::*;
 /// which refuses the start when what a referenced secret holds cannot be used.
 mod session_secret_material;
 pub use session_secret_material::*;
+
+/// The Amazon S3 OBJECTS a session's `extensions` and `enterprisePolicies` stand on:
+/// [`session_resource_objects`], the read that establishes each configured object exists, may
+/// be read and is no larger than the service loads, which refuses the start otherwise.
+mod session_resource_objects;
+pub use session_resource_objects::*;
 
 /// The command plane of a code interpreter session: the bounded shell its `executeCommand`
 /// and `startCommandExecution` tools perform a caller's command line in.

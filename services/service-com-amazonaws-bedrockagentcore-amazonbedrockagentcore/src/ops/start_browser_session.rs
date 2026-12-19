@@ -15,6 +15,14 @@
 //! are not the published `username`/`password` object is the modelled input failure rather
 //! than a session that would run without the material it asked for.
 //!
+//! The `extensions` a session loads and the `enterprisePolicies` it applies stand on objects
+//! the caller keeps in Amazon S3, and are resolved the same way and at the same point
+//! ([`crate::state::session_resource_objects`]): each location's object is read where it
+//! lives, at the `versionId` the location pinned, so a location whose object the read did not
+//! serve — the store holds nothing there, or will not permit the read — and one naming an
+//! object past the ceiling that configuration may hold are the modelled input failure, rather
+//! than a session that claims to carry configuration nothing could fetch.
+//!
 //! A browser is NOT this data plane's resource — the service provides one and the
 //! AgentCore control plane creates the rest — so the `browserIdentifier` is resolved
 //! against the component that owns browsers ([`crate::state::resolve_browser`]),
@@ -307,6 +315,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     field_list: Some(vec![ValidationExceptionField {
                         name: unusable.member,
                         message: unusable.message,
+                    }]),
+                },
+            )
+            .into());
+        }
+
+        // The session is also configured FROM objects the caller keeps in Amazon S3: the
+        // `extensions` it loads and the `enterprisePolicies` it applies are locations of a
+        // bucket, a key and — optionally — a version. Each one is resolved where it lives
+        // before anything is allocated ([`crate::state::session_resource_objects`]), at the
+        // version the location pinned: the object store authorizes the read against the
+        // policies in force and against the bucket's own policy, so a bucket that denies the
+        // read refuses the start; an address naming no object, and an object past the ceiling
+        // the configuration may hold, refuse it too. A session that claimed to carry data this
+        // emulator could not fetch would be a session running on configuration nothing read.
+        //
+        // Read with no state guard held: this awaits the object store.
+        if let Err(unresolved) = crate::state::session_resource_objects(
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            input.extensions.as_deref(),
+            input.enterprise_policies.as_deref(),
+        )
+        .await
+        {
+            // A MEMBER-level failure of the request — the location the caller supplied names an
+            // object this start could not be configured from — so it carries
+            // `FieldValidationFailed` and names that member in the `fieldList` a client reads
+            // programmatically, exactly as the references a session's secret material stands on
+            // are refused.
+            return Err(StartBrowserSessionErrorModeled::ValidationException(
+                ValidationException {
+                    message: unresolved.message.clone(),
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: Some(vec![ValidationExceptionField {
+                        name: unresolved.member,
+                        message: unresolved.message,
                     }]),
                 },
             )

@@ -90,9 +90,14 @@
 //!   declares none.
 //! * `systemPrompt`, `allowedTools`, `maxIterations`, `maxTokens`, `timeoutSeconds`,
 //!   `actorId`, `runtimeUserId` and the tracing headers — the rest of the invocation.
-//! * `skills` (HarnessSkills) — not read: a skill names a path, an S3 object or a git
-//!   repository the agent would FETCH its instructions from, and this emulator reaches none
-//!   of those (`src/ops/types/invoke_harness_types.rs`).
+//! * `skills` (HarnessSkills) — where the agent fetches its instructions from, overriding the
+//!   harness's own. A skill kept in Amazon S3 is fetched with the harness's execution role
+//!   before the loop runs, and its instructions go into the prompt the turn is composed over; a
+//!   fetch the permissions in force withhold is refused ON THE STREAM (HTTP 200) as
+//!   `runtimeClientError`, because the fetch happens in the runtime the harness runs on
+//!   ([`crate::state::fetched_skill_instructions`]). A skill naming a filesystem path of the
+//!   runtime, a git repository or the skills baked into the runtime is read and left unfetched:
+//!   this emulator reaches none of those.
 //!
 //! ## Output
 //!
@@ -373,6 +378,44 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
                 .collect(),
             None => harness.system_prompt.clone(),
         };
+        // The SKILLS in force: `InvokeHarnessRequest$skills` "overrides the harness default",
+        // so an invocation that declares skills runs with exactly those, and the stored
+        // harness's otherwise. A skill names where the agent FETCHES its instructions from, so
+        // the ones kept in Amazon S3 are fetched before the loop runs — with the harness's own
+        // execution role, which is the identity AWS makes that read as
+        // ([`crate::state::fetched_skill_instructions`]). An agent must not run instructions it
+        // had no permission to fetch, so a fetch the permissions in force WITHHOLD stops the
+        // turn: the request reached the agent loop and the fetch happens in the runtime the
+        // harness runs on, so the refusal travels ON THE STREAM the invocation opened, as the
+        // member of the output union that carries what that runtime refused — never as a turn
+        // composed as if the skill had been read.
+        //
+        // Fetched with no state guard of this service held: this awaits the object store.
+        let skills = match input.skills.as_ref() {
+            Some(declared) => crate::state::ConfiguredSkill::of_request(declared),
+            None => harness.skills.clone(),
+        };
+        let skill_instructions = match crate::state::fetched_skill_instructions(
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            &harness.execution_role_arn,
+            &skills,
+        )
+        .await
+        {
+            Ok(fetched) => fetched,
+            Err(withheld) => {
+                let mut refused = ServedStream::new(protocol);
+                refused.runtime_client_error(&withheld.message)?;
+                return Ok(event_stream_only_response(refused.into_frames()));
+            }
+        };
+        // What a fetched skill SAYS is instruction the agent runs with, so it stands with the
+        // system prompt in the text the turn is composed over and is counted with it.
+        let system_prompt: Vec<String> = system_prompt
+            .into_iter()
+            .chain(skill_instructions)
+            .collect();
         // Counting the tokens of a conversation the CALLER chose the size of is CPU-bound
         // work (a byte-pair encode), so it happens on a blocking thread rather than on an
         // async worker, with no state guard of this service held: one invocation's prompt

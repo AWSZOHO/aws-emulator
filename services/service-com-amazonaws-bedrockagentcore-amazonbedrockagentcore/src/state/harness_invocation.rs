@@ -208,6 +208,14 @@ pub struct InvokedHarness {
     pub runtime_arn: String,
     /// The `agentRuntimeId` of that environment.
     pub runtime_id: String,
+    /// The IAM role the harness runs as, "the IAM role that provides permissions for the
+    /// harness to access Amazon Web Services services": the identity its skill fetch is made
+    /// with ([`super::fetched_skill_instructions`]).
+    pub execution_role_arn: String,
+    /// The skills the harness is configured with, in the order it holds them, normalised to
+    /// where each one keeps its instructions ([`super::ConfiguredSkill`]). An invocation that
+    /// declares skills of its own runs with those instead.
+    pub skills: Vec<super::ConfiguredSkill>,
     /// The model the HARNESS is configured with, when it is configured with one. An
     /// invocation that carries its own configuration uses that instead.
     pub model: Option<ConfiguredModel>,
@@ -284,6 +292,8 @@ pub fn resolve_harness<Eng: Send + Sync + 'static>(
         endpoint_name: endpoint_name.map(ToString::to_string),
         runtime_arn: harness.environment.agent_runtime_arn.clone(),
         runtime_id: harness.environment.agent_runtime_id.clone(),
+        execution_role_arn: harness.execution_role_arn.clone(),
+        skills: super::ConfiguredSkill::of_harness(&harness.skills),
         model: harness.model.as_ref().map(ConfiguredModel::of_harness),
         system_prompt: harness
             .system_prompt

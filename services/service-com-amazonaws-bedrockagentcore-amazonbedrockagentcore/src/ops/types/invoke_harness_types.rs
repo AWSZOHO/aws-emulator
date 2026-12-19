@@ -20,10 +20,12 @@
 //! smithy-model/com-amazonaws-bedrockagentcore-amazonbedrockagentcore.json")`, and the
 //! derive re-checks each one against that model at compile time.
 //!
-//! One request member is declared `unsupported`, which means it is not read at all rather
-//! than read and dropped: `skills` names a filesystem path, an S3 object or a git
-//! repository the agent would FETCH its instructions from, and this emulator reaches none of
-//! those, so nothing in a served turn could act on one.
+//! `skills` IS read: a skill names where the agent FETCHES its instructions from, and the one
+//! source among them this emulator reaches is `s3`, the object store it holds itself — so a
+//! skill stored there is fetched before the loop runs and its instructions go into the prompt
+//! the turn is composed over ([`crate::state::fetched_skill_instructions`]), and one naming a
+//! filesystem path of the runtime, a git repository or the skills baked into the runtime is
+//! read and left unfetched, because nothing here reaches any of those.
 //!
 //! `tools` IS read: it is the tools the agent loop may request for this invocation, which
 //! the model says override the harness's own
@@ -45,10 +47,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-bedrockagentcore-amazon
 
 /// `InvokeHarnessRequest`. `harnessArn` and `qualifier` are query parameters,
 /// `runtimeSessionId` and the tracing members are headers, and the rest is the JSON body.
-#[smithy_macros::smithy(
-    shape = "com.amazonaws.bedrockagentcore#InvokeHarnessRequest",
-    unsupported = ["skills"]
-)]
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#InvokeHarnessRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct InvokeHarnessInput {
     pub harness_arn: String,
@@ -63,6 +62,7 @@ pub struct InvokeHarnessInput {
     pub model: Option<HarnessModelConfiguration>,
     pub system_prompt: Option<Vec<HarnessSystemContentBlock>>,
     pub tools: Option<Vec<HarnessTool>>,
+    pub skills: Option<Vec<HarnessSkill>>,
     pub allowed_tools: Option<Vec<String>>,
     pub max_iterations: Option<i32>,
     pub max_tokens: Option<i32>,
@@ -202,6 +202,50 @@ pub struct HarnessLiteLlmModelConfig {
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
     pub additional_params: Option<::aws_smithy_types::Document>,
+}
+
+/// `HarnessSkill`: where one skill of the invocation keeps its instructions.
+#[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcore#HarnessSkill")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum HarnessSkill {
+    Path(String),
+    S3(HarnessSkillS3Source),
+    Git(HarnessSkillGitSource),
+    awsSkills(HarnessSkillAwsSkillsSource),
+}
+
+/// `HarnessSkillS3Source`: the Amazon S3 URI the skill's instructions stand under.
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#HarnessSkillS3Source")]
+#[derive(Debug, Clone, Default)]
+pub struct HarnessSkillS3Source {
+    pub uri: String,
+}
+
+/// `HarnessSkillGitSource`: a git repository the skill stands in, which this emulator reaches
+/// no more than it reaches any other host outside this process.
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#HarnessSkillGitSource")]
+#[derive(Debug, Clone, Default)]
+pub struct HarnessSkillGitSource {
+    pub url: String,
+    pub path: Option<String>,
+    pub auth: Option<HarnessSkillGitAuth>,
+}
+
+/// `HarnessSkillGitAuth`: the credential a private repository is reached with.
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#HarnessSkillGitAuth")]
+#[derive(Debug, Clone, Default)]
+pub struct HarnessSkillGitAuth {
+    pub credential_arn: String,
+    pub username: Option<String>,
+}
+
+/// `HarnessSkillAwsSkillsSource`: the skills baked into the harness's own runtime, optionally
+/// narrowed by the glob patterns the source names.
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#HarnessSkillAwsSkillsSource")]
+#[derive(Debug, Clone, Default)]
+pub struct HarnessSkillAwsSkillsSource {
+    pub paths: Option<Vec<String>>,
 }
 
 /// `HarnessTool`: one tool the invocation makes available to the agent loop.
