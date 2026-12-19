@@ -21,6 +21,10 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# `service::union_arity` and `state::environment_lookup`: the workspace's shared pre-handler
+# walks — what a request left unstated about its input shapes, and the one reading of a
+# modelled `@pattern` — rather than a second copy of either in this crate.
+service-common = { path = "../common" }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

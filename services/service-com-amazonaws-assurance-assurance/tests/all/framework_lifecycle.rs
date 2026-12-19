@@ -15,8 +15,9 @@
 //!   later read of the same name and version;
 //! * a framework is named by its name TOGETHER with its version, so two versions of one
 //!   name are two resources and one version of a name can be held while another is not;
-//! * a name AWS reserves for its managed frameworks is refused and nothing is stored for
-//!   it;
+//! * a name under the prefix AWS keeps for its managed frameworks names a framework in AWS's
+//!   own catalogue, which this emulator publishes nothing in, so such a create reports a
+//!   framework that is not found and stores nothing;
 //! * a name-and-version pair the environment already holds is a conflict that leaves the
 //!   record the first create stored untouched, an environment no create minted is not
 //!   found, and the store is bounded.
@@ -335,15 +336,17 @@ async fn each_version_of_a_framework_name_is_its_own_resource() {
             &answer,
             404,
             "ResourceNotFoundException",
-            &state::framework_not_found_message(&environment_id, framework, version),
+            &state::framework_not_found_message(framework),
         );
     }
 }
 
-/// A name AWS keeps for its own managed frameworks is refused, and nothing is stored for it;
-/// a name that merely mentions that prefix without starting with it is served.
+/// A name under the prefix AWS keeps for its own managed frameworks names a framework in
+/// AWS's catalogue, which this emulator publishes nothing in: such a create reports the
+/// framework as not found and stores nothing. A name that merely mentions that prefix without
+/// starting with it is a custom name and is served.
 #[tokio::test]
-async fn a_name_reserved_for_aws_managed_frameworks_is_refused() {
+async fn a_name_reserved_for_aws_managed_frameworks_resolves_to_a_framework_that_is_not_found() {
     let emulator = Assurance::new();
     let environment_arn = emulator.environment("framework-reserved-names").await;
     let environment_id = state::environment_id_of(&environment_arn).to_string();
@@ -367,19 +370,19 @@ async fn a_name_reserved_for_aws_managed_frameworks_is_refused() {
         assert_failure(
             case,
             &refused,
-            400,
-            "ValidationException",
-            &state::reserved_framework_name_message(framework),
+            404,
+            "ResourceNotFoundException",
+            &state::framework_not_found_message(framework),
         );
 
-        // A refused create stores nothing, so the read finds no framework either.
+        // Nothing was stored for it, so the read finds no framework either.
         let read = get_framework(&emulator, &environment_arn, framework, "1").await;
         assert_failure(
             case,
             &read,
             404,
             "ResourceNotFoundException",
-            &state::framework_not_found_message(&environment_id, framework, "1"),
+            &state::framework_not_found_message(framework),
         );
     }
 
@@ -532,7 +535,7 @@ async fn an_environment_holds_a_bounded_number_of_frameworks() {
         &read,
         404,
         "ResourceNotFoundException",
-        &state::framework_not_found_message(&environment_id, &past, "1"),
+        &state::framework_not_found_message(&past),
     );
 }
 
@@ -545,10 +548,8 @@ fn the_fixed_text_of_every_framework_message_is_pinned() {
     for (case, worded, expected) in [
         (
             "a framework version its environment does not hold",
-            state::framework_not_found_message(environment_id, "iso.27001", "2024.1"),
-            format!(
-                "Framework iso.27001 version 2024.1 not found in environment {environment_id}."
-            ),
+            state::framework_not_found_message("iso.27001"),
+            "Framework not found: iso.27001".to_string(),
         ),
         (
             "a framework version the environment already holds",
@@ -568,11 +569,9 @@ fn the_fixed_text_of_every_framework_message_is_pinned() {
             ),
         ),
         (
-            "a name reserved for AWS managed frameworks",
-            state::reserved_framework_name_message("AWS:FedRAMP-Moderate"),
-            "The framework name AWS:FedRAMP-Moderate must not start with AWS: because that \
-             prefix is reserved for AWS managed frameworks."
-                .to_string(),
+            "a name under the prefix AWS keeps for its managed frameworks",
+            state::framework_not_found_message("AWS:FedRAMP-Moderate"),
+            "Framework not found: AWS:FedRAMP-Moderate".to_string(),
         ),
     ] {
         assert_eq!(

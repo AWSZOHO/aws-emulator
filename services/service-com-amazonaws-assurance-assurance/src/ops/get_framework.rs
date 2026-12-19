@@ -164,11 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .framework(&input.framework, &input.framework_version)
             .ok_or_else(|| {
                 GetFrameworkErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    message: crate::state::framework_not_found_message(
-                        environment.id(),
-                        &input.framework,
-                        &input.framework_version,
-                    ),
+                    message: crate::state::framework_not_found_message(&input.framework),
                 })
             })?;
 

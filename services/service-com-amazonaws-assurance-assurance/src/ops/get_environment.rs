@@ -148,6 +148,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The form each arm admits is a rule about the REQUEST, so it is judged before the
+        // store is asked anything: a value outside the `@length` and `@pattern` the model
+        // declares for the arm the request chose is invalid input, not an environment that
+        // happens not to exist. The constraints of a union MEMBER reach no boundary walk (see
+        // `crate::state::environment_lookup`), so this is where they are applied.
+        if let Some(refusal) = crate::state::environment_lookup::refusal(&input.lookup) {
+            return Err(
+                GetEnvironmentErrorModeled::ValidationException(ValidationException {
+                    message: refusal,
+                })
+                .into(),
+            );
+        }
+
         let store = state.lock();
         // Both arms name one environment, and each is resolved out of the store through
         // its own index: the ARN arm by the id the reference carries, the domain arm by

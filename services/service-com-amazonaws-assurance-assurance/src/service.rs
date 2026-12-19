@@ -21,8 +21,10 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   correctly, or serve one through a front that answers ahead of the generated
+//!   walk. THIS SERVICE USES IT: an operation whose input reaches a union is served
+//!   through [`union_arity`], which refuses a request that does not set exactly one
+//!   member of that input member.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -39,10 +41,36 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! ## How a failure this service raises names its error shape
+//!
+//! By its fully qualified shape id in the body's `__type`, in the namespace this service's own
+//! front end declares its shapes under — which [`wire`] states, at
+//! [`ServerProtocol::serialize_error`] below, the one place every modelled failure of this
+//! service passes through. A refusal the framework's own request validation states ahead of a
+//! handler keeps the bare shape name it is rendered with; see that module's own docs.
+//!
+//! ## How a union-typed input member set other than exactly once is refused
+//!
+//! In the modelled `ValidationException`, by the front in [`union_arity`]: a union's arity is
+//! decided while the request is READ, so no handler can state it. See that module's own docs.
 
+/// How a failure this service raises names its error SHAPE: the fully qualified shape id in
+/// the body's `__type`. See that module's own docs.
+mod wire;
+
+/// How a request that does not set exactly one member of a union-typed input member is
+/// refused: the service's own modelled `ValidationException`, which the framework's reader
+/// cannot carry. See that module's own docs.
+mod union_arity;
+
+use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use aws_smithy_schema::Schema;
+use aws_smithy_schema_server::{ProtocolError, ServerProtocol};
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The `com-amazonaws-assurance-assurance` emulated service: the generated [`ServiceDefinition`] plus
@@ -52,6 +80,9 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The front that refuses a union-typed input member set other than exactly once, one per
+    /// operation whose input reaches a union — see [`union_arity`].
+    union_arity_front: HashMap<&'static str, Box<dyn ErasedOperation>>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -59,8 +90,15 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        let entry = crate::ServiceDefinition::new(engine);
+        // Every implemented operation whose input reaches a union: `GetEnvironment`'s
+        // `lookup` is the only one (see `union_arity::union_declaring`).
+        let union_arity_front = HashMap::from([union_arity::UnionArity::<
+            crate::ops::get_environment::GetEnvironment<Eng>,
+        >::serving(&entry)]);
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry,
+            union_arity_front,
         }
     }
 }
@@ -71,6 +109,88 @@ pub fn emulated_service(
     engine: Arc<::engine::InMemoryEngine>,
 ) -> EmulatedService<::engine::InMemoryEngine> {
     EmulatedService::new(engine)
+}
+
+/// The protocol this service answers modelled requests in: the model's own, with the one
+/// statement [`wire`] makes about how a failure this service raises names its error shape.
+///
+/// Implemented on the service itself because the model-derived protocol it delegates to is
+/// owned by the generated entry and reached by reference (`self.entry.protocol()`), and
+/// [`Service::override_protocol`] hands back a borrow of `&self` — so there is one protocol
+/// instance, the generated one, and no second routing table to drift from the model.
+impl<Eng: Send + Sync + 'static> ServerProtocol for EmulatedService<Eng> {
+    type Request = RtRequest;
+    type Response = RtResponse;
+
+    fn protocol_id(&self) -> &aws_smithy_schema::ShapeId {
+        self.entry.protocol().protocol_id()
+    }
+
+    fn routing_key<'a>(&self, request: &'a RtRequest) -> Result<&'a str, ProtocolError> {
+        self.entry.protocol().routing_key(request)
+    }
+
+    fn deserialize_input<'a>(
+        &self,
+        request: &'a RtRequest,
+        input_schema: &Schema,
+    ) -> Result<Box<dyn aws_smithy_schema::serde::ShapeDeserializer + 'a>, ProtocolError> {
+        self.entry
+            .protocol()
+            .deserialize_input(request, input_schema)
+    }
+
+    fn serialize_output(
+        &self,
+        output: &dyn aws_smithy_schema::serde::SerializableStruct,
+        output_schema: &Schema,
+        operation_name: &str,
+        success_status: u16,
+    ) -> Result<RtResponse, ProtocolError> {
+        self.entry
+            .protocol()
+            .serialize_output(output, output_schema, operation_name, success_status)
+    }
+
+    fn serialize_error(
+        &self,
+        error: &dyn aws_smithy_schema::serde::SerializableStruct,
+        error_schema: &Schema,
+        error_code: &str,
+        http_status: u16,
+    ) -> Result<RtResponse, ProtocolError> {
+        // The envelope, the status and every header are the model's protocol's own; what this
+        // service states is the FORM the body names the error shape in (see [`wire`]).
+        let rendered = wire::error_shape_id(error_schema, error_code);
+        self.entry
+            .protocol()
+            .serialize_error(error, error_schema, &rendered, http_status)
+    }
+
+    fn serialize_event_stream_message(
+        &self,
+        event_type: &str,
+        is_exception: bool,
+        event: &dyn aws_smithy_schema::serde::SerializableStruct,
+        event_schema: &Schema,
+    ) -> Result<RtResponse, ProtocolError> {
+        self.entry.protocol().serialize_event_stream_message(
+            event_type,
+            is_exception,
+            event,
+            event_schema,
+        )
+    }
+}
+
+/// `ServerProtocol` requires `Debug`; the generated entry is not `Debug`, so this names the
+/// protocol being served rather than the service's internals.
+impl<Eng: Send + Sync + 'static> std::fmt::Debug for EmulatedService<Eng> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmulatedService")
+            .field("protocol", &self.entry.protocol().protocol_id())
+            .finish()
+    }
 }
 
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
@@ -95,12 +215,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // An operation whose input reaches a union is served through its `UnionArity` front,
+        // so a request that sets that member other than exactly once is refused in this
+        // service's own `ValidationException` — stating the rule the union documents —
+        // instead of in the generated reader's internal phrasing, which no handler can
+        // replace because the arity is decided while the request is read. Every other
+        // request, and every request the front finds nothing to state, resolves through the
+        // generated routing table unchanged.
+        let routing_key = self.routing_key(req).ok()?;
+        self.union_arity_front
+            .get(routing_key)
+            .map(::std::convert::AsRef::as_ref)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -143,5 +268,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+
+    fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
+        // The model's own protocol, with the one statement [`wire`] makes: a failure this
+        // service RAISES names its error shape in the body by its fully qualified shape id.
+        // Everything else — the routing key, the deserializer, every response that carries
+        // content — is the generated entry's protocol, delegated to unchanged.
+        Some(self)
     }
 }

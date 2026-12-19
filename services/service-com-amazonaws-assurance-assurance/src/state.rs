@@ -11,6 +11,10 @@ use std::collections::BTreeMap;
 
 use crate::ops::types::{Environment, Framework, ProjectSummary};
 
+/// The FORM a value naming an environment must take, which every lookup is held to before
+/// this store is asked anything. See that module's own docs.
+pub mod environment_lookup;
+
 /// The region an ARN is minted in when the request carries no SigV4 credential scope to
 /// read one from.
 pub const DEFAULT_REGION: &str = "us-east-1";
@@ -363,12 +367,14 @@ pub fn project_not_found_message(environment_id: &str, project: &str) -> String 
     format!("Project {project} not found in environment {environment_id}.")
 }
 
-/// How this service states that the environment holds no framework of that name and
-/// version.
-pub fn framework_not_found_message(environment_id: &str, framework: &str, version: &str) -> String {
-    format!(
-        "Framework {framework} version {version} not found in environment {environment_id}."
-    )
+/// How this service states that the framework a request named does not exist.
+///
+/// AWS's template for a framework: the fixed text "Framework not found: " and the name the
+/// request asked for. The name alone identifies it in the sentence — neither the version nor
+/// the environment is named — so one wording serves every framework a request can name,
+/// custom or managed.
+pub fn framework_not_found_message(framework: &str) -> String {
+    format!("Framework not found: {framework}")
 }
 
 /// How this service states that the environment already holds that framework version.
@@ -388,17 +394,14 @@ pub fn framework_quota_message(environment_id: &str) -> String {
     )
 }
 
-/// How this service states that a framework name is one AWS keeps for itself.
+/// Whether `framework` names one of AWS's own MANAGED frameworks rather than a custom one.
 ///
-/// `CreateFramework`: "The framework name must not start with AWS:", because
-/// (`Framework$frameworkName`) "Names that begin with AWS: are reserved for AWS managed
-/// frameworks."
-pub fn reserved_framework_name_message(framework: &str) -> String {
-    format!(
-        "The framework name {framework} must not start with \
-         {RESERVED_FRAMEWORK_NAME_PREFIX} because that prefix is reserved for AWS managed \
-         frameworks."
-    )
+/// `Framework$frameworkName`: "Names that begin with AWS: are reserved for AWS managed
+/// frameworks", so a name under that prefix resolves to AWS's own catalogue — which no create
+/// mints into ([`FRAMEWORK_TYPE_CUSTOM`]) and which this emulator publishes nothing in, so
+/// there is never a managed framework for such a name to be.
+pub fn names_a_managed_framework(framework: &str) -> bool {
+    framework.starts_with(RESERVED_FRAMEWORK_NAME_PREFIX)
 }
 
 /// How this service states that another environment already carries the name a create

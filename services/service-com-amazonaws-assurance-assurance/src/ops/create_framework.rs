@@ -3,11 +3,13 @@
 //! @op CreateFramework
 //! IMPLEMENTED: mints a CUSTOM framework under the governance environment the request
 //! names, in `PENDING` status, and stores it in [`crate::state`] keyed by name and
-//! version so `GetFramework` reports the very record this create wrote. A name AWS
-//! reserves for its managed frameworks and an environment already holding as many
-//! frameworks as it may are each refused; an environment no create minted is the modelled
-//! `ResourceNotFoundException`, and a name-and-version pair the environment already holds
-//! is the modelled `ConflictException`. This is the ONLY file to touch for this
+//! version so `GetFramework` reports the very record this create wrote. A name under the
+//! prefix AWS keeps for its managed frameworks resolves to AWS's own catalogue, which this
+//! emulator publishes nothing in, so such a create reports the modelled
+//! `ResourceNotFoundException`; an environment already holding as many frameworks as it may
+//! is refused; an environment no create minted is the modelled `ResourceNotFoundException`,
+//! and a name-and-version pair the environment already holds is the modelled
+//! `ConflictException`. This is the ONLY file to touch for this
 //! operation.
 //!
 //! ## Shape of an operation
@@ -161,17 +163,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The reserved-prefix rule is about the NAME alone, so it is judged before any
-        // state is read: a reserved name is refused whether or not the environment exists.
-        // `FrameworkName`'s pattern admits the colon, so this rule is the service's rather
-        // than the boundary validator's.
-        if input
-            .framework
-            .starts_with(crate::state::RESERVED_FRAMEWORK_NAME_PREFIX)
-        {
-            return Err(CreateFrameworkErrorModeled::ValidationException(
-                ValidationException {
-                    message: crate::state::reserved_framework_name_message(&input.framework),
+        // A name under the prefix AWS keeps for its managed frameworks names a framework in
+        // AWS's OWN catalogue rather than a custom one, so the request resolves there instead
+        // of minting anything: this emulator publishes no managed framework, so the one the
+        // name names does not exist and the request is answered as a framework that is not
+        // found. Judged before any state is read, because which namespace a name belongs to is
+        // decided by the name alone. `FrameworkName`'s pattern admits the colon, so this rule
+        // is the service's rather than the boundary validator's.
+        if crate::state::names_a_managed_framework(&input.framework) {
+            return Err(CreateFrameworkErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::framework_not_found_message(&input.framework),
                 },
             )
             .into());
