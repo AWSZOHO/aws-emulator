@@ -273,3 +273,249 @@ pub fn install(domain: &mut Domain, index_name: &str) {
 pub fn released(domain: &mut Domain, index_name: &str) {
     domain.ingest_pipelines.remove(&ingest_pipeline_id(index_name));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::setting_text;
+
+    /// The value standing at a `/`-separated path of a document, so a case states one
+    /// expectation per member whatever the nesting around it.
+    fn at<'v>(document: &'v Value, path: &str) -> Option<&'v Value> {
+        let mut node = document;
+        for section in path.split('/') {
+            node = node.get(section)?;
+        }
+        Some(node)
+    }
+
+    /// One schema put through the completion, and what the index then CARRIES — the stored
+    /// state every later read of that index is projected from.
+    struct Row {
+        case: &'static str,
+        /// The index the schema belongs to, which the pipelines are named after.
+        index: &'static str,
+        /// The schema as a write carries it, before the service completes it.
+        schema: Value,
+        /// Every property the completion settles a descriptor for, by the path it stands at
+        /// below the mappings section, with the field its encoding is written into and the
+        /// language it is analysed in.
+        enriched: Vec<(&'static str, &'static str, &'static str)>,
+        /// Every property that must carry NO embedding field: one whose mapping asks for no
+        /// enrichment at all, and one whose configuration declines it.
+        plain: Vec<&'static str>,
+        /// The pipelines the index's own settings must name — the ingest one and the search
+        /// one — and `None` for an index that enriches nothing and is wired to neither.
+        pipelines: Option<(&'static str, &'static str)>,
+    }
+
+    /// The table: one row per shape of mapping document a write may carry, differing along how
+    /// many properties ask for enrichment, where in the mapping tree they stand, what their
+    /// configurations name themselves, and what the index already names of its own.
+    ///
+    /// The expectations are written out rather than derived from the module's own names, so a
+    /// row pins the FORM each settled value has (`<property>_embedding`,
+    /// `<index>-ingest-pipeline`, `<index>-search-pipeline`) rather than restating the code.
+    fn rows() -> Vec<Row> {
+        vec![
+            Row {
+                case: "one property asking by the section alone",
+                index: "articles",
+                schema: json!({
+                    "mappings": { "properties": { "title": {
+                        "type": "text",
+                        PROPERTY_ENRICHMENT: {}
+                    } } }
+                }),
+                enriched: vec![("properties/title", "title_embedding", "ENGLISH")],
+                plain: Vec::new(),
+                pipelines: Some((
+                    "articles-ingest-pipeline",
+                    "articles-search-pipeline",
+                )),
+            },
+            Row {
+                case: "several properties of one document, one naming its own language",
+                index: "journals",
+                schema: json!({
+                    "mappings": { "properties": {
+                        "title": { "type": "text", PROPERTY_ENRICHMENT: { "enabled": true } },
+                        "summary": {
+                            "type": "text",
+                            PROPERTY_ENRICHMENT: { LANGUAGE_OPTION: "FRENCH" }
+                        },
+                        "body": { "type": "text" }
+                    } }
+                }),
+                enriched: vec![
+                    ("properties/title", "title_embedding", "ENGLISH"),
+                    ("properties/summary", "summary_embedding", "FRENCH"),
+                ],
+                plain: vec!["properties/body"],
+                pipelines: Some((
+                    "journals-ingest-pipeline",
+                    "journals-search-pipeline",
+                )),
+            },
+            Row {
+                case: "a configuration naming its own field and language keeps both",
+                index: "catalogues",
+                schema: json!({
+                    "mappings": { "properties": { "title": {
+                        "type": "text",
+                        PROPERTY_ENRICHMENT: {
+                            EMBEDDING_FIELD: "title_vector",
+                            LANGUAGE_OPTION: "GERMAN"
+                        }
+                    } } }
+                }),
+                enriched: vec![("properties/title", "title_vector", "GERMAN")],
+                plain: Vec::new(),
+                pipelines: Some((
+                    "catalogues-ingest-pipeline",
+                    "catalogues-search-pipeline",
+                )),
+            },
+            Row {
+                case: "an enriched property below an object field and below a multi-field",
+                index: "papers",
+                schema: json!({
+                    "mappings": { "properties": {
+                        "author": { "properties": { "name": {
+                            "type": "text",
+                            PROPERTY_ENRICHMENT: {}
+                        } } },
+                        "title": {
+                            "type": "text",
+                            "fields": { "raw": {
+                                "type": "keyword",
+                                PROPERTY_ENRICHMENT: {}
+                            } }
+                        }
+                    } }
+                }),
+                enriched: vec![
+                    ("properties/author/properties/name", "name_embedding", "ENGLISH"),
+                    ("properties/title/fields/raw", "raw_embedding", "ENGLISH"),
+                ],
+                plain: vec!["properties/title"],
+                pipelines: Some(("papers-ingest-pipeline", "papers-search-pipeline")),
+            },
+            Row {
+                case: "a configuration that declines enrichment, spelled as a flag and as its \
+                       text",
+                index: "ledgers",
+                schema: json!({
+                    "mappings": { "properties": {
+                        "title": {
+                            "type": "text",
+                            PROPERTY_ENRICHMENT: {
+                                "enabled": false,
+                                EMBEDDING_FIELD: "title_embedding"
+                            }
+                        },
+                        "summary": {
+                            "type": "text",
+                            PROPERTY_ENRICHMENT: { "enabled": "false" }
+                        }
+                    } }
+                }),
+                enriched: Vec::new(),
+                plain: vec!["properties/title", "properties/summary"],
+                pipelines: None,
+            },
+            Row {
+                case: "a document that asks for no enrichment anywhere",
+                index: "invoices",
+                schema: json!({
+                    "mappings": { "properties": { "title": { "type": "text" } } }
+                }),
+                enriched: Vec::new(),
+                plain: vec!["properties/title"],
+                pipelines: None,
+            },
+            Row {
+                case: "an index naming an ingest pipeline of its own keeps it",
+                index: "reports",
+                schema: json!({
+                    "settings": { "index": { "default_pipeline": "house-pipeline" } },
+                    "mappings": { "properties": { "title": {
+                        "type": "text",
+                        PROPERTY_ENRICHMENT: {}
+                    } } }
+                }),
+                enriched: vec![("properties/title", "title_embedding", "ENGLISH")],
+                plain: Vec::new(),
+                pipelines: Some(("house-pipeline", "reports-search-pipeline")),
+            },
+        ]
+    }
+
+    /// RULE: an index write PERSISTS the enrichment the service settles — every property whose
+    /// mapping asks for automatic semantic enrichment carries, wherever in the mapping tree it
+    /// stands, the field its encoding is written into and the language it is analysed in, and
+    /// an index with at least one such property names the pipelines its writes and its searches
+    /// are routed through in its own settings — while a property that asks for none carries no
+    /// descriptor and an index that enriches nothing is wired to no pipeline.
+    #[test]
+    fn every_enriched_property_is_completed_and_its_index_wired_to_its_pipelines() {
+        for row in rows() {
+            let stored = configured(&document_from_json(&row.schema), row.index);
+            let reported = json_from_document(&stored);
+
+            for (path, field, language) in &row.enriched {
+                let configuration = format!("{SCHEMA_MAPPINGS}/{path}/{PROPERTY_ENRICHMENT}");
+                let held = at(&reported, &configuration).cloned();
+                assert_eq!(
+                    at(&reported, &format!("{configuration}/{EMBEDDING_FIELD}"))
+                        .and_then(Value::as_str),
+                    Some(*field),
+                    "case {}: expected {path} to carry the embedding field {field:?}, got {held:?}",
+                    row.case
+                );
+                assert_eq!(
+                    at(&reported, &format!("{configuration}/{LANGUAGE_OPTION}"))
+                        .and_then(Value::as_str),
+                    Some(*language),
+                    "case {}: expected {path} to carry the language {language:?}, got {held:?}",
+                    row.case
+                );
+            }
+
+            for path in &row.plain {
+                let field =
+                    format!("{SCHEMA_MAPPINGS}/{path}/{PROPERTY_ENRICHMENT}/{EMBEDDING_FIELD}");
+                let held = at(&reported, &field).cloned();
+                assert!(
+                    held.is_none(),
+                    "case {}: expected {path} to carry no embedding field, got {held:?}",
+                    row.case
+                );
+            }
+
+            let settings = index_settings(&stored);
+            let named = (
+                setting_text(&settings, DEFAULT_PIPELINE_SETTING),
+                setting_text(&settings, SEARCH_PIPELINE_SETTING),
+            );
+            let expected = match row.pipelines {
+                Some((ingest, search)) => (Some(ingest.to_string()), Some(search.to_string())),
+                None => (None, None),
+            };
+            assert_eq!(
+                named, expected,
+                "case {}: expected the index to name the pipelines {expected:?}, got {named:?}",
+                row.case
+            );
+
+            // Completing an already completed schema settles nothing further, so a write that
+            // changes nothing about the enrichment leaves the stored index exactly as it was.
+            let again = json_from_document(&configured(&stored, row.index));
+            assert_eq!(
+                again, reported,
+                "case {}: expected a second completion to leave {reported:?}, got {again:?}",
+                row.case
+            );
+        }
+    }
+}
