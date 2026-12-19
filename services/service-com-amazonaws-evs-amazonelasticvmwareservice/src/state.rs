@@ -2104,6 +2104,15 @@ impl StoredEnvironment {
     /// Records already finished with are left exactly as they stand, so nothing moves a
     /// second time.
     ///
+    /// The connector's `modifiedAt` is dated the way every other change this service
+    /// APPLIES to a connector is ([`applied_change_at_ms`]): the deletion is a change to
+    /// that record, so its stamp states it rather than being pinned to `now_ms` — a
+    /// connector whose own transition came due inside the millisecond the deletion was
+    /// accepted would otherwise report the change it has just served as no change at all,
+    /// and one whose stamp already stands past that millisecond would see it move
+    /// backwards. `stoppedAt` is not that member: it is the instant usage tracking
+    /// stopped, and only an entitlement that was still tracking is stopped at all.
+    ///
     /// The hosts need nothing here: "Amazon EVS environments will only be enabled for
     /// deletion once the hosts are deleted" (`DeleteEnvironment` doc), so an accepted
     /// deletion leaves no host that is not already terminal ([`Self::live_hosts`]).
@@ -2116,7 +2125,13 @@ impl StoredEnvironment {
                 continue;
             }
             connector.state = CONNECTOR_DELETING.to_string();
-            connector.modified_at_ms = now_ms;
+            // The connector's own stamp, written through the guard every change a handler
+            // APPLIES to a record of its own goes through ([`applied_change_at_ms`]): this
+            // is that change — the same move to `DELETING` the per-connector delete
+            // applies, dated at the instant the deletion was accepted — so the stamp it
+            // leaves STATES it, even when the connector's own transition came due inside
+            // that millisecond or left its stamp a millisecond ahead of the wall clock.
+            connector.modified_at_ms = applied_change_at_ms(connector.modified_at_ms, now_ms);
             connector.pending = Some(PendingConnectorState {
                 due_at: deletion.due_at,
                 due_at_ms: deletion.due_at_ms,

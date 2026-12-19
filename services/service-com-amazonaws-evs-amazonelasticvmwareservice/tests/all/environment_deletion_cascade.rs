@@ -143,16 +143,21 @@ fn stored_entitlements(router: &Emulator, environment_id: &str) -> Vec<evs::stat
         .collect()
 }
 
-/// Assert that every connector of one environment is in `expected_state` and carries
-/// `expected_modified_at` — the environment's own `modifiedAt`, because an environment
-/// and the connectors its deletion takes with it move on one clock.
+/// Assert that every connector of one environment is in `expected_state` and is dated at
+/// the instant the deletion was accepted (`accepted_at_ms`, the environment's own
+/// `modifiedAt`, because an environment and the connectors its deletion takes with it move
+/// on one clock) — or, where the record already stood at or past that millisecond, at the
+/// millisecond after the stamp it carried, the earliest instant that STATES the change the
+/// cascade applied to it. `tests/all/environment_deletion_cascade_stamp.rs` owns that
+/// second case, `before` carrying the stamp each connector held when the delete arrived.
 async fn assert_connectors(
     router: &Emulator,
     case: &str,
     environment_id: &str,
     expected_count: usize,
     expected_state: &str,
-    expected_modified_at: &Value,
+    accepted_at_ms: i64,
+    before: &std::collections::BTreeMap<String, i64>,
 ) {
     let listed = listed_connectors(router, case, environment_id).await;
     assert_eq!(
@@ -168,10 +173,19 @@ async fn assert_connectors(
             connector["connectorId"],
             connector["state"]
         );
+        let connector_id = connector["connectorId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no connectorId in {connector}"));
+        let carried = *before.get(connector_id).unwrap_or_else(|| {
+            panic!("case {case:?}: the setup recorded no modifiedAt for {connector_id}")
+        });
+        let expected_modified_at_ms = accepted_at_ms.max(carried + 1);
         assert_eq!(
-            &connector["modifiedAt"], expected_modified_at,
-            "case {case:?}: connector {}: expected modifiedAt {expected_modified_at}, got {}",
-            connector["connectorId"], connector["modifiedAt"]
+            epoch_millis(&connector["modifiedAt"]),
+            expected_modified_at_ms,
+            "case {case:?}: connector {connector_id}: expected modifiedAt \
+             {expected_modified_at_ms}, got {}",
+            connector["modifiedAt"]
         );
     }
 }
@@ -312,8 +326,12 @@ async fn deleting_an_environment_deletes_its_connectors_and_stops_its_entitlemen
         }
 
         // Before the delete every record of the environment is LIVE: that is what the
-        // delete has to change.
+        // delete has to change. The stamp each connector carries as the delete arrives is
+        // kept, because the cascade dates its change at the later of the deletion's own
+        // instant and the millisecond after that stamp.
         let before = listed_connectors(&router, case, &environment).await;
+        let mut carried: std::collections::BTreeMap<String, i64> =
+            std::collections::BTreeMap::new();
         for connector in &before {
             let state = connector["state"].as_str().unwrap_or_default();
             assert_eq!(
@@ -321,6 +339,11 @@ async fn deleting_an_environment_deletes_its_connectors_and_stops_its_entitlemen
                 if settle_first { "ACTIVE" } else { "CREATING" },
                 "case {case:?}: before the delete the connector is live, got {connector}"
             );
+            let connector_id = connector["connectorId"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: no connectorId in {connector}"))
+                .to_string();
+            carried.insert(connector_id, epoch_millis(&connector["modifiedAt"]));
         }
         for entitlement in stored_entitlements(&router, &environment) {
             assert_eq!(
@@ -355,17 +378,19 @@ async fn deleting_an_environment_deletes_its_connectors_and_stops_its_entitlemen
             json!("DELETING"),
             "case {case:?}: the delete reports the environment going away, got {deleting}"
         );
-        let deleting_at = deleting["modifiedAt"].clone();
-        let deleting_at_ms = epoch_millis(&deleting_at);
+        let deleting_at_ms = epoch_millis(&deleting["modifiedAt"]);
 
-        // The connectors are going away WITH the environment, on its clock.
+        // The connectors are going away WITH the environment, on its clock, each dated at
+        // the instant the deletion was accepted or — where its own stamp already stood
+        // there — at the earliest instant that states the change.
         assert_connectors(
             &router,
             case,
             &environment,
             connector_types.len(),
             "DELETING",
-            &deleting_at,
+            deleting_at_ms,
+            &carried,
         )
         .await;
 
