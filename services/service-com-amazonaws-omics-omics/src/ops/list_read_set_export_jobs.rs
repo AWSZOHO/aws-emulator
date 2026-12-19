@@ -312,9 +312,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(ListReadSetExportJobsOutput {
             next_token,
-            // The modelled `exportJobs` list is always on the wire, EMPTY for a store that
-            // holds no job the filter admits: the listing of a store that holds none is an
-            // empty list, not an absent member.
+            // The jobs of the page this call produced. A page that produced none states this
+            // member with null rather than with an empty array — what this API's wire carries
+            // for a collection it reports nothing in (`crate::service::collection_members`).
             export_jobs: Some(export_jobs),
         })
     }

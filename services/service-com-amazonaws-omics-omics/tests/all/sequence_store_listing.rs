@@ -14,7 +14,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::private_workflow_runs::{call, emulator, error_code};
+use crate::private_workflow_runs::{call, emulator, error_code, page_of};
 use crate::sequence_stores::{create_store, created_store_id};
 
 /// `POST /sequencestores{query}` — the modelled `ListSequenceStores` binding, whose `filter`
@@ -35,16 +35,16 @@ async fn list_stores(
 }
 
 /// The ids the listing reported, in the order it reported them.
+///
+/// A page that produced no item states its `sequenceStores` member with null rather than with
+/// an empty array (the rule `tests/all/collection_member_presence.rs` pins), so a null reads as
+/// the page of none it stands for.
 fn listed_ids(case: &str, status: u16, body: &Value) -> Vec<String> {
     assert_eq!(
         status, 200,
         "case {case:?}: expected HTTP 200 from ListSequenceStores, got {status} with {body:?}"
     );
-    body.get("sequenceStores")
-        .and_then(Value::as_array)
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: expected a sequenceStores list, got {body:?}")
-        })
+    page_of(case, "sequenceStores", body)
         .iter()
         .map(|item| {
             item.get("id")

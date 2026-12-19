@@ -318,12 +318,32 @@ pub(crate) fn assert_absent(case: &str, members: &[&str], actual: &Value) {
 }
 
 /// The `items` list of a 200 List response, after asserting the status.
+///
+/// A page that produced no item states its item member with NULL rather than with an empty
+/// array — the rule this API's wire follows (`service::collection_members`, pinned by
+/// `tests/all/collection_member_presence.rs`) — so a null reads as the page of nothing it
+/// stands for, while a member carrying a value must be a list.
 pub(crate) fn items(case: &str, status: u16, body: &Value) -> Vec<Value> {
     assert_eq!(status, 200, "case {case:?}: expected 200, got {body:?}");
-    body.get("items")
-        .and_then(Value::as_array)
-        .unwrap_or_else(|| panic!("case {case:?}: response carried no items, got {body:?}"))
-        .clone()
+    page_of(case, "items", body)
+}
+
+/// The `member` list of a 200 List response: the items of the page, or none when the page
+/// states that member with null because it produced none.
+///
+/// A page always STATES its item member, so a response carrying none at all is a failure
+/// here rather than a page of nothing.
+pub(crate) fn page_of(case: &str, member: &str, body: &Value) -> Vec<Value> {
+    match body.get(member) {
+        Some(Value::Null) => Vec::new(),
+        Some(items) => items
+            .as_array()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected a {member} list, got {body:?}")
+            })
+            .clone(),
+        None => panic!("case {case:?}: expected the page to state its {member}, got {body:?}"),
+    }
 }
 
 /// The `id` of each item in a List page.

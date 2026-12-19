@@ -28,7 +28,7 @@ use crate::multipart_read_set_uploads::{
     create_store, create_upload, created_upload_id, emulator_holding_its_engine, list_uploads,
     FILE_TYPES, REFERENCE_ARN,
 };
-use crate::private_workflow_runs::error_code;
+use crate::private_workflow_runs::{error_code, page_of};
 use crate::read_set_upload_parts::{
     complete_upload, list_parts, list_read_sets, parts_list, upload_all, upload_part,
 };
@@ -159,9 +159,10 @@ async fn in_progress(router: &MultiServiceRouter, case: &str, store: &str) -> Ve
         status, 200,
         "case {case:?}: expected 200 from ListMultipartReadSetUploads, got {body:?}"
     );
-    body.get("uploads")
-        .and_then(Value::as_array)
-        .unwrap_or_else(|| panic!("case {case:?}: expected an uploads array, got {body:?}"))
+    // A page that produced no item states its `uploads` member with null rather than with an
+    // empty array (the rule `tests/all/collection_member_presence.rs` pins), so a null reads
+    // as the page of none it stands for.
+    page_of(case, "uploads", &body)
         .iter()
         .map(|upload| {
             upload
@@ -303,10 +304,9 @@ async fn stopping_an_upload_spends_it_and_the_parts_it_collected() {
             status, 200,
             "case {case:?}: expected 200 from ListReadSets, got {body:?}"
         );
-        let read_sets = body
-            .get("readSets")
-            .and_then(Value::as_array)
-            .unwrap_or_else(|| panic!("case {case:?}: expected a readSets array, got {body:?}"));
+        // A store holding no read set states its `readSets` member with null, so the page of
+        // nothing this asserts is a null member or an empty one.
+        let read_sets = page_of(case, "readSets", &body);
         assert!(
             read_sets.is_empty(),
             "case {case:?}: a stopped upload must form no read set, got {read_sets:?}"

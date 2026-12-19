@@ -28,7 +28,7 @@ use service_com_amazonaws_omics_omics::state::{
     MAX_TAGS, READ_SET_SAMPLE_ID_TAG, READ_SET_SUBJECT_ID_TAG,
 };
 
-use crate::private_workflow_runs::{assert_members, error_code, tag_map};
+use crate::private_workflow_runs::{assert_members, error_code, page_of, tag_map};
 use crate::read_set_imports::{
     create_store, emulator_with_bucket, settled_job, stage, start_import, BUCKET, ROLE_ARN,
 };
@@ -59,10 +59,10 @@ async fn held_jobs(emulator: &Emulator, store: &str) -> Vec<Value> {
         status, 200,
         "expected 200 from ListReadSetImportJobs, got {status} {body:?}"
     );
-    body.get("importJobs")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_else(|| panic!("the listing carried no importJobs, got {body:?}"))
+    // A page that produced no item states its `importJobs` member with null rather than with
+    // an empty array (the rule `tests/all/collection_member_presence.rs` pins), so a null
+    // reads as the page of none it stands for.
+    page_of("the import job listing", "importJobs", &body)
 }
 
 /// One source of a start: the file it names, the ids it carries and the tag map under test

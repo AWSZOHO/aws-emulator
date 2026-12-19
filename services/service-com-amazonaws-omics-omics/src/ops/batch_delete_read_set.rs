@@ -235,10 +235,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The modelled `errors` list is omitted when every id was deleted: there is no
-        // failure to report, and an empty list would read as one that was computed.
+        // The modelled `errors` list is the per-id report this call answers with, so it is
+        // reported on every success: holding the ids that could not be deleted, and holding
+        // nothing when every id was. A report holding nothing is stated with nothing — the
+        // codec writes it as null rather than as an empty array
+        // (`crate::service::collection_members`) — so the all-succeeded answer stays
+        // distinguishable from a partial failure by what each one reports rather than by
+        // whether the report is there at all.
         Ok(BatchDeleteReadSetOutput {
-            errors: (!errors.is_empty()).then_some(errors),
+            errors: Some(errors),
         })
     }
 }

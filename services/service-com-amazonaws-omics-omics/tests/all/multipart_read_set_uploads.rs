@@ -38,7 +38,7 @@ use service_com_amazonaws_omics_omics::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::private_workflow_runs::{
-    assert_absent, assert_members, assert_timestamp, call, error_code, tag_map,
+    assert_absent, assert_members, assert_timestamp, call, error_code, page_of, tag_map,
 };
 use crate::read_set_upload_parts::{complete_upload, parts_list, upload_all};
 
@@ -820,10 +820,10 @@ fn uploads_of(case: &str, status: u16, body: &Value) -> Vec<Value> {
         status, 200,
         "case {case:?}: expected 200 from ListMultipartReadSetUploads, got {body:?}"
     );
-    body.get("uploads")
-        .and_then(Value::as_array)
-        .unwrap_or_else(|| panic!("case {case:?}: expected an uploads array, got {body:?}"))
-        .clone()
+    // A page that produced no item states its `uploads` member with null rather than with an
+    // empty array (the rule `tests/all/collection_member_presence.rs` pins), so a null reads
+    // as the page of none it stands for.
+    page_of(case, "uploads", body)
 }
 
 /// The `uploadId` of each listed upload, in the order the listing reported them.

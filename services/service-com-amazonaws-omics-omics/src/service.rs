@@ -42,7 +42,9 @@
 //!
 //! A sixth seam, `override_protocol`, is the one this service DOES take: every timestamp
 //! member of this model declares `@timestampFormat("date-time")`, so each instant it
-//! reports is an RFC 3339 string rather than the protocol's default epoch-seconds number.
+//! reports is an RFC 3339 string rather than the protocol's default epoch-seconds number;
+//! and no answer of this API carries an empty JSON array, which is the one presence rule
+//! [`collection_members`] states.
 //!
 //! `override_refusal` is taken too, and its whole body is [`validation`]: the two renderings
 //! this service's constraint-violation messages differ from the framework's by are stated
@@ -68,6 +70,12 @@ use std::sync::Arc;
 /// The layer every modelled operation is served through, which puts it in scope.
 mod data_plane;
 
+/// How this API states a collection member that holds nothing, over the shared date-time
+/// codec: the protocol `override_protocol` hands back. Public because the member ids it keys
+/// on are a transcription of this model, which `tests/all/collection_member_presence.rs`
+/// re-derives from the shipped model file.
+pub mod collection_members;
+
 /// Which of this API's planes serves the request, and how that plane words a refusal.
 mod planes;
 
@@ -89,7 +97,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
     /// This service's wire protocol, built ONCE here because
     /// [`Service::override_protocol`] hands back a borrow of it.
-    protocol: service_common::date_time_json::DateTimeRestJson,
+    protocol: collection_members::CollectionMembersRestJson,
     /// Serves the README addresses `GetWorkflow` and `GetWorkflowVersion` report for a README
     /// export, from the SAME shared engine the generated entry threads into every operation —
     /// not a second copy of the store (see [`workflow_readmes`]).
@@ -103,7 +111,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
-            protocol: service_common::date_time_json::DateTimeRestJson::new(),
+            protocol: collection_members::CollectionMembersRestJson::new(),
             readmes: workflow_readmes::WorkflowReadmes::new(engine),
         }
     }
@@ -205,7 +213,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // date-time string a request carries for one of them is read back the same way.
         // `tests/all/response_member_wire_form.rs` reads that claim off the shipped model, so a
         // member that later declared another format would fail there rather than go out
-        // in the wrong form. The codec is otherwise the model's own `restJson1`.
+        // in the wrong form. The codec is otherwise the model's own `restJson1`, with the one
+        // presence rule this API's wire follows for a collection member that holds nothing
+        // ([`collection_members`]).
         Some(&self.protocol)
     }
 }

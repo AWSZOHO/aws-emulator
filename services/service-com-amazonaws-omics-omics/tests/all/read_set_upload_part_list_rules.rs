@@ -30,7 +30,7 @@ use crate::multipart_read_set_uploads::{
     create_store, create_upload, created_upload_id, emulator_holding_its_engine, list_uploads,
     stored_upload, FILE_TYPES,
 };
-use crate::private_workflow_runs::error_code;
+use crate::private_workflow_runs::{error_code, page_of};
 use crate::read_set_upload_parts::{
     complete_upload, expected_part_checksum, list_parts, list_read_sets, parts_list,
     read_set_metadata, upload_all, upload_part,
@@ -130,9 +130,10 @@ fn listed_upload_ids(case: &str, status: u16, body: &Value) -> Vec<String> {
         status, 200,
         "case {case:?}: expected 200 from ListMultipartReadSetUploads, got {body:?}"
     );
-    body.get("uploads")
-        .and_then(Value::as_array)
-        .unwrap_or_else(|| panic!("case {case:?}: expected an uploads array, got {body:?}"))
+    // A page that produced no item states its `uploads` member with null rather than with an
+    // empty array (the rule `tests/all/collection_member_presence.rs` pins), so a null reads
+    // as the page of none it stands for.
+    page_of(case, "uploads", body)
         .iter()
         .filter_map(|item| item.get("uploadId").and_then(Value::as_str))
         .map(str::to_string)
@@ -145,10 +146,8 @@ fn listed_read_sets(case: &str, status: u16, body: &Value) -> Vec<Value> {
         status, 200,
         "case {case:?}: expected 200 from ListReadSets, got {body:?}"
     );
-    body.get("readSets")
-        .and_then(Value::as_array)
-        .unwrap_or_else(|| panic!("case {case:?}: expected a readSets array, got {body:?}"))
-        .clone()
+    // As above: a store holding no read set states its `readSets` member with null.
+    page_of(case, "readSets", body)
 }
 
 /// A store with one FASTQ upload in it, carrying one part of each source, and the engine
@@ -567,11 +566,8 @@ async fn a_second_source_part_is_refused_for_every_upload_that_is_not_fastq() {
             status, 200,
             "case {case:?}: expected 200 from ListReadSetUploadParts, got {body:?}"
         );
-        let parts = body
-            .get("parts")
-            .and_then(Value::as_array)
-            .unwrap_or_else(|| panic!("case {case:?}: expected a parts array, got {body:?}"))
-            .clone();
+        // As above: an upload with no part of this source states its `parts` member with null.
+        let parts = page_of(&case, "parts", &body);
         let expected_source2 = if *file_type == FASTQ { 3 } else { 0 };
         assert_eq!(
             parts.len(),

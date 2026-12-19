@@ -40,7 +40,9 @@ use service_com_amazonaws_omics_omics::state::{
     READ_SET_SUBJECT_ID_TAG, READ_SET_UPLOAD_PART_SIZE, SOURCE_FILE_ABSENT_MESSAGE,
 };
 
-use crate::private_workflow_runs::{assert_members, assert_timestamp, error_code, tag_map, ACCOUNT};
+use crate::private_workflow_runs::{
+    assert_members, assert_timestamp, error_code, page_of, tag_map, ACCOUNT,
+};
 use crate::read_set_upload_parts::md5_hex;
 use crate::run_output_objects::{Emulator, POLL_DEADLINE, POLL_PAUSE, REGION};
 
@@ -153,10 +155,10 @@ async fn list_read_sets(emulator: &Emulator, store: &str) -> Vec<Value> {
         status, 200,
         "expected 200 from ListReadSets, got {status} {body:?}"
     );
-    body.get("readSets")
-        .and_then(Value::as_array)
-        .unwrap_or_else(|| panic!("the listing carried no readSets, got {body:?}"))
-        .clone()
+    // A page that produced no item states its `readSets` member with null rather than with an
+    // empty array (the rule `tests/all/collection_member_presence.rs` pins), so a null reads
+    // as the page of none it stands for.
+    page_of("the read set listing", "readSets", &body)
 }
 
 /// `GET /sequencestore/{store}/readset/{id}/metadata` — `GetReadSetMetadata`.

@@ -52,7 +52,9 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::multipart_read_set_uploads::{
     create_store, create_upload, created_upload_id, emulator_holding_its_engine,
 };
-use crate::private_workflow_runs::{assert_absent, assert_members, assert_timestamp, call, error_code};
+use crate::private_workflow_runs::{
+    assert_absent, assert_members, assert_timestamp, call, error_code, page_of,
+};
 use crate::read_set_upload_parts::{complete_upload, parts_list, read_set_metadata, upload_all};
 use crate::run_output_objects::{POLL_DEADLINE, POLL_PAUSE};
 
@@ -229,12 +231,10 @@ fn listed_jobs(case: &str, status: u16, body: &Value) -> Vec<Value> {
         status, 200,
         "case {case:?}: expected 200 from ListReadSetActivationJobs, got {body:?}"
     );
-    body.get("activationJobs")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: the listing carried no activationJobs list, got {body:?}")
-        })
+    // A page that produced no item states its `activationJobs` member with null rather than
+    // with an empty array (the rule `tests/all/collection_member_presence.rs` pins), so a
+    // null reads as the page of none it stands for.
+    page_of(case, "activationJobs", body)
 }
 
 /// The `sources` list of a job read.

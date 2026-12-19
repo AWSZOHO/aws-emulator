@@ -36,7 +36,7 @@
 
 use serde_json::{json, Value};
 
-use crate::private_workflow_runs::{assert_absent, error_code};
+use crate::private_workflow_runs::{assert_absent, error_code, page_of};
 use crate::read_set_imports::{
     create_store, emulator_with_bucket, get_import_job, settled_job, stage, start_import, BUCKET,
     ROLE_ARN,
@@ -122,10 +122,10 @@ fn listed(case: &str, status: u16, body: &Value) -> Vec<Value> {
         status, 200,
         "case {case:?}: expected 200 from ListReadSetImportJobs, got {body:?}"
     );
-    body.get("importJobs")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_else(|| panic!("case {case:?}: expected an importJobs list, got {body:?}"))
+    // A page that produced no item states its `importJobs` member with null rather than with
+    // an empty array (the rule `tests/all/collection_member_presence.rs` pins), so a null
+    // reads as the page of none it stands for.
+    page_of(case, "importJobs", body)
 }
 
 /// The `id` of each item of a page, in the order the page carried them.

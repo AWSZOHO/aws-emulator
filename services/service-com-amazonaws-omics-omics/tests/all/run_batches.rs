@@ -25,7 +25,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::private_workflow_runs::{
     assert_absent, assert_arn, assert_members, assert_timestamp, assert_uuid, call, created_id,
-    delete_workflow, emulator, error_code, get_run, items, list_runs, workflow_for_runs,
+    delete_workflow, emulator, error_code, get_run, items, list_runs, page_of, workflow_for_runs,
     POLL_INTERVAL, SETTLE_DEADLINE,
 };
 
@@ -254,10 +254,10 @@ pub(crate) async fn await_batch_status(
 /// The `runs` list of a `ListRunsInBatch` page, after asserting the read succeeded.
 fn runs_in(case: &str, status: u16, body: &Value) -> Vec<Value> {
     assert_eq!(status, 200, "case {case:?}: expected 200, got {body:?}");
-    body.get("runs")
-        .and_then(Value::as_array)
-        .unwrap_or_else(|| panic!("case {case:?}: response carried no runs, got {body:?}"))
-        .clone()
+    // A page that produced no item states its `runs` member with null rather than with an
+    // empty array (the rule `tests/all/collection_member_presence.rs` pins), so a null reads
+    // as the page of none it stands for.
+    page_of(case, "runs", body)
 }
 
 /// The `runSettingId` of each entry of a `ListRunsInBatch` page, in page order.

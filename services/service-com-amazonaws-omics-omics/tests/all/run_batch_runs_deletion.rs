@@ -23,7 +23,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::private_workflow_runs::{
-    assert_members, delete_run, emulator, error_code, get_run, POLL_INTERVAL, SETTLE_DEADLINE,
+    assert_members, delete_run, emulator, error_code, get_run, page_of, POLL_INTERVAL,
+    SETTLE_DEADLINE,
 };
 use crate::run_batches::{
     await_batch_status, batch_on_its_own_workflow, delete_batch, delete_runs_in_batch, get_batch,
@@ -62,9 +63,10 @@ async fn submissions(
         status, 200,
         "case {case:?}: expected 200 listing the runs of batch {batch_id}, got {body:?}"
     );
-    body.get("runs")
-        .and_then(Value::as_array)
-        .unwrap_or_else(|| panic!("case {case:?}: the page carried no runs, got {body:?}"))
+    // A page that produced no item states its `runs` member with null rather than with an
+    // empty array (the rule `tests/all/collection_member_presence.rs` pins), so a null reads
+    // as the page of none it stands for.
+    page_of(case, "runs", &body)
         .iter()
         .map(|entry| {
             let run_id = entry

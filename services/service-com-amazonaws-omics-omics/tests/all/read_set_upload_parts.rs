@@ -59,8 +59,8 @@ use crate::multipart_read_set_uploads::{
     REFERENCE_ARN,
 };
 use crate::private_workflow_runs::{
-    assert_absent, assert_arn, assert_members, assert_timestamp, call, error_code, POLL_INTERVAL,
-    REGION, SETTLE_DEADLINE,
+    assert_absent, assert_arn, assert_members, assert_timestamp, call, error_code, page_of,
+    POLL_INTERVAL, REGION, SETTLE_DEADLINE,
 };
 use crate::sequence_store_s3_access_alias::assert_s3_access_point_alias;
 
@@ -157,12 +157,10 @@ fn parts_of(case: &str, status: u16, body: &Value) -> Vec<Value> {
         status, 200,
         "case {case:?}: expected 200 from ListReadSetUploadParts, got {body:?}"
     );
-    body.get("parts")
-        .and_then(Value::as_array)
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: expected a parts array, got {body:?}")
-        })
-        .clone()
+    // An upload that holds no part of its own states its `parts` member with null rather
+    // than with an empty array (the rule `tests/all/collection_member_presence.rs` pins), so
+    // a null reads as the page of none it stands for.
+    page_of(case, "parts", body)
 }
 
 /// The `checksum` of a 200 upload response, after asserting the status and that the value
@@ -2064,10 +2062,8 @@ pub(crate) async fn list_read_sets(
 /// The `readSets` of a 200 listing response, after asserting the status.
 fn listed_read_sets(case: &str, status: u16, body: &Value) -> Vec<Value> {
     assert_eq!(status, 200, "case {case:?}: expected 200, got {body:?}");
-    body.get("readSets")
-        .and_then(Value::as_array)
-        .unwrap_or_else(|| panic!("case {case:?}: response carried no readSets, got {body:?}"))
-        .clone()
+    // As above: a page that produced no read set states its `readSets` member with null.
+    page_of(case, "readSets", body)
 }
 
 /// The `id` of each listed read set, in the order the listing reported them.
@@ -3138,8 +3134,14 @@ async fn a_read_set_deleted_in_a_batch_releases_its_store() {
                 }])),
                 "case {case:?}: expected the one unheld id to be reported, got {body:?}"
             ),
-            // Every id was deleted, so there is no failure to report at all.
-            None => assert_absent(case, &["errors"], &body),
+            // Every id was deleted, so the report this call always carries holds nothing,
+            // which this API states with nothing (`tests/all/collection_member_presence.rs`).
+            None => assert_eq!(
+                body.get("errors"),
+                Some(&Value::Null),
+                "case {case:?}: an all-succeeded delete states its report with nothing, got \
+                 {body:?}"
+            ),
         }
 
         // Each read set the batch named is GONE: its id resolves to nothing, so the
@@ -3504,7 +3506,14 @@ async fn a_read_set_a_batch_delete_reports_no_error_for_is_gone_from_every_read(
                 Some(&json!([expected_batch_error(also)])),
                 "case {case:?}: expected only the unheld id to be reported, got {body:?}"
             ),
-            None => assert_absent(case, &["errors"], &body),
+            // Nothing failed, so the report this call always carries holds nothing, which
+            // this API states with nothing (`tests/all/collection_member_presence.rs`).
+            None => assert_eq!(
+                body.get("errors"),
+                Some(&Value::Null),
+                "case {case:?}: an all-succeeded delete states its report with nothing, got \
+                 {body:?}"
+            ),
         }
 
         // Every id the batch deleted resolves to nothing afterwards: the per-id read is

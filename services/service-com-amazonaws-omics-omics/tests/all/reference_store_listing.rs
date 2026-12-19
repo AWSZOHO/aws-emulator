@@ -34,7 +34,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::private_workflow_runs::{
-    assert_absent, assert_members, call, emulator, error_code, tag_map,
+    assert_absent, assert_members, call, emulator, error_code, page_of, tag_map,
 };
 use crate::reference_stores::{create_reference_store, created_reference_store_id};
 
@@ -105,10 +105,10 @@ fn listed(case: &str, status: u16, body: &Value) -> Vec<Value> {
         status, 200,
         "case {case:?}: expected 200 from ListReferenceStores, got {body:?}"
     );
-    body.get("referenceStores")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_else(|| panic!("case {case:?}: expected a referenceStores list, got {body:?}"))
+    // A page that produced no item states its `referenceStores` member with null rather than
+    // with an empty array (the rule `tests/all/collection_member_presence.rs` pins), so a
+    // null reads as the page of none it stands for.
+    page_of(case, "referenceStores", body)
 }
 
 /// The `id` of each item of a page, in the order the page carried them.
