@@ -80,7 +80,14 @@ fn respellings(token: &str) -> Vec<(String, String)> {
 
 /// Every `NextToken` this store issues while walking the whole collection at `page_size`,
 /// each with the names the page it followed carried.
-async fn issued_tokens(harness: &Harness, page_size: usize) -> Vec<(Vec<String>, String)> {
+///
+/// `pub(crate)` because every suite that holds a token's acceptance set to the minter's
+/// output set needs the tokens the minter actually wrote, and one walk is what produces
+/// them: a second copy would be a second definition of "an issued token".
+pub(crate) async fn issued_tokens(
+    harness: &Harness,
+    page_size: usize,
+) -> Vec<(Vec<String>, String)> {
     let mut issued = Vec::new();
     let mut token: Option<String> = None;
     loop {
@@ -116,7 +123,8 @@ async fn issued_tokens(harness: &Harness, page_size: usize) -> Vec<(Vec<String>,
 }
 
 /// The names of [`STORED_SETS`] that follow `page`, i.e. the page an issued token resumes.
-fn after(page: &[String], page_size: usize) -> Vec<String> {
+/// `pub(crate)` with [`issued_tokens`], whose rows it reads.
+pub(crate) fn after(page: &[String], page_size: usize) -> Vec<String> {
     let last = page.last().expect("an issued token follows a non-empty page");
     STORED_SETS
         .iter()

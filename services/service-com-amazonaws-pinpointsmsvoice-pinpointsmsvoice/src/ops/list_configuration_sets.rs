@@ -69,7 +69,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use super::types::refusal_wording::{optional_parameter, OptionalValue, Unusable};
+use super::types::refusal_wording::{opaque_parameter, optional_parameter, OptionalValue, Unusable};
 
 /// The page bound applied when the caller sends no `PageSize`.
 ///
@@ -219,8 +219,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resume from, so the listing starts at the beginning; a value that is present but
         // BLANK did bind and is no token this service ever minted, so it is refused like
         // any other unminted one rather than read as naming no position at all. That split
-        // is `refusal_wording::optional_parameter`'s, stated once for this service.
-        let asked_token = optional_parameter(input.next_token.as_deref());
+        // is `refusal_wording::opaque_parameter`'s, stated once for this service.
+        //
+        // It is read by the MINTED-value reader, which hands the cursor to [`decode_token`]
+        // exactly as it arrived: what names a position is only what this service wrote, so
+        // normalising the value first — removing the padding around it, as the reader for a
+        // value the CALLER composes does — would hand the decoder a string the request did
+        // not carry and resume the listing on a spelling this service never handed out.
+        let asked_token = opaque_parameter(input.next_token.as_deref());
         let resume_after = match asked_token {
             OptionalValue::Nothing => None,
             // A blank value is no token this service ever minted, so the two unusable

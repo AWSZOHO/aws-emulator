@@ -7,8 +7,10 @@
 //! only then does this service's own default apply; a value that is present but BLANK did
 //! bind, so it reached this service's own validation, which cannot use it — the request is
 //! refused with the modelled `BadRequestException` (HTTP 400) in the class that parameter
-//! belongs to, exactly as any other unusable value of it is. Padding around a value with
-//! content is not part of the value, so such a value is still read.
+//! belongs to, exactly as any other unusable value of it is. Padding around a value the
+//! CALLER composed is not part of the value, so such a value is still read; padding around a
+//! value this service MINTED is not, because the only spellings of a minted value that name
+//! anything are the ones the minter wrote.
 //!
 //! For a cursor this matters beyond the wording: a `NextToken` is only ever what this
 //! service minted, and nothing it mints is whitespace, so honouring a blanked-out cursor as
@@ -280,8 +282,8 @@ fn rows() -> Vec<(&'static str, String, Expected)> {
 
 /// RULE: only an absent or empty query parameter bound nothing, so only those take this
 /// service's own default; a present but BLANK value reached this service's validation and is
-/// refused with the modelled `BadRequestException`, while padding around content is not part
-/// of the value.
+/// refused with the modelled `BadRequestException`, while padding around content the caller
+/// composed is not part of the value.
 #[tokio::test]
 async fn a_blank_query_parameter_is_refused_and_an_empty_one_bound_nothing() {
     let harness = Harness::with_stored_sets().await;
@@ -337,8 +339,9 @@ async fn a_blank_query_parameter_is_refused_and_an_empty_one_bound_nothing() {
 }
 
 /// RULE: a blanked-out cursor is refused rather than read as "no cursor", so a paginating
-/// client is never silently restarted at the beginning of the collection — while the cursor
-/// this service DID mint still resumes the listing, padding around it included.
+/// client is never silently restarted at the beginning of the collection — and a cursor is
+/// honoured only in the spelling this service minted, so a padded spelling of it is refused
+/// too rather than normalised into the issued one.
 #[tokio::test]
 async fn a_blanked_out_cursor_never_restarts_the_listing() {
     let harness = Harness::with_stored_sets().await;
@@ -360,8 +363,11 @@ async fn a_blanked_out_cursor_never_restarts_the_listing() {
         .expect("a bounded first page must report a cursor for the rest")
         .to_string();
 
-    // Each blanked-out form of that cursor: refused, and in particular NOT the first page
-    // again.
+    // Each blanked-out form of that cursor, and each padded spelling of it: refused, and in
+    // particular NOT the first page again. A cursor is not a value the caller composed, so
+    // the padding around it is not padding around content this service can read — the
+    // padded string is simply one the minter never wrote (`next_token_padding.rs` owns that
+    // half of the rule over the whole class of paddings).
     for (case, sent) in [
         ("the cursor blanked out with a space", "%20".to_string()),
         ("the cursor blanked out with a tab", "%09".to_string()),
@@ -369,6 +375,11 @@ async fn a_blanked_out_cursor_never_restarts_the_listing() {
             "the cursor blanked out with several whitespace bytes",
             "%20%0A%09".to_string(),
         ),
+        (
+            "the minted cursor padded with spaces",
+            format!("%20{token}%20"),
+        ),
+        ("the minted cursor padded with a tab", format!("%09{token}")),
     ] {
         let answer = harness
             .list_sets(&format!("?NextToken={sent}&PageSize=1"))
@@ -391,28 +402,22 @@ async fn a_blanked_out_cursor_never_restarts_the_listing() {
         );
     }
 
-    // The minted cursor still resumes exactly after the page it was handed out for, with
-    // or without padding around it — padding is not part of a value that has content.
-    for (case, sent) in [
-        ("the minted cursor", token.clone()),
-        ("the minted cursor padded with spaces", format!("%20{token}%20")),
-        ("the minted cursor padded with a tab", format!("%09{token}")),
-    ] {
-        let answer = harness
-            .list_sets(&format!("?NextToken={sent}&PageSize=1"))
-            .await;
-        assert_eq!(
-            answer.status, 200,
-            "case {case:?}: expected HTTP 200, got {} {}",
-            answer.status, answer.body
-        );
-        assert_eq!(
-            answer.listed_names(),
-            vec![STORED_SETS[1].to_string()],
-            "case {case:?}: expected the set after the first page, got {}",
-            answer.body
-        );
-    }
+    // The positive control: the minted cursor, in the spelling it was handed out in,
+    // resumes exactly after the page it was handed out for.
+    let answer = harness
+        .list_sets(&format!("?NextToken={token}&PageSize=1"))
+        .await;
+    assert_eq!(
+        answer.status, 200,
+        "case \"the minted cursor\": expected HTTP 200, got {} {}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        answer.listed_names(),
+        vec![STORED_SETS[1].to_string()],
+        "case \"the minted cursor\": expected the set after the first page, got {}",
+        answer.body
+    );
 }
 
 /// RULE (the control the rows above sit beside): a refused query parameter changes nothing —

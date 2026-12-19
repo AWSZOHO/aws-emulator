@@ -43,6 +43,11 @@
 //! validation was reached and cannot use it). An optional parameter is not a reason to read
 //! an unusable value as an absent one.
 //!
+//! That same split, for a parameter whose content THIS SERVICE MINTED and the caller hands
+//! back verbatim, is [`opaque_parameter`]: it differs in one thing only, that a value with
+//! content is handed on exactly as it arrived rather than with its padding removed — see the
+//! two functions for why the one rule splits in two there.
+//!
 //! A parameter this service refuses with NO sentence at all ([`Unusable::Unworded`])
 //! contributes nothing, so it can never silence a sentence another parameter of the same
 //! request earned: the refusal carries none only when every unusable parameter is of that
@@ -215,19 +220,52 @@ pub enum OptionalValue<'a> {
     /// A value bound, and it is BLANK: it reached this service's own validation, which
     /// cannot use it, so the request is refused for it like any other unusable value.
     Blank,
-    /// A value bound that carries content, with any surrounding padding removed — what the
-    /// parameter's own reader then reads.
+    /// A value bound that carries content, as the reader that classified it hands it on:
+    /// with any surrounding padding removed ([`optional_parameter`]), or exactly as it
+    /// arrived ([`opaque_parameter`]). Either way it is what the parameter's own reader
+    /// then reads.
     Present(&'a str),
 }
 
-/// Classify the `value` a request bound to one optional parameter, or `None` where the
-/// parameter was absent.
+/// Classify the `value` a request bound to one optional parameter the CALLER composes, or
+/// `None` where the parameter was absent.
 ///
 /// This is [`unusable_label`]'s split stated for the optional parameters, so the line
 /// between "named no choice" and "named a value this service cannot use" is drawn in ONE
 /// place for every parameter of this service, whether it travels as a URI label, a query
 /// parameter or a body member.
+///
+/// A value carrying content is read with its surrounding padding removed, which is this
+/// service's rule for the values a CALLER writes. A parameter carrying a value this service
+/// MINTED is read by [`opaque_parameter`] instead, which removes nothing: that is the one
+/// place the two differ, and the reason is stated there.
 pub fn optional_parameter(value: Option<&str>) -> OptionalValue<'_> {
+    match opaque_parameter(value) {
+        // Content a CALLER composed: the padding around it is not part of the value.
+        OptionalValue::Present(raw) => OptionalValue::Present(raw.trim()),
+        bound => bound,
+    }
+}
+
+/// Classify the `value` a request bound to one optional parameter whose content is a value
+/// THIS SERVICE MINTED and the caller hands back unchanged — an opaque token — or `None`
+/// where the parameter was absent.
+///
+/// WHETHER a value bound, and whether what bound is blank, is [`optional_parameter`]'s
+/// question and is answered here identically: this is the same split, stated once for both.
+/// What differs is the value handed on, and only for content: a minted value travels back to
+/// its reader EXACTLY as it arrived.
+///
+/// Padding is removed from a value the CALLER composes, because the caller chose the content
+/// and the whitespace it wrote around that content is not part of what it chose. A minted
+/// value is not composed by the caller at all: the strings that mean anything are exactly the
+/// strings the minter wrote, so the reader can only accept a value it recognises character for
+/// character, and every other spelling — a padded one included — is a string this service
+/// never handed out. Removing padding first would hand the reader a value the request did not
+/// carry, widening its acceptance set past the minter's output set, which is the one thing a
+/// value the service authenticates must not allow: the caller would be served a resource,
+/// position or grant it named with a string the service never issued.
+pub fn opaque_parameter(value: Option<&str>) -> OptionalValue<'_> {
     match value {
         None => OptionalValue::Nothing,
         Some(raw) => match unusable_label(raw) {
@@ -235,8 +273,8 @@ pub fn optional_parameter(value: Option<&str>) -> OptionalValue<'_> {
             Some(Unusable::Unbound) => OptionalValue::Nothing,
             // Present but blank: bound, and unusable.
             Some(_) => OptionalValue::Blank,
-            // Content: the padding around it is not part of the value.
-            None => OptionalValue::Present(raw.trim()),
+            // Content: handed on as it arrived.
+            None => OptionalValue::Present(raw),
         },
     }
 }
@@ -529,6 +567,84 @@ mod tests {
             assert_eq!(
                 answer, expected,
                 "case {case:?}: expected {expected:?}, got {answer:?}"
+            );
+        }
+    }
+
+    /// RULE: a parameter carrying a value this service MINTED answers the same bound/blank
+    /// question, and hands content on EXACTLY as it arrived — so a padded spelling stays a
+    /// string the minter never wrote and its reader can refuse it, while the same padding
+    /// around a value the caller composes is still not part of that value.
+    ///
+    /// The rows differ along what the rule generalises over: whether a value bound at all,
+    /// the FORM of a blank value, and — for content — which side carries padding, which
+    /// whitespace it is written in, and how much of it there is. Each row is read by BOTH
+    /// readers, so every row also states where the two part company.
+    #[test]
+    fn a_minted_value_is_read_exactly_as_it_arrived() {
+        for (case, value, opaque, composed) in [
+            ("absent", None, OptionalValue::Nothing, OptionalValue::Nothing),
+            (
+                "present but empty",
+                Some(""),
+                OptionalValue::Nothing,
+                OptionalValue::Nothing,
+            ),
+            ("one space", Some(" "), OptionalValue::Blank, OptionalValue::Blank),
+            ("one tab", Some("\t"), OptionalValue::Blank, OptionalValue::Blank),
+            (
+                "several kinds of whitespace",
+                Some(" \t\r\n "),
+                OptionalValue::Blank,
+                OptionalValue::Blank,
+            ),
+            (
+                "content alone: the two readers agree",
+                Some("abcd"),
+                OptionalValue::Present("abcd"),
+                OptionalValue::Present("abcd"),
+            ),
+            (
+                "content padded on the left",
+                Some(" abcd"),
+                OptionalValue::Present(" abcd"),
+                OptionalValue::Present("abcd"),
+            ),
+            (
+                "content padded on the right",
+                Some("abcd\t"),
+                OptionalValue::Present("abcd\t"),
+                OptionalValue::Present("abcd"),
+            ),
+            (
+                "content padded on both sides",
+                Some(" abcd "),
+                OptionalValue::Present(" abcd "),
+                OptionalValue::Present("abcd"),
+            ),
+            (
+                "content padded with several whitespace bytes",
+                Some("\r\n abcd \t"),
+                OptionalValue::Present("\r\n abcd \t"),
+                OptionalValue::Present("abcd"),
+            ),
+            (
+                "content with whitespace inside it",
+                Some(" a b "),
+                OptionalValue::Present(" a b "),
+                OptionalValue::Present("a b"),
+            ),
+        ] {
+            let minted = opaque_parameter(value);
+            assert_eq!(
+                minted, opaque,
+                "case {case:?}: expected {opaque:?} for a minted value, got {minted:?}"
+            );
+            let written = optional_parameter(value);
+            assert_eq!(
+                written, composed,
+                "case {case:?}: expected {composed:?} for a value the caller composed, got \
+                 {written:?}"
             );
         }
     }
