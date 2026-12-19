@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The refusal this service answers a request that sent NO commit specifier with:
-//! `CommitRequiredException`, carrying its code alone.
+//! `CommitRequiredException`.
 //!
 //! # The rule
 //!
 //! `CommitRequiredException` is the refusal for a commit specifier member the request
 //! did not send, worded by the one rule every refusal this service earns from an
 //! absent `@required` blob id or commit specifier shares
-//! ([`crate::state::commit_required_message`]): the code and the status, with no
-//! `message` member at all, because such a member is found absent while the request is
-//! being READ.
+//! ([`crate::state::commit_required_message`]): the code and the status, carrying a
+//! `message` that names the member only where the operation takes another member of the
+//! same class the model does not require — a comparison's optional
+//! `beforeCommitSpecifier` beside the required `afterCommitSpecifier` — and nothing
+//! further anywhere else (the two sides of a merge, which the model requires both of),
+//! because such a member is found absent while the request is being READ.
 //!
 //! A specifier that IS present and carries no character is a different refusal and
 //! carries a message of its own: `InvalidCommitException` stating that a commit
@@ -27,7 +30,8 @@
 /// evaluated between, and the after side of a comparison. Every other member of the
 /// service that carries a `CommitName` is optional (a comparison's
 /// `beforeCommitSpecifier`, a content read's `commitSpecifier`), so no request can
-/// leave one of those out.
+/// leave one of those out. Which of them the refusal NAMES is decided once, for both
+/// classes at a time, by [`crate::state::absent_required_member_message`].
 const REQUIRED_COMMIT_SPECIFIER_MEMBERS: &[&str] = &[
     "sourceCommitSpecifier",
     "destinationCommitSpecifier",

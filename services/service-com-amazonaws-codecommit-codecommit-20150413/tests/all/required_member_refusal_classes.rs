@@ -12,8 +12,11 @@
 //! all. The two classes whose value is found absent while the request is being READ,
 //! the object name of a blob (`BlobIdRequiredException`) and a commit specifier
 //! (`CommitRequiredException`), carry NO `message` member, because the code already
-//! states which value was required; a class a handler raises carries that error's own
-//! fixed sentence.
+//! states which value was required — EXCEPT where the operation takes another member
+//! of the same class that the model does not require, where the code does not say which
+//! of the two the operation cannot run without and the refusal names the member the
+//! request left out ([`MEMBERS_THE_REFUSAL_NAMES`]); a class a handler raises carries
+//! that error's own fixed sentence.
 //!
 //! The boundary is what makes the class, rather than the shape, the deciding thing:
 //! `GetCommit`'s `commitId` is `@required` and targets the same `ObjectId` shape as
@@ -62,6 +65,34 @@ const COMMIT_ID_REQUIRED: &str = "A commit ID is required, but no commit ID was 
 /// object name.
 const VALUE_SHAPES: &[&str] = &["CommitName", "ObjectId"];
 
+/// The `@required` members of the two classes answered before dispatch whose refusal
+/// NAMES the member the request left out, because the operation takes another member of
+/// the same class that the model does not require.
+///
+/// Written out here rather than read from the crate, so the suite states the
+/// requirement; its source is this service's model, and
+/// [`the_refusal_names_exactly_the_members_whose_class_has_an_optional_sibling`] checks
+/// it against the model itself.
+pub(crate) const MEMBERS_THE_REFUSAL_NAMES: &[&str] = &["afterBlobId", "afterCommitSpecifier"];
+
+/// What the refusal for such a member says: the member the request left out, followed
+/// by fixed text.
+fn named_absent_member(member: &str) -> String {
+    format!("{member} is required.")
+}
+
+/// The sentence the refusal for an absent `member` of one of the two pre-dispatch
+/// classes carries, or `None` where it carries no `message` member at all.
+///
+/// `pub(crate)` because the wire suites of each class read the rule from HERE
+/// ([`crate::blob_id_member_refusals`], [`crate::commit_specifier_refusals`]) rather than
+/// restating it, so the model check above governs every suite that asserts it.
+pub(crate) fn absent_member_message(member: &str) -> Option<String> {
+    MEMBERS_THE_REFUSAL_NAMES
+        .contains(&member)
+        .then(|| named_absent_member(member))
+}
+
 /// One `@required` member of one operation, the refusal its ABSENCE earns, and an
 /// otherwise valid request to leave it out of.
 struct AbsentMemberCase {
@@ -73,7 +104,7 @@ struct AbsentMemberCase {
     code: &'static str,
     /// The sentence the refusal says, or `None` where it carries no `message` member
     /// at all.
-    message: Option<&'static str>,
+    message: Option<String>,
 }
 
 /// Every `@required` member the model types `CommitName` or `ObjectId`, with the
@@ -94,33 +125,33 @@ fn absent_member_cases(repository: &str, commit_id: &str, blob_id: &str) -> Vec<
                 member,
                 body: resolver.body.clone(),
                 code: "CommitRequiredException",
-                message: None,
+                message: absent_member_message(member),
             });
         }
     }
 
-    // The object-name classes: the two members that name a BLOB, answered the same
-    // silent way, and the one that names a COMMIT, answered with its own sentence.
+    // The object-name classes: the two members that name a BLOB, answered by the same
+    // rule, and the one that names a COMMIT, answered with its own sentence.
     cases.push(AbsentMemberCase {
         operation: "GetBlob",
         member: "blobId",
         body: json!({ "repositoryName": repository, "blobId": blob_id }),
         code: "BlobIdRequiredException",
-        message: None,
+        message: absent_member_message("blobId"),
     });
     cases.push(AbsentMemberCase {
         operation: "GetBlobDifferences",
         member: "afterBlobId",
         body: json!({ "repositoryName": repository, "afterBlobId": blob_id }),
         code: "BlobIdRequiredException",
-        message: None,
+        message: absent_member_message("afterBlobId"),
     });
     cases.push(AbsentMemberCase {
         operation: "GetCommit",
         member: "commitId",
         body: json!({ "repositoryName": repository, "commitId": commit_id }),
         code: "CommitIdRequiredException",
-        message: Some(COMMIT_ID_REQUIRED),
+        message: Some(COMMIT_ID_REQUIRED.to_string()),
     });
     cases
 }
@@ -136,15 +167,23 @@ fn model() -> Value {
     serde_json::from_str(&text).expect("the service's model is JSON")
 }
 
-/// Every (operation, member) pair the MODEL marks `@required` and types as one of
-/// [`VALUE_SHAPES`] — the absences this service has to answer by a class.
-fn modelled_required_value_members(model: &Value) -> BTreeSet<(String, String)> {
+/// One input member of one operation, as the MODEL declares it: its name, the short
+/// name of the shape it targets, and whether the model requires it.
+struct ModelledMember {
+    member: String,
+    target: String,
+    required: bool,
+}
+
+/// Every operation of the model with the input members it declares, keyed by the
+/// operation's short name.
+fn modelled_input_members(model: &Value) -> Vec<(String, Vec<ModelledMember>)> {
     let shapes = model
         .get("shapes")
         .and_then(Value::as_object)
         .expect("the model carries a shape map");
     let short = |id: &str| id.rsplit('#').next().unwrap_or(id).to_string();
-    let mut pairs = BTreeSet::new();
+    let mut operations = Vec::new();
     for (id, shape) in shapes {
         if shape.get("type").and_then(Value::as_str) != Some("operation") {
             continue;
@@ -161,19 +200,57 @@ fn modelled_required_value_members(model: &Value) -> BTreeSet<(String, String)> 
         else {
             continue;
         };
-        for (member, definition) in members {
-            let required = definition
-                .get("traits")
-                .and_then(|traits| traits.get("smithy.api#required"))
-                .is_some();
-            let target = short(
-                definition
-                    .get("target")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            );
-            if required && VALUE_SHAPES.contains(&target.as_str()) {
-                pairs.insert((short(id), member.clone()));
+        let declared = members
+            .iter()
+            .map(|(member, definition)| ModelledMember {
+                member: member.clone(),
+                target: short(
+                    definition
+                        .get("target")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                ),
+                required: definition
+                    .get("traits")
+                    .and_then(|traits| traits.get("smithy.api#required"))
+                    .is_some(),
+            })
+            .collect();
+        operations.push((short(id), declared));
+    }
+    operations
+}
+
+/// Every (operation, member) pair the MODEL marks `@required` and types as one of
+/// [`VALUE_SHAPES`] — the absences this service has to answer by a class.
+fn modelled_required_value_members(model: &Value) -> BTreeSet<(String, String)> {
+    let mut pairs = BTreeSet::new();
+    for (operation, members) in modelled_input_members(model) {
+        for member in &members {
+            if member.required && VALUE_SHAPES.contains(&member.target.as_str()) {
+                pairs.insert((operation.clone(), member.member.clone()));
+            }
+        }
+    }
+    pairs
+}
+
+/// Every (operation, member) pair of [`modelled_required_value_members`] whose
+/// operation ALSO declares a member targeting the SAME shape that the model does NOT
+/// require — the absences whose code does not by itself say which of the two values the
+/// operation cannot run without.
+fn required_value_members_with_an_optional_sibling(model: &Value) -> BTreeSet<(String, String)> {
+    let mut pairs = BTreeSet::new();
+    for (operation, members) in modelled_input_members(model) {
+        for member in &members {
+            if !member.required || !VALUE_SHAPES.contains(&member.target.as_str()) {
+                continue;
+            }
+            let optional_sibling = members
+                .iter()
+                .any(|other| other.target == member.target && !other.required);
+            if optional_sibling {
+                pairs.insert((operation.clone(), member.member.clone()));
             }
         }
     }
@@ -241,6 +318,47 @@ fn the_catalog_is_every_required_value_member_the_model_carries() {
     );
 }
 
+/// The members whose refusal NAMES them are exactly those the model gives an OPTIONAL
+/// sibling of the same value class: a `@required` member of one of these classes whose
+/// operation also declares a member targeting the same shape without `@required`.
+///
+/// This is the half of the rule the wire suite's expectations are built from, checked
+/// against the model itself, so a member the model gives such a sibling — or takes one
+/// away from — fails here rather than reaching a caller with the wrong wording.
+#[test]
+fn the_refusal_names_exactly_the_members_whose_class_has_an_optional_sibling() {
+    let model = model();
+    let with_sibling = required_value_members_with_an_optional_sibling(&model);
+    assert!(
+        !with_sibling.is_empty(),
+        "the model must declare some `@required` member of {VALUE_SHAPES:?} beside an optional \
+         member of the same shape; the walk over it found none"
+    );
+
+    // Only the two classes answered before dispatch are worded by this rule; the commit
+    // ID class is raised by a handler and carries its own fixed sentence.
+    let classes: BTreeSet<(String, String)> = absent_member_cases("a-repository", "a-commit", "a-blob")
+        .iter()
+        .filter(|case| case.code != "CommitIdRequiredException")
+        .map(|case| (case.operation.to_string(), case.member.to_string()))
+        .collect();
+
+    let expected: BTreeSet<String> = with_sibling
+        .iter()
+        .filter(|pair| classes.contains(*pair))
+        .map(|(_, member)| member.clone())
+        .collect();
+    let stated: BTreeSet<String> = MEMBERS_THE_REFUSAL_NAMES
+        .iter()
+        .map(|member| (*member).to_string())
+        .collect();
+    assert_eq!(
+        stated, expected,
+        "the members the refusal names must be the ones the model gives an optional sibling of \
+         the same class: expected {expected:?}, the suite states {stated:?}"
+    );
+}
+
 /// A `@required` commit specifier or git object name the request did NOT SEND earns
 /// its class's refusal — the code, HTTP 400, and what that class says — whichever
 /// operation and member carried it.
@@ -276,7 +394,7 @@ async fn an_absent_required_value_member_is_refused_by_its_class() {
         );
         assert_eq!(
             answered.get("message").and_then(Value::as_str),
-            case.message,
+            case.message.as_deref(),
             "case ({operation}, no {member}): expected the refusal to say {:?}, got {answered}",
             case.message
         );

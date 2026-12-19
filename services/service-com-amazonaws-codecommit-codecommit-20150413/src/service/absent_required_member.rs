@@ -2,7 +2,7 @@
 
 //! The refusals this service answers a request that did not send a `@required` member
 //! with: the code the model names for that class of value, and — for the two classes
-//! below — no message at all.
+//! below — a message only where the code alone does not say which value was required.
 //!
 //! # The rule
 //!
@@ -10,9 +10,12 @@
 //! `CommitRequiredException` for a commit specifier ([`super::absent_commit_specifier`]),
 //! `BlobIdRequiredException` for the object name of a blob
 //! ([`super::blob_id_refusals`]) — and answers each of them the same way
-//! ([`crate::state::absent_required_member_message`]): the code and the status alone,
-//! with no `message` member, because such a member is found absent while the request is
-//! being READ and the answer states which value was required through its code.
+//! ([`crate::state::absent_required_member_message`]): the code and the status, with no
+//! `message` member, because such a member is found absent while the request is being
+//! READ and the answer states which value was required through its code — except where
+//! the OPERATION takes another member of the same class that the model does not
+//! require, where the code does not say which of the two the operation cannot run
+//! without and the refusal names the member the request left out.
 //!
 //! A member that IS present and carries a value the operation cannot use is a
 //! different refusal and carries a message of its own, raised by the handler that

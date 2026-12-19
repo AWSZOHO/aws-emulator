@@ -7,9 +7,12 @@
 //! `ObjectId` (`smithy_query(query="operation",operation="GetBlob,GetBlobDifferences")`
 //! — `GetBlob`'s `blobId` and `GetBlobDifferences`'s `afterBlobId`):
 //!
-//! * a member the request did NOT SEND is `BlobIdRequiredException`, HTTP 400, with
-//!   NO `message` member at all — such a member is found absent while the request is
-//!   being read, so the answer states which value was required through its code alone;
+//! * a member the request did NOT SEND is `BlobIdRequiredException`, HTTP 400, whose
+//!   `message` names that member ('<memberName> is required.') where the operation also
+//!   takes a blob id the model does not require — a comparison's optional
+//!   `beforeBlobId` beside the required `afterBlobId`, so the code alone would not say
+//!   which of the two is required — and is absent entirely for an operation that takes
+//!   one blob id (`GetBlob`), where the code already states it;
 //! * a member that IS present and does not name a git object — the 40 hexadecimal
 //!   characters an object name is wide — is `InvalidBlobIdException`, HTTP 400, whose
 //!   message is the value the request sent followed by the fixed text
@@ -47,6 +50,18 @@ fn invalid_blob_id(blob_id: &str) -> String {
     format!("{blob_id} is not a valid git object ID")
 }
 
+/// What the refusal for an absent `@required` member says where it names the member,
+/// and `None` where that class carries no `message` at all.
+///
+/// Read from the one catalog of the members the refusal names
+/// ([`crate::required_member_refusal_classes::absent_member_message`]), which that suite
+/// checks against the service's own model, so a model change that moves a member between
+/// the two halves of the rule fails there rather than leaving this suite asserting the
+/// other half.
+fn absent_member_message(member: &str) -> Option<String> {
+    crate::required_member_refusal_classes::absent_member_message(member)
+}
+
 /// A repository holding one file, answering the object name of its content — a blob
 /// id the service really holds, so a row about one member can send a usable value for
 /// the other.
@@ -72,53 +87,59 @@ async fn seeded(router: &smithy_server_runtime::MultiServiceRouter, repository: 
 }
 
 /// A blob id member the request did not send is refused with the code and the status,
-/// and says nothing further.
+/// saying only which member the operation requires where the code does not already say
+/// it.
 ///
 /// The rows differ along which operation and which `@required` member was left out,
 /// and along what else the request carried — nothing beyond the repository, the
 /// comparison's other (optional) side, and members that are valid in their own right
 /// — because none of that changes the refusal.
 #[tokio::test]
-async fn a_blob_id_the_request_did_not_send_is_refused_with_the_code_alone() {
+async fn a_blob_id_the_request_did_not_send_is_refused_by_its_class() {
     let router = emulator();
     let repository = "absent-blob-id";
     let held = seeded(&router, repository).await;
 
-    // (case, operation, the member the request left out, the request)
-    let rows: Vec<(&str, &str, &str, Value)> = vec![
+    // (case, operation, the member the request left out, the request, what it says)
+    let rows: Vec<(&str, &str, &str, Value, Option<String>)> = vec![
         (
             "GetBlob with no blobId",
             "GetBlob",
             "blobId",
             json!({ "repositoryName": repository }),
+            absent_member_message("blobId"),
         ),
         (
             "GetBlob with no blobId and a repository that does not exist",
             "GetBlob",
             "blobId",
             json!({ "repositoryName": "no-such-repository" }),
+            absent_member_message("blobId"),
         ),
         (
             "GetBlobDifferences with no afterBlobId",
             "GetBlobDifferences",
             "afterBlobId",
             json!({ "repositoryName": repository }),
+            absent_member_message("afterBlobId"),
         ),
         (
             "GetBlobDifferences with no afterBlobId but a beforeBlobId",
             "GetBlobDifferences",
             "afterBlobId",
             json!({ "repositoryName": repository, "beforeBlobId": held }),
+            absent_member_message("afterBlobId"),
         ),
         (
             "GetBlobDifferences with no afterBlobId and a page size",
             "GetBlobDifferences",
             "afterBlobId",
             json!({ "repositoryName": repository, "MaxResults": 5 }),
+            absent_member_message("afterBlobId"),
         ),
     ];
 
-    for (case, operation, member, body) in rows {
+    for (case, operation, member, body, says) in rows {
         let (status, answered) = call(&router, operation, &body).await;
         assert_eq!(
             status, CLIENT_ERROR_STATUS,
@@ -130,10 +151,9 @@ async fn a_blob_id_the_request_did_not_send_is_refused_with_the_code_alone() {
             "case {case:?}: expected BlobIdRequiredException, got {answered}"
         );
         assert_eq!(
-            answered.get("message"),
-            None,
-            "case ({case:?}, no {member}): this refusal carries no message at all, got \
-             {answered}"
+            answered.get("message").and_then(Value::as_str),
+            says.as_deref(),
+            "case ({case:?}, no {member}): expected the refusal to say {says:?}, got {answered}"
         );
     }
 
@@ -151,54 +171,60 @@ async fn a_blob_id_the_request_did_not_send_is_refused_with_the_code_alone() {
 }
 
 /// The two classes of refusal this service earns from an ABSENT `@required` member share
-/// ONE answer: the code the model names for that class of value, HTTP 400, and no `message`
-/// member at all — while the same member sent with a value the operation cannot use is a
-/// different refusal that DOES carry a sentence of its own.
+/// ONE answer: the code the model names for that class of value, HTTP 400, and a `message`
+/// that names the member only where the operation also takes a member of the same class
+/// the model does not require — while the same member sent with a value the operation
+/// cannot use is a different refusal that carries a sentence of its own.
 ///
 /// The rows differ along the class (the object name of a blob, a commit specifier), the code
 /// each class carries, the operation the member was carried to and which of that operation's
 /// members was left out, so the rule is read across both codes rather than for one of them.
 #[tokio::test]
-async fn an_absent_required_member_is_refused_with_its_code_and_no_message_at_all() {
+async fn an_absent_required_member_is_refused_with_its_code_and_what_its_class_says() {
     let router = emulator();
     let repository = "absent-member-classes";
     let held = seeded(&router, repository).await;
 
-    // (case, operation, the code the class carries, the request, which member it leaves out)
-    let absent: Vec<(&str, &str, &str, Value)> = vec![
+    // (case, operation, the code the class carries, the request, what the refusal says)
+    let absent: Vec<(&str, &str, &str, Value, Option<String>)> = vec![
         (
             "GetBlob with no blobId",
             "GetBlob",
             "BlobIdRequiredException",
             json!({ "repositoryName": repository }),
+            absent_member_message("blobId"),
         ),
         (
             "GetBlobDifferences with no afterBlobId",
             "GetBlobDifferences",
             "BlobIdRequiredException",
             json!({ "repositoryName": repository, "beforeBlobId": held }),
+            absent_member_message("afterBlobId"),
         ),
         (
             "GetMergeOptions with no sourceCommitSpecifier",
             "GetMergeOptions",
             "CommitRequiredException",
             json!({ "repositoryName": repository, "destinationCommitSpecifier": "main" }),
+            absent_member_message("sourceCommitSpecifier"),
         ),
         (
             "GetMergeOptions with no destinationCommitSpecifier",
             "GetMergeOptions",
             "CommitRequiredException",
             json!({ "repositoryName": repository, "sourceCommitSpecifier": "main" }),
+            absent_member_message("destinationCommitSpecifier"),
         ),
         (
             "GetDifferences with no afterCommitSpecifier",
             "GetDifferences",
             "CommitRequiredException",
             json!({ "repositoryName": repository }),
+            absent_member_message("afterCommitSpecifier"),
         ),
     ];
 
-    for (case, operation, expected, body) in absent {
+    for (case, operation, expected, body, says) in absent {
         let (status, answered) = call(&router, operation, &body).await;
         assert_eq!(
             status, CLIENT_ERROR_STATUS,
@@ -210,9 +236,9 @@ async fn an_absent_required_member_is_refused_with_its_code_and_no_message_at_al
             "case {case:?}: expected {expected}, got {answered}"
         );
         assert_eq!(
-            answered.get("message"),
-            None,
-            "case {case:?}: this refusal carries no message at all, got {answered}"
+            answered.get("message").and_then(Value::as_str),
+            says.as_deref(),
+            "case {case:?}: expected the refusal to say {says:?}, got {answered}"
         );
     }
 

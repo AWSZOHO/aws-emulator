@@ -1160,33 +1160,55 @@ pub fn branch_name_exists_message(branch_name: &str) -> String {
     )
 }
 
+/// The `@required` members whose ABSENCE is answered by NAMING the member: the ones
+/// whose operation ALSO takes a member of the SAME class of value that the model does
+/// NOT require, so the code — which states that such a value is required — does not by
+/// itself say which of the two the operation cannot run without.
+///
+/// Read off this service's model
+/// (`smithy_query(query="operation",operation="GetBlob,GetBlobDifferences,GetDifferences,GetMergeOptions")`):
+/// `GetBlobDifferences` requires `afterBlobId` and takes an optional `beforeBlobId`,
+/// both `ObjectId`; `GetDifferences` requires `afterCommitSpecifier` and takes an
+/// optional `beforeCommitSpecifier`, both `CommitName`. Every other `@required` member
+/// of these two classes is the only one of its class its operation takes (`GetBlob`'s
+/// `blobId`) or stands beside members of the same class the model requires too (a
+/// merge's `sourceCommitSpecifier` and `destinationCommitSpecifier`), and is answered
+/// by the code alone.
+const MEMBERS_NAMED_WHEN_ABSENT: &[&str] = &["afterBlobId", "afterCommitSpecifier"];
+
 /// What a refusal earned by the ABSENCE of a `@required` BLOB ID or COMMIT SPECIFIER
-/// says: NOTHING — the refusal carries its code and status alone, with no `message`
-/// member at all.
+/// says: the member the request left out, for a member of
+/// [`MEMBERS_NAMED_WHEN_ABSENT`], and otherwise NOTHING — the code and the status
+/// alone, with no `message` member at all.
 ///
 /// The one place this crate words that class of refusal, for every code that names
 /// it — `BlobIdRequiredException` for the object name of a blob
 /// (`crate::service::blob_id_refusals`), `CommitRequiredException` for a commit
 /// specifier (`crate::service::absent_commit_specifier`). Such a member is found
 /// absent while the REQUEST IS BEING READ, before any sentence about the call can be
-/// composed, so the answer states which value was required through the code alone and
-/// says nothing further; `message` is an optional member of both shapes ("Any message
-/// associated with the exception"), and an answer that omits it is as modelled as one
-/// that carries it.
+/// composed, so there is nothing of the call to state: either the member it names, as
+/// the sentence below, or nothing. `message` is an optional member of both shapes
+/// ("Any message associated with the exception"), so an answer that omits it is as
+/// modelled as one that carries it, and which of the two a member earns follows the
+/// class rather than the code.
 ///
 /// Recorded behaviour: corpus `simparity-wire-aws-v1`, fixtures
 /// `codecommit-get-blob-missing-blob-id-rejected` (step `task#4`, a `GetBlob` sending
 /// no `blobId`) and `codecommit-merge-options-commit-required` (step `task#6`, a
 /// `GetMergeOptions` sending no `sourceCommitSpecifier`), each answered `400` with the
-/// code and no `message` member.
+/// code and no `message` member, and `codecommit-blob-differences-after-blob-required`
+/// (step `task#5`, a `GetBlobDifferences` sending no `afterBlobId`), answered `400`
+/// with the code and the sentence naming that member.
 ///
 /// A value that IS present and cannot be used is a different refusal, raised by the
 /// handler that READ it, and that one does carry a sentence of its own —
 /// `InvalidBlobIdException` naming the rejected value ([`invalid_blob_id_message`]),
 /// `InvalidCommitException` for a blank specifier
 /// ([`EMPTY_COMMIT_SPECIFIER_MESSAGE`]) — because by then the request has been read.
-pub fn absent_required_member_message(_member: &str) -> Option<String> {
-    None
+pub fn absent_required_member_message(member: &str) -> Option<String> {
+    MEMBERS_NAMED_WHEN_ABSENT
+        .contains(&member)
+        .then(|| format!("{member} is required."))
 }
 
 /// `InvalidBlobIdException`'s message, built from the id that was rejected — the

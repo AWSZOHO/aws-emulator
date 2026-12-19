@@ -9,10 +9,12 @@
 //! the sibling merge operations — `sourceCommitSpecifier`,
 //! `destinationCommitSpecifier` and a comparison's `afterCommitSpecifier`):
 //!
-//! * a member the request did NOT SEND is `CommitRequiredException`, HTTP 400, with
-//!   NO `message` member at all — the one rule every refusal this service earns from
-//!   an absent `@required` blob id or commit specifier is answered by, because such a
-//!   member is found absent while the request is being read;
+//! * a member the request did NOT SEND is `CommitRequiredException`, HTTP 400, whose
+//!   `message` names that member ('<memberName> is required.') where the operation also
+//!   takes a commit specifier the model does not require — a comparison's optional
+//!   `beforeCommitSpecifier` beside the required `afterCommitSpecifier` — and is absent
+//!   entirely where the model requires every specifier the operation takes (the two
+//!   sides of a merge), where the code already states which value was required;
 //! * a member that IS present and carries no character names no commit, which is a
 //!   value the service rejects rather than one it is missing: `InvalidCommitException`,
 //!   HTTP 400, with the fixed sentence [`COMMIT_SPECIFIER_CANNOT_BE_EMPTY`]. Both
@@ -37,6 +39,19 @@ const CLIENT_ERROR_STATUS: u16 = 400;
 /// no character, spelled out here rather than read from the crate so the suite states
 /// the requirement rather than echoing the implementation.
 const COMMIT_SPECIFIER_CANNOT_BE_EMPTY: &str = "Commit Specifier cannot be empty";
+
+/// What the refusal for a specifier the request left out says: the member, where the rule
+/// names it, and nothing at all for any other.
+///
+/// Read from the one catalog of the members the refusal names
+/// ([`crate::required_member_refusal_classes::absent_member_message`]), which that suite
+/// checks against the service's own model (`afterCommitSpecifier` is `@required` beside an
+/// optional `beforeCommitSpecifier`, while every other row's operation requires every
+/// specifier it takes), so the two suites cannot drift apart on which half of the rule a
+/// member falls under.
+fn absent_specifier_message(member: &str) -> Option<String> {
+    crate::required_member_refusal_classes::absent_member_message(member)
+}
 
 /// One override of a request body: the member `member` set to `value`, or removed
 /// when `value` is null ([`with_members`]). Built as a map rather than through the
@@ -153,7 +168,7 @@ async fn seeded(router: &smithy_server_runtime::MultiServiceRouter, repository: 
 }
 
 #[tokio::test]
-async fn a_commit_specifier_the_request_did_not_send_is_refused_with_the_code_alone() {
+async fn a_commit_specifier_the_request_did_not_send_is_refused_by_its_class() {
     let router = emulator();
     let repository = "absent-commit-specifier";
     seeded(&router, repository).await;
@@ -175,10 +190,11 @@ async fn a_commit_specifier_the_request_did_not_send_is_refused_with_the_code_al
                 "case ({operation}, no {member}): expected CommitRequiredException, got \
                  {answered}"
             );
+            let says = absent_specifier_message(member);
             assert_eq!(
-                answered.get("message"),
-                None,
-                "case ({operation}, no {member}): this refusal carries no message at all, got \
+                answered.get("message").and_then(Value::as_str),
+                says.as_deref(),
+                "case ({operation}, no {member}): expected the refusal to say {says:?}, got \
                  {answered}"
             );
         }

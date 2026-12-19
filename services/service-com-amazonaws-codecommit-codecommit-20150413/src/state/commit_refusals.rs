@@ -177,10 +177,12 @@ pub const COMMIT_IDS_LIST_REQUIRED_MESSAGE: &str =
 /// operation that resolves a specifier.
 pub const EMPTY_COMMIT_SPECIFIER_MESSAGE: &str = "Commit Specifier cannot be empty";
 
-/// What `CommitRequiredException` says: nothing — the refusal for a commit specifier
-/// the request did not send carries its code and status alone, worded by the one rule
-/// every refusal this service earns from an ABSENT `@required` blob id or commit
-/// specifier shares ([`crate::state::absent_required_member_message`]).
+/// What `CommitRequiredException` says: for a commit specifier the request did not
+/// send, what the one rule every refusal this service earns from an ABSENT `@required`
+/// blob id or commit specifier shares words
+/// ([`crate::state::absent_required_member_message`]) — nothing, the code and status
+/// alone, except for a specifier whose operation takes another of the same class the
+/// model does not require, which the refusal names.
 ///
 /// A specifier member the request did not send is refused while the request is being
 /// READ, before any handler runs, so that is where this is read

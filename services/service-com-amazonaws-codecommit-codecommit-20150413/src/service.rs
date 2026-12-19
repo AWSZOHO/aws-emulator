@@ -448,8 +448,8 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
         // `InvalidBlobIdException` naming the rejected id
         // (`crate::state::invalid_blob_id_message`) — which this table cannot do,
         // because it words a refusal with a fixed sentence. And the ABSENCE of one is
-        // `BlobIdRequiredException`, which carries no message at all
-        // (`crate::state::absent_required_member_message`) and belongs to the
+        // `BlobIdRequiredException`, whose message is the member's own
+        // (`crate::state::absent_required_member_message`) and whose code belongs to the
         // operations that require one rather than to the member's name, so it is
         // answered by [`blob_id_refusals`] before dispatch.
         ("commitMessage", ViolationKind::MaxLength(_)) => (
