@@ -148,6 +148,7 @@ const LONGITUDE_PATTERN: &str = r"^[-+]?(180|1[0-7][0-9](\.[0-9]{0,2})?|[0-9]{1,
 /// read off that member
 /// (`smithy_query(query="shape",shape="ResourceDescription,TrafficPolicyComment,\
 /// CidrLocationNameDefaultNotAllowed,Nonce,SigningKeyName,SigningKeyStatus,\
+/// HealthCheckNonce,\
 /// TrafficPolicyName,TrafficPolicyDocument,DNSName,ResourceId,Cidr,HostedZoneConfig,\
 /// CidrCollectionChange,UpdateHostedZoneCommentRequest,CreateHostedZoneRequest,\
 /// CreateKeySigningKeyRequest,CreateTrafficPolicyRequest,\
@@ -273,6 +274,14 @@ const FACETED_ELEMENTS: &[FacetedElement] = &[
         schema_type: "TrafficPolicyDocument",
         min_length: None,
         max_length: Some(102_400),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "CreateHealthCheckRequest",
+        element: "CallerReference",
+        schema_type: "HealthCheckNonce",
+        min_length: Some(1),
+        max_length: Some(64),
         pattern: None,
     },
     FacetedElement {

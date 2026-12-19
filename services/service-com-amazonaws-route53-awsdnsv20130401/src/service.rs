@@ -162,6 +162,11 @@ const STATED_VALUE_ORDERS: &[&[&str]] = &[
         "AAAA", "A", "SVCB", "CAA", "NS", "SOA", "TLSA", "SPF", "HTTPS", "MX", "PTR", "CNAME",
         "DS", "TXT", "SSHFP", "SRV", "NAPTR",
     ],
+    // com.amazonaws.route53#HostedZoneTier, the tier a hosted zone is served at,
+    // which the model declares as `STANDARD, ADVANCED`
+    // (`smithy_query(query="shape",shape="HostedZoneTier")`) and this service
+    // states the other way round.
+    &["ADVANCED", "STANDARD"],
 ];
 
 /// `allowed` in the order this service states that enum's value set in, or in the
@@ -185,6 +190,23 @@ fn is_same_set(stated: &[&str], allowed: &[String]) -> bool {
             .all(|value| allowed.iter().any(|candidate| candidate == value))
 }
 
+/// The `@pattern` expressions this service publishes EXACTLY as the model writes them,
+/// anchors included, keyed by the expression because what a service publishes belongs to
+/// the SHAPE and so holds for every member targeting it, in any operation and in whatever
+/// binding carried the value.
+///
+/// ONE shape of this model is published that way: `com.amazonaws.route53#ChangeHistoryTimeBound`
+/// (`smithy_query(query="shape",shape="ChangeHistoryTimeBound")`), the instant a change
+/// history is bounded at, whose own refusals quote the whole-value form. Every other
+/// expression of this model is published without the pair the model writes around it —
+/// the CIDR collection's `UUID` is the one this model's other refusals are recorded
+/// quoting that way — which is the rendering the shared reading drops.
+const PUBLISHED_AS_DECLARED: &[&str] = &[concat!(
+    r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])",
+    r"T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?",
+    r"(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$"
+)];
+
 /// Every violation as this service states it: the framework's clause, with an
 /// enum's value set listed in the order this service publishes it
 /// ([`stated_value_order`]) and a `@pattern` requirement quoting the expression this
@@ -192,9 +214,12 @@ fn is_same_set(stated: &[&str], allowed: &[String]) -> bool {
 ///
 /// A Smithy `@pattern` is a FIND, so the `^`/`$` a model writes around the whole
 /// expression are how it makes the match total rather than part of the grammar a caller
-/// has to satisfy, and Route 53 quotes the expression inside that pair
-/// ([`service_common::validation::unanchored`], the shared home for that rendering). The
-/// CHECK always ran the model's pattern as written; only the rendering drops the pair.
+/// has to satisfy, and Route 53 quotes the expression inside that pair — except for the
+/// shapes it publishes with the pair ([`PUBLISHED_AS_DECLARED`]), which is reference data
+/// about the shape because both forms are spelled `^…$` in the model.
+/// [`service_common::validation::unanchored_unless_published_as_declared`] is the shared
+/// home for both halves of that rendering. The CHECK always ran the model's pattern as
+/// written; only the rendering drops the pair.
 fn as_stated(violations: &[Violation]) -> Vec<Violation> {
     violations
         .iter()
@@ -207,7 +232,12 @@ fn as_stated(violations: &[Violation]) -> Vec<Violation> {
             },
             ViolationKind::Pattern(regex) => Violation {
                 path: violation.path.clone(),
-                kind: ViolationKind::Pattern(service_common::validation::unanchored(regex)),
+                kind: ViolationKind::Pattern(
+                    service_common::validation::unanchored_unless_published_as_declared(
+                        regex,
+                        PUBLISHED_AS_DECLARED,
+                    ),
+                ),
                 value: violation.value.clone(),
                 sensitive: violation.sensitive,
             },

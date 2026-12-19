@@ -470,11 +470,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // conditional on each other after an update as they are on a create,
             // which is why both paths ask the same question of the resulting
             // configuration.
-            if let Some(problem) = ip_address_problem(&config, &existing.config)
-                .or_else(|| health_check_config_problem(&config))
-            {
+            if let Some(problem) = ip_address_problem(&config, &existing.config) {
                 return Err(UpdateHealthCheckErrorModeled::InvalidInput(InvalidInput {
                     message: Some(format!("Invalid request: {problem}")),
+                })
+                .into());
+            }
+            // The shared gate states the whole sentence for the refusal's class
+            // (`crate::state::health_check_config_problem`), so it is not prefixed
+            // here: a configuration an update would leave behind is refused in the
+            // same words a create states for it.
+            if let Some(message) = health_check_config_problem(&config) {
+                return Err(UpdateHealthCheckErrorModeled::InvalidInput(InvalidInput {
+                    message: Some(message),
                 })
                 .into());
             }

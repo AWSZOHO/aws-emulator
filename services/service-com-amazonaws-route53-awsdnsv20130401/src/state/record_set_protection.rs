@@ -245,17 +245,24 @@ fn entry_shape_problem(
 ///
 /// "While the protection exists, Route 53 rejects `ChangeResourceRecordSets` requests that
 /// create, update, or delete those resource record sets" — whatever the change's action is,
-/// because all three write the record sets with that name and type. The refusal names the
-/// protection's comment when it has one: "When Route 53 rejects a `ChangeResourceRecordSets`
-/// request because of this protection, the error message includes the comment."
+/// because all three write the record sets with that name and type. The sentence states the
+/// protected pair, why the change cannot be made, the protection's comment when it has one
+/// ("When Route 53 rejects a `ChangeResourceRecordSets` request because of this protection,
+/// the error message includes the comment") and the call that lifts the protection, so the
+/// operator reading it learns both why the set is pinned and what to do about it. The name,
+/// the type and the comment are the variable parts: the first two name the record set the
+/// change was about and the third is the stored protection's own.
 pub fn change_problem(zone: &StoredZone, record_name: &str, rr_type: &str) -> Option<String> {
     let protection = zone.protections.get(&ProtectionKey::of(record_name, rr_type))?;
     let comment = protection
         .comment
         .as_ref()
-        .map_or_else(String::new, |comment| format!(" ({comment})"));
+        .map_or_else(String::new, |comment| {
+            format!(" Protection comment: \"{comment}\".")
+        });
     Some(format!(
-        "RRSet with DNS name {} and type {rr_type} is protected{comment}",
+        "RRSet with DNS name {}, type {rr_type} is protected and cannot be changed.{comment} \
+         Call DeleteResourceRecordSetProtections for this record set before changing it.",
         protection.record_name
     ))
 }

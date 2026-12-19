@@ -168,22 +168,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A VPC association belongs to a PRIVATE hosted zone only, so a public
         // zone has no VPC quota to report — which is what
-        // `HostedZoneNotPrivate` states ("The specified hosted zone is a public
-        // hosted zone, not a private hosted zone"). The record-set quota
-        // applies to every zone, so it is reported for public and private zones
-        // alike.
+        // `HostedZoneNotPrivate` states. The record-set quota applies to every
+        // zone, so it is reported for public and private zones alike.
         if input.r#type == crate::state::HOSTED_ZONE_LIMIT_MAX_VPCS_ASSOCIATED && !zone.private_zone
         {
             return Err(GetHostedZoneLimitErrorModeled::HostedZoneNotPrivate(
                 HostedZoneNotPrivate {
-                    // The shape's own sentence, kept as the model words it, with
-                    // the zone that was asked about named after it in its bare
-                    // form — request-derived, so a caller that asked about
-                    // several zones can tell which one each refusal is about.
-                    message: Some(format!(
-                        "The specified hosted zone is a public hosted zone, not a private \
-                         hosted zone: {id}"
-                    )),
+                    // The sentence Route 53 states this refusal with: the zone
+                    // the request named, in its bare form, followed by the fixed
+                    // text. The id is the ONE variable part, so a caller that
+                    // asked about several zones can tell which one each refusal
+                    // is about.
+                    message: Some(format!("{id} is not a private hosted zone")),
                 },
             )
             .into());

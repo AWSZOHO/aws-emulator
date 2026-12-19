@@ -203,7 +203,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         if let Some(problem) = health_check_config_problem(&input.health_check_config) {
             return Err(CreateHealthCheckErrorModeled::InvalidInput(InvalidInput {
-                message: Some(format!("Invalid request: {problem}")),
+                // The shared gate states the whole sentence for the refusal's
+                // class, so it is not prefixed here.
+                message: Some(problem),
             })
             .into());
         }

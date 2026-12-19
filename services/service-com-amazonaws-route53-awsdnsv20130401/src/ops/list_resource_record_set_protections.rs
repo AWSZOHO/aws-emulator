@@ -87,8 +87,8 @@ use super::types::*;
 
 use crate::state::record_set_protection::ProtectionKey;
 use crate::state::{
-    invalid_pagination_token, no_such_hosted_zone, normalize_zone_id, served_page_size,
-    DEFAULT_PAGE_SIZE,
+    invalid_next_token, no_such_hosted_zone, normalize_zone_id, served_page_size_worded,
+    DEFAULT_PAGE_SIZE, NON_POSITIVE_MAX_RESULTS_MESSAGE,
 };
 
 /// The most protections one page carries, however many the request asks for.
@@ -102,6 +102,13 @@ const MAX_PAGE_SIZE: i32 = 300;
 fn protection_token(record_name: &str, rr_type: &str) -> String {
     format!("{record_name}:{rr_type}")
 }
+
+/// The sentence a start POSITION naming a type without a name is refused with
+/// (`InvalidInput`, HTTP 400).
+///
+/// A CONSTANT: the sentence carries no request or state value at all — it names the two
+/// members of the position and nothing the request sent.
+const START_RECORD_TYPE_WITHOUT_NAME_MESSAGE: &str = "StartRecordType requires StartRecordName.";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -187,25 +194,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(str::trim)
             .filter(|name| !name.is_empty());
         // A type only orders the protections that share a name, so naming one without a
-        // name names no position — the same rule `ListResourceRecordSets` applies to its own
-        // start position. The sentence names the two members the request did and did not
-        // carry, so a caller reads which pairing was refused.
+        // name names no position — "If you specify StartRecordType, you must also specify
+        // StartRecordName" (`ListResourceRecordSetProtections$StartRecordType`). The
+        // sentence is Route 53's own for that pairing, and carries no request value at all:
+        // it names the two members, which the request itself already carried.
         if start_name.is_none() && input.start_record_type.is_some() {
             return Err(ListResourceRecordSetProtectionsErrorModeled::InvalidInput(
                 InvalidInput {
-                    message: Some(
-                        "Invalid request: StartRecordType can only be specified with \
-                         StartRecordName"
-                            .to_string(),
-                    ),
+                    message: Some(START_RECORD_TYPE_WITHOUT_NAME_MESSAGE.to_string()),
                 },
             )
             .into());
         }
         // A page size below one asks for no page at all, so it is refused rather than
-        // served, through the one helper every listing of this service bounds its page by.
-        let page_size = served_page_size(input.max_results, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE)
-            .map_err(ListResourceRecordSetProtectionsErrorModeled::InvalidInput)?
+        // served, through the one helper every listing of this service bounds its page by —
+        // worded in this listing's own sentence for the class.
+        let page_size = served_page_size_worded(
+            input.max_results,
+            DEFAULT_PAGE_SIZE,
+            MAX_PAGE_SIZE,
+            NON_POSITIVE_MAX_RESULTS_MESSAGE,
+        )
+        .map_err(ListResourceRecordSetProtectionsErrorModeled::InvalidInput)?
             as usize;
         // "The results begin with the first protection whose name is greater than or equal
         // to StartRecordName and whose type is greater than or equal to StartRecordType" —
@@ -253,7 +263,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .ok_or_else(|| {
                     ListResourceRecordSetProtectionsErrorModeled::InvalidPaginationToken(
-                        invalid_pagination_token(token),
+                        // This listing words the modelled error as the fixed
+                        // sentence for the class, naming nothing of the request:
+                        // a token a caller made up is never reflected back into
+                        // the error body.
+                        invalid_next_token(),
                     )
                 })?;
             ordered.drain(..at);

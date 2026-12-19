@@ -515,10 +515,7 @@ async fn the_vpc_limit_belongs_to_a_private_zone_only() {
             refused.body
         );
         let got = message_of(&refused, &case);
-        let expected = format!(
-            "The specified hosted zone is a public hosted zone, not a private hosted zone: \
-             {zone}"
-        );
+        let expected = format!("{zone} is not a private hosted zone");
         assert_eq!(
             got, expected,
             "case {case:?}: expected message {expected:?}, got {got:?}"
