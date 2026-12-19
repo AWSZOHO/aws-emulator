@@ -77,9 +77,13 @@ use super::*;
 /// Rendering a parsed statement back into the condition and update expressions this service
 /// evaluates it through lives in `partiql/rendering.rs`: it is one concern, used only from
 /// here, so what it exports stays visible to this module alone. The SCAN of a statement's own
-/// text lives in `partiql/lexer.rs` for the same reason.
+/// text lives in `partiql/lexer.rs` for the same reason. What RANGE of a source's keys a
+/// clause bounds the plan to lives in `partiql/key_range.rs`, and is read from outside this
+/// module by the reader that serves the plan.
+mod key_range;
 mod lexer;
 mod rendering;
+pub use key_range::*;
 use lexer::*;
 use rendering::*;
 

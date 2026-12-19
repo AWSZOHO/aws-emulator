@@ -627,6 +627,66 @@ fn select_items(
             });
         }
     }
+    // What the plan READS of the partition it addresses is the RANGE of it the clause
+    // bounds: "You can optionally narrow the scope of the Query operation by specifying a
+    // sort key value and a comparison operator" (`QueryInput$KeyConditionExpression`), whose
+    // sort-key forms are the ones read here ([`crate::state::pinned_key_range`]). An entry
+    // outside that range is no part of what the plan read, so it is neither evaluated nor
+    // charged for, and the caller's `Limit` cuts the bounded range rather than the whole
+    // partition. A bound narrows a partition and nothing on its own, exactly as a pinned
+    // range key does, because a source is partitioned first — and the predicate the rows
+    // this read keeps are judged by still states that same bound, so WHICH rows the
+    // statement reports is unchanged by it.
+    if keyed.is_some() {
+        if let (Some(filter), Some(sort_key)) = (
+            select.filter.as_ref(),
+            crate::state::source_sort_key_name(table, select.index.as_deref()),
+        ) {
+            if let Some(range) = crate::state::pinned_key_range(filter, &sort_key) {
+                let bound = crate::state::parsed_condition(&range).map_err(lift)?;
+                let mut inside: Vec<(&crate::state::ItemKey, &crate::state::Item)> =
+                    Vec::with_capacity(candidates.len());
+                for (key, item) in candidates {
+                    if bound.evaluate(Some(item)).map_err(lift)? {
+                        inside.push((key, item));
+                    }
+                }
+                candidates = inside;
+            }
+        }
+    }
+    // WHAT ORDER the rows are read in is the order the SOURCE holds them in, and an index
+    // holds its entries in ITS OWN key order — each index partition contiguous, the entries
+    // of one in index sort-key order with the table's primary key breaking the tie
+    // ([`crate::state::IndexItemKey`]) — which is the order the `Scan` and the `Query` of
+    // that same index report their rows in. The table's own key order is NOT that order: an
+    // index's sort key is its own attribute, so reading the store's order would report the
+    // entries of one index partition sorted by the table's range key instead of by the
+    // index's. The rows are placed in the index's order HERE, before the page is cut, so
+    // what a `Limit` keeps and what the page resumes after are the index's own prefix.
+    if let Some(index) = select
+        .index
+        .as_deref()
+        .and_then(|index| table.secondary_index(index))
+    {
+        let mut placed: Vec<(
+            crate::state::IndexItemKey,
+            &crate::state::ItemKey,
+            &crate::state::Item,
+        )> = candidates
+            .iter()
+            .filter_map(|(key, item)| {
+                table
+                    .index_item_key(&index, key, item)
+                    .map(|position| (position, *key, *item))
+            })
+            .collect();
+        placed.sort_by(|(left, _, _), (right, _, _)| left.cmp(right));
+        candidates = placed
+            .into_iter()
+            .map(|(_, key, item)| (key, item))
+            .collect();
+    }
     if let Some((attribute, descending)) = select.order_by.as_ref() {
         candidates.sort_by(|(_, left), (_, right)| {
             crate::state::compare_by_attribute(left, right, attribute, *descending)
@@ -759,11 +819,29 @@ fn select_items(
 
     // "The primary key of the item where the operation stopped": the last row the page
     // EVALUATED, which is where a resumed page carries on from whether or not the
-    // predicate kept that row.
+    // predicate kept that row. What ADDRESSES that row in the source being read is the
+    // source's own key: the table's primary key for a read of the table, and an index
+    // entry's own key TOGETHER with the table's for a read of an index, because the index
+    // key alone addresses no single entry ([`crate::state::evaluated_key`]) — the same pair
+    // the `Scan` and the `Query` of that index report, and the same pair their
+    // `ExclusiveStartKey` is read back through.
     let stopped_on = evaluated
         .checked_sub(1)
         .and_then(|last| candidates.get(last))
-        .map(|(key, item)| ((*key).clone(), table.key_attributes(item)));
+        .map(|(key, item)| {
+            (
+                (*key).clone(),
+                crate::state::evaluated_key(
+                    table,
+                    select
+                        .index
+                        .as_deref()
+                        .and_then(|index| table.secondary_index(index))
+                        .as_ref(),
+                    item,
+                ),
+            )
+        });
     // The statement's own projection narrows what the source holds for a row further.
     let items: Vec<crate::state::Item> = rows
         .iter()

@@ -30,6 +30,32 @@ Issue-Commit: 4006d7dcacfb4ca5e924232fcab17f937b5715f9
 
 > _Note: this issue was identified against the code base at commit `4006d7dcacfb4ca5e924232fcab17f937b5715f9`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _Resolution: causes 5-8 are FIXED and causes 1-4 are DECLINED. The four PartiQL causes were a
+> different defect from the four Scan ones, despite the shared headline: a `SELECT` over a secondary
+> index enumerated the base TABLE's key order instead of the index's own key order, reported a
+> `LastEvaluatedKey` carrying only the table's primary key, and read (and charged for) every entry of
+> the partition it addressed even where the clause bounded the index's sort key. All three are now
+> served by the rule the `Scan` and the `Query` of the same index already follow —
+> `src/ops/execute_statement.rs` places the rows by `crate::state::IndexItemKey` before the page is
+> cut, reports where it stopped through `crate::state::evaluated_key`, and bounds the plan to the
+> range the clause states on the source's sort key (`src/state/partiql/key_range.rs`) — and are read
+> by `tests/all/partiql_select_index_order_and_key_range.rs`. Causes 1-4 ask again for WHERE a given
+> partition key lands in the key space (which POSITION of the served sequence it takes, which page a
+> filtered or `Limit`-cut walk puts it on, and the 4 KB rounding over the bytes THAT page held), and
+> that placement is the output of the service's internal hash function over the partition key — a
+> function published nowhere and derivable from neither the request, the model nor the stored state.
+> It has now been re-filed and declined five times on these same fixtures; the fourth resolution,
+> `issues/things-that-now-work/20261204T135837Z-dynamodb-scan-serves-items-in-the-wrong-order.md`,
+> records 456 candidate placements (19 hash families over four serializations of a key value and six
+> digest orderings) scored against the positions these two ordering fixtures pin, and the one before
+> it 1380, with not one reproducing even the six pinned positions of either. What a paging or
+> parallel-scan client CAN hold the service to is implemented in `src/ops/scan.rs` (the key-space walk
+> ordered by `partition_hash`, with `Segmentation::owns` dividing that space into one contiguous block
+> per segment, applied before `Limit`, the filter and the projection) and pinned by
+> `tests/all/scan_parallel_paging_contract.rs`, `tests/all/scan_unfiltered_walk_order.rs` and their
+> siblings. A later sweep that re-files the Scan steps should read this paragraph and close the
+> re-file instead of re-deriving it._
+
 ## Operation
 Scan
 
