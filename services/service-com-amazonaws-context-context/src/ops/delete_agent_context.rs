@@ -136,7 +136,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
-        let _ = ctx;
         let mut store = state.lock();
 
         // The identifier may be a bare id or the full ARN form, as the member's
@@ -144,8 +143,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let id = crate::state::agent_context_id_of(&input.agent_context_id).to_string();
         if store.agent_contexts.remove(&id).is_none() {
             return Err(DeleteAgentContextErrorModeled::ResourceNotFoundException(
-                crate::state::not_found(
-                    crate::state::RESOURCE_TYPE_AGENT_CONTEXT,
+                crate::state::agent_context_not_found(
+                    &crate::state::request_region(ctx),
                     &input.agent_context_id,
                 ),
             )

@@ -45,6 +45,43 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// How AWS Context states a request its own boundary refused, or `None` to keep the
+/// framework's wording.
+///
+/// The ENVELOPE is AWS's (`N validation error(s) detected: ` over one clause per violated
+/// constraint, joined with `; `) and only two things about a CLAUSE are this service's own:
+///
+/// * a clause names the offending MEMBER PATH and the REQUIREMENT that member broke, and
+///   NOTHING of the value the request carried — `Value at '<path>' failed to satisfy
+///   constraint: <requirement>`. A requirement is what EVERY value of the member has to
+///   satisfy rather than a report on the one value that did not, so the refusal reads the
+///   same whatever a caller submitted: neither the bytes a present member sent (which a
+///   caller can make arbitrarily long, and which a `@sensitive` member must never echo) nor
+///   the `null` an absent member would otherwise be stated with;
+/// * a `@pattern` requirement is quoted WITHOUT the `^`/`$` a whole-value pattern is written
+///   with, so a caller that lifts the expression out of the message compiles the expression
+///   this service publishes for the member rather than the model's own text.
+///
+/// Both hold for a constraint CLASS and not for an operation or a member, so every operation
+/// of this service — and every member any of them gains — is refused in the same words.
+/// Nothing else is chosen here: the envelope, the clause count, the member paths, the
+/// `@pattern` rendering and every requirement are
+/// [`service_common::validation_message`]'s and the framework's, so no class and no member
+/// can drift into a sentence of its own.
+///
+/// The CODE travels with the message and is the shared renderer's `ValidationException`
+/// (HTTP 400) — the error this model declares for the class, and what the framework already
+/// answered — so only the words change.
+///
+/// `None` for anything that is not an input-constraint refusal: an authentication refusal is
+/// a different failure with its own code and status, and nothing about it is this service's
+/// to word.
+fn refused(refusal: &Refusal) -> Option<Refused> {
+    // `true` for EVERY member path: the value is withheld in every clause, whatever
+    // constraint it broke and whether or not the model marks that member `@sensitive`.
+    ::service_common::validation_message::aws_validation_refusal_withholding(refusal, |_| true)
+}
+
 /// The `com-amazonaws-context-context` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -107,14 +144,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
         // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // wording. The one sentence this service states for that class lives in
+        // `refused` below, beside the reasons it states it that way.
+        refused(refusal)
     }
 
     fn override_routing_error(
@@ -143,5 +175,55 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refused;
+    use smithy_server_runtime::{Refusal, Violation, ViolationKind};
+
+    /// One violation of `kind` at `path`, carrying the value a request sent.
+    fn violation(path: &str, kind: ViolationKind) -> Violation {
+        Violation {
+            path: path.to_owned(),
+            kind,
+            value: Some("submitted".to_owned()),
+            sensitive: false,
+        }
+    }
+
+    /// Only an input-constraint refusal is this service's to word: an authentication
+    /// refusal keeps the framework's own code and wording, so a caller still branches on
+    /// the failure it actually had. The wire-level counterpart, over real operations, is
+    /// `tests/all/validation_message_wording.rs`.
+    #[test]
+    fn an_authentication_refusal_keeps_the_frameworks_wording() {
+        assert_eq!(
+            refused(&Refusal::Unauthenticated),
+            None,
+            "an authentication refusal is not this service's to word"
+        );
+    }
+
+    /// The chosen message travels with the code the model declares for the class, so a
+    /// client branching on `ValidationException` still finds it.
+    #[test]
+    fn a_constraint_refusal_keeps_the_modelled_code() {
+        let stated = refused(&Refusal::Invalid(vec![violation(
+            "name",
+            ViolationKind::MinLength(3),
+        )]))
+        .expect("an input-constraint refusal is this service's to state");
+        assert_eq!(
+            stated.code, "ValidationException",
+            "the code stays the modelled one, got {:?}",
+            stated.code
+        );
+        assert!(
+            !stated.message.contains("submitted"),
+            "the clause states no value, got {:?}",
+            stated.message
+        );
     }
 }

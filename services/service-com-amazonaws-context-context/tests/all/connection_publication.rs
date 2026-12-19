@@ -346,7 +346,7 @@ async fn a_read_of_a_connection_this_account_does_not_hold_is_not_found() {
             (
                 404,
                 "ResourceNotFoundException".to_string(),
-                format!("Connection {identifier} not found.")
+                format!("Connection not found: {identifier}")
             ),
             "case {case:?}: GetConnection must answer the modelled 404 naming the identifier the \
              caller sent"

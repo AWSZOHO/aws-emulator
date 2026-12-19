@@ -1026,14 +1026,40 @@ fn resource_noun(resource_type: &str) -> &'static str {
     }
 }
 
-/// The modelled 404 for a resource this account does not hold, carrying the
-/// identifier the caller sent and the resource type it addressed.
+/// The modelled 404 for a resource this account does not hold: the resource KIND it
+/// addressed, then the identifier the caller sent, exactly as the request carried it
+/// (a bare id, or the ARN form the member's pattern also accepts).
+///
+/// The sentence states the kind first and the reference after a colon, so the part a
+/// caller reads back closes the message whatever resource kind the request addressed, and
+/// no kind's sentence is worded differently from another's.
 pub fn not_found(resource_type: &str, identifier: &str) -> ResourceNotFoundException {
+    not_found_naming(resource_type, identifier, identifier)
+}
+
+/// The same 404 for an AGENT CONTEXT, which the sentence refers to by its ARN rather than
+/// by the identifier the request carried.
+///
+/// An agent context is the one resource of this service whose refusals name it in the
+/// `arn:…:agent-context/<id>` form, so a caller that sent the bare id still reads back the
+/// fully qualified resource the request addressed — partition, region and account
+/// included. The ARN is built from the id the identifier names
+/// ([`agent_context_id_of`]), so a request that already sent the ARN form reads back the
+/// same sentence.
+pub fn agent_context_not_found(region: &str, identifier: &str) -> ResourceNotFoundException {
+    let arn = agent_context_arn(region, agent_context_id_of(identifier));
+    not_found_naming(RESOURCE_TYPE_AGENT_CONTEXT, identifier, &arn)
+}
+
+/// The one sentence behind both: the resource kind, then `named` — the reference the
+/// kind's refusals carry — with `resource_id` reporting the identifier the request sent.
+fn not_found_naming(
+    resource_type: &str,
+    identifier: &str,
+    named: &str,
+) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: format!(
-            "{} {identifier} not found.",
-            resource_noun(resource_type)
-        ),
+        message: format!("{} not found: {named}", resource_noun(resource_type)),
         resource_id: Some(identifier.to_string()),
         resource_type: Some(resource_type.to_string()),
     }

@@ -14,7 +14,7 @@
 //! along the operation that resolves it (`CreateAgentContext`,
 //! `UpdateAgentContext`).
 
-use crate::context_wire::{expected_connection_arn, mapping, Wire};
+use crate::context_wire::{expected_agent_context_arn, expected_connection_arn, mapping, Wire};
 
 use service_com_amazonaws_context_context as context;
 
@@ -107,7 +107,7 @@ async fn a_mapping_naming_no_stored_connection_is_not_found() {
             (
                 404,
                 "ResourceNotFoundException".to_string(),
-                format!("Connection {offending} not found.")
+                format!("Connection not found: {offending}")
             ),
             "case {case:?}: an unknown connection must be the modelled 404 naming it"
         );
@@ -144,7 +144,7 @@ async fn a_mapping_naming_no_stored_connection_is_not_found() {
         (
             404,
             "ResourceNotFoundException".to_string(),
-            format!("Connection {ABSENT_CONNECTION} not found.")
+            format!("Connection not found: {ABSENT_CONNECTION}")
         ),
         "case {case:?}: an update resolves a newly mapped connection the same way a create does"
     );
@@ -181,7 +181,10 @@ async fn a_mapping_naming_no_stored_connection_is_not_found() {
         (
             404,
             "ResourceNotFoundException".to_string(),
-            format!("Agent context {absent_context} not found.")
+            format!(
+                "Agent context not found: {}",
+                expected_agent_context_arn(absent_context)
+            )
         ),
         "case {case:?}: the addressed resource is resolved before the body it carries"
     );
@@ -246,7 +249,7 @@ async fn an_arn_that_names_another_account_or_shape_resolves_no_connection() {
         if *expected_status == 404 {
             assert_eq!(
                 message,
-                format!("Connection {identifier} not found."),
+                format!("Connection not found: {identifier}"),
                 "case {case:?}: the miss names the identifier the caller sent"
             );
         }

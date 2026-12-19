@@ -188,8 +188,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reporting that is the only write this `@readonly` operation performs.
         let Some(record) = store.settled_agent_context(&input.agent_context_id, now) else {
             return Err(GetAgentContextErrorModeled::ResourceNotFoundException(
-                crate::state::not_found(
-                    crate::state::RESOURCE_TYPE_AGENT_CONTEXT,
+                crate::state::agent_context_not_found(
+                    &crate::state::request_region(ctx),
                     &input.agent_context_id,
                 ),
             )

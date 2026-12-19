@@ -280,7 +280,10 @@ async fn the_lifecycle_round_trips_through_stored_state() {
         (
             404,
             "ResourceNotFoundException".to_string(),
-            format!("Agent context {} not found.", created.id)
+            format!(
+                "Agent context not found: {}",
+                expected_agent_context_arn(&created.id)
+            )
         ),
         "case {case:?}: a read of a deleted agent context must be the modelled 404"
     );
@@ -404,7 +407,8 @@ async fn an_empty_description_is_the_same_as_none() {
 #[tokio::test]
 async fn a_read_of_an_agent_context_this_account_does_not_hold_is_not_found() {
     // The rows span both identifier forms `AgentContextIdentifier` accepts, and both
-    // operations that read a single agent context by one.
+    // operations that read a single agent context by one. Whichever form the request
+    // carried, the refusal names the agent context by its ARN.
     let wire = Wire::new();
     let absent = "ac-00000000000000000000000000000000";
     let rows: &[(&str, String)] = &[
@@ -443,10 +447,10 @@ async fn a_read_of_an_agent_context_this_account_does_not_hold_is_not_found() {
                 (
                     404,
                     "ResourceNotFoundException".to_string(),
-                    format!("Agent context {identifier} not found.")
+                    format!("Agent context not found: {}", expected_agent_context_arn(absent))
                 ),
-                "case {case:?}: {operation} must answer the modelled 404 naming the identifier \
-                 the caller sent"
+                "case {case:?}: {operation} must answer the modelled 404 naming the agent \
+                 context's ARN"
             );
         }
     }

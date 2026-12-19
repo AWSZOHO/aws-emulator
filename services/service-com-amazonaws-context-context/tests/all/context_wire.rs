@@ -74,11 +74,14 @@ impl Wire {
         input_schema: &Schema,
         input: &I,
     ) -> (u16, bytes::Bytes) {
-        let codec = CborCodec::default();
-        let mut serializer = codec.create_serializer();
-        serializer
-            .write_struct(input_schema, input)
-            .expect("the input shape serializes");
+        self.call_body(operation, request_body(input_schema, input))
+            .await
+    }
+
+    /// Dispatch one rpcv2Cbor request whose BODY the caller wrote, for a request no
+    /// input struct expresses: a member ABSENT from the map, which the generated
+    /// struct holds as a non-optional field and therefore always writes.
+    pub async fn call_body(&self, operation: &str, body: bytes::Bytes) -> (u16, bytes::Bytes) {
         let request = http::Request::builder()
             .method("POST")
             .uri(format!("/service/{RPC_SERVICE}/operation/{operation}"))
@@ -91,7 +94,7 @@ impl Wire {
                      aws4_request, SignedHeaders=host, Signature=emulator"
                 ),
             )
-            .body(bytes::Bytes::from(serializer.finish()))
+            .body(body)
             .expect("a well-formed rpcv2Cbor request");
         let response = self.router.dispatch(request).await;
         (response.status().as_u16(), response.body().clone())
@@ -185,6 +188,17 @@ impl Wire {
         )
         .await
     }
+}
+
+/// The rpcv2Cbor body of one request, for a suite whose table carries the requests of
+/// several operations side by side: the codec stays single-homed here.
+pub fn request_body<I: SerializableStruct>(input_schema: &Schema, input: &I) -> bytes::Bytes {
+    let codec = CborCodec::default();
+    let mut serializer = codec.create_serializer();
+    serializer
+        .write_struct(input_schema, input)
+        .expect("the input shape serializes");
+    bytes::Bytes::from(serializer.finish())
 }
 
 /// A `CreateConnection` request for a `GLUE_DATA_CATALOG` source: the smallest
