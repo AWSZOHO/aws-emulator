@@ -30,8 +30,8 @@ pub struct CreateNotificationRuleOutput {
     pub arn: Option<String>,
 }
 
-// `AccessDeniedException` is declared in `shared_types`: more than one operation of this
-// service answers with it.
+// `AccessDeniedException` is declared in `shared_types`, where every shape this
+// service's `types/mod.rs` re-exports is declared.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.codestarnotifications#ResourceAlreadyExistsException")]
 #[derive(Debug, Clone, Default)]

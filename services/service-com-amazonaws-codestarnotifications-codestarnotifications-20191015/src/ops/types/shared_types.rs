@@ -42,9 +42,9 @@ pub struct ValidationException {
     pub message: Option<String>,
 }
 
-// Reached by every operation that names a notification rule by ARN: the resource-based
-// authorization check each of them applies answers with this shape, so it lives here
-// rather than beside one operation.
+// `CreateNotificationRule` is the one operation this service's model declares
+// `AccessDeniedException` for; the shape stays here because `types/mod.rs` re-exports
+// every shape from one place.
 #[smithy_macros::smithy(shape = "com.amazonaws.codestarnotifications#AccessDeniedException")]
 #[derive(Debug, Clone, Default)]
 pub struct AccessDeniedException {

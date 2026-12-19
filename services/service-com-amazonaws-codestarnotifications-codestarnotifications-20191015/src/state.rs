@@ -604,10 +604,10 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// non-empty, and free of both whitespace and the `:` that ends one ARN field and begins
 /// the next.
 ///
-/// ONE definition for the two paths that have to agree on it — the region a request's own
-/// ARNs are minted with ([`request_region`]) and the region field of an ARN a caller
-/// submits ([`is_notification_rule_arn`]) — because a resource may only be minted under an
-/// identifier the service will go on to accept for it.
+/// This is what keeps the region a request is served in usable as an ARN field, so that a
+/// resource is only ever minted under an identifier the service will go on to accept for
+/// it — the boundary walk judges a submitted ARN against the modelled `@pattern`, and a
+/// minted one has to satisfy the very same expression.
 pub fn is_arn_region(region: &str) -> bool {
     !region.is_empty() && !region.contains(char::is_whitespace) && !region.contains(':')
 }
@@ -646,78 +646,11 @@ pub fn notification_rule_arn(region: &str, id: &str) -> String {
 /// with ([`notification_rule_arn`] is what writes that segment).
 ///
 /// A value carrying no such segment has no id inside it, so it names the rule by itself:
-/// every handler answers a value outside the rule-ARN form before it looks a rule up (see
-/// [`is_notification_rule_arn`]), so nothing is parsed out of a value that did not.
+/// the boundary walk refuses every `Arn` outside `NotificationRuleArn`'s `@pattern` before
+/// a handler runs, so nothing is parsed out of a value that did not reach one.
 pub fn rule_id_of_arn(arn: &str) -> &str {
     arn.split_once("notificationrule/")
         .map_or(arn, |(_, id)| id)
-}
-
-/// Whether `arn` names a notification rule of THIS service — the form
-/// `NotificationRuleArn` describes
-/// (`^arn:aws[^:\s]*:codestar-notifications:[^:\s]+:\d{12}:notificationrule\/(.*\S)?$`):
-/// the `arn` prefix, an `aws` partition, this service's namespace, a non-empty region, a
-/// twelve-digit account, and a resource opening on `notificationrule/`.
-///
-/// This is the form the resource-based authorization check every operation that names a
-/// rule by ARN applies FIRST: a value outside it identifies no rule of this service, so
-/// no policy can grant the caller access to it. The six fields are compared one by one
-/// rather than matched with an expression engine — the shape is a fixed field list, not a
-/// language.
-pub fn is_notification_rule_arn(arn: &str) -> bool {
-    // The resource segment may itself contain colons, so only the five fields before it
-    // are split off; each of those therefore holds no colon by construction.
-    let mut segments = arn.splitn(6, ':');
-    let (
-        Some("arn"),
-        Some(partition),
-        Some("codestar-notifications"),
-        Some(region),
-        Some(account),
-        Some(resource),
-    ) = (
-        segments.next(),
-        segments.next(),
-        segments.next(),
-        segments.next(),
-        segments.next(),
-        segments.next(),
-    )
-    else {
-        return false;
-    };
-    if !partition
-        .strip_prefix("aws")
-        .is_some_and(|rest| !rest.contains(char::is_whitespace))
-    {
-        return false;
-    }
-    if !is_arn_region(region) {
-        return false;
-    }
-    if account.len() != 12 || !account.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    let Some(id) = resource.strip_prefix("notificationrule/") else {
-        return false;
-    };
-    // `(.*\S)?`: the id is either empty or ends on a non-whitespace character, and `.`
-    // spans no line break.
-    id.is_empty() || (!id.contains('\n') && id.ends_with(|c: char| !c.is_whitespace()))
-}
-
-/// How this service states that the caller is not authorized for the resource a request
-/// named: fixed text either side of the ARN exactly as submitted.
-///
-/// The only variable part is the submitted value, which is what makes the message
-/// actionable — a caller reading it learns which resource it named — and the one thing
-/// this service knows about a value that identifies no resource of its own.
-pub fn not_authorized_for(arn: &str) -> String {
-    format!(
-        "You don't have sufficient permissions to perform operations on the following \
-         resource: {arn}. For more information, see the notifications feature \
-         documentation in the user guide for the Developer Tools console."
-    )
 }
 
 /// How the TAGGING paths state that no resource matches the ARN a request named: the
@@ -2116,8 +2049,10 @@ mod tests {
     }
 
     /// The region a request is served in is always one an ARN can carry, so every ARN this
-    /// service mints for that request satisfies the very form it checks an ARN a caller
-    /// submits against.
+    /// service mints for that request satisfies the very modelled form the boundary walk
+    /// judges an ARN a caller submits against — asserted by running that walk over an
+    /// operation input carrying the minted value, rather than against a second copy of the
+    /// expression.
     ///
     /// The rows differ along what the rule generalises over: where in the scope's region the
     /// unusable character sits (inside it, at either end), which character it is (space, tab,
@@ -2164,10 +2099,14 @@ mod tests {
                 "abcdef0123456789",
             ] {
                 let arn = notification_rule_arn(&served, id);
+                let violations = ::aws_smithy_schema_server::constraints::validate(
+                    &crate::ops::types::DescribeNotificationRuleInput { arn: arn.clone() },
+                    crate::ops::types::DESCRIBE_NOTIFICATION_RULE_INPUT_SCHEMA,
+                );
                 assert!(
-                    is_notification_rule_arn(&arn),
-                    "case {case:?}: a rule minted with {id:?} must carry an ARN this \
-                     service authorizes, got {arn:?}"
+                    violations.is_empty(),
+                    "case {case:?}: a rule minted with {id:?} must carry an ARN the modelled \
+                     form admits, got {arn:?} refused with {violations:?}"
                 );
             }
         }

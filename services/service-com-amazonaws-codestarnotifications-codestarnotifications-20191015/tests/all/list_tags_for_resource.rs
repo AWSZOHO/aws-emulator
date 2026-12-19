@@ -15,10 +15,11 @@
 //!   takes tag keys, so naming one for removal is HTTP 400 `ValidationException` in the
 //!   service's one text for the class — the sentence the paths that supply keys to apply
 //!   state — and removes nothing;
-//! * both address the rule by ARN, so a value outside the notification-rule ARN form is
-//!   HTTP 403 `AccessDeniedException` and a well-formed ARN this account and region holds
-//!   no rule for is HTTP 404 `ResourceNotFoundException` over the whole submitted ARN —
-//!   the answers every other ARN-addressed operation of this service gives.
+//! * both address the rule by ARN, so a value outside the modelled notification-rule ARN
+//!   form is refused at the boundary with HTTP 400 `ValidationException` and a well-formed
+//!   ARN this account and region holds no rule for is HTTP 404 `ResourceNotFoundException`
+//!   over the whole submitted ARN — the answers every other ARN-addressed operation of
+//!   this service gives.
 //!
 //! Each suite asserts a rule over a TABLE whose rows differ in what it generalises over
 //! (how many tags the rule holds, the shape of the key and the value, how many keys are
@@ -88,12 +89,13 @@ pub(crate) fn untag_path(arn: &str, keys: &[&str]) -> String {
     }
 }
 
-/// The 403 text: fixed either side of the ARN exactly as submitted.
-fn not_authorized(arn: &str) -> String {
+/// The whole 400 text a value outside `NotificationRuleArn`'s modelled `@pattern` earns:
+/// the envelope over the one clause, naming the member path, quoting the submitted value
+/// and advertising the expression the model carries
+/// (`smithy_query(query="shape",shape="NotificationRuleArn")`).
+fn pattern_refusal(arn: &str) -> String {
     format!(
-        "You don't have sufficient permissions to perform operations on the following \
-         resource: {arn}. For more information, see the notifications feature \
-         documentation in the user guide for the Developer Tools console."
+        r"1 validation error detected: Value '{arn}' at 'arn' failed to satisfy constraint: Member must satisfy regular expression pattern: ^arn:aws[^:\s]*:codestar-notifications:[^:\s]+:\d{{12}}:notificationrule\/(.*\S)?$"
     )
 }
 
@@ -651,16 +653,17 @@ async fn an_absent_rule_is_a_404_over_the_submitted_arn() {
     }
 }
 
-/// RULE: a value outside the notification-rule ARN form names no resource of this service,
-/// so nothing can authorize the caller for it: HTTP 403 `AccessDeniedException` over the
-/// fixed text either side of the value exactly as submitted — the same answer every other
-/// ARN-addressed operation of this service gives, and distinct from the 404 above.
+/// RULE: a value outside the modelled notification-rule ARN form is refused by the
+/// framework's boundary constraint walk before either handler runs: HTTP 400
+/// `ValidationException` naming the member, quoting the value exactly as submitted and
+/// advertising the expression — the same answer every other ARN-addressed operation of this
+/// service gives, and distinct from the 404 above.
 ///
 /// The rows differ in WHICH field of the form the value breaks (the resource type, the
 /// service namespace, the partition, the region, the account, the resource prefix, no ARN
 /// at all).
 #[tokio::test]
-async fn an_arn_outside_the_rule_form_is_not_authorized() {
+async fn an_arn_outside_the_rule_form_is_refused_at_the_boundary() {
     let emulator = Emulator::new();
 
     // A rule that really exists, so a refusal cannot be mistaken for absence.
@@ -717,16 +720,16 @@ async fn an_arn_outside_the_rule_form_is_not_authorized() {
             let case = format!("{operation} with {form}");
             let (status, refused) = emulator.post(&path, &body).await;
             assert_eq!(
-                status, 403,
-                "case {case:?}: expected 403, got {status} with {refused}"
+                status, 400,
+                "case {case:?}: expected 400, got {status} with {refused}"
             );
             assert_eq!(
                 error_code(&refused),
-                "AccessDeniedException",
+                "ValidationException",
                 "case {case:?}: got {refused}"
             );
             let stated = message(&refused);
-            let expected = not_authorized(value);
+            let expected = pattern_refusal(value);
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected {expected:?}, got {stated:?}"

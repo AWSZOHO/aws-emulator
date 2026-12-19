@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How this service answers an `Arn` that names no notification rule of its own.
+//! How this service answers an `Arn` outside the form its model requires of one.
 //!
-//! The RULE: every operation that addresses a notification rule by ARN runs the
-//! resource-based authorization check FIRST, before it looks anything up — so a value
-//! outside the notification-rule ARN form (`NotificationRuleArn`'s
-//! `^arn:aws[^:\s]*:codestar-notifications:[^:\s]+:\d{12}:notificationrule\/(.*\S)?$`)
-//! identifies no resource of this service, nothing can authorize the caller for it, and
-//! the answer is HTTP 403 `AccessDeniedException` over fixed text either side of the ARN
-//! exactly as submitted. That answer is deliberately distinct from the one a WELL-FORMED
-//! ARN naming no rule gets, which is each operation's own absence answer.
+//! The RULE: `Arn` targets `NotificationRuleArn`, whose `@pattern`
+//! (`^arn:aws[^:\s]*:codestar-notifications:[^:\s]+:\d{12}:notificationrule\/(.*\S)?$`) is a
+//! MODELLED constraint, so the framework's boundary constraint walk judges it before any
+//! handler runs and a value outside it is refused HTTP 400 `ValidationException` in this
+//! service's one wording for a constraint refusal — the same answer, from the same layer,
+//! every other constrained member of this service gets. A handler therefore judges only
+//! what the model cannot state, and answers only the errors its own model declares; the
+//! answer a WELL-FORMED ARN naming no rule gets is each operation's own absence answer.
 //!
 //! Each suite asserts that rule over a TABLE: the rows differ in WHICH field of the ARN
 //! form the value breaks (the resource type, the service namespace, the partition, the
@@ -20,8 +20,9 @@
 //! "Every operation that carries the member" includes the one that carries it somewhere
 //! other than the JSON body: `UntagResource` binds `Arn` to `@httpLabel` and `TagKeys` to
 //! `@httpQuery` (`POST /untagResource/{Arn}`), so the value under test travels in the
-//! request URI and its 403 answer travels a different plumbing path from the body-carried
-//! rows. Each row therefore builds a request LINE as well as a body.
+//! request URI and its refusal travels a different plumbing path from the body-carried
+//! rows — the binding changes where the value is read from, never which layer judges it.
+//! Each row therefore builds a request LINE as well as a body.
 //!
 //! The harness (`Emulator`, `error_code`, `message`, `string`, …) is the one
 //! `notification_rule_lifecycle` already builds: one shared engine behind the same
@@ -29,8 +30,8 @@
 //! `UntagResource` request line is the one `list_tags_for_resource` already builds.
 //!
 //! The last suite asserts the other side of that one rule: because a value outside the ARN
-//! form identifies no rule of this service, a rule is only ever MINTED under an ARN inside
-//! it — whatever region the creating request's credential scope names.
+//! form is refused at the boundary, a rule is only ever MINTED under an ARN inside it —
+//! whatever region the creating request's credential scope names.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_codestarnotifications_codestarnotifications_20191015 as codestar;
@@ -56,19 +57,26 @@ fn create_body(name: &str) -> Value {
     })
 }
 
-/// The 403 text: fixed either side of the ARN exactly as submitted.
-fn not_authorized(arn: &str) -> String {
+/// The expression `NotificationRuleArn` carries, as the model spells it
+/// (`smithy_query(query="shape",shape="NotificationRuleArn")`): the one every `Arn` member
+/// of this service targets, and the one a boundary clause advertises for it.
+const RULE_ARN_PATTERN: &str =
+    r"^arn:aws[^:\s]*:codestar-notifications:[^:\s]+:\d{12}:notificationrule\/(.*\S)?$";
+
+/// The whole 400 text a value outside that expression earns: this service's envelope over
+/// the one clause, which names the member path, quotes the submitted value (the model does
+/// not mark `NotificationRuleArn` `@sensitive`) and advertises the expression.
+fn pattern_refusal(arn: &str) -> String {
     format!(
-        "You don't have sufficient permissions to perform operations on the following \
-         resource: {arn}. For more information, see the notifications feature \
-         documentation in the user guide for the Developer Tools console."
+        "1 validation error detected: Value '{arn}' at 'arn' failed to satisfy constraint: \
+         Member must satisfy regular expression pattern: {RULE_ARN_PATTERN}"
     )
 }
 
 /// Every operation of this service that names a notification rule by ARN — the whole set
-/// whose input carries `NotificationRuleArn`, which is the set that applies the check —
-/// each sent with a request that is otherwise well formed, so the ARN is the only thing
-/// under test.
+/// whose input carries `NotificationRuleArn`, which is the set the boundary walk judges the
+/// member for — each sent with a request that is otherwise well formed, so the ARN is the
+/// only thing under test.
 const RULE_ARN_OPERATIONS: &[(&str, &str)] = &[
     ("DescribeNotificationRule", "/describeNotificationRule"),
     ("DeleteNotificationRule", "/deleteNotificationRule"),
@@ -157,11 +165,126 @@ fn malformed_forms(id: &str) -> Vec<(String, String)> {
     ]
 }
 
-/// RULE: a value outside the notification-rule ARN form is answered 403
-/// `AccessDeniedException` with the fixed text either side of the submitted value — by
-/// every operation that names a rule by ARN, for every field of the form it breaks.
+/// Values the modelled expression ADMITS, each one a field of the form spelled in a way a
+/// field-by-field reading of the ARN is apt to get wrong. Every row is read off
+/// `NotificationRuleArn`'s `@pattern`
+/// (`smithy_query(query="shape",shape="NotificationRuleArn")`):
+/// `^arn:aws[^:\s]*:codestar-notifications:[^:\s]+:\d{12}:notificationrule\/(.*\S)?$`.
+fn admitted_forms() -> Vec<(String, String)> {
+    vec![
+        (
+            // `aws[^:\s]*`: the partition is any run of non-space, non-colon characters
+            // after `aws`.
+            "another partition".to_string(),
+            "arn:aws-cn:codestar-notifications:cn-north-1:000000000000:notificationrule/admitted"
+                .to_string(),
+        ),
+        (
+            // `[^:\s]+`: the region field is any such run, whatever a region is named.
+            "a region no partition publishes".to_string(),
+            "arn:aws:codestar-notifications:x:000000000000:notificationrule/admitted".to_string(),
+        ),
+        (
+            // `(.*\S)?`: the id may be empty, so the resource segment may end at the slash.
+            "an empty rule id".to_string(),
+            "arn:aws:codestar-notifications:us-east-1:000000000000:notificationrule/".to_string(),
+        ),
+        (
+            // `.*\S`: whitespace inside the id is admitted as long as the id ends on a
+            // character that is not whitespace.
+            "an id holding a space".to_string(),
+            "arn:aws:codestar-notifications:us-east-1:000000000000:notificationrule/two words"
+                .to_string(),
+        ),
+        (
+            // `.` matches the ARN field separator too, so the id may carry colons.
+            "an id holding the ARN field separator".to_string(),
+            "arn:aws:codestar-notifications:us-east-1:000000000000:notificationrule/a:b:c"
+                .to_string(),
+        ),
+        (
+            // Nothing bounds the id's length in the expression.
+            "a long id".to_string(),
+            format!(
+                "arn:aws:codestar-notifications:us-east-1:000000000000:notificationrule/{}",
+                "i".repeat(300)
+            ),
+        ),
+    ]
+}
+
+/// RULE: the boundary judges the `Arn` by the MODEL's expression, so a value the
+/// expression admits reaches the handler and is answered by it — the operation's own
+/// absence answer for a rule nothing created, never a constraint refusal.
+///
+/// The rows are the admitted forms above (the partition suffix, the region field, an empty
+/// id, whitespace and the field separator inside an id, an unbounded length) crossed with a
+/// body-carried reporting path, the `@httpLabel`-carried path, and the idempotent delete,
+/// so neither where the value travels nor which operation reads it can key the answer.
 #[tokio::test]
-async fn an_arn_that_names_no_rule_of_this_service_is_not_authorized() {
+async fn an_arn_the_modelled_expression_admits_reaches_the_handler() {
+    let emulator = Emulator::new();
+
+    for (form, value) in admitted_forms() {
+        // The two paths that report an absent rule, one taking the ARN in the body and one
+        // in the request URI.
+        for (operation, line, body) in [
+            (
+                "DescribeNotificationRule",
+                "/describeNotificationRule".to_string(),
+                json!({ "Arn": value }),
+            ),
+            (
+                "UntagResource",
+                untag_path(&value, &["team"]),
+                json!({}),
+            ),
+        ] {
+            let case = format!("{operation} with {form}");
+            let (status, answered) = emulator.post(&line, &body).await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: expected the handler's absence answer (404), got {status} \
+                 with {answered}"
+            );
+            assert_eq!(
+                error_code(&answered),
+                "ResourceNotFoundException",
+                "case {case:?}: got {answered}"
+            );
+            assert_ne!(
+                message(&answered),
+                pattern_refusal(&value),
+                "case {case:?}: an admitted value must not be refused at the boundary, got \
+                 {answered}"
+            );
+        }
+
+        // And the idempotent delete, which has no absence answer: it serves the ARN it was
+        // given, which is only possible once the value has reached the handler.
+        let case = format!("DeleteNotificationRule with {form}");
+        let (status, deleted) = emulator
+            .post("/deleteNotificationRule", &json!({ "Arn": value }))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the idempotent delete to be served, got {status} with \
+             {deleted}"
+        );
+        assert_eq!(
+            string(&deleted, "Arn"),
+            value,
+            "case {case:?}: the delete answers for the ARN it was given, got {deleted}"
+        );
+    }
+}
+
+/// RULE: a value outside the modelled notification-rule ARN form is refused at the
+/// BOUNDARY — HTTP 400 `ValidationException` naming the member, quoting the submitted
+/// value and advertising the expression — by every operation that names a rule by ARN, for
+/// every field of the form the value breaks.
+#[tokio::test]
+async fn an_arn_outside_the_modelled_form_is_refused_at_the_boundary() {
     let emulator = Emulator::new();
 
     // A rule that really exists, so a refusal cannot be mistaken for absence.
@@ -180,16 +303,16 @@ async fn an_arn_that_names_no_rule_of_this_service_is_not_authorized() {
             let (line, request) = request_for(path, &value);
             let (status, body) = emulator.post(&line, &request).await;
             assert_eq!(
-                status, 403,
-                "case {case:?}: expected 403, got {status} with {body}"
+                status, 400,
+                "case {case:?}: expected 400, got {status} with {body}"
             );
             assert_eq!(
                 error_code(&body),
-                "AccessDeniedException",
+                "ValidationException",
                 "case {case:?}: got {body}"
             );
             let stated = message(&body);
-            let expected = not_authorized(&value);
+            let expected = pattern_refusal(&value);
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected {expected:?}, got {stated:?}"
@@ -231,13 +354,13 @@ async fn an_arn_that_names_no_rule_of_this_service_is_not_authorized() {
 }
 
 /// RULE: a WELL-FORMED rule ARN that names no rule is a different answer — each
-/// operation's own, and never the 403 above. This is what the three-way distinction
-/// (403 not authorized / absent / served) rests on.
+/// operation's own, and never the boundary refusal above. This is what the three-way
+/// distinction (refused at the boundary / absent / served) rests on.
 ///
 /// The rows differ in the form of the rule id the ARN carries, so the answer cannot be
 /// keyed to one value.
 #[tokio::test]
-async fn a_well_formed_arn_no_rule_holds_is_not_answered_as_a_denial() {
+async fn a_well_formed_arn_no_rule_holds_is_not_answered_as_a_constraint_refusal() {
     let emulator = Emulator::new();
 
     // (operation, path, expected status, expected code)
@@ -263,7 +386,7 @@ async fn a_well_formed_arn_no_rule_holds_is_not_answered_as_a_denial() {
             "ResourceNotFoundException",
         ),
         // The ARN travels in the URI here, so this row is also what shows the absence
-        // answer of the label-carried path is the operation's own and not the denial.
+        // answer of the label-carried path is the operation's own and not a refusal.
         (
             "UntagResource",
             "/untagResource",
@@ -298,8 +421,9 @@ async fn a_well_formed_arn_no_rule_holds_is_not_answered_as_a_denial() {
             );
             assert_ne!(
                 message(&body),
-                not_authorized(&arn),
-                "case {case:?}: an absent rule is not reported as a denial, got {body}"
+                pattern_refusal(&arn),
+                "case {case:?}: an absent rule is not reported as a constraint refusal, got \
+                 {body}"
             );
         }
 
@@ -319,11 +443,11 @@ async fn a_well_formed_arn_no_rule_holds_is_not_answered_as_a_denial() {
     }
 }
 
-/// RULE: the form check is the ARN's, not the region's — an ARN of this service's own
-/// form for ANOTHER region is authorized (it names a rule of this service) and is then
-/// reported absent by the endpoint that does not hold it.
+/// RULE: the judgement is the ARN FORM's, not the region's — an ARN of this service's own
+/// modelled form for ANOTHER region passes the boundary (nothing in the expression names a
+/// region) and is then reported absent by the endpoint that does not hold it.
 #[tokio::test]
-async fn a_rule_arn_from_another_region_is_absent_rather_than_denied() {
+async fn a_rule_arn_from_another_region_is_absent_rather_than_refused() {
     let emulator = Emulator::new();
 
     for (case, home, other) in [
@@ -350,7 +474,7 @@ async fn a_rule_arn_from_another_region_is_absent_rather_than_denied() {
             .await;
         assert_eq!(
             status, 404,
-            "case {case:?}: another region reports it absent, not denied, got {status} with {body}"
+            "case {case:?}: another region reports it absent, not refused, got {status} with {body}"
         );
         assert_eq!(
             error_code(&body),
@@ -360,23 +484,24 @@ async fn a_rule_arn_from_another_region_is_absent_rather_than_denied() {
     }
 }
 
-/// RULE: the check runs FIRST — before an operation tests anything else the request
-/// carries — so a value outside the rule-ARN form is answered 403 `AccessDeniedException`
-/// even when the rest of the request would itself be refused.
+/// RULE: the boundary walk runs FIRST — before an operation tests anything else the
+/// request carries — so a value outside the modelled rule-ARN form is refused 400
+/// `ValidationException` even when the rest of the request would itself be refused by the
+/// handler.
 ///
 /// The rows are the two paths that take tag keys from a caller (one carrying them in the
 /// body, one in the query string beside a `@httpLabel` ARN) crossed with the conditions
 /// those keys would otherwise be refused for — the reserved key prefix and the per-rule
 /// tag count bound, taken from the constant rather than a literal — so neither the path
-/// the keys travel nor the refusal they would earn can displace the denial.
+/// the keys travel nor the refusal they would earn can displace the constraint refusal.
 #[tokio::test]
-async fn the_check_precedes_every_other_test_a_request_is_subject_to() {
+async fn the_boundary_walk_precedes_every_test_a_handler_applies() {
     let emulator = Emulator::new();
     let max = codestar::state::MAX_TAGS_PER_RULE;
 
     // A rule that really exists, so each row's key set can first be shown to earn its own
-    // refusal when the ARN is in form — without that, a 403 for the malformed ARN would
-    // say nothing about which test ran first.
+    // refusal when the ARN is in form — without that, a constraint refusal for the
+    // malformed ARN would say nothing about which layer judged the request first.
     let created = emulator
         .ok("seed", "/createNotificationRule", &create_body("authz-order"))
         .await;
@@ -386,7 +511,7 @@ async fn the_check_precedes_every_other_test_a_request_is_subject_to() {
     let over_limit: Vec<&str> = over_limit.iter().map(String::as_str).collect();
 
     // (case, the keys the request names, and the status, code and text those keys earn on
-    // their own — the answer the ARN check must displace)
+    // their own — the answer the boundary refusal must displace)
     let key_sets: &[(&str, &[&str], u16, &str, String)] = &[
         (
             "a reserved key",
@@ -441,23 +566,24 @@ async fn the_check_precedes_every_other_test_a_request_is_subject_to() {
             );
         }
 
-        // Then: the same keys with an ARN outside the form are answered by the check that
-        // runs first, for every field of the form the value breaks.
+        // Then: the same keys with an ARN outside the modelled form are answered by the
+        // layer that judges the request first, for every field of the form the value
+        // breaks — and the clause states the ARN, never the keys.
         for (form, value) in malformed_forms("11111111-1111-4111-8111-111111111111") {
             for (operation, line, request) in requests_for(&value, keys) {
                 let case = format!("{operation} with {form} and {keys_case}");
                 let (status, body) = emulator.post(&line, &request).await;
                 assert_eq!(
-                    status, 403,
-                    "case {case:?}: expected 403, got {status} with {body}"
+                    status, 400,
+                    "case {case:?}: expected 400, got {status} with {body}"
                 );
                 assert_eq!(
                     error_code(&body),
-                    "AccessDeniedException",
+                    "ValidationException",
                     "case {case:?}: got {body}"
                 );
                 let stated = message(&body);
-                let expected = not_authorized(&value);
+                let expected = pattern_refusal(&value);
                 assert_eq!(
                     stated, expected,
                     "case {case:?}: expected {expected:?}, got {stated:?}"
@@ -617,7 +743,7 @@ async fn a_stored_rule_is_written_only_through_the_region_that_holds_it() {
             let before = described_in(&emulator, &case, home, &arn).await;
 
             // The endpoint that does not hold the rule answers this operation's own
-            // absence answer — never a success, and never the denial a malformed ARN gets.
+            // absence answer — never a success, and never the refusal a malformed ARN gets.
             let (line, body, absent_status, absent_code, absent_message) =
                 write_request(operation, &arn);
             let (status, refused) = emulator.post_in(other, &line, &body).await;
@@ -691,10 +817,10 @@ fn arn_region(arn: &str) -> &str {
     arn.split(':').nth(3).unwrap_or_default()
 }
 
-/// RULE: a notification rule is only ever minted under an ARN of the very form this
-/// service requires of an ARN a caller submits — so whatever region a request's credential
-/// scope names, the rule it creates is reachable by every operation that addresses a rule
-/// by ARN, and deleting it gives its name back to the account.
+/// RULE: a notification rule is only ever minted under an ARN of the very modelled form
+/// the boundary requires of an ARN a caller submits — so whatever region a request's
+/// credential scope names, the rule it creates is reachable by every operation that
+/// addresses a rule by ARN, and deleting it gives its name back to the account.
 ///
 /// The rows are every form of credential scope a create can arrive under, including the
 /// ones whose region no ARN field can carry: those are served in the region a scopeless
@@ -716,12 +842,9 @@ async fn a_rule_is_minted_under_an_arn_this_service_addresses_whatever_region_is
         );
         let arn = string(&created, "Arn");
 
-        // The minted ARN is in the form every rule-addressing handler authorizes, and it
-        // carries the region the request is served in.
-        assert!(
-            codestar::state::is_notification_rule_arn(&arn),
-            "case {case:?}: the minted ARN must be one this service authorizes, got {arn:?}"
-        );
+        // The minted ARN carries the region the request is served in, and the calls below
+        // — a describe, an update and a delete that are all SERVED — are what show it
+        // satisfies the expression the boundary judges a submitted ARN against.
         let expected_region = *expected_region;
         assert_eq!(
             arn_region(&arn),

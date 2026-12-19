@@ -51,9 +51,6 @@
 //! * `ResourceNotFoundException` (HTTP 404) — CodeStar Notifications can't find a resource
 //!   that matches the provided ARN.
 //! * `ValidationException` (HTTP 400) — One or more parameter values are not valid.
-//! * `AccessDeniedException` (HTTP 403) — widened in through `extra_errors` (see below):
-//!   the answer the resource-based authorization check gives an `Arn` that names no
-//!   notification rule of this service.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -69,18 +66,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-codestarnotifications-c
 // here — hence the `TagResourceError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-//
-// `AccessDeniedException` is widened in through `extra_errors`: this SERVICE models the
-// shape (`@httpError 403`, "you do not have sufficient permissions") and it is the answer
-// the resource-based authorization check gives an `Arn` that names no notification rule,
-// which every operation addressing a rule by ARN applies before it looks one up.
-#[smithy_macros::operation_error(
-    "com.amazonaws.codestarnotifications#TagResource",
-    extra_errors = ["AccessDeniedException"]
-)]
+#[smithy_macros::operation_error("com.amazonaws.codestarnotifications#TagResource")]
 #[derive(Debug)]
 pub enum TagResourceErrorModeled {
-    AccessDeniedException(AccessDeniedException),
     ConcurrentModificationException(ConcurrentModificationException),
     LimitExceededException(LimitExceededException),
     ResourceNotFoundException(ResourceNotFoundException),
@@ -100,15 +88,6 @@ impl From<TagResourceErrorModeled> for TagResourceError {
     fn from(modeled: TagResourceErrorModeled) -> Self {
         crate::scaffolded::Scaffolded::Modeled(modeled)
     }
-}
-
-/// HTTP 403 `AccessDeniedException`: the caller is not authorized for the resource the
-/// request named, stated in this service's one text for the class.
-fn not_authorized(arn: &str) -> TagResourceError {
-    TagResourceErrorModeled::AccessDeniedException(AccessDeniedException {
-        message: Some(crate::state::not_authorized_for(arn)),
-    })
-    .into()
 }
 
 /// HTTP 400 `ValidationException`, the modelled shape — "One or more parameter values
@@ -190,12 +169,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = st::request_region(ctx.parts());
 
-        // Resource authorization comes FIRST, before any lookup: an `Arn` outside the
-        // notification-rule form names no resource of this service, so nothing can
-        // authorize the caller for it.
-        if !st::is_notification_rule_arn(&input.arn) {
-            return Err(not_authorized(&input.arn));
-        }
+        // `Arn` arrives in the form `NotificationRuleArn`'s `@pattern` requires: the
+        // boundary walk refused anything outside it before this handler was reached.
 
         // Both tests the supplied map is subject to are applied by the one shared helper,
         // in the one order every tag-supplying path applies them: the count bound precedes
