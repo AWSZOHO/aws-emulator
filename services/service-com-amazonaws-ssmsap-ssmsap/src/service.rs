@@ -672,10 +672,13 @@ mod tests {
 
     /// Every `@pattern` this service's model declares, paired with the expression a
     /// requirement must name: the modelled spelling with its OUTER anchors removed.
-    /// Source: `smithy_query(query="shape", shape="AppRegistryArn,ApplicationId,\
-    /// ComponentId,DatabaseId,NextToken,OperationId,SAPInstanceNumber,SID,SsmSapArn,\
-    /// TagKey", model_path="services/service-com-amazonaws-ssmsap-ssmsap/smithy-model/\
-    /// com-amazonaws-ssmsap-ssmsap.json")`.
+    ///
+    /// That the census is complete is not a sentence to be taken on trust: the rows are
+    /// checked against the model this crate embeds, name by name and expression by
+    /// expression, by [`the_census_names_every_pattern_the_model_declares`]. So a shape
+    /// the model gains a `@pattern` on — or one a row here names that the model no longer
+    /// declares with that expression — fails this target instead of leaving the rendering
+    /// of a requirement this service really answers with asserted by nothing.
     const MODELLED_PATTERNS: &[(&str, &str, &str)] = &[
         ("ApplicationId", r"^[\w\d\.-]+$", r"[\w\d\.-]+"),
         ("ComponentId", r"^[\w\d-]+$", r"[\w\d-]+"),
@@ -693,6 +696,25 @@ mod tests {
         ("SID", r"^[A-Z][A-Z0-9]{2}$", r"[A-Z][A-Z0-9]{2}"),
         ("SAPInstanceNumber", r"^[0-9]{2}$", r"[0-9]{2}"),
         ("TagKey", r"^[a-zA-Z+-=._:/]+$", r"[a-zA-Z+-=._:/]+"),
+        // The two identifier shapes a configuration check's results are addressed by
+        // spell the same expression `OperationId` does; each is still its own declaration,
+        // so each is its own row.
+        (
+            "SubCheckResultId",
+            r"^[{]?[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}[}]?$",
+            r"[{]?[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}[}]?",
+        ),
+        (
+            "RuleResultId",
+            r"^[{]?[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}[}]?$",
+            r"[{]?[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}[}]?",
+        ),
+        // The type an operation event names its resource by: three `::`-separated runs.
+        (
+            "OperationEventResourceType",
+            r"^[\w]+::[\w]+::[\w]+$",
+            r"[\w]+::[\w]+::[\w]+",
+        ),
         // `DatabaseId` spells only the end anchor, which is still an outer one.
         ("DatabaseId", r"[\w\d]+$", r"[\w\d]+"),
         // Only the OUTER anchors go: the `$` and `^` either side of `SsmSapArn`'s
@@ -702,7 +724,95 @@ mod tests {
             r"^arn:(.+:){2,4}.+$|^arn:(.+:){1,3}.+\/.+$",
             r"arn:(.+:){2,4}.+$|^arn:(.+:){1,3}.+\/.+",
         ),
+        // `Arn` — the shape the resource-permission and tagging members target — declares
+        // that same alternation as its own `@pattern`, so the inner pair survives here too.
+        (
+            "Arn",
+            r"^arn:(.+:){2,4}.+$|^arn:(.+:){1,3}.+\/.+$",
+            r"arn:(.+:){2,4}.+$|^arn:(.+:){1,3}.+\/.+",
+        ),
+        // The one declaration whose expression no other row spells: an Amazon EC2
+        // instance id at either of its two widths, alternated — and the `$|^` between the
+        // branches is the alternation's, not the model's wrapping, so it stays.
+        (
+            "InstanceId",
+            r"^i-[\w\d]{8}$|^i-[\w\d]{17}$",
+            r"i-[\w\d]{8}$|^i-[\w\d]{17}",
+        ),
     ];
+
+    /// How the Smithy AST spells the `@pattern` trait.
+    const PATTERN_TRAIT: &str = "smithy.api#pattern";
+
+    /// Every `@pattern` the model declares, as `(what declares it, the expression)`: a
+    /// shape's own trait under that shape's name, a member's under `Shape$Member`.
+    ///
+    /// Read off [`MODEL_JSON`] — the copy of this crate's own model the build embeds, the
+    /// same one a refusal reads its withheld members from — so the census above is checked
+    /// against the model this service is generated from rather than against a list of
+    /// shapes someone read out of it once.
+    fn declared_patterns() -> Vec<(String, String)> {
+        let model: serde_json::Value =
+            serde_json::from_str(MODEL_JSON.as_str()).expect("the embedded model is JSON");
+        let shapes = model["shapes"]
+            .as_object()
+            .expect("the embedded model declares shapes");
+        let mut declared: Vec<(String, String)> = Vec::new();
+        for (id, shape) in shapes {
+            let name = id.rsplit('#').next().unwrap_or(id).to_string();
+            if let Some(pattern) = shape["traits"][PATTERN_TRAIT].as_str() {
+                declared.push((name.clone(), pattern.to_string()));
+            }
+            let Some(members) = shape["members"].as_object() else {
+                continue;
+            };
+            for (member, declaration) in members {
+                if let Some(pattern) = declaration["traits"][PATTERN_TRAIT].as_str() {
+                    declared.push((format!("{name}${member}"), pattern.to_string()));
+                }
+            }
+        }
+        declared
+    }
+
+    #[test]
+    fn the_census_names_every_pattern_the_model_declares() {
+        let declared = declared_patterns();
+        assert!(
+            !declared.is_empty(),
+            "the embedded model must declare the @patterns this service reports, got none"
+        );
+
+        for (shape, modelled) in &declared {
+            let row = MODELLED_PATTERNS
+                .iter()
+                .find(|(name, _, _)| *name == shape.as_str());
+            let Some((_, census, _)) = row else {
+                panic!(
+                    "case {shape:?}: the census states it names every @pattern the model \
+                     declares, and names no row for this one ({modelled:?})"
+                );
+            };
+            assert_eq!(
+                *census,
+                modelled.as_str(),
+                "case {shape:?}: expected the census to carry the modelled spelling \
+                 {modelled:?}, got {census:?}"
+            );
+        }
+
+        // And the other way: a row naming an expression the model does not declare would
+        // pin a rendering of nothing.
+        for (shape, modelled, _) in MODELLED_PATTERNS {
+            assert!(
+                declared
+                    .iter()
+                    .any(|(name, pattern)| name == shape && pattern == modelled),
+                "case {shape:?}: the census names a @pattern the model does not declare \
+                 ({modelled:?}), among {declared:?}"
+            );
+        }
+    }
 
     #[test]
     fn every_modelled_pattern_is_reported_without_its_outer_anchors() {
