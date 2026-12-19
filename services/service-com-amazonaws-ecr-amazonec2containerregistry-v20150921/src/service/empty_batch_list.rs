@@ -15,7 +15,9 @@
 //! ([`Service::override_refusal`]) is per SERVICE — it is handed the violations and not the
 //! operation, so it cannot tell this read's empty list from the empty list of a read whose
 //! refusal IS the walk's (`DescribeRepositories`, whose recorded clause states the
-//! modelled minimum against the member `repositoryNames`).
+//! modelled minimum against the member `repositoryNames`). The list's MAXIMUM is ECR's own
+//! either way — the ceiling on how much one call may carry, stated against this same
+//! published list ([`crate::service`]) — so only the EMPTINESS of a list is decided here.
 //!
 //! So the requirement is stated where the operation is still known and the walk has not
 //! run: [`Service::override_operation`], the one seam a service has before dispatch — the
@@ -46,7 +48,7 @@ use super::pre_dispatch_refusal::PreDispatchRefusal;
 const LISTS_WITH_THEIR_OWN_EMPTINESS_RULE: [(&str, &str, &str); 1] = [(
     "BatchGetRepositoryScanningConfiguration",
     "repositoryNames",
-    "RepositoryNameList",
+    crate::state::REPOSITORY_NAME_LIST_PARAMETER,
 )];
 
 /// What such a list failed: it has to name something. Fixed text, naming no bound — the

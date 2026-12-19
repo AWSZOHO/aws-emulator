@@ -186,10 +186,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 ///   ([`member_at_fault`]) — a top-level member, or an element of one of its collections,
 ///   which is one VALUE of that same parameter and is named by it in the singular, or a
 ///   member of the one structure a request spells its parameters THROUGH
-///   ([`STRUCTURES_SPELLED_THROUGH`], the image identifier). A
+///   ([`STRUCTURES_SPELLED_THROUGH`], the single image identifier). A
 ///   member of a structure NESTED in the request has no API label of its own, so it is
 ///   named by the path the validating walk descended to it, collection steps included
-///   (`… at 'signingConfiguration.rules.1.member.repositoryFilters.1.member.filter' …`).
+///   (`… at 'signingConfiguration.rules.1.member.repositoryFilters.1.member.filter' …`,
+///   `… at 'imageIds.1.member.imageTag' …`).
 /// * HOW the constraint reads follows from WHOSE RULE the value broke. A value class ECR
 ///   polices in its OWN code is stated in ECR's own wording — the requirement ALONE, with
 ///   no `Member` in front of it — whatever constraint the value broke
@@ -210,6 +211,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// ECR reads no ONE value out of ([`element_constraint`]) has no single value to refuse, so
 /// its clause names the list itself and nests what each element must satisfy.
 ///
+/// A third is worded by neither either: the CEILING on how much one call may carry
+/// ([`size_ceiling_clause`]), which names the value ECR publishes and states its requirement
+/// as a sentence of its own.
+///
 /// A violation kind neither wording knows (the enum is `#[non_exhaustive]`) keeps the
 /// framework's own clause, which states the same two facts in its own words.
 fn clause(violation: &Violation) -> String {
@@ -226,6 +231,13 @@ fn clause(violation: &Violation) -> String {
     // the position of the member is looked at too; see [`element_constraint`].
     if let Some((collection, requirement)) = element_constraint(violation) {
         return stated(collection, &requirement);
+    }
+    // A CEILING on how much one call may carry is ECR's own too, and is stated against the
+    // value it bounds rather than against the member the request spells it in, so it is
+    // settled here as well; see [`size_ceiling_clause`].
+    if let Some((published, requirement)) = size_ceiling_clause(&violation.path, &violation.kind)
+    {
+        return stated(published, &requirement);
     }
     // WHERE the request carries the value, which decides both halves: a parameter the request
     // carries is named by its own label and judged by the validator that READS it, while a
@@ -265,6 +277,78 @@ fn stated_order(violations: &[Violation]) -> Vec<&Violation> {
 /// handler's refusal of a rule the model cannot express read as one form.
 fn stated(parameter: &str, constraint: &str) -> String {
     crate::state::parameter_constraint(parameter, constraint)
+}
+
+/// The values whose SIZE CEILING — the most of them one call may carry — ECR polices in its
+/// OWN code, as (the member the request carries the value in, the name ECR PUBLISHES for that
+/// value).
+///
+/// A ceiling is a limit on the CALL rather than on the well-formedness of one value: how many
+/// names a read may batch over, how long a policy document may run to. ECR checks it itself,
+/// and the recorded refusals show both halves of such a clause differing from the
+/// model-driven walk's — the clause names the value ECR publishes (the list of repository
+/// names, the policy document) and not the member the request spells, and states the
+/// requirement as a sentence of its own, with no `Member` in front of it.
+///
+/// Keyed on the MEMBER carrying the value, so the ceiling of one value class reads alike on
+/// every operation that carries it: both reads taking a list of repository names
+/// (`DescribeRepositories`, `BatchGetRepositoryScanningConfiguration`) and both writers taking
+/// a policy document (`SetRepositoryPolicy`, `PutRegistryPolicy`) state the one clause, each
+/// over its own modelled maximum. The published names are [`crate::state`]'s, beside the
+/// labels this service's handlers state a refused parameter under, so the emptiness of a batch
+/// read's list (`empty_batch_list`), a document a handler will not parse and a ceiling the
+/// boundary catches all name the same value the same way.
+///
+/// A value class absent from this table keeps the model-driven walk's clause: what ECR
+/// publishes such a value as is not something the model states, so it is recorded here class
+/// by class rather than derived from a member's name or its target shape.
+const SIZE_CEILINGS_ECR_POLICES_ITSELF: [(&str, &str); 2] = [
+    (
+        "repositoryNames",
+        crate::state::REPOSITORY_NAME_LIST_PARAMETER,
+    ),
+    ("policyText", crate::state::POLICY_TEXT_PARAMETER),
+];
+
+/// The clause's two halves for a violation of a size CEILING ECR polices itself: the name ECR
+/// publishes for the value ([`SIZE_CEILINGS_ECR_POLICES_ITSELF`]) and the requirement in ECR's
+/// own wording, stated as a sentence of its own ([`as_a_sentence`]).
+///
+/// Only the MAXIMUM is such a ceiling. A `@length` minimum is the other half of the model's
+/// bound and says nothing about how much a call may carry — a list that names nothing asks for
+/// nothing — and the recorded refusal of an empty name list states that minimum in the walk's
+/// own wording against the member the request spells, which is what a read stating its own
+/// emptiness requirement answers instead (`empty_batch_list`).
+///
+/// `None` for every other violation — another constraint on one of these members, and every
+/// constraint on every other member, nested occurrences included — each of which keeps its own
+/// clause.
+fn size_ceiling_clause(path: &str, kind: &ViolationKind) -> Option<(&'static str, String)> {
+    if !matches!(kind, ViolationKind::MaxLength(_)) {
+        return None;
+    }
+    let published = SIZE_CEILINGS_ECR_POLICES_ITSELF
+        .iter()
+        .find(|(member, _)| *member == path)
+        .map(|(_, published)| *published)?;
+    let requirement = requirement_stated_about(ECRS_OWN_SUBJECT, kind)?;
+    Some((published, as_a_sentence(&requirement)))
+}
+
+/// A requirement stated as a SENTENCE of its own: ECR's own wording
+/// ([`requirement_stated_about`] about [`ECRS_OWN_SUBJECT`]) with its first word capitalised.
+///
+/// ECR's own wording states the requirement about nothing, so where that requirement opens the
+/// clause it opens a sentence — `Must have length less than or equal to …`, the same voice the
+/// emptiness of a batch read's list is stated in (`empty_batch_list`). Derived from the one
+/// wording rather than written out per requirement, so a ceiling and a bound that are the same
+/// sentence cannot drift apart.
+fn as_a_sentence(requirement: &str) -> String {
+    let mut characters = requirement.chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().chain(characters).collect(),
+        None => String::new(),
+    }
 }
 
 /// The constraint half of a clause for a violation at `member`: ECR'S OWN wording for a
@@ -630,7 +714,9 @@ const LIST_MEMBER_SHAPES: &[&::aws_smithy_schema::Schema] = &[
 /// its own, and the model-driven walk reports it under the path it descended.
 ///
 /// One structure is spelled THROUGH rather than as a parameter of its own
-/// ([`STRUCTURES_SPELLED_THROUGH`]), so the members inside it are carried parameters too.
+/// ([`STRUCTURES_SPELLED_THROUGH`]), so the members inside it are carried parameters too —
+/// but only where the request carries ONE of it: a member inside an ENTRY of a collection is
+/// named by the path the walk descended, position included.
 fn carried_parameter(path: &str) -> bool {
     let named = named_member(path);
     let Some((carrier, _)) = named.rsplit_once('.') else {
@@ -639,26 +725,37 @@ fn carried_parameter(path: &str) -> bool {
     spelled_through(carrier)
 }
 
-/// The structures a request spells a parameter THROUGH: the IMAGE IDENTIFIER, which is how a
-/// request addresses an image (`--image-id imageTag=release`, `--image-ids
-/// imageDigest=sha256:…`) rather than a parameter with a value of its own — the API names its
-/// two members, and ECR resolves the image by them, so a refusal about one names that member
-/// (`imageTag`, `imageDigest`) and not the path a walk descended to it.
+/// The structures a request spells a parameter THROUGH: the one IMAGE IDENTIFIER an operation
+/// takes, which is how such a request addresses an image (`--image-id imageTag=release`) rather
+/// than a parameter with a value of its own — the API names its two members, and ECR resolves
+/// the image by them, so a refusal about one names that member (`imageTag`, `imageDigest`) and
+/// not the path a walk descended to it.
 ///
-/// Named in the SINGULAR ([`one_value_of`]), so the one identifier an operation takes
-/// (`imageId`) and one entry of the list another takes (`imageIds.2.member`) are the same
-/// carrier. Every other structure of this model is a parameter in its own right — a
-/// replication destination, a signing rule, an encryption configuration — and its members are
-/// reported under the path the walk descended, which is what the recorded refusals of those
-/// members show.
+/// A structure the request carries a LIST of is NOT spelled through, even this one: an entry of
+/// such a list has a POSITION, and the position is what tells a caller WHICH entry of the batch
+/// it has to fix, so a member inside it is reported under the path the walk descended, indexed
+/// step included (`… at 'imageIds.1.member.imageTag' …`) and in the walk's own wording — which
+/// is what the recorded refusal of an over-long tag in a batch of identifiers states. That is
+/// decided by the carrier's own shape ([`spelled_through`]) rather than listed here, so it
+/// holds for every list of these structures and on every operation taking one.
+///
+/// Every other structure of this model is a parameter in its own right — a replication
+/// destination, a signing rule, an encryption configuration — and its members are reported
+/// under the path the walk descended, which is what the recorded refusals of those members
+/// show.
 const STRUCTURES_SPELLED_THROUGH: [&str; 1] = ["imageId"];
 
 /// Whether `carrier` — the path a refused member hangs off — is a structure the request
 /// spells its members THROUGH ([`STRUCTURES_SPELLED_THROUGH`]).
+///
+/// An ENTRY of a collection is not, whatever structure it holds: the entry is one of many the
+/// call carries, so what names it is its position in that collection.
 fn spelled_through(carrier: &str) -> bool {
-    let named = named_member(carrier);
-    let member = named.rsplit('.').next().unwrap_or(named);
-    STRUCTURES_SPELLED_THROUGH.contains(&one_value_of(member).as_ref())
+    if ::service_common::validation::list_of_element(carrier).is_some() {
+        return false;
+    }
+    let member = carrier.rsplit('.').next().unwrap_or(carrier);
+    STRUCTURES_SPELLED_THROUGH.contains(&member)
 }
 
 /// The member a refusal names when the API gives the value a label of its own: the member

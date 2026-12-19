@@ -663,9 +663,12 @@ async fn the_batch_size_bounds_are_enforced() {
         // `request_refusal_classes` suite.
         ("no names at all", &names[..0], "RepositoryNameList"),
         (
+            // The CEILING on how many names one call may carry is ECR's own too, and is
+            // stated against that same published list — see `src/service.rs` and the
+            // `request_size_ceiling_clauses` suite.
             "one name past the maximum",
             &names[..MAX_BATCH + 1],
-            "repositoryNames",
+            "RepositoryNameList",
         ),
     ] {
         let answer = call(&router, OPERATION, &json!({"repositoryNames": asked})).await;

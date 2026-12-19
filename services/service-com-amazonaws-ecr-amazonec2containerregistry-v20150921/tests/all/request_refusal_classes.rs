@@ -228,9 +228,9 @@ async fn an_operation_requiring_a_non_empty_identifier_refuses_the_parameter() {
 
 /// `BatchGetRepositoryScanningConfiguration` states its own requirement that the list of
 /// names it batches over name something: an empty list is refused as EMPTY, naming the list
-/// ECR publishes and stating no bound — while the list's modelled MAXIMUM is still refused
-/// as the bound it is, and a read whose refusal is the model's own keeps the modelled
-/// minimum against its member.
+/// ECR publishes and stating no bound — while the list's modelled MAXIMUM is the ceiling ECR
+/// states against that same published list, and a read whose refusal is the model's own keeps
+/// the modelled minimum against its member.
 ///
 /// The rows differ along what the rule generalises over: how many names the list carries
 /// (none, one, the most it admits, one past that) crossed with which read is called.
@@ -289,11 +289,12 @@ async fn an_empty_batch_name_list_is_refused_as_empty() {
         );
     }
 
-    // One name past the maximum is the list's own modelled bound, which is refused as that
-    // bound — the emptiness rule says nothing about a list that is too long.
+    // One name past the maximum is the CEILING on how many names one call may carry, which
+    // ECR polices itself: it is stated against that same published list, in ECR's own voice,
+    // over this read's own modelled maximum.
     let over = clause(
-        "repositoryNames",
-        &format!("Member must have length less than or equal to {MAX_NAMES}"),
+        "RepositoryNameList",
+        &format!("Must have length less than or equal to {MAX_NAMES}"),
     );
     let body = refused(
         &router,
@@ -306,12 +307,12 @@ async fn an_empty_batch_name_list_is_refused_as_empty() {
     assert_eq!(
         body["message"].as_str().unwrap_or_default(),
         over,
-        "case {:?}: expected the modelled bound {over:?}, got {body:?}",
+        "case {:?}: expected the ceiling clause {over:?}, got {body:?}",
         "one name past the maximum"
     );
 
-    // And a read that states no such requirement of its own keeps the model's refusal:
-    // the modelled minimum, against the member the request carries.
+    // And the list's MINIMUM is the model's, stated by the walk against the member the
+    // request carries: a read that states no emptiness requirement of its own keeps it.
     let modelled = clause(
         "repositoryNames",
         "Member must have length greater than or equal to 1",

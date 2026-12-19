@@ -1684,6 +1684,17 @@ pub const REPOSITORY_NAMES_PARAMETER: &str = "RepositoryNames";
 /// read was scoped to names it.
 pub const IMAGE_IDS_PARAMETER: &str = "ImageIds";
 
+/// The LIST of repository names as ECR PUBLISHES it, which is what a refusal of that list's
+/// own SIZE names — the emptiness of a batch read's list (`crate::service::empty_batch_list`)
+/// and the number of names one call may carry (`crate::service`) are both stated against the
+/// list itself rather than against the member a request spells it in.
+///
+/// Distinct from [`REPOSITORY_NAMES_PARAMETER`], which is the API label of the PARAMETER and
+/// is what a refusal naming the parameter beside another one states
+/// ([`check_pagination_excluded`]): one clause is about the value's size, the other about
+/// which parameters may stand together.
+pub const REPOSITORY_NAME_LIST_PARAMETER: &str = "RepositoryNameList";
+
 /// Refuse a read that asks for a PAGE of a set it has already enumerated.
 ///
 /// A read whose request carries the identifiers to report (`identified`) reports exactly

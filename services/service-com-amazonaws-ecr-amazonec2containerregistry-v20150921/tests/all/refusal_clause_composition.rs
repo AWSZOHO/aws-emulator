@@ -6,11 +6,12 @@
 //!
 //! 1. WHICH member a clause names, and in whose voice, follows from where the request
 //!    carries the value. A value the request carries as a parameter of its own — a top-level
-//!    member, one value of a list of them, or a member of the image IDENTIFIER, which is how
-//!    a request addresses an image — is named by that parameter, and one of a class ECR
-//!    reads in its own code is stated in ECR's own wording. A member of a structure the
-//!    request only RECORDS is named by the path the walk descended and stated in the
-//!    `Member must …` wording, the same value class included.
+//!    member, one value of a list of them, or a member of the single image IDENTIFIER, which
+//!    is how a request addresses one image — is named by that parameter, and one of a class
+//!    ECR reads in its own code is stated in ECR's own wording. A member of a structure the
+//!    request only RECORDS, or of an ENTRY of a list of structures, is named by the path the
+//!    walk descended and stated in the `Member must …` wording, the same value class
+//!    included.
 //! 2. A value of a list whose element class ECR reads no value of is refused at the LIST
 //!    member as the request declares it, with the element shape's WHOLE declared constraint
 //!    set nested — the set is the model's, so every element failure of one list states the
@@ -188,14 +189,15 @@ async fn a_list_member_states_the_element_shapes_whole_constraint_set() {
 const IMAGE_TAG_EXPRESSION: &str = "^[a-zA-Z0-9-_.]{1,300}$";
 
 /// A value of a class ECR reads in its own code is named by the member CARRYING it and stated
-/// in ECR's own wording wherever the request carries it; the same class inside a structure the
-/// request only records keeps the walk's path and wording.
+/// in ECR's own wording wherever the request carries ONE of it; the same class inside a
+/// structure the request only RECORDS, and inside an ENTRY of a list of structures, keeps the
+/// walk's path and wording.
 ///
 /// The rows differ along what the rule generalises over: which class the member targets (the
 /// image tag, whose whole grammar ECR publishes, and the account id, whose expression it
 /// publishes), where the request carries it (a top-level member, the single image identifier,
-/// one entry of a list of identifiers — and the second entry, so no position reaches the
-/// clause — and a structure the request records), and which operation carries it.
+/// one entry of a list of identifiers — and the second entry, whose position the clause names
+/// — and a structure the request records), and which operation carries it.
 #[tokio::test]
 async fn where_a_request_carries_a_value_decides_the_member_and_the_voice() {
     let over_three_hundred = "t".repeat(301);
@@ -203,6 +205,15 @@ async fn where_a_request_carries_a_value_decides_the_member_and_the_voice() {
         "imageTag",
         &format!("must satisfy regular expression '{IMAGE_TAG_EXPRESSION}'"),
     );
+    // A tag inside an ENTRY of a list of identifiers: the entry has a position, so the clause
+    // names the path the walk descended — which is what tells a caller which entry of the
+    // batch to fix — and states the constraint in the walk's own wording.
+    let entry_tag_clause = |position: usize| {
+        clause(
+            &format!("imageIds.{position}.member.imageTag"),
+            "Member must have length less than or equal to 300",
+        )
+    };
     let identifier = json!({"imageTag": over_three_hundred.clone()});
 
     // (case, operation, request, the clause expected)
@@ -227,16 +238,24 @@ async fn where_a_request_carries_a_value_decides_the_member_and_the_voice() {
             "the same tag inside one entry of a list of identifiers",
             "DescribeImages",
             json!({"repositoryName": "well-formed", "imageIds": [identifier.clone()]}),
-            tag_clause.clone(),
+            entry_tag_clause(1),
         ),
         (
-            "the SECOND entry of that list, so no position reaches the clause",
+            "the SECOND entry of that list, whose position the clause names",
             "BatchGetImage",
             json!({
                 "repositoryName": "well-formed",
                 "imageIds": [{"imageTag": "release"}, identifier.clone()],
             }),
-            tag_clause.clone(),
+            entry_tag_clause(2),
+        ),
+        (
+            // A third operation taking a list of identifiers: the rule is the carrier's, not
+            // the operation's.
+            "the same tag in one entry of another operation's list",
+            "BatchDeleteImage",
+            json!({"repositoryName": "well-formed", "imageIds": [identifier.clone()]}),
+            entry_tag_clause(1),
         ),
         (
             // The account-id class as a parameter the request carries: ECR resolves the
