@@ -63,6 +63,7 @@ pub use schema_types::*;
 /// How one stored type is written back as GraphQL SDL: the rendering every READ of a type
 /// answers with, whichever way that type got into its API.
 mod type_sdl;
+pub(crate) use type_sdl::type_text;
 
 /// How a whole SCHEMA is written back as GraphQL SDL: the canonical document an
 /// introspection read answers with, printed from the type system the API holds.

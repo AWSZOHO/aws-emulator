@@ -1203,6 +1203,10 @@ impl Execution<'_> {
                     let mut field_path = path.clone();
                     field_path.push(json!(field.key));
                     let prepared = ready.remove(&(index, at));
+                    // What this field's own resolution reports is read against this mark, so a
+                    // null it was left holding is told apart from one something was already
+                    // reported about ([`Self::reported_under`]).
+                    let reported = self.errors.len();
                     let value = self
                         .resolve_field(type_name, source, field, &field_path, depth, prepared)
                         .await;
@@ -1215,11 +1219,25 @@ impl Execution<'_> {
                     // selection belongs to becomes that null while the error of the field
                     // that failed stays reported where it failed. The siblings are still
                     // resolved, so their own errors are reported too.
-                    match self.admitted(type_name, &field.name, value) {
+                    let coerced = self.admitted(type_name, &field.name, value);
+                    match coerced.value {
                         Some(value) => {
                             resolved.insert(field.key.clone(), value);
                         }
                         None => propagated = true,
+                    }
+                    // A null in a position the schema declares non-null is itself reported,
+                    // unless this field's resolution already said why it holds one
+                    // ([`null_propagation`] states the rule).
+                    if let Some(violation) = coerced.violated {
+                        if !self.reported_under(reported, &field_path) {
+                            let mut at = field_path.clone();
+                            at.extend(violation.within.iter().cloned());
+                            self.field_fault(
+                                field.location,
+                                null_propagation::non_null_error(&at, type_name, &violation),
+                            );
+                        }
                     }
                 }
                 answers.push(match propagated {
@@ -1552,19 +1570,12 @@ impl Execution<'_> {
                 // Unauthorized for the field being resolved" — is reported as the error
                 // AppSync words that refusal with, whatever language the resolver is written
                 // in: the class is the resolver's own, and the sentence names the field being
-                // resolved beside ONE type, neither of which the code that refused can name
-                // itself. WHICH type is the one the refusal is about ([`unauthorized_field`]):
-                // the type the schema declares FOR the field where the refusal was raised
-                // before that value existed, and the type that DECLARES the field where it was
-                // raised over the value the field had resolved to.
+                // resolved beside the type that DECLARES that field, neither of which the code
+                // that refused can name itself — the type a request carries for the field being
+                // resolved ([`unauthorized_field`]), whichever half of whichever definition
+                // raised the refusal.
                 let reported = match failure.refuses_the_field() {
-                    true => {
-                        let about = match failure.refused_before_the_value() {
-                            true => self.refused_value_type(type_name, &field.name),
-                            false => type_name.to_string(),
-                        };
-                        unauthorized_field(path, &about, &field.name)
-                    }
+                    true => unauthorized_field(path, type_name, &field.name),
                     false => selection_cut(failure.document(path), &field.selections),
                 };
                 self.field_fault(field.location, reported);
@@ -1940,18 +1951,6 @@ impl Execution<'_> {
             .unwrap_or_default()
     }
 
-    /// The type a refusal raised BEFORE the field's own value existed is ABOUT: the named type
-    /// the API's schema declares FOR `field_name` of `type_name`, which is the value the caller
-    /// was refused. A field the schema declares no type for falls back to the type that
-    /// DECLARES it, because a sentence naming a type the schema does not state names nothing.
-    fn refused_value_type(&self, type_name: &str, field_name: &str) -> String {
-        let declared = self.field_type_name(type_name, field_name);
-        match declared.is_empty() {
-            true => type_name.to_string(),
-            false => declared,
-        }
-    }
-
     /// The TYPE the API's schema declares for `field_name` of `type_name`, with everything it
     /// is wrapped in, or `None` when the schema declares none.
     fn field_type(&self, type_name: &str, field_name: &str) -> Option<crate::state::TypeRef> {
@@ -1970,18 +1969,45 @@ impl Execution<'_> {
             .and_then(|field| field.value_type.clone())
     }
 
-    /// `value` as the type the schema declares for `field_name` of `type_name` ADMITS it, or
-    /// `None` where the null it holds has to be thrown up to that field's own parent
-    /// ([`null_propagation`] states the rule).
+    /// `value` as the type the schema declares for `field_name` of `type_name` ADMITS it,
+    /// beside the non-null position it was found holding a null in ([`null_propagation`] states
+    /// the rule).
     ///
     /// A field the schema declares no type for admits whatever it resolved to: there is no
     /// declaration to coerce it against. That is every field of the INTROSPECTION system's own
     /// types too, whose declarations are that system's rather than this API's.
-    fn admitted(&self, type_name: &str, field_name: &str, value: Json) -> Option<Json> {
+    fn admitted(
+        &self,
+        type_name: &str,
+        field_name: &str,
+        value: Json,
+    ) -> null_propagation::Coerced {
         match self.field_type(type_name, field_name) {
             Some(declared) => null_propagation::coerced(&declared, value),
-            None => Some(value),
+            None => null_propagation::Coerced {
+                value: Some(value),
+                violated: None,
+            },
         }
+    }
+
+    /// Whether an error about `path`, or about anything BELOW it, has been reported since this
+    /// result held `from` of them.
+    ///
+    /// What a null in a non-null position is reported with turns on this: a field whose
+    /// resolution already stated why it holds a null — it refused, its definition raised, a
+    /// bound stopped it, or a member below it was the null that travelled up — has its null
+    /// explained by that report, so nothing more is added about it.
+    fn reported_under(&self, from: usize, path: &[Json]) -> bool {
+        self.errors
+            .get(from..)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|error| error.get(ERROR_PATH_MEMBER).and_then(Json::as_array))
+            .any(|reported| {
+                reported.len() >= path.len()
+                    && reported.iter().zip(path).all(|(stated, of)| stated == of)
+            })
     }
 
     /// Report the LIMIT the API's configuration put on this request and the request fell out
@@ -2065,11 +2091,8 @@ impl Execution<'_> {
             (None, Some(templates)) => match &templates.request {
                 Some(template) => {
                     let context = step_context(&base, &stash, &Json::Null, None, &Json::Null);
-                    let rendered = self
-                        .rendered(template, &context, &mut stash)
-                        .await
-                        .map_err(Failure::before_the_value)?;
-                    let produced = rendered.value().map_err(Failure::before_the_value)?;
+                    let rendered = self.rendered(template, &context, &mut stash).await?;
+                    let produced = rendered.value()?;
                     // An early `#return` in the BEFORE template ends the RESOLVER: its
                     // functions and its after template do not run, and the value that
                     // `#return` named is the field's — exactly as
@@ -2301,13 +2324,7 @@ impl Execution<'_> {
         )
         .await;
         self.engine_spent = self.engine_spent.saturating_add(ran.elapsed());
-        match function == REQUEST_FUNCTION {
-            // A half that runs BEFORE the data source is called raised whatever it raised
-            // before the field had a value at all, which is what a refusal raised there is
-            // about ([`Failure::before_the_value`]).
-            true => returned.map_err(Failure::before_the_value),
-            false => returned,
-        }
+        returned
     }
 
     /// Run ONE step that is defined by MAPPING TEMPLATES: evaluate the request template to
@@ -2349,13 +2366,9 @@ impl Execution<'_> {
         let requested = match &templates.request {
             Some(template) => {
                 let context = step_context(base, stash, &Json::Null, previous, &Json::Null);
-                // The REQUEST half, which runs before the data source is called: what it
-                // raises, it raised before the field had a value ([`Failure::before_the_value`]).
-                let rendered = self
-                    .rendered(template, &context, stash)
-                    .await
-                    .map_err(Failure::before_the_value)?;
-                let produced = rendered.value().map_err(Failure::before_the_value)?;
+                // The REQUEST half, which runs before the data source is called.
+                let rendered = self.rendered(template, &context, stash).await?;
+                let produced = rendered.value()?;
                 // An early `#return` in the request template ends THIS STEP with the value it
                 // named: the data source the step names is not called and its response
                 // template does not run, so the step generated no request for a data source
@@ -3385,15 +3398,12 @@ impl Execution<'_> {
             (None, Some(templates)) => match &templates.request {
                 Some(template) => {
                     let context = step_context(base, stash, &Json::Null, previous, &Json::Null);
-                    let rendered = self
-                        .rendered(template, &context, stash)
-                        .await
-                        .map_err(Failure::before_the_value)?;
+                    let rendered = self.rendered(template, &context, stash).await?;
                     // An early `#return` ends this member's step with the value it named, as
                     // `runtime.earlyReturn(value)` does ([`Evaluated`]). A template names no
                     // action for the pipeline, so it ends the step and nothing more.
                     Ok(Evaluated {
-                        value: rendered.value().map_err(Failure::before_the_value)?,
+                        value: rendered.value()?,
                         early: rendered.early,
                         ends_the_pipeline: false,
                     })
@@ -3758,26 +3768,6 @@ impl Failure {
     /// class it names — `util.error("…", "Unauthorized")` keeps its own sentence.
     fn refuses_the_field(&self) -> bool {
         matches!(self, Self::Raised(raised) if raised.refuses_the_field)
-    }
-
-    /// Whether this failure is such a refusal raised BEFORE the field's own value existed —
-    /// one the REQUEST half of a definition raised ([`Raised::refused_before_the_value`]),
-    /// which is what decides WHICH type the refusal names ([`unauthorized_field`]).
-    fn refused_before_the_value(&self) -> bool {
-        matches!(self, Self::Raised(raised) if raised.refused_before_the_value)
-    }
-
-    /// This failure as one the REQUEST half of a definition produced: the half that runs before
-    /// the field's value exists. Stated by the caller that RAN that half, because nothing the
-    /// raise itself carries says which half it was written in.
-    fn before_the_value(self) -> Self {
-        match self {
-            Self::Raised(mut raised) => {
-                raised.refused_before_the_value = true;
-                Self::Raised(raised)
-            }
-            other => other,
-        }
     }
 
     /// This failure as one a NAMED step of a pipeline produced.
@@ -4510,9 +4500,6 @@ async fn returned(
             // beside it, each reported as the error of the field carries it.
             data: data.map(|held| *held),
             error_info: error_info.map(|held| *held),
-            // Which HALF raised it is the caller's to say ([`Raised::refused_before_the_value`]):
-            // this reader runs one named function and reports what it came to.
-            refused_before_the_value: false,
         }))),
         // A HELPER of the runtime REFUSING the call the code made to it: the helper worded
         // that sentence about the argument the resolver handed it, so the step reports it as a
@@ -4596,13 +4583,10 @@ const ERROR_INFO_MEMBER: &str = "errorInfo";
 /// ([`super::field_auth::unauthorized_field_message`]), which a template's own
 /// `$util.unauthorized` states as well.
 ///
-/// `type_name` is the type the refusal is ABOUT, which the caller decides: a refusal decided
-/// before any resolver of the field ran — the authorization in front of the API, a mode
-/// directive, the group guard — is about the type that DECLARES the field, and so is one a
-/// resolver raised over the value the field had already resolved to (a response half). A
-/// refusal a resolver raised BEFORE that value existed (a request half, which runs before the
-/// data source is called) is about the type the schema declares FOR the field: what was refused
-/// there is the value the field would have carried, which that type names.
+/// `type_name` is the type that DECLARES the field: every way a field is refused — the
+/// authorization in front of the API, a mode directive, the group guard and a resolver's own
+/// `util.unauthorized` in either half of either language — names that one type, because what a
+/// refusal is about is the field of that type the request addressed.
 fn unauthorized_field(path: &[Json], type_name: &str, field_name: &str) -> Json {
     json!({
         "path": path.to_vec(),

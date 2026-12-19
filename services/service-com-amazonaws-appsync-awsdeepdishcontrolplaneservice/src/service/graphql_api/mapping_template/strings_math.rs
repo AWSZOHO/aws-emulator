@@ -83,18 +83,26 @@ pub fn math_call(helper: &str, args: &[Json]) -> Result<Option<Json>, String> {
         "maxVal" => values::number(number(0)?.max(number(1)?)),
         "randomDouble" => values::number(::rand::random::<f64>()),
         // The range is read the way Java's own `Random.nextInt(bound)` is: an INTEGER is drawn,
-        // the start is drawn and the end is not, so a range naming the same value twice draws
-        // nothing. Both bounds are raised to the next whole number first, so the answer is
+        // the start is drawn and the end is not. A range whose end EQUALS its start holds
+        // exactly one value, and the draw answers it — a draw over a degenerate range is a
+        // normal case where the bounds come from a request's own variables, so it answers that
+        // one value rather than failing the field; only a range that runs BACKWARDS states no
+        // range at all. Both bounds are raised to the next whole number first, so the answer is
         // always within the range the reference states even where the caller stated a
         // fractional one. Both are finite ([`number_at`]) and the WIDTH between them is checked
         // too, because two finite bounds of opposite sign can span more than a number can hold.
         "randomWithinRange" => {
             let (start, end) = (number(0)?.ceil(), number(1)?.ceil());
-            if end <= start || !(end - start).is_finite() {
+            if end < start || !(end - start).is_finite() {
                 return Err(format!("{NOT_A_RANGE} {start} to {end}."));
             }
-            let drawn = ::rand::Rng::random_range(&mut ::rand::rng(), start..end);
-            values::number(drawn.floor())
+            match end == start {
+                true => values::number(start),
+                false => {
+                    let drawn = ::rand::Rng::random_range(&mut ::rand::rng(), start..end);
+                    values::number(drawn.floor())
+                }
+            }
         }
         _ => return Ok(None),
     };
@@ -161,5 +169,124 @@ const NO_NUMBER: &str = "This helper compares two numbers, and one of them was n
 const NO_PATTERN: &str =
     "A replacement names the text it replaces, and this one names nothing to replace.";
 const NOT_A_RANGE: &str =
-    "A random value is drawn within a range whose end is above its start by a width a number \
-     can hold, and this one runs";
+    "A random value is drawn within a range whose end is at or above its start and no further \
+     from it than a number can hold, and this one runs";
+
+#[cfg(test)]
+mod tests {
+    use ::serde_json::json;
+
+    use super::*;
+
+    /// A draw answers a whole number the stated range holds, and only a range that runs
+    /// BACKWARDS (or further than a number can hold) states no range at all.
+    #[test]
+    fn a_draw_answers_a_value_its_range_holds_and_refuses_only_a_range_that_runs_backwards() {
+        /// One row: the two bounds the call states, and what the draw must come to.
+        struct Row {
+            case: &'static str,
+            bounds: (Json, Json),
+            expected: Expected,
+        }
+        /// What a row expects: the one value a range holds, a value within `[low, high)`, or
+        /// no range at all.
+        enum Expected {
+            /// The one value the range holds, which a degenerate range answers.
+            Exactly(f64),
+            /// A whole number drawn within `[low, high)`.
+            Within(f64, f64),
+            /// No range at all, so the call is a fault of the evaluation.
+            NoRange,
+        }
+        // The rows differ along what the rule generalises over: the WIDTH of the range (one
+        // value, two, many), its SIGN and position (positive, negative, spanning zero), the
+        // FORM the bounds arrive in (numbers and the text an argument built from template text
+        // arrives as), whether the bounds are fractional (both are raised to the next whole
+        // number first), and the two ranges that are no range — one running backwards and one
+        // wider than a number holds.
+        let rows: &[Row] = &[
+            Row {
+                case: "a range whose end equals its start",
+                bounds: (json!(4), json!(4)),
+                expected: Expected::Exactly(4.0),
+            },
+            Row {
+                case: "the same degenerate range at zero",
+                bounds: (json!(0), json!(0)),
+                expected: Expected::Exactly(0.0),
+            },
+            Row {
+                case: "a degenerate range of a negative value",
+                bounds: (json!(-7), json!(-7)),
+                expected: Expected::Exactly(-7.0),
+            },
+            Row {
+                case: "a degenerate range stated as the text an argument arrives as",
+                bounds: (json!("12"), json!("12")),
+                expected: Expected::Exactly(12.0),
+            },
+            Row {
+                case: "a degenerate range stated fractionally, which both bounds raise alike",
+                bounds: (json!(2.3), json!(2.3)),
+                expected: Expected::Exactly(3.0),
+            },
+            Row {
+                case: "a range of one step, whose start is the only value it holds",
+                bounds: (json!(1), json!(2)),
+                expected: Expected::Exactly(1.0),
+            },
+            Row {
+                case: "a range of many values",
+                bounds: (json!(5), json!(9)),
+                expected: Expected::Within(5.0, 9.0),
+            },
+            Row {
+                case: "a range spanning zero",
+                bounds: (json!(-3), json!(3)),
+                expected: Expected::Within(-3.0, 3.0),
+            },
+            Row {
+                case: "a range that runs backwards",
+                bounds: (json!(9), json!(2)),
+                expected: Expected::NoRange,
+            },
+            Row {
+                case: "two finite bounds whose width is more than a number holds",
+                bounds: (json!("-1.7e308"), json!("1.7e308")),
+                expected: Expected::NoRange,
+            },
+        ];
+        for row in rows {
+            let args = [row.bounds.0.clone(), row.bounds.1.clone()];
+            let answered = math_call("randomWithinRange", &args);
+            match row.expected {
+                Expected::Exactly(value) => assert_eq!(
+                    answered.as_ref().map(|held| held.as_ref()),
+                    Ok(Some(&values::number(value))),
+                    "case {:?}: expected the one value {value}, got {answered:?}",
+                    row.case
+                ),
+                Expected::Within(low, high) => {
+                    let drawn = answered
+                        .as_ref()
+                        .ok()
+                        .and_then(|held| held.as_ref())
+                        .and_then(Json::as_f64);
+                    assert!(
+                        drawn.is_some_and(|drawn| drawn >= low
+                            && drawn < high
+                            && drawn.fract() == 0.0),
+                        "case {:?}: expected a whole number within [{low}, {high}), got \
+                         {answered:?}",
+                        row.case
+                    );
+                }
+                Expected::NoRange => assert!(
+                    answered.is_err(),
+                    "case {:?}: expected no range at all, got {answered:?}",
+                    row.case
+                ),
+            }
+        }
+    }
+}

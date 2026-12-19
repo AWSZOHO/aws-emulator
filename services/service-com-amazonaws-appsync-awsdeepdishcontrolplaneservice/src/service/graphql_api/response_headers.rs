@@ -10,7 +10,9 @@
 //!   call onto another passes on;
 //! * `addResponseHeader(name, value)` / `addResponseHeaders(map)` STATE a field the response
 //!   carrying this request's result is to carry, which the plane that writes that response
-//!   stamps on it (`super::super::query`).
+//!   stamps on it (`super::super::query`) — and a field stated with NO value states no field at
+//!   all, so the response omits it rather than carrying it empty and the field being resolved
+//!   reports that the value was null.
 //!
 //! What is RESTRICTED is one list ([`RESTRICTED_FIELDS`], [`RESTRICTED_PREFIXES`]): the fields
 //! the HTTP layer and AppSync's own front door own, which a resolver may neither set nor
@@ -85,16 +87,20 @@ fn stated_answer(
 enum Stated {
     /// A field the response carries.
     Carried(ResponseHeader),
-    /// A field a resolver may not state, as the error the field being resolved reports it
-    /// with.
+    /// A field the response does not carry, as the error the field being resolved reports it
+    /// with: one a resolver may not state at all, and one stated with no value.
     Refused(Raised),
 }
 
-/// The field a call asks the response to carry, or the error naming the field a resolver may
-/// not state — which the response does not carry.
+/// The field a call asks the response to carry, or the error naming the field the response
+/// does not carry.
 ///
 /// The VALUE is the text the language renders it as, which is what a header carries: a header
-/// field is text, so a call naming a number or a boolean states that reading of it.
+/// field is text, so a call naming a number or a boolean states that reading of it. A call
+/// stating NO value — a null — states no field: the response omits it rather than carrying it
+/// empty, so a client testing for the field's presence reads it as absent, and the field being
+/// resolved reports that the value was null beside its own value, as it reports a field a
+/// resolver may not state ([`null_header_message`]).
 fn stated(name: &str, value: &Json) -> Result<Stated, String> {
     let field = name.trim();
     if field.is_empty() {
@@ -109,7 +115,13 @@ fn stated(name: &str, value: &Json) -> Result<Stated, String> {
     }
     let carried = match value {
         Json::String(held) => held.clone(),
-        Json::Null => String::new(),
+        Json::Null => {
+            return Ok(Stated::Refused(Raised {
+                message: null_header_message(field),
+                error_type: Some(RESTRICTED_HEADER_ERROR_TYPE.to_string()),
+                ..Raised::default()
+            }))
+        }
         other => values::rendered(other),
     };
     if field.len().saturating_add(carried.len()) > MAX_HEADER_BYTES {
@@ -220,11 +232,22 @@ pub fn restricted_header_message(name: &str) -> String {
     format!("{RESTRICTED_HEADER_OPENING}{name}{RESTRICTED_HEADER_CLOSING}")
 }
 
+/// And the sentence a field stated with NO value states, worded the same way: fixed text either
+/// side of the name the call stated.
+#[must_use]
+pub fn null_header_message(name: &str) -> String {
+    format!("{NULL_HEADER_OPENING}{name}{NULL_HEADER_CLOSING}")
+}
+
 /// The sentences a refusal of one of these calls states.
 const RESTRICTED_HEADER_OPENING: &str = "The header name ";
 /// See [`RESTRICTED_HEADER_OPENING`].
 const RESTRICTED_HEADER_CLOSING: &str =
     " is restricted and cannot be included as a custom header.";
+/// See [`RESTRICTED_HEADER_OPENING`].
+const NULL_HEADER_OPENING: &str = "Cannot add a header with null value for key ";
+/// See [`RESTRICTED_HEADER_OPENING`].
+const NULL_HEADER_CLOSING: &str = ".";
 const NO_HEADER_NAME: &str = "A response header is stated under a name, and this one names \
                               nothing.";
 const NOT_A_HEADER_MAP: &str = "This value is not a map of response headers.";

@@ -2183,13 +2183,19 @@ const namespace = function (name, members) {
     });
     return published("util." + name, built);
 };
-// The TRANSFORM family answers the `{expression, expressionNames, expressionValues}` document
-// a DynamoDB request object's own `filter` (or `condition`) member carries, as the JSON TEXT
-// of it: a resolver assigns that text where the member goes, and one that wants to read a
-// member of it parses the answer first.
+// The TRANSFORM family: each helper answers the document the data source it is named for
+// carries a filter in — the `{expression, expressionNames, expressionValues}` document a
+// DynamoDB request object's own `filter` (or `condition`) member carries and the OpenSearch
+// query DSL, each as the JSON TEXT of it (a resolver assigns that text where the member goes,
+// and one that wants to read a member of it parses the answer first), and the subscription
+// filter `extensions.setSubscriptionFilter` installs, which is answered as the OBJECT that call
+// takes.
 const transform = namespace("transform", [
     "toDynamoDBFilterExpression",
     "toDynamoDBConditionExpression",
+    "toSubscriptionFilter",
+    "toElasticsearchQueryDSL",
+    "toOpenSearchQueryDSL",
 ]);
 export const util = published("util", {
     error: raise,

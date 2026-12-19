@@ -1004,7 +1004,11 @@ pub(crate) async fn create_unit_resolver(
 }
 
 /// Create one pipeline function defined by `code`, answering the id a pipeline names it by.
-async fn create_function(
+///
+/// `pub(crate)` with the rest of the harness, so a suite driving a pipeline over an API of its
+/// own reuses this one rather than copying it
+/// ([`crate::graphql_api_resolver_refusal_type`]).
+pub(crate) async fn create_function(
     router: &MultiServiceRouter,
     api_id: &str,
     name: &str,
@@ -1033,7 +1037,7 @@ async fn create_function(
 }
 
 /// Attach a `PIPELINE` resolver over `functions` to `field`, defined by `code`.
-async fn create_pipeline(
+pub(crate) async fn create_pipeline(
     router: &MultiServiceRouter,
     api_id: &str,
     field: &str,

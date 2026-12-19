@@ -5,37 +5,37 @@
 //!
 //! The rule these rows assert, one level above the recorded cases (one APPSYNC_JS resolver
 //! whose REQUEST half calls `util.unauthorized()` on a `String` field of `Query` beside a
-//! sibling that resolves, and one whose RESPONSE half refuses a nested field of an object
-//! type):
+//! sibling that resolves, one whose RESPONSE half refuses a nested field of an object type, and
+//! one PIPELINE function that refuses in its request handler):
 //!
 //! > A refusal a resolver RAISES while resolving a field — `util.unauthorized()` in
 //! > APPSYNC_JS, `$util.unauthorized()` in a mapping template, from either half of the
-//! > definition — is reported inside a `200` answer as one error of the field's own path,
-//! > classed `Unauthorized` and worded "Not Authorized to access <fieldName> on type
-//! > <typeName>", where `<fieldName>` is the field being resolved and `<typeName>` is the type
-//! > the refusal is ABOUT: the type the schema declares FOR that field where the refusal was
-//! > raised BEFORE the field had a value (the request half, which runs before the data source
-//! > is called, so what was refused is the value the field would have carried), and the type
-//! > that DECLARES the field where it was raised over the value the field had already resolved
-//! > to (the response half). The field itself resolves to nothing, nothing else of its
-//! > definition runs, and every sibling of the document resolves beside it — except where the
-//! > refused field is itself declared NON-NULL, in which case the null it resolves to is thrown
-//! > up to the first position above it that admits one, which is the request's own `data` for a
-//! > field of the operation's root type.
+//! > definition and from a pipeline function as much as from the resolver itself — is reported
+//! > inside a `200` answer as one error of the field's own path, classed `Unauthorized` and
+//! > worded "Not Authorized to access <fieldName> on type <typeName>", where `<fieldName>` is
+//! > the field being resolved and `<typeName>` is the type that DECLARES that field — the type
+//! > the request carries for the field being resolved, never the type the field's own value
+//! > would have. The field itself resolves to nothing, nothing else of its definition runs, and
+//! > every sibling of the document resolves beside it — except where the refused field is itself
+//! > declared NON-NULL, in which case the null it resolves to is thrown up to the first position
+//! > above it that admits one, which is the request's own `data` for a field of the operation's
+//! > root type.
 //!
 //! The rows span what the rule generalises over: the HALF that refuses (the request half and
 //! the response half); the KIND of type the refused field is declared as (a built-in scalar, a
-//! numeric scalar, an AWS scalar, an object type, an enum wrapped in a non-null list), which
-//! says what a request-half refusal names and is never what a response-half one names; the
-//! LANGUAGE the refusing definition is written in (APPSYNC_JS `code` and mapping templates);
-//! and the DEPTH the refused field sits at (a field of the operation's root type, and a field
-//! of a type reached through it, whose declaring type is not the root).
+//! numeric scalar, an AWS scalar, an object type, an enum wrapped in a non-null list), which is
+//! never what the sentence names; the LANGUAGE the refusing definition is written in (APPSYNC_JS
+//! `code` and mapping templates); the KIND of resolver that refuses (a unit resolver and a
+//! pipeline function, after which no later function runs); and the DEPTH the refused field sits
+//! at (a field of the operation's root type, and a field of a type reached through it, whose
+//! declaring type is not the root).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_api::LOOPBACK_HOST;
 use crate::event_api_data_plane::appsync;
+use crate::graphql_api_js_runtime_library::{create_function, create_pipeline};
 use crate::graphql_api_mapping_template_resolvers::{
     emulator, install_schema, try_post_answer, GRAPHQL_PATH,
 };
@@ -77,6 +77,7 @@ const SCHEMA: &str = "schema { query: Query }\n\
      deniedTemplate: Grade\n  \
      deniedObject: Secret\n  \
      deniedGrades: [Grade!]!\n  \
+     deniedPipeline: String\n  \
      nested: Holder\n  \
      open: String\n}\n";
 
@@ -100,9 +101,8 @@ async fn a_resolver_refusing_a_field_names_the_type_that_refusal_is_about() {
         data: Value,
         path: Vec<Value>,
         field: &'static str,
-        /// The type the sentence names: the declared type of the field for a refusal raised
-        /// before its value existed, and the type that declares the field for one raised over
-        /// the value it had resolved to.
+        /// The type the sentence names: the type that DECLARES the field, whichever half of
+        /// whichever definition raised the refusal.
         named: &'static str,
     }
     let rows: Vec<Row> = vec![
@@ -112,7 +112,7 @@ async fn a_resolver_refusing_a_field_names_the_type_that_refusal_is_about() {
             data: json!({"deniedString": Value::Null, "open": OPEN_VALUE}),
             path: vec![json!("deniedString")],
             field: "deniedString",
-            named: "String",
+            named: "Query",
         },
         Row {
             case: "a field of a numeric scalar type, refused by the response half in code",
@@ -136,7 +136,7 @@ async fn a_resolver_refusing_a_field_names_the_type_that_refusal_is_about() {
             data: json!({"deniedTemplate": Value::Null, "open": OPEN_VALUE}),
             path: vec![json!("deniedTemplate")],
             field: "deniedTemplate",
-            named: "Grade",
+            named: "Query",
         },
         Row {
             case: "a field of an object type, selected with a sub-selection",
@@ -144,8 +144,9 @@ async fn a_resolver_refusing_a_field_names_the_type_that_refusal_is_about() {
             data: json!({"deniedObject": Value::Null, "open": OPEN_VALUE}),
             path: vec![json!("deniedObject")],
             field: "deniedObject",
-            // The declared type, whatever the field is wrapped in or selects below it.
-            named: "Secret",
+            // The type that declares the field, whatever the field is wrapped in or selects
+            // below it.
+            named: "Query",
         },
         Row {
             case: "a field declared as a non-null list of non-null enum values",
@@ -156,9 +157,16 @@ async fn a_resolver_refusing_a_field_names_the_type_that_refusal_is_about() {
             data: Value::Null,
             path: vec![json!("deniedGrades")],
             field: "deniedGrades",
-            // The NAMED type the declaration resolves to, whatever the list and the non-nulls
-            // around it.
-            named: "Grade",
+            named: "Query",
+        },
+        Row {
+            case: "a field refused by the request handler of a pipeline FUNCTION, after which \
+                   no later function of the pipeline runs",
+            query: "query { deniedPipeline open }",
+            data: json!({"deniedPipeline": Value::Null, "open": OPEN_VALUE}),
+            path: vec![json!("deniedPipeline")],
+            field: "deniedPipeline",
+            named: "Query",
         },
         Row {
             case: "a field of a type reached through another field, refused by the request \
@@ -170,7 +178,7 @@ async fn a_resolver_refusing_a_field_names_the_type_that_refusal_is_about() {
             }),
             path: vec![json!("nested"), json!("deniedInner")],
             field: "deniedInner",
-            named: "Secret",
+            named: "Holder",
         },
         Row {
             case: "the same depth refused by the RESPONSE half, which names the type that \
@@ -373,6 +381,32 @@ async fn create_resolvers(router: &MultiServiceRouter, api_id: &str) {
     ] {
         create_resolver(router, api_id, type_name, field, definition).await;
     }
+    // The same refusal raised by a pipeline FUNCTION's request handler, beside a later function
+    // that APPENDS an error of its own: the refusal ends the pipeline, so that later function
+    // never runs and no second error is reported.
+    let refusing_function = create_function(router, api_id, "refusingFunction", refusing_request)
+        .await;
+    let later_function = create_function(
+        router,
+        api_id,
+        "laterFunction",
+        "import { util } from '@aws-appsync/utils';\n\
+         export function request(ctx) {\n  \
+           util.appendError('the later function ran', 'LaterFunction');\n  \
+           return {payload: null};\n\
+         }\n\
+         export function response(ctx) { return ctx.result; }",
+    )
+    .await;
+    create_pipeline(
+        router,
+        api_id,
+        "deniedPipeline",
+        &[refusing_function, later_function],
+        "export function request(ctx) { return {}; }\n\
+         export function response(ctx) { return ctx.prev.result; }",
+    )
+    .await;
 }
 
 /// The `runtime` member a definition written in `code` carries.
