@@ -2275,13 +2275,33 @@ pub const MAX_PAGE_SIZE: i32 = 100;
 /// `member` is the member's wire name, so an operation that pages on a differently
 /// named member states that name.
 pub fn requested_page_size(member: &str, max_results: Option<i32>) -> Result<usize, String> {
+    requested_page_size_within(member, max_results, MAX_PAGE_SIZE)
+}
+
+/// The page size `max_results` asks for where the operation pages at a ceiling of its
+/// OWN, lower than the one its siblings share: the same sentence, stating that
+/// operation's range.
+///
+/// A `MaxResults` member of this model that carries no `@range` is bounded service-side,
+/// and the bound is not one number for the whole service — a read whose own ceiling is
+/// lower refuses a page size its siblings serve. So the ceiling is a parameter here, the
+/// floor stays [`MIN_PAGE_SIZE`] (a page of no elements is never served), and a request
+/// that names no page size is served the operation's ceiling.
+///
+/// [`requested_page_size`] is this with the service's shared ceiling, so every list
+/// operation words one refusal the same way whichever ceiling it holds callers to.
+pub fn requested_page_size_within(
+    member: &str,
+    max_results: Option<i32>,
+    max_page_size: i32,
+) -> Result<usize, String> {
     let Some(requested) = max_results else {
-        return Ok(MAX_PAGE_SIZE as usize);
+        return Ok(max_page_size.max(MIN_PAGE_SIZE) as usize);
     };
-    if !(MIN_PAGE_SIZE..=MAX_PAGE_SIZE).contains(&requested) {
+    if !(MIN_PAGE_SIZE..=max_page_size).contains(&requested) {
         return Err(format!(
             "Invalid parameter value. Valid range is from {MIN_PAGE_SIZE} to \
-             {MAX_PAGE_SIZE} for {member}"
+             {max_page_size} for {member}"
         ));
     }
     Ok(requested as usize)

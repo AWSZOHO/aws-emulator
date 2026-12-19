@@ -35,6 +35,13 @@ hmac = "0.12"
 base64 = "0.22"
 # Mints the canonical UUID a token id is, rather than spelling one out by hand.
 uuid = { version = "1", features = ["v4"] }
+# The AWS SDK for EC2, driven over the in-process callback
+# (`OperationContext::callback`): the resources `ListResourceInventory` reports are the
+# account's EC2 instances and Dedicated Hosts, which are EC2's resources, so
+# `src/ops/list_resource_inventory.rs` asks the service that owns them instead of keeping
+# an inventory of its own. Only the generated client is needed — the emulator supplies
+# the transport.
+aws-sdk-ec2 = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -45,6 +52,11 @@ hex = { workspace = true }
 # Declares one module per `tests/all/<name>.rs`, so a new suite is picked up by
 # adding the file.
 automod = { workspace = true }
+# The EC2 service, mounted beside this one in the resource-inventory suite: that the
+# instances and hosts a client created are the ones `ListResourceInventory` reports can
+# only be driven end to end with the owner of those resources on the same engine.
+# DEV-ONLY for this crate's own suites; `src/` names no other service's crate.
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 
 [lints]
 workspace = true

@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListResourceInventory
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListResourceInventory`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports the resources of this account that are managed through inventory, one page
+//! at a time, scoped by the documented filters. A pure read: it writes nothing.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListResourceInventory::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## Where the inventory comes from
+//!
+//! Nothing in this service's API registers a resource, so an inventory kept in this
+//! service's own store would report resources no component of the emulator holds. The
+//! resources License Manager inventories are owned by OTHER services — the instances an
+//! account runs and the Dedicated Hosts it has allocated are Amazon EC2's — so they are
+//! asked of the service that owns them, through the AWS SDK over the in-process callback
+//! the framework documents a handler reaching another emulated service by
+//! ([`smithy_server_runtime::OperationContext::callback`]). No socket is opened and
+//! nothing leaves the process; this crate names no other service's crate.
+//!
+//! A resource is therefore reported here only because its owner answered for it: one a
+//! client launched with `ec2:RunInstances` is in the inventory, and one it terminated is
+//! not. A process that mounts no owner beside this service can establish nothing about
+//! the account's inventory at all, which is the modelled `FailedDependencyException`
+//! ("A dependency required to run the API is missing") rather than an empty page that
+//! would read as "the account runs nothing".
 //!
 //! ## Shape of an operation
 //!
@@ -88,6 +99,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use std::collections::BTreeMap;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -127,6 +139,799 @@ impl From<ListResourceInventoryErrorModeled> for ListResourceInventoryError {
     }
 }
 
+/// The wire name of the member that asks for a page size, as the refusal states it.
+const MAX_RESULTS_MEMBER: &str = "MaxResults";
+
+/// The wire name of the member a page token travels in, as the refusal states it.
+const NEXT_TOKEN_MEMBER: &str = "nextToken";
+
+/// The largest page this read serves. The model declares no `@range` on `MaxResults`
+/// here, so the ceiling is a service-side rule, and this operation's is LOWER than the
+/// one the service's other paged reads share ([`crate::state::MAX_PAGE_SIZE`]): a
+/// request for a page above this is refused rather than served, as the recorded
+/// refusal of one shows. The floor is the service's own
+/// ([`crate::state::MIN_PAGE_SIZE`]), and a request that names no page size is served
+/// this many.
+const MAX_INVENTORY_PAGE_SIZE: i32 = 20;
+
+/// The `ResourceType` an instance of the account's fleet is inventoried under, and the
+/// one a Dedicated Host is: two of the modelled catalog's values
+/// (`smithy_query(query="shape",shape="ResourceType")`, carried by this crate as
+/// `RESOURCE_TYPE_VALUES`, which this module's own test holds these to).
+const RESOURCE_TYPE_EC2_INSTANCE: &str = "EC2_INSTANCE";
+
+/// See [`RESOURCE_TYPE_EC2_INSTANCE`].
+const RESOURCE_TYPE_EC2_HOST: &str = "EC2_HOST";
+
+/// The service the inventoried resources belong to, which is both the endpoint prefix
+/// the in-process hop is addressed at and the service segment of the ARN each resource
+/// is reported under.
+const OWNER_SERVICE: &str = "ec2";
+
+/// The ARN resource prefix of an EC2 instance and of a Dedicated Host, as EC2 spells
+/// each (`arn:aws:ec2:<region>:<account>:instance/<id>`,
+/// `…:dedicated-host/<id>`).
+const INSTANCE_ARN_PREFIX: &str = "instance/";
+
+/// See [`INSTANCE_ARN_PREFIX`].
+const HOST_ARN_PREFIX: &str = "dedicated-host/";
+
+/// The most pages of one owner's inventory a single read walks, and the most resources
+/// it keeps. Emulator resource guards: the owner's listings are themselves paged and an
+/// account's fleet is unbounded, so one call reads a bounded prefix of it rather than
+/// however much the owner holds.
+const MAX_OWNER_PAGES: usize = 20;
+
+/// See [`MAX_OWNER_PAGES`].
+const MAX_INVENTORIED_RESOURCES: usize = 1_000;
+
+/// The `InstanceState$Name` of an instance that no longer exists, so no longer belongs
+/// to the account's inventory ("Invalid states are: Shutting-down and Terminated" is how
+/// Systems Manager words the same distinction).
+const INSTANCE_STATE_TERMINATED: &str = "terminated";
+
+/// The prefix of every `AllocationState` of a Dedicated Host the account has given back
+/// (`released`, `released-permanent-failure`), which is likewise no longer part of its
+/// inventory.
+const HOST_STATE_RELEASED_PREFIX: &str = "released";
+
+/// `ProductCode$ProductCodeType` of a code bought through the Marketplace, the only kind
+/// `ResourceInventory$MarketplaceProductCodes` reports (`PRODUCT_CODE_TYPE_VALUES`, this
+/// crate's own copy of the modelled catalog, carries exactly this one value).
+const PRODUCT_CODE_TYPE_MARKETPLACE: &str = "marketplace";
+
+/// The names `Filters` accepts, and what each one scopes on.
+///
+/// The catalog comes from the `Filters` member's own documentation
+/// (`smithy_query(query="doc",shape="ListResourceInventoryRequest",member="Filters")`),
+/// which lists exactly `account_id`, `application_name`, `license_included`, `platform`,
+/// `resource_id` and `tag:<key>`, and states the logical operators each one supports.
+const FILTER_ACCOUNT_ID: &str = "account_id";
+
+/// See [`FILTER_ACCOUNT_ID`].
+const FILTER_APPLICATION_NAME: &str = "application_name";
+
+/// See [`FILTER_ACCOUNT_ID`].
+const FILTER_LICENSE_INCLUDED: &str = "license_included";
+
+/// See [`FILTER_ACCOUNT_ID`].
+const FILTER_PLATFORM: &str = "platform";
+
+/// See [`FILTER_ACCOUNT_ID`].
+const FILTER_RESOURCE_ID: &str = "resource_id";
+
+/// The prefix of the one filter name that carries a key of its own: `tag:<key>` scopes
+/// on "the key/value combination of a tag assigned to the resource". See
+/// [`FILTER_ACCOUNT_ID`].
+const FILTER_TAG_PREFIX: &str = "tag:";
+
+/// The most filters one request may carry, the same bound the service's other filtered
+/// list applies: the model publishes no `@length` for `Filters`, so a request carrying
+/// more than this is refused with the modelled `FilterLimitExceededException` rather
+/// than walked.
+const MAX_FILTERS: usize = 8;
+
+/// The types of license this service's own inventory reports as INCLUDED with a
+/// resource, which is what the `license_included` filter scopes on: "Possible values are
+/// sql-server-enterprise | sql-server-standard | sql-server-web |
+/// windows-server-datacenter", from that filter's own documentation (see
+/// [`FILTER_ACCOUNT_ID`]). A value outside the catalog is refused rather than quietly
+/// matching nothing.
+const LICENSE_INCLUDED_VALUES: &[&str] = &[
+    "sql-server-enterprise",
+    "sql-server-standard",
+    "sql-server-web",
+    "windows-server-datacenter",
+];
+
+/// The `InventoryFilterCondition` values this service applies, each named as the model
+/// spells it (`INVENTORY_FILTER_CONDITION_VALUES`). `CONTAINS` is in the modelled
+/// catalog and in no filter's documented operator set, so it reaches no filter here.
+const CONDITION_EQUALS: &str = "EQUALS";
+
+/// See [`CONDITION_EQUALS`].
+const CONDITION_NOT_EQUALS: &str = "NOT_EQUALS";
+
+/// See [`CONDITION_EQUALS`].
+const CONDITION_BEGINS_WITH: &str = "BEGINS_WITH";
+
+/// How a filter compares the value it carries with the value a resource holds: the
+/// logical operators the documented filters are scoped by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Comparison {
+    /// `EQUALS`: the resource holds exactly this value.
+    Equals,
+    /// `NOT_EQUALS`: the resource does not hold it — a resource that holds no value at
+    /// all for what the filter scopes on included, because it is not one that holds
+    /// this one.
+    NotEquals,
+    /// `BEGINS_WITH`: the value the resource holds starts with this one.
+    BeginsWith,
+}
+
+/// What a filter scopes on: one reported member of a resource's inventory record, or a
+/// tag of the resource.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Scope {
+    /// `account_id` — `ResourceInventory$ResourceOwningAccountId`.
+    AccountId,
+    /// `application_name` — the name of an application the resource runs.
+    ApplicationName,
+    /// `license_included` — the type of license included with the resource.
+    LicenseIncluded,
+    /// `platform` — `ResourceInventory$Platform`.
+    Platform,
+    /// `resource_id` — `ResourceInventory$ResourceId`.
+    ResourceId,
+    /// `tag:<key>` — the value the resource's tag of this key holds.
+    Tag(String),
+}
+
+impl Scope {
+    /// The comparisons this filter's own documentation states for it, in the order it
+    /// lists them. A condition outside the set is refused: the filter has no meaning
+    /// under it.
+    fn comparisons(&self) -> &'static [Comparison] {
+        match self {
+            // "Logical operators are EQUALS | NOT_EQUALS."
+            Scope::AccountId | Scope::LicenseIncluded | Scope::ResourceId => {
+                &[Comparison::Equals, Comparison::NotEquals]
+            }
+            // "Logical operators are EQUALS | BEGINS_WITH."
+            Scope::ApplicationName | Scope::Platform => {
+                &[Comparison::Equals, Comparison::BeginsWith]
+            }
+            // "Logical operators are EQUALS (single account) or EQUALS | NOT_EQUALS
+            // (cross account)."
+            Scope::Tag(_) => &[Comparison::Equals, Comparison::NotEquals],
+        }
+    }
+}
+
+/// One filter of the request, reduced to what it scopes on, how it compares and the
+/// value it compares with.
+#[derive(Clone, Debug)]
+struct ScopedFilter {
+    scope: Scope,
+    how: Comparison,
+    value: String,
+}
+
+/// One resource of the account's inventory: the record this operation reports for it,
+/// plus what a filter scopes on that the record itself does not carry.
+#[derive(Clone, Debug)]
+struct InventoriedResource {
+    /// What `ResourceInventoryList` carries for this resource.
+    wire: ResourceInventory,
+    /// The tags its OWNER reports for it, which is what a `tag:<key>` filter scopes on.
+    tags: BTreeMap<String, String>,
+    /// The types of license included with this resource ([`LICENSE_INCLUDED_VALUES`]),
+    /// which the `license_included` filter scopes on. A resource can include more than
+    /// one — a Windows instance running SQL Server includes the operating system's
+    /// license and the database's — so this is the SET of them.
+    licenses_included: Vec<&'static str>,
+    /// The applications its owner reports this resource runs, which the
+    /// `application_name` filter scopes on — likewise a set, since a resource runs more
+    /// than one.
+    ///
+    /// The applications installed on a resource are gathered from inside the guest by the
+    /// Systems Manager agent and reported as that service's own `AWS:Application`
+    /// inventory type. No component of this emulator gathers them — `ssm:PutInventory`
+    /// writes items of the CALLER's own `Custom:` namespace and refuses the `AWS:`
+    /// namespace Systems Manager gathers itself — so no owner reports an application for
+    /// any resource and this set is empty for every one of them. A filter on
+    /// `application_name` therefore selects no resource, which is what "no resource is
+    /// known to run that application" answers; it never selects every resource.
+    applications: Vec<String>,
+}
+
+impl InventoriedResource {
+    /// This resource's id, the key the inventory is walked and paged in order of.
+    fn id(&self) -> &str {
+        self.wire.resource_id.as_deref().unwrap_or_default()
+    }
+
+    /// Whether this resource satisfies `filter`.
+    fn matches(&self, filter: &ScopedFilter) -> bool {
+        let value = filter.value.as_str();
+        match &filter.scope {
+            Scope::AccountId => compares(
+                filter.how,
+                self.wire.resource_owning_account_id.as_deref(),
+                value,
+            ),
+            Scope::Platform => compares(filter.how, self.wire.platform.as_deref(), value),
+            Scope::ResourceId => compares(filter.how, self.wire.resource_id.as_deref(), value),
+            Scope::Tag(key) => compares(filter.how, self.tags.get(key).map(String::as_str), value),
+            // A SET rather than one value: the filter asks whether THIS license is among
+            // the ones included with the resource.
+            Scope::LicenseIncluded => {
+                compares_any(filter.how, self.licenses_included.iter().copied(), value)
+            }
+            // Likewise a set: the filter asks whether an application of THIS name is
+            // among the ones the resource runs.
+            Scope::ApplicationName => {
+                compares_any(filter.how, self.applications.iter().map(String::as_str), value)
+            }
+        }
+    }
+}
+
+/// Whether the value a resource holds satisfies a comparison with `value`. A resource
+/// that holds NO value satisfies only `NOT_EQUALS`: it is not one that holds this value,
+/// and nothing of it begins with anything.
+fn compares(how: Comparison, held: Option<&str>, value: &str) -> bool {
+    match how {
+        Comparison::Equals => held == Some(value),
+        Comparison::NotEquals => held != Some(value),
+        Comparison::BeginsWith => held.is_some_and(|held| held.starts_with(value)),
+    }
+}
+
+/// Whether a resource holding a SET of values satisfies a comparison with `value`: it
+/// does when one of them does, and `NOT_EQUALS` when none of them does. A resource whose
+/// set is empty therefore satisfies only `NOT_EQUALS`, exactly as one holding no single
+/// value does.
+fn compares_any<'held>(
+    how: Comparison,
+    mut held: impl Iterator<Item = &'held str>,
+    value: &str,
+) -> bool {
+    // `NOT_EQUALS` over a set is the negation of the question `EQUALS` asks of it: a set
+    // one member of which holds the value is not a set that does not hold it.
+    let (asked, negated) = match how {
+        Comparison::NotEquals => (Comparison::Equals, true),
+        kept => (kept, false),
+    };
+    let any = held.any(|one| compares(asked, Some(one), value));
+    if negated {
+        !any
+    } else {
+        any
+    }
+}
+
+/// The modelled 400 this service answers for a parameter value it will not accept.
+fn invalid_parameter(message: impl Into<String>) -> ListResourceInventoryError {
+    ListResourceInventoryErrorModeled::InvalidParameterValueException(
+        InvalidParameterValueException {
+            message: Some(message.into()),
+        },
+    )
+    .into()
+}
+
+/// The page size the request asked for, refused when it is outside the range this
+/// operation pages in ([`MAX_INVENTORY_PAGE_SIZE`]).
+fn page_size(max_results: Option<i32>) -> Result<usize, ListResourceInventoryError> {
+    crate::state::requested_page_size_within(
+        MAX_RESULTS_MEMBER,
+        max_results,
+        MAX_INVENTORY_PAGE_SIZE,
+    )
+    .map_err(invalid_parameter)
+}
+
+/// The requested filters, refused when the request carries more than [`MAX_FILTERS`],
+/// when a name is not one the operation scopes on, when a condition is outside that
+/// filter's documented operator set, when a filter carries no value, or when the value
+/// is outside a catalog the filter publishes.
+fn scoped_filters(
+    filters: Option<Vec<InventoryFilter>>,
+) -> Result<Vec<ScopedFilter>, ListResourceInventoryError> {
+    let filters = filters.unwrap_or_default();
+    if filters.len() > MAX_FILTERS {
+        return Err(
+            ListResourceInventoryErrorModeled::FilterLimitExceededException(
+                FilterLimitExceededException {
+                    message: Some(format!(
+                        "the request carries {} filters, more than the {MAX_FILTERS} this service accepts",
+                        filters.len()
+                    )),
+                },
+            )
+            .into(),
+        );
+    }
+
+    filters.into_iter().map(scoped_filter).collect()
+}
+
+/// One requested filter, reduced to what it scopes on.
+fn scoped_filter(filter: InventoryFilter) -> Result<ScopedFilter, ListResourceInventoryError> {
+    let name = filter.name;
+    let scope = match name.as_str() {
+        FILTER_ACCOUNT_ID => Scope::AccountId,
+        FILTER_APPLICATION_NAME => Scope::ApplicationName,
+        FILTER_LICENSE_INCLUDED => Scope::LicenseIncluded,
+        FILTER_PLATFORM => Scope::Platform,
+        FILTER_RESOURCE_ID => Scope::ResourceId,
+        // `tag:<key>` is a family rather than one name: what follows the prefix is the
+        // tag key the filter scopes on, and a filter naming no key scopes on nothing.
+        _ => match name.strip_prefix(FILTER_TAG_PREFIX).unwrap_or_default() {
+            "" => return Err(invalid_parameter(crate::state::unsupported_filter_message(&name))),
+            key => Scope::Tag(key.to_string()),
+        },
+    };
+
+    let how = match filter.condition.as_str() {
+        CONDITION_EQUALS => Comparison::Equals,
+        CONDITION_NOT_EQUALS => Comparison::NotEquals,
+        CONDITION_BEGINS_WITH => Comparison::BeginsWith,
+        // Every other member of the modelled `InventoryFilterCondition` catalog
+        // (`CONTAINS`) is one no documented filter is scoped by. The condition reached
+        // the handler, so the model admits it; this operation does not.
+        _ => return Err(unsupported_condition(&name, &filter.condition, &scope)),
+    };
+    if !scope.comparisons().contains(&how) {
+        return Err(unsupported_condition(&name, &filter.condition, &scope));
+    }
+
+    // `Value` is modelled optional, but a comparison needs something to compare with: a
+    // filter that carries none states no scope at all.
+    let Some(value) = filter.value else {
+        return Err(invalid_parameter(crate::state::absent_parameter_message(
+            "Value",
+        )));
+    };
+    // A filter that publishes a catalog of values is refused outside it, rather than
+    // answering a plausible-looking page that matched nothing.
+    if matches!(scope, Scope::LicenseIncluded)
+        && !LICENSE_INCLUDED_VALUES.contains(&value.as_str())
+    {
+        return Err(invalid_parameter(format!(
+            "filter '{name}' must name one of [{}], got '{value}'",
+            LICENSE_INCLUDED_VALUES.join(", ")
+        )));
+    }
+
+    Ok(ScopedFilter { scope, how, value })
+}
+
+/// How this operation refuses a condition the filter it was stated on is not scoped by:
+/// the filter, the condition the request carried, and the operators that filter's own
+/// documentation states for it.
+fn unsupported_condition(
+    name: &str,
+    condition: &str,
+    scope: &Scope,
+) -> ListResourceInventoryError {
+    let supported: Vec<&str> = scope
+        .comparisons()
+        .iter()
+        .map(|comparison| match comparison {
+            Comparison::Equals => CONDITION_EQUALS,
+            Comparison::NotEquals => CONDITION_NOT_EQUALS,
+            Comparison::BeginsWith => CONDITION_BEGINS_WITH,
+        })
+        .collect();
+    invalid_parameter(format!(
+        "filter '{name}' supports the conditions [{}], got '{condition}'",
+        supported.join(", ")
+    ))
+}
+
+/// A fingerprint of everything that scopes a walk, so a page token can be bound to the
+/// query it was issued for.
+///
+/// Only an equality check is ever made against it, and it travels inside a token the
+/// caller already holds the inputs of, so a non-cryptographic hash is what this needs;
+/// `DefaultHasher` is seeded identically on every call, so the same scope always
+/// fingerprints the same way within one emulator.
+fn scope_fingerprint(region: &str, filters: &[ScopedFilter]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let mut hasher = DefaultHasher::new();
+    region.hash(&mut hasher);
+    for filter in filters {
+        filter.scope.hash(&mut hasher);
+        filter.how.hash(&mut hasher);
+        filter.value.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// A page token naming the resource the NEXT page starts at, bound to the scope the page
+/// was issued under.
+///
+/// `NextToken` is modelled opaque, so the token is hex-encoded rather than handed back in
+/// the clear — the spelling this service's other paged reads use. That makes it opaque to
+/// a caller, not secret: hex is trivially reversible and the token carries nothing beyond
+/// a fingerprint of the request's own scope and the id of a resource the caller just saw.
+/// The fingerprint is what makes a page a continuation of THIS query: presenting the token
+/// with other `Filters` is refused rather than silently resuming a different walk.
+fn encode_page_token(fingerprint: u64, resource_id: &str) -> String {
+    hex::encode(format!("{fingerprint:016x}:{resource_id}"))
+}
+
+/// The resource id a page token names, or a modelled 400 when the token is not one this
+/// operation issued for this scope.
+fn decode_page_token(
+    token: &str,
+    fingerprint: u64,
+) -> Result<String, ListResourceInventoryError> {
+    hex::decode(token)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|decoded| {
+            let (issued_for, resource_id) = decoded.split_once(':')?;
+            // Both halves have to be ones this operation wrote: the scope it issued the
+            // token under, and a resource id it could have paged at.
+            (issued_for == format!("{fingerprint:016x}") && !resource_id.is_empty())
+                .then(|| resource_id.to_string())
+        })
+        .ok_or_else(|| invalid_parameter(crate::state::invalid_parameter_message(NEXT_TOKEN_MEMBER)))
+}
+
+/// The modelled 424 this operation answers when it could establish nothing at all about
+/// the account's inventory, because no service that owns inventoried resources answered.
+fn failed_dependency() -> ListResourceInventoryError {
+    ListResourceInventoryErrorModeled::FailedDependencyException(FailedDependencyException {
+        message: Some("A dependency required to run the API is missing.".to_string()),
+        error_code: None,
+    })
+    .into()
+}
+
+/// The EC2 client the account's instance and Dedicated Host inventory is asked of.
+///
+/// The client is given the callback's own HTTP client, so the endpoint URL is only the
+/// address that transport routes on IN PROCESS: no socket is opened, no name is resolved
+/// and nothing leaves this process. The credentials are the callback's, which sign this
+/// in-process hop and never appear in a response. There is nothing to retry, time out or
+/// watch for a stalled stream over such a transport, and each of those would need a sleep
+/// implementation the callback transport is not given.
+///
+/// `region` is already narrowed to a region token by [`crate::state::request_region`], so
+/// no request can re-point the client at a host of its own choosing.
+fn owner_client(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+) -> ::aws_sdk_ec2::Client {
+    let callback = ctx.callback();
+    let config = ::aws_sdk_ec2::Config::builder()
+        .behavior_version(::aws_sdk_ec2::config::BehaviorVersion::latest())
+        .http_client(callback.http_client())
+        .credentials_provider(callback.aws_credentials_provider())
+        .region(::aws_sdk_ec2::config::Region::new(region.to_string()))
+        .endpoint_url(format!("https://{OWNER_SERVICE}.{region}.amazonaws.com"))
+        .retry_config(::aws_sdk_ec2::config::retry::RetryConfig::disabled())
+        .timeout_config(::aws_sdk_ec2::config::timeout::TimeoutConfig::disabled())
+        .identity_cache(::aws_sdk_ec2::config::IdentityCache::no_cache())
+        .stalled_stream_protection(::aws_sdk_ec2::config::StalledStreamProtectionConfig::disabled())
+        .build();
+    ::aws_sdk_ec2::Client::from_conf(config)
+}
+
+/// What one read of the owners' inventory established.
+#[derive(Debug, Default)]
+struct OwnerRead {
+    /// The resources it found, in no particular order.
+    resources: Vec<InventoriedResource>,
+    /// Whether a CLASS of inventoried resource was left unestablished: its owner answered
+    /// no page of it, so nothing at all is known about that class — not even that the
+    /// account holds none of it. A page that simply left such a class out would read as
+    /// "the account holds none", so the read is answered as a failed dependency instead.
+    unestablished: bool,
+}
+
+impl OwnerRead {
+    /// Whether this read already holds as many resources as one call may report, which is
+    /// where a walk of an owner's inventory stops.
+    fn full(&self) -> bool {
+        self.resources.len() >= MAX_INVENTORIED_RESOURCES
+    }
+}
+
+/// The resources of the account's inventory in `region`, as the services that own them
+/// report them.
+async fn inventoried_resources(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+) -> OwnerRead {
+    let client = owner_client(ctx, region);
+    let mut read = OwnerRead::default();
+    read_instances(&client, region, &mut read).await;
+    read_hosts(&client, region, &mut read).await;
+    read
+}
+
+/// Add the account's EC2 instances in `region` to `read`.
+///
+/// Every instance the owner reports short of `terminated` is inventory: a terminated one
+/// is a resource the account no longer has.
+async fn read_instances(client: &::aws_sdk_ec2::Client, region: &str, read: &mut OwnerRead) {
+    let mut cursor: Option<String> = None;
+    for _ in 0..MAX_OWNER_PAGES {
+        if read.full() {
+            truncated(region, "EC2 instances");
+            return;
+        }
+        let page = match client
+            .describe_instances()
+            .set_next_token(cursor.take())
+            .send()
+            .await
+        {
+            Ok(page) => page,
+            Err(error) => {
+                // At `debug`: a process that mounts no EC2 beside this service is
+                // ordinary — but a failed hop IS why nothing was established about this
+                // class, so it is traceable beside the refusal it earns.
+                ::tracing::debug!(
+                    %region,
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "the EC2 instance inventory of a region could not be read"
+                );
+                read.unestablished = true;
+                return;
+            }
+        };
+        for reservation in page.reservations() {
+            let owner = reservation.owner_id();
+            for instance in reservation.instances() {
+                let Some(id) = instance.instance_id() else {
+                    continue;
+                };
+                let state = instance
+                    .state()
+                    .and_then(|state| state.name())
+                    .map(|name| name.as_str().to_string())
+                    .unwrap_or_default();
+                if state == INSTANCE_STATE_TERMINATED {
+                    continue;
+                }
+                if read.full() {
+                    truncated(region, "EC2 instances");
+                    return;
+                }
+                read.resources
+                    .push(instance_record(instance, id, owner, region));
+            }
+        }
+        match page.next_token() {
+            Some(next) if !next.is_empty() => cursor = Some(next.to_string()),
+            _ => return,
+        }
+    }
+    truncated(region, "EC2 instances");
+}
+
+/// Trace that a read stopped at one of this operation's own bounds rather than at the end
+/// of the owner's inventory, so a walk that reported a bounded prefix of a large fleet is
+/// traceable.
+fn truncated(region: &str, class: &str) {
+    ::tracing::debug!(
+        %region,
+        %class,
+        pages = MAX_OWNER_PAGES,
+        resources = MAX_INVENTORIED_RESOURCES,
+        "the inventory read stopped at this emulator's own bound, short of the owner's inventory"
+    );
+}
+
+/// The inventory record of one EC2 instance: every member of it is a fact its owner
+/// reported for it.
+fn instance_record(
+    instance: &::aws_sdk_ec2::types::Instance,
+    id: &str,
+    owner: Option<&str>,
+    region: &str,
+) -> InventoriedResource {
+    // "The platform details associated with the billing code of the AMI"
+    // (`Instance$PlatformDetails`), which is what names the platform of the resource and
+    // the licenses billed with it.
+    let platform = instance.platform_details().map(str::to_string);
+    let marketplace_product_codes: Vec<String> = instance
+        .product_codes()
+        .iter()
+        .filter(|code| code.product_code_type().map(|kind| kind.as_str()) == Some(PRODUCT_CODE_TYPE_MARKETPLACE))
+        .filter_map(|code| code.product_code_id().map(str::to_string))
+        .collect();
+    InventoriedResource {
+        wire: ResourceInventory {
+            resource_id: Some(id.to_string()),
+            resource_type: Some(RESOURCE_TYPE_EC2_INSTANCE.to_string()),
+            resource_arn: Some(::engine::emulator_arn(
+                OWNER_SERVICE,
+                region,
+                &format!("{INSTANCE_ARN_PREFIX}{id}"),
+            )),
+            platform: platform.clone(),
+            // No owner of an inventoried resource reports the VERSION of its platform —
+            // the operating system's version is inside the guest — so the member is
+            // absent rather than filled with something no component holds.
+            platform_version: None,
+            resource_owning_account_id: Some(
+                owner
+                    .unwrap_or_else(|| ::engine::emulator_account_id())
+                    .to_string(),
+            ),
+            marketplace_product_codes: Some(marketplace_product_codes),
+            usage_operation: instance.usage_operation().map(str::to_string),
+            ami_id: instance.image_id().map(str::to_string),
+            host_id: instance
+                .placement()
+                .and_then(|placement| placement.host_id())
+                .map(str::to_string),
+            region: Some(region.to_string()),
+            instance_type: instance
+                .instance_type()
+                .map(|instance_type| instance_type.as_str().to_string()),
+        },
+        tags: tags_of(instance.tags()),
+        licenses_included: licenses_included(platform.as_deref()),
+        applications: Vec::new(),
+    }
+}
+
+/// Add the Dedicated Hosts the account holds in `region` to `read`.
+///
+/// A host the account has released is no longer part of its inventory, exactly as a
+/// terminated instance is not.
+async fn read_hosts(client: &::aws_sdk_ec2::Client, region: &str, read: &mut OwnerRead) {
+    let mut cursor: Option<String> = None;
+    for _ in 0..MAX_OWNER_PAGES {
+        if read.full() {
+            truncated(region, "EC2 Dedicated Hosts");
+            return;
+        }
+        let page = match client
+            .describe_hosts()
+            .set_next_token(cursor.take())
+            .send()
+            .await
+        {
+            Ok(page) => page,
+            Err(error) => {
+                ::tracing::debug!(
+                    %region,
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "the EC2 Dedicated Host inventory of a region could not be read"
+                );
+                read.unestablished = true;
+                return;
+            }
+        };
+        for host in page.hosts() {
+            let Some(id) = host.host_id() else {
+                continue;
+            };
+            let state = host
+                .state()
+                .map(|state| state.as_str().to_string())
+                .unwrap_or_default();
+            if state.starts_with(HOST_STATE_RELEASED_PREFIX) {
+                continue;
+            }
+            if read.full() {
+                truncated(region, "EC2 Dedicated Hosts");
+                return;
+            }
+            read.resources.push(host_record(host, id, region));
+        }
+        match page.next_token() {
+            Some(next) if !next.is_empty() => cursor = Some(next.to_string()),
+            _ => return,
+        }
+    }
+    truncated(region, "EC2 Dedicated Hosts");
+}
+
+/// The inventory record of one Dedicated Host.
+fn host_record(
+    host: &::aws_sdk_ec2::types::Host,
+    id: &str,
+    region: &str,
+) -> InventoriedResource {
+    InventoriedResource {
+        wire: ResourceInventory {
+            resource_id: Some(id.to_string()),
+            resource_type: Some(RESOURCE_TYPE_EC2_HOST.to_string()),
+            resource_arn: Some(::engine::emulator_arn(
+                OWNER_SERVICE,
+                region,
+                &format!("{HOST_ARN_PREFIX}{id}"),
+            )),
+            // A host is hardware the account holds; what runs on it is the platform of
+            // the INSTANCES placed on it, so the host itself reports no platform and no
+            // AMI, and nothing is billed through it.
+            platform: None,
+            platform_version: None,
+            resource_owning_account_id: Some(
+                host.owner_id()
+                    .unwrap_or_else(|| ::engine::emulator_account_id())
+                    .to_string(),
+            ),
+            marketplace_product_codes: Some(Vec::new()),
+            usage_operation: None,
+            ami_id: None,
+            // The host a host is running on is itself.
+            host_id: Some(id.to_string()),
+            region: Some(region.to_string()),
+            instance_type: host
+                .host_properties()
+                .and_then(|properties| properties.instance_type())
+                .map(str::to_string),
+        },
+        tags: tags_of(host.tags()),
+        licenses_included: Vec::new(),
+        applications: Vec::new(),
+    }
+}
+
+/// The tags an owner reported for a resource, keyed by tag key.
+fn tags_of(tags: &[::aws_sdk_ec2::types::Tag]) -> BTreeMap<String, String> {
+    tags.iter()
+        .filter_map(|tag| {
+            Some((
+                tag.key()?.to_string(),
+                tag.value().unwrap_or_default().to_string(),
+            ))
+        })
+        .collect()
+}
+
+/// The types of license included with a resource whose billing platform is `platform`.
+///
+/// The billing platform of a resource is what AWS bills its licensed software under
+/// (`Instance$PlatformDetails`, "the platform details associated with the billing code of
+/// the AMI"), so it is what names the licenses included with the resource. A platform
+/// that bills a Microsoft SQL Server edition includes that edition's license, and a
+/// Windows one includes the operating-system license of the edition Amazon EC2's
+/// license-included Windows AMIs carry, Windows Server Datacenter. A platform whose
+/// license the account brings itself (`BYOL`) includes none, and neither does a plain
+/// Linux one.
+///
+/// Every value this answers is from [`LICENSE_INCLUDED_VALUES`], the catalog the
+/// `license_included` filter publishes, which is what makes the filter and the resources
+/// it selects speak of the same thing.
+fn licenses_included(platform: Option<&str>) -> Vec<&'static str> {
+    let Some(platform) = platform else {
+        return Vec::new();
+    };
+    // "BYOL" marks a billing platform whose license the account brought itself (`Red Hat
+    // BYOL Linux`, `Windows BYOL` — Amazon EC2 User Guide, "Understand AMI billing
+    // information"), so nothing is included with it.
+    if platform.contains("BYOL") {
+        return Vec::new();
+    }
+    let mut included = Vec::new();
+    if platform.starts_with("Windows") {
+        included.push("windows-server-datacenter");
+    }
+    if platform.contains("SQL Server Enterprise") {
+        included.push("sql-server-enterprise");
+    }
+    if platform.contains("SQL Server Standard") {
+        included.push("sql-server-standard");
+    }
+    if platform.contains("SQL Server Web") {
+        included.push("sql-server-web");
+    }
+    included
+}
+
 /// The `ListResourceInventory` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -163,18 +968,183 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListResourceInventory` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListResourceInventoryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListResourceInventory"))
+        // The inventory is the OWNERS' state, reached over the callback below; this
+        // service's own store holds no resource, so the handler takes no guard on it.
+        let _ = &self.engine;
+        let region = crate::state::request_region(ctx.parts());
+
+        // The request is judged before the owners are asked anything: a request this
+        // operation will not serve is refused whatever the account runs.
+        let filters = scoped_filters(input.filters)?;
+        let page_size = page_size(input.max_results)?;
+        let fingerprint = scope_fingerprint(&region, &filters);
+        let start = input
+            .next_token
+            .as_deref()
+            .map(|token| decode_page_token(token, fingerprint))
+            .transpose()?;
+
+        let read = inventoried_resources(ctx, &region).await;
+        // A class of resource no owner answered for is a class nothing is known about, so
+        // there is no inventory to report a page of — only the dependency that is missing.
+        if read.unestablished {
+            return Err(failed_dependency());
+        }
+        let mut resources = read.resources;
+        // One stable, total order on every call — the resources' own ids — so a token
+        // naming the id the next page starts at resumes exactly where the page ended.
+        resources.sort_by(|left, right| left.id().cmp(right.id()));
+
+        let mut resource_inventory_list = Vec::with_capacity(page_size.min(resources.len()));
+        let mut next_token = None;
+        for resource in resources
+            .iter()
+            .filter(|resource| start.as_deref().is_none_or(|from| resource.id() >= from))
+            .filter(|resource| filters.iter().all(|filter| resource.matches(filter)))
+        {
+            // The first resource that does not fit becomes the next page's start, and
+            // only then is a `NextToken` emitted — the last page carries none.
+            if resource_inventory_list.len() == page_size {
+                next_token = Some(encode_page_token(fingerprint, resource.id()));
+                break;
+            }
+            resource_inventory_list.push(resource.wire.clone());
+        }
+
+        Ok(ListResourceInventoryOutput {
+            resource_inventory_list: Some(resource_inventory_list),
+            next_token,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The resource types this inventory reports are values of the modelled
+    /// `ResourceType` catalog, so no page can carry a type the model does not declare.
+    #[test]
+    fn resource_types_are_modelled() {
+        for resource_type in [RESOURCE_TYPE_EC2_INSTANCE, RESOURCE_TYPE_EC2_HOST] {
+            assert!(
+                RESOURCE_TYPE_VALUES.contains(&resource_type),
+                "case {resource_type}: expected a modelled ResourceType, got one outside {RESOURCE_TYPE_VALUES:?}"
+            );
+        }
+    }
+
+    /// Every condition this operation applies is a value of the modelled
+    /// `InventoryFilterCondition` catalog, and the one modelled condition no documented
+    /// filter is scoped by is applied by none of them.
+    #[test]
+    fn conditions_are_modelled() {
+        for condition in [CONDITION_EQUALS, CONDITION_NOT_EQUALS, CONDITION_BEGINS_WITH] {
+            assert!(
+                INVENTORY_FILTER_CONDITION_VALUES.contains(&condition),
+                "case {condition}: expected a modelled InventoryFilterCondition, got one outside {INVENTORY_FILTER_CONDITION_VALUES:?}"
+            );
+        }
+    }
+
+    /// The licenses a billing platform includes, over the platforms Amazon EC2 publishes
+    /// for one (`Image$PlatformDetails`): each case names the platform and what the
+    /// `license_included` filter must then select it by.
+    #[test]
+    fn licenses_included_follow_the_billing_platform() {
+        let rows: &[(&str, &[&str])] = &[
+            ("Linux/UNIX", &[]),
+            ("Red Hat Enterprise Linux", &[]),
+            ("Windows", &["windows-server-datacenter"]),
+            (
+                "Windows with SQL Server Enterprise",
+                &["windows-server-datacenter", "sql-server-enterprise"],
+            ),
+            (
+                "Windows with SQL Server Standard",
+                &["windows-server-datacenter", "sql-server-standard"],
+            ),
+            (
+                "Windows with SQL Server Web",
+                &["windows-server-datacenter", "sql-server-web"],
+            ),
+            ("Linux with SQL Server Standard", &["sql-server-standard"]),
+            ("Windows BYOL", &[]),
+            ("Red Hat BYOL Linux", &[]),
+        ];
+        for (platform, expected) in rows {
+            let included = licenses_included(Some(platform));
+            assert_eq!(
+                included, *expected,
+                "case {platform}: expected included licenses {expected:?}, got {included:?}"
+            );
+            for name in &included {
+                assert!(
+                    LICENSE_INCLUDED_VALUES.contains(name),
+                    "case {platform}: expected the documented catalog to carry {name}, got {LICENSE_INCLUDED_VALUES:?}"
+                );
+            }
+        }
+        let none = licenses_included(None);
+        assert!(
+            none.is_empty(),
+            "case no billing platform: expected no included license, got {none:?}"
+        );
+    }
+
+    /// A page token round-trips under the scope that minted it, and names no position
+    /// under any other scope.
+    #[test]
+    fn page_tokens_name_a_position_in_their_own_scope() {
+        let scope = scope_fingerprint("us-east-1", &[]);
+        let other = scope_fingerprint("us-west-2", &[]);
+        let token = encode_page_token(scope, "i-0123456789abcdef0");
+        assert_eq!(
+            decode_page_token(&token, scope).ok(),
+            Some("i-0123456789abcdef0".to_string()),
+            "case own scope: expected the resource id back from {token}"
+        );
+        assert!(
+            decode_page_token(&token, other).is_err(),
+            "case another scope: expected {token} to name no position"
+        );
+        for forged in ["", "zz", &hex::encode("nope"), &hex::encode("0000000000000000:")] {
+            assert!(
+                decode_page_token(forged, scope).is_err(),
+                "case {forged:?}: expected a token this operation did not issue to name no position"
+            );
+        }
+    }
+
+    /// A condition outside a filter's own documented operator set is refused, and one
+    /// inside it is taken.
+    #[test]
+    fn filter_conditions_are_the_documented_ones() {
+        let rows: &[(&str, &str, bool)] = &[
+            (FILTER_ACCOUNT_ID, CONDITION_EQUALS, true),
+            (FILTER_ACCOUNT_ID, CONDITION_NOT_EQUALS, true),
+            (FILTER_ACCOUNT_ID, CONDITION_BEGINS_WITH, false),
+            (FILTER_PLATFORM, CONDITION_BEGINS_WITH, true),
+            (FILTER_PLATFORM, CONDITION_NOT_EQUALS, false),
+            (FILTER_APPLICATION_NAME, CONDITION_BEGINS_WITH, true),
+            (FILTER_APPLICATION_NAME, CONDITION_NOT_EQUALS, false),
+            (FILTER_RESOURCE_ID, CONDITION_NOT_EQUALS, true),
+            (FILTER_RESOURCE_ID, "CONTAINS", false),
+            ("tag:Owner", CONDITION_NOT_EQUALS, true),
+            ("tag:Owner", CONDITION_BEGINS_WITH, false),
+        ];
+        for (name, condition, accepted) in rows {
+            let scoped = scoped_filter(InventoryFilter {
+                name: (*name).to_string(),
+                condition: (*condition).to_string(),
+                value: Some("anything".to_string()),
+            });
+            assert_eq!(
+                scoped.is_ok(),
+                *accepted,
+                "case {name} {condition}: expected accepted={accepted}, got {:?}",
+                scoped.err().map(|_| "refused")
+            );
+        }
     }
 }
