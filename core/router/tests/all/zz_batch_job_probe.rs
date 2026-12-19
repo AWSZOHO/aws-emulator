@@ -1,39 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! An S3 Batch Operations job SETTLES on the assembled, authenticating emulator, and what
-//! it did to the objects it was given is there to read afterwards.
+//! The HARNESS an S3 Batch Operations job is driven over on the assembled,
+//! authenticating emulator: how a call is signed, addressed and dispatched, what a `CreateJob`
+//! request looks like, and how a client polls `DescribeJob` for a terminal status.
 //!
-//! The RULE under test: **a job `CreateJob` accepted with no confirmation required runs on
-//! its own and reaches a TERMINAL `JobStatus` a caller polling `DescribeJob` observes —
-//! `Complete` once its action has been carried out, AS the role the create named, against
-//! every object its manifest lists, or `Failed` with a `FailureReasons` entry naming that
-//! role when the account's IAM withholds `sts:AssumeRole` from
-//! `batchoperations.s3.amazonaws.com`, in which case no object of its list is touched.** A
-//! job asked for a completion report has it under `<Prefix>/job-<JobId>/` by the time it
-//! reports that status. Sources: `JobDescriptor$RoleArn` ("the Identity and Access
-//! Management (IAM) role that Batch Operations uses to run this job's operation on every
-//! object in the manifest"), `JobDescriptor$FailureReasons` ("if the specified job failed,
-//! this field contains information describing the failure") and
-//! `smithy_query(query="shape", shape="com.amazonaws.s3control#JobStatus")` for the statuses
-//! a job takes.
+//! It pins no rule of its own any more. The rule it held — **a job `CreateJob` accepted with
+//! no confirmation required runs on its own and reaches a TERMINAL `JobStatus` a caller
+//! polling `DescribeJob` observes, `Complete` once its action has been carried out as the role
+//! the create named, or `Failed` with a `FailureReasons` entry naming that role when the
+//! account's IAM withholds `sts:AssumeRole` from `batchoperations.s3.amazonaws.com`** — is
+//! pinned over a WIDER table of manifests, prefixes and task outcomes by the s3control crate's
+//! own `batch_job_terminal_status_and_report.rs`, and the ADDRESS axis by
+//! [`super::s3control_account_prefixed_endpoint_jobs`], which drives this same harness; what
+//! this file held beside them was another driving of the two over the trust policies that
+//! crate's own suite already spans.
 //!
-//! Only the assembled router can pin this end of it: the job's own run reads its manifest
-//! and writes its tags and its report through Amazon S3's own operations over the emulator's
-//! in-process callback, the role it runs as is IAM's, and every call below — the client's and
-//! the job's — is made against a router that VERIFIES request signatures, which is how the
-//! emulator serves traffic. The s3control crate's own
-//! `batch_job_terminal_status_and_report.rs` pins the same rule over a wider table of
-//! manifests, prefixes and task outcomes on three hand-picked services with authentication
-//! off; what only this suite reaches is the whole-router, authentication-on axis, which is
-//! what a client of the served emulator actually drives.
+//! Why the suite is gone and the harness stays: this one test target links every service crate
+//! of the workspace, and the x86-64 release refuses to link a binary whose code reaches further
+//! than the limit the merge gate measures — a binary that does not link blocks every release.
+//! The probes of this directory are where that reach is bought most cheaply, which is why the
+//! rest of them are husks too (`zz_array_probe.rs` states the same). What is kept here is only
+//! what [`super::s3control_account_prefixed_endpoint_jobs`] and
+//! [`super::batch_served_sequential_array_failure`] drive the emulator through.
 //!
-//! The rows span what the rule generalises over: WHAT the job's role trusts — the
-//! batch-operations principal, that principal among several, a wildcard action covering the
-//! assume, another service's principal alone, and an explicit deny beside the grant — which
-//! is the one difference between a job that runs and one that cannot.
-//!
-//! Assembling the router costs stack, so it runs on an explicitly sized thread for the same
-//! reason `boot_serve.rs` does.
+//! Assembling the router costs stack, so a suite using this harness runs on an explicitly
+//! sized thread for the same reason `boot_serve.rs` does.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -66,17 +57,6 @@ const XMLNS: &str = "http://awss3control.amazonaws.com/doc/2018-08-20/";
 /// rather than imported from the service crate.
 pub(crate) const BATCH_OPERATIONS_PRINCIPAL: &str = "batchoperations.s3.amazonaws.com";
 
-/// The fixed text the reason of a job whose role this service was denied opens with; the
-/// role the create named is its variable part.
-const ASSUME_ROLE_FAILURE_TEXT: &str = "Access denied for the IAM role";
-
-/// The bucket every object of this suite lives in.
-const BUCKET: &str = "xsvc-batch-operations";
-
-/// The tag the job's action puts on every object its manifest lists.
-const TAG_KEY: &str = "sim2real";
-const TAG_VALUE: &str = "tagged";
-
 /// How long a row waits for its job to settle: far above the span the service holds a job
 /// before its run begins, plus room for the tasks themselves. Driven off the STATUS the job
 /// reports rather than off a fixed sleep, so a slow host delays a row instead of failing it.
@@ -101,8 +81,8 @@ impl Answer {
 }
 
 /// One `CreateJob` request that puts a tag on every object its manifest lists: the request
-/// shape both this suite and [`super::s3control_account_prefixed_endpoint_jobs`] submit, so
-/// the payload is written once and each suite varies what it is about.
+/// shape [`super::s3control_account_prefixed_endpoint_jobs`] submits, so the payload is
+/// written once and each suite varies what it is about.
 ///
 /// The members are `CreateJob`'s own: the manifest's `ObjectArn`/`ETag`, the
 /// `S3PutObjectTagging` tag set, the completion `Report` and the `RoleArn` the job runs as.
@@ -157,7 +137,7 @@ impl TaggingJobRequest<'_> {
     }
 }
 
-/// The emulator this suite drives, and the credential every call it makes is signed with:
+/// The emulator this harness drives, and the credential every call it makes is signed with:
 /// the pair this process publishes once request authentication is on.
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
@@ -167,8 +147,8 @@ pub(crate) struct Emulator {
 
 impl Emulator {
     /// The whole emulator over one engine, serving as it serves traffic — with request
-    /// authentication ON, so every call below, and every call the job's own run makes over
-    /// the in-process callback, is verified.
+    /// authentication ON, so every call made through it, and every call a job's own run makes
+    /// over the in-process callback, is verified.
     pub(crate) fn start() -> Self {
         let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
         let mut router = build_router(engine);
@@ -273,13 +253,6 @@ impl Emulator {
         self.send(method, &host, "s3", path, &[], body).await
     }
 
-    /// One S3 Control call for this account, at the account-prefixed form of this
-    /// service's published regional endpoint.
-    async fn s3control(&self, method: &str, path: &str, body: &str) -> Answer {
-        let host = format!("{ACCOUNT}.s3-control.{REGION}.amazonaws.com");
-        self.s3control_at(&host, method, path, body).await
-    }
-
     /// One S3 Control call for this account, stating `authority` as the endpoint it was
     /// sent to: a client prepends the modelled `{AccountId}.` host prefix to WHATEVER
     /// endpoint authority it resolved, so that authority is a parameter.
@@ -317,18 +290,12 @@ impl Emulator {
         .await
     }
 
-    /// Poll `DescribeJob` until the job reports a terminal status, exactly as a client waits
-    /// for one, and answer that answer's body.
+    /// Poll `DescribeJob` at `authority` until the job reports a terminal status, exactly as
+    /// a client waits for one, and answer that answer's body.
     ///
     /// Waits for the CONDITION rather than for a span, under a deadline far above the span
-    /// the service holds a job for.
-    async fn await_terminal(&self, case: &str, job_id: &str) -> String {
-        let host = format!("{ACCOUNT}.s3-control.{REGION}.amazonaws.com");
-        self.await_terminal_at(case, &host, job_id).await
-    }
-
-    /// [`Self::await_terminal`], polling at `authority` — the endpoint the client that
-    /// submitted the job is configured with.
+    /// the service holds a job for. `authority` is the endpoint the client that submitted the
+    /// job is configured with.
     pub(crate) async fn await_terminal_at(
         &self,
         case: &str,
@@ -358,283 +325,4 @@ impl Emulator {
             tokio::time::sleep(POLL_INTERVAL).await;
         }
     }
-}
-
-/// One job the rule is asserted over.
-struct Row {
-    case: &'static str,
-    /// The role's name, and the label its own object and manifest are keyed under.
-    label: &'static str,
-    /// The `Statement` list of the role's trust policy — the one thing the rows vary. It
-    /// carries none of the characters that are significant in an
-    /// `application/x-www-form-urlencoded` body, so the document travels as written.
-    trust_statements: &'static str,
-    /// Whether that document lets S3 Batch Operations assume the role, and so whether the
-    /// job runs at all.
-    runs: bool,
-}
-
-fn rows() -> Vec<Row> {
-    vec![
-        Row {
-            case: "the batch-operations principal",
-            label: "granted",
-            trust_statements: concat!(
-                r#"{"Effect":"Allow","Principal":"#,
-                r#"{"Service":"batchoperations.s3.amazonaws.com"},"Action":"sts:AssumeRole"}"#
-            ),
-            runs: true,
-        },
-        Row {
-            case: "that principal among several",
-            label: "granted-among-several",
-            trust_statements: concat!(
-                r#"{"Effect":"Allow","Principal":{"Service":"#,
-                r#"["ec2.amazonaws.com","batchoperations.s3.amazonaws.com"]},"#,
-                r#""Action":["sts:TagSession","sts:AssumeRole"]}"#
-            ),
-            runs: true,
-        },
-        Row {
-            case: "a wildcard action covering the assume",
-            label: "granted-by-wildcard",
-            trust_statements: concat!(
-                r#"{"Effect":"Allow","Principal":"#,
-                r#"{"Service":"batchoperations.s3.amazonaws.com"},"Action":"sts:*"}"#
-            ),
-            runs: true,
-        },
-        Row {
-            case: "another service's principal alone",
-            label: "withheld",
-            trust_statements: concat!(
-                r#"{"Effect":"Allow","Principal":"#,
-                r#"{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}"#
-            ),
-            runs: false,
-        },
-        Row {
-            case: "an explicit deny beside the grant",
-            label: "denied",
-            trust_statements: concat!(
-                r#"{"Effect":"Allow","Principal":"#,
-                r#"{"Service":"batchoperations.s3.amazonaws.com"},"Action":"sts:AssumeRole"},"#,
-                r#"{"Effect":"Deny","Principal":"#,
-                r#"{"Service":"batchoperations.s3.amazonaws.com"},"Action":"sts:AssumeRole"}"#
-            ),
-            runs: false,
-        },
-    ]
-}
-
-/// The key of the object one row's job tags.
-fn target_key(label: &str) -> String {
-    format!("data/{label}.txt")
-}
-
-/// The key of the manifest one row's job reads.
-fn manifest_key(label: &str) -> String {
-    format!("manifests/{label}.csv")
-}
-
-#[test]
-fn a_submitted_batch_job_settles_as_its_role_allows() {
-    std::thread::Builder::new()
-        .name("xsvc-batch-operations".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
-            let emulator = Emulator::start();
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .worker_threads(2)
-                .build()
-                .expect("a multi-thread runtime");
-
-            runtime.block_on(async {
-                let created = emulator
-                    .s3(
-                        "PUT",
-                        &format!("/{BUCKET}"),
-                        &format!(
-                            "<CreateBucketConfiguration xmlns=\"{S3_XMLNS}\">\
-                             <LocationConstraint>{REGION}</LocationConstraint>\
-                             </CreateBucketConfiguration>"
-                        ),
-                    )
-                    .await;
-                assert_eq!(
-                    created.status, 200,
-                    "setup: the bucket must be created, got {} with {}",
-                    created.status, created.body
-                );
-
-                for row in rows() {
-                    let case = row.case;
-                    let label = row.label;
-
-                    // The object the job's action is meant to reach, and the manifest that
-                    // lists it: both written through Amazon S3 itself.
-                    let target = emulator
-                        .s3(
-                            "PUT",
-                            &format!("/{BUCKET}/{}", target_key(label)),
-                            "the payload of the object this job tags",
-                        )
-                        .await;
-                    assert_eq!(
-                        target.status, 200,
-                        "setup {case:?}: the target object must be written, got {} with {}",
-                        target.status, target.body
-                    );
-                    let manifest = emulator
-                        .s3(
-                            "PUT",
-                            &format!("/{BUCKET}/{}", manifest_key(label)),
-                            &format!("{BUCKET},{}\n", target_key(label)),
-                        )
-                        .await;
-                    assert_eq!(
-                        manifest.status, 200,
-                        "setup {case:?}: the manifest must be written, got {} with {}",
-                        manifest.status, manifest.body
-                    );
-
-                    // The role the job runs as, created through IAM's own CreateRole: the
-                    // rows differ in this document and in nothing else.
-                    let role = emulator
-                        .iam(&format!(
-                            "Action=CreateRole&Version=2010-05-08&RoleName=batch-{label}\
-                             &AssumeRolePolicyDocument=\
-                             {{\"Version\":\"2012-10-17\",\"Statement\":[{}]}}",
-                            row.trust_statements
-                        ))
-                        .await;
-                    assert_eq!(
-                        role.status, 200,
-                        "setup {case:?}: the role must be created, got {} with {}",
-                        role.status, role.body
-                    );
-                    let role_arn = role.text("Arn");
-                    assert!(
-                        !role_arn.is_empty(),
-                        "setup {case:?}: CreateRole must answer the role's ARN, got {}",
-                        role.body
-                    );
-
-                    let submitted = emulator
-                        .s3control(
-                            "POST",
-                            "/v20180820/jobs",
-                            &TaggingJobRequest {
-                                token: &format!("token-{label}"),
-                                bucket: BUCKET,
-                                manifest_key: &manifest_key(label),
-                                manifest_etag: &manifest.etag,
-                                report_prefix: &format!("reports/{label}"),
-                                role_arn: &role_arn,
-                                tag: (TAG_KEY, TAG_VALUE),
-                            }
-                            .xml(),
-                        )
-                        .await;
-                    assert_eq!(
-                        submitted.status, 200,
-                        "case {case:?}: CreateJob must answer 200, got {} with {}",
-                        submitted.status, submitted.body
-                    );
-                    let job_id = submitted.text("JobId");
-                    assert!(
-                        !job_id.is_empty(),
-                        "case {case:?}: CreateJob must answer a JobId, got {}",
-                        submitted.body
-                    );
-
-                    // Nothing else is called: the job runs on its own and the poll observes
-                    // the status it settled in.
-                    let settled = emulator.await_terminal(case, &job_id).await;
-                    let status = xml_texts(&settled, "Status")
-                        .into_iter()
-                        .next()
-                        .unwrap_or_default();
-                    let expected = if row.runs { "Complete" } else { "Failed" };
-                    assert_eq!(
-                        status, expected,
-                        "case {case:?}: expected the job to settle {expected}, got {settled}"
-                    );
-
-                    // What the job's run left behind in Amazon S3: the tag set of the object
-                    // its manifest listed.
-                    let tags = emulator
-                        .s3(
-                            "GET",
-                            &format!("/{BUCKET}/{}?tagging", target_key(label)),
-                            "",
-                        )
-                        .await;
-                    assert_eq!(
-                        tags.status, 200,
-                        "case {case:?}: GetObjectTagging must answer 200, got {} with {}",
-                        tags.status, tags.body
-                    );
-                    let tagged = xml_texts(&tags.body, "Key").contains(&TAG_KEY.to_string())
-                        && xml_texts(&tags.body, "Value").contains(&TAG_VALUE.to_string());
-                    assert_eq!(
-                        tagged, row.runs,
-                        "case {case:?}: expected the target to be tagged={}, got {}",
-                        row.runs, tags.body
-                    );
-
-                    if row.runs {
-                        // A job that ran accounts for every row of its object list, and the
-                        // report it was asked for is an object under its own prefix.
-                        assert!(
-                            settled.contains("<TotalNumberOfTasks>1</TotalNumberOfTasks>")
-                                && settled.contains(
-                                    "<NumberOfTasksSucceeded>1</NumberOfTasksSucceeded>"
-                                ),
-                            "case {case:?}: the job must account for its one task, got {settled}"
-                        );
-                        let listed = emulator
-                            .s3(
-                                "GET",
-                                &format!("/{BUCKET}?list-type=2&prefix=reports/{label}"),
-                                "",
-                            )
-                            .await;
-                        assert!(
-                            listed.body.contains(&format!("reports/{label}/job-{job_id}/")),
-                            "case {case:?}: the completion report must be written under the \
-                             job's own prefix, got {}",
-                            listed.body
-                        );
-                    } else {
-                        // A job that could not be run says so, naming the role it could not
-                        // assume — the one variable part of that reason.
-                        let reason = xml_texts(&settled, "FailureReason")
-                            .into_iter()
-                            .next()
-                            .unwrap_or_default();
-                        assert!(
-                            reason.contains(ASSUME_ROLE_FAILURE_TEXT) && reason.contains(&role_arn),
-                            "case {case:?}: expected a reason carrying \
-                             {ASSUME_ROLE_FAILURE_TEXT:?} and the role {role_arn:?}, got \
-                             {settled}"
-                        );
-                        assert!(
-                            reason.contains(BATCH_OPERATIONS_PRINCIPAL),
-                            "case {case:?}: the reason must name the principal that could not \
-                             assume the role, got {settled}"
-                        );
-                        assert!(
-                            !settled.contains("<NumberOfTasksSucceeded>1<"),
-                            "case {case:?}: a job that could not be run carried out no task, \
-                             got {settled}"
-                        );
-                    }
-                }
-            });
-        })
-        .expect("spawn the batch-operations thread")
-        .join()
-        .expect("a submitted batch job settles as its role allows");
 }

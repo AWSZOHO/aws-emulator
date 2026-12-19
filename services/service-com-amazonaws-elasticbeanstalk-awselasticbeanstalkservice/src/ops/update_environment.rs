@@ -663,6 +663,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment
         ) {
             return Err(UpdateEnvironmentError::configuration_validation(message));
         }
+        // An option value that NAMES an Amazon EC2 resource is resolved against
+        // that service's own records before the update is written, exactly as
+        // the creates resolve one: a configuration naming a security group, a key
+        // pair or a subnet the account does not hold — or an instance-type set
+        // spanning two processor architectures — reconfigures the environment
+        // onto instances that could not come up, so it is refused and the
+        // environment keeps the configuration it ran
+        // (`crate::state::ec2_resource_options`).
+        if let Some(message) =
+            crate::state::ec2_option_reference_refusal(&*self.engine, &option_settings)
+        {
+            return Err(UpdateEnvironmentError::configuration_validation(message));
+        }
 
         // Everything the request named resolved, so the update is written to the
         // one stored record every reader of this environment reads.

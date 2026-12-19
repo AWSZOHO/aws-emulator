@@ -53,6 +53,9 @@ pub mod application_process;
 /// WHICH resource the IAM decision about a request to this service is taken on.
 pub mod authorized_resource;
 pub mod caller_archive;
+/// The ONE construction of an AWS SDK client over the in-process callback, which
+/// every call this service makes to another one goes through.
+pub mod callback_client;
 pub mod composed_environments;
 pub mod configuration_option_catalog;
 pub mod configuration_option_descriptions;
@@ -63,7 +66,14 @@ pub mod deployed_application;
 /// service is refused there.
 pub mod downstream_refusal;
 pub mod ebextensions;
+/// The configuration option values that name AMAZON EC2 RESOURCES, resolved
+/// against that service's own records before a configuration is stored.
+pub mod ec2_resource_options;
 pub mod environment_health;
+/// The CAPACITY an environment runs on — its Amazon EC2 launch template and the
+/// Amazon EC2 Auto Scaling group that launches its instances — in the services
+/// that own those resources.
+pub mod environment_capacity;
 pub mod environment_launch;
 /// Why a launch this service ACCEPTED can still fail, and what the environment
 /// then reports.
@@ -118,7 +128,9 @@ pub use configuration_setting_validation::*;
 pub use deployed_application::*;
 pub use downstream_refusal::*;
 pub use ebextensions::*;
+pub use ec2_resource_options::*;
 pub use environment_health::*;
+pub use environment_capacity::*;
 pub use environment_launch::*;
 pub use environment_launch_failure::*;
 pub use environment_plane_endpoint::*;

@@ -339,6 +339,10 @@ pub fn unable_to_read_archive_message(bucket: &str, key: &str) -> String {
 /// service: it routes in process, so no network client is configured here and this
 /// crate names no other service's crate. `region` is the request's own signing
 /// region, so the read happens where the caller's own Amazon S3 requests go.
+///
+/// Built here rather than through this service's shared client
+/// ([`super::callback_client`]) for one reason: an Amazon S3 request addresses its
+/// bucket in the PATH here, which is a setting of that client alone.
 pub(super) fn s3_client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,

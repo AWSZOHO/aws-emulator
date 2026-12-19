@@ -244,6 +244,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "the Elastic Beanstalk store is unavailable",
             )
         })?;
+        // Everything this call settles under the store's lock ([`Self::begin`]),
+        // which is given back before the environment's own resources are released
+        // in the services that own them: that reaches those services in process,
+        // and no state of this service is read while it runs.
+        let (output, released) = self.begin(&input, &state)?;
+        // "Terminates the specified environment": the resources Elastic
+        // Beanstalk created for it are deleted where they live, so a client
+        // watching Amazon EC2 sees its instances shut down and a client watching
+        // Auto Scaling sees its group go. It calls other services, so it happens
+        // with this service's store given back.
+        if let Some(released) = released {
+            crate::state::release_environment_capacity(
+                &*self.engine,
+                ctx,
+                &released.region,
+                &released.group_name,
+                &released.launch_template_id,
+            )
+            .await;
+        }
+        Ok(output)
+    }
+}
+
+/// What a termination has to RELEASE in the services that own those resources,
+/// read off the environment's inventory while this service's store is held.
+///
+/// `None` for an environment with no inventory at all, which has no capacity to
+/// release.
+struct ReleasedCapacity {
+    /// The Region the environment's resources live in.
+    region: String,
+    /// The Auto Scaling group that launches its instances.
+    group_name: String,
+    /// The Amazon EC2 launch template that group launches them from.
+    launch_template_id: String,
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> TerminateEnvironment<Eng> {
+    /// BEGIN the termination: everything this call settles under this service's
+    /// store, which is all of it that happens before the environment's own
+    /// resources are released in the services that own them.
+    ///
+    /// Answers the description the caller is given and what that release needs,
+    /// read off the record while the store is held — so the guard is given back
+    /// with the call, and nothing is held across the await that follows.
+    fn begin(
+        &self,
+        input: &TerminateEnvironmentInput,
+        state: &::engine::ServiceState<
+            crate::state::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
+        >,
+    ) -> Result<(TerminateEnvironmentOutput, Option<ReleasedCapacity>), TerminateEnvironmentError>
+    {
         let mut store = state.lock();
         store.materialize_due_transitions();
 
@@ -327,6 +381,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let output =
             crate::state::environment_description!(TerminateEnvironmentOutput, &*environment);
         let subject = environment.event_subject();
+        // What the shut-down has to release in the services that OWN those
+        // resources, read off the inventory while the store is held: the Auto
+        // Scaling group that launches the environment's instances and the Amazon
+        // EC2 launch template it launches them from
+        // ([`crate::state::release_environment_capacity`]).
+        let released = environment.resources.as_ref().map(|resources| ReleasedCapacity {
+            region: environment.region.clone(),
+            group_name: resources.auto_scaling_group.clone(),
+            launch_template_id: resources.launch_template_id.clone(),
+        });
         // The shut-down has STARTED here; the event for its completion is
         // recorded when the clock makes that completion due.
         store.record_event(
@@ -335,6 +399,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             "terminateEnvironment is starting.",
             subject,
         );
-        Ok(output)
+        Ok((output, released))
     }
 }

@@ -477,6 +477,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // An option value that NAMES an Amazon EC2 resource is resolved against
+        // that service's own records before the template is stored: a
+        // configuration naming a security group, a key pair or a subnet the
+        // account does not hold — or an instance-type set spanning two processor
+        // architectures — configures an environment that could not come up, so
+        // it is refused and no template is created
+        // (`crate::state::ec2_resource_options`). Asked of the configuration the
+        // template would HOLD, inherited settings included.
+        if let Some(message) =
+            crate::state::ec2_option_reference_refusal(&*self.engine, &option_settings)
+        {
+            return Err(CreateConfigurationTemplateError::configuration_validation(
+                message,
+            ));
+        }
+
         let created = crate::state::now();
         let template = crate::state::ConfigurationTemplate {
             application_name: input.application_name.clone(),

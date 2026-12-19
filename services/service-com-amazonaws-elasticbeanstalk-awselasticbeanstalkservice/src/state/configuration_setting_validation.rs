@@ -121,6 +121,14 @@ fn unknown_specification_message(namespace: &str, option_name: &str) -> String {
 /// it cannot be compared with.
 const NOT_A_NUMBER_REQUIREMENT: &str = "Value is not a number";
 
+/// The requirement a value that is not `true` or `false` fails, on an option
+/// whose values are "either true or false"
+/// (`ConfigurationOptionDescription$ValueType`'s `Boolean`): the option takes a
+/// boolean, so the value is reported as not being one rather than as being
+/// outside a list of allowed values. FIXED text, followed by the value the
+/// request sent in quotes.
+const NOT_A_BOOLEAN_REQUIREMENT: &str = "Not a Boolean: ";
+
 /// The co-requirement the Auto Scaling group's minimum size breaks when the
 /// maximum in force is below it: `MinSize` is "minimum number of instances you
 /// want running. Must be a positive integer no greater than MaxSize", so the
@@ -409,6 +417,17 @@ fn unmet_requirement(
             .iter()
             .any(|selection| !option.value_options.contains(selection))
         {
+            // A BOOLEAN option's value set is `true` | `false`
+            // ([`super::configuration_option_catalog::BOOLEAN_VALUE_OPTIONS`]),
+            // and Elastic Beanstalk words a value outside it as not being a
+            // boolean rather than as being outside a list of allowed values:
+            // "Boolean: Values for this option are either true or false"
+            // (`ConfigurationOptionDescription$ValueType`), so the defect is the
+            // value's TYPE. The fixed text names that type and the value the
+            // request sent.
+            if option.boolean {
+                return Some(format!("{NOT_A_BOOLEAN_REQUIREMENT}'{value}'"));
+            }
             return Some(format!(
                 "Value is not one of the allowed values: [{}]",
                 option.value_options.join(", ")

@@ -31,7 +31,7 @@
 use crate::configuration_templates::{
     as_params, created, option_params, published_stack, published_stack_of_category,
 };
-use crate::harness::{Answer, Emulator};
+use crate::harness::{Answer, Emulator, TEST_REGION};
 
 /// The application the configuration sets below belong to.
 const APPLICATION: &str = "general-options-app";
@@ -480,8 +480,31 @@ async fn a_static_file_mapping_of_any_path_resolves() {
 #[tokio::test]
 async fn an_environment_accepts_a_configuration_of_published_options() {
     let emulator = emulator_with_a_template().await;
-    let settings: Vec<(&str, &str, &str, &str)> =
-        VPC_ENVIRONMENT_OPTIONS.iter().map(setting).collect();
+    // The Amazon EC2 resources a stack-shaped configuration NAMES have to be ones
+    // the account HOLDS: an option value naming a security group or a subnet
+    // Amazon EC2 has no record of configures an environment that could not come
+    // up, and the service refuses it (`all/ec2_resource_option_validation.rs`
+    // owns that rule). So the network is seeded in the Amazon EC2 store this
+    // engine carries and the rows name the ids that service minted.
+    let network = seeded_network(&emulator);
+    let values: Vec<(&str, &str, String)> = VPC_ENVIRONMENT_OPTIONS
+        .iter()
+        .map(|option| {
+            let value = network
+                .iter()
+                .find(|(namespace, option_name, _)| {
+                    *namespace == option.0 && *option_name == option.1
+                })
+                .map_or_else(|| option.2.to_string(), |(_, _, value)| value.clone());
+            (option.0, option.1, value)
+        })
+        .collect();
+    let settings: Vec<(&str, &str, &str, &str)> = values
+        .iter()
+        .map(|(namespace, option_name, value)| {
+            (*namespace, *option_name, value.as_str(), "")
+        })
+        .collect();
     let mut params = vec![
         ("ApplicationName".to_string(), APPLICATION.to_string()),
         ("EnvironmentName".to_string(), "vpc-env".to_string()),
@@ -520,16 +543,68 @@ async fn an_environment_accepts_a_configuration_of_published_options() {
             )
         })
         .collect();
-    for option in VPC_ENVIRONMENT_OPTIONS {
+    for (namespace, option_name, value) in &values {
         let expected = (
-            option.0.to_string(),
-            option.1.to_string(),
-            option.2.to_string(),
+            (*namespace).to_string(),
+            (*option_name).to_string(),
+            value.clone(),
         );
         assert!(
             reported.contains(&expected),
             "case {:?}: expected the configuration to report {expected:?}, got {reported:?}",
-            format!("{} / {}", option.0, option.1)
+            format!("{namespace} / {option_name}")
         );
     }
+}
+
+/// Seed the Amazon EC2 store this engine carries with the network a stack-shaped
+/// configuration names — a VPC, a subnet in it and a security group in it — and
+/// answer the option values that name them, as `(namespace, option name, the id
+/// Amazon EC2 minted)`.
+///
+/// The records go into the store of the service that OWNS them, so the ids are
+/// that service's own rather than values written out here.
+fn seeded_network(emulator: &Emulator) -> Vec<(&'static str, &'static str, String)> {
+    use service_com_amazonaws_ec2_amazonec2::state as ec2;
+
+    let state = ec2::service_state(emulator.engine().as_ref())
+        .expect("the Amazon EC2 store is reachable on this engine");
+    let mut store = state.lock();
+    let vpc_id = store.insert_vpc(
+        "10.0.0.0/16",
+        false,
+        "default",
+        "available",
+        TEST_REGION,
+        Vec::new(),
+    );
+    let subnet_id = store.insert_subnet(ec2::SubnetSpec {
+        vpc_id: vpc_id.clone(),
+        cidr_block: "10.0.0.0/24".to_string(),
+        availability_zone: format!("{TEST_REGION}a"),
+        availability_zone_id: "usw2-az1".to_string(),
+        region: TEST_REGION.to_string(),
+        state: "available".to_string(),
+        default_for_az: false,
+        map_public_ip_on_launch: false,
+        tags: Vec::new(),
+    });
+    let group_id = store.insert_security_group(ec2::SecurityGroupSpec {
+        vpc_id: vpc_id.clone(),
+        group_name: "stack-instances".to_string(),
+        description: "the instances' own group".to_string(),
+        region: TEST_REGION.to_string(),
+        tags: Vec::new(),
+        ip_permissions: Vec::new(),
+        ip_permissions_egress: Vec::new(),
+    });
+    vec![
+        ("aws:ec2:vpc", "VPCId", vpc_id),
+        ("aws:ec2:vpc", "Subnets", subnet_id),
+        (
+            "aws:autoscaling:launchconfiguration",
+            "SecurityGroups",
+            group_id,
+        ),
+    ]
 }

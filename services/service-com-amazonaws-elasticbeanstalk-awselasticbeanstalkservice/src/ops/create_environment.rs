@@ -318,6 +318,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // afterwards, and that delivery calls another service and RUNS the
         // deployed application, so the guard cannot be held across it.
         let launched = self.launch(&input, &region, ctx)?;
+        // "Launches an environment … using the specified configuration": the
+        // environment's own Amazon Web Services resources are created where they
+        // live — the Amazon EC2 launch template its instances come up from and
+        // the Amazon EC2 Auto Scaling group that launches them — so the group
+        // this environment names exists in Auto Scaling and the instance ids it
+        // reports are ids Amazon EC2 minted
+        // (`crate::state::environment_capacity`). It calls other services, so it
+        // happens with this service's store given back.
+        self.provision_capacity(ctx, &launched.environment_id).await;
         // The socket THIS environment's own address is answered on, opened now
         // that the launch has minted the id it serves: what the environment
         // publishes as its `EndpointURL` is the `host:port` it is reached at, so
@@ -398,6 +407,36 @@ struct Launched {
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment<Eng> {
+    /// Create the environment's own capacity in the services that own it, and
+    /// record what they answered.
+    ///
+    /// Three passes, none of them holding this service's store across a call:
+    /// the spec is READ off the stored record, the resources are created over
+    /// the in-process callback, and the ids those services minted are written
+    /// back ([`crate::state::environment_capacity`]).
+    ///
+    /// A launch that provisioned no inventory at all — one the caller may not
+    /// pass the instance profile for — has no capacity to create, and nothing is
+    /// recorded for it.
+    async fn provision_capacity(
+        &self,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+        environment_id: &str,
+    ) {
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return;
+        };
+        let spec = state.lock().environment_capacity_spec(environment_id);
+        let Some(spec) = spec else {
+            return;
+        };
+        let provisioned =
+            crate::state::provision_environment_capacity(&*self.engine, ctx, &spec).await;
+        state
+            .lock()
+            .record_environment_capacity(environment_id, &provisioned);
+    }
+
     /// The description of the environment `environment_id` as it STANDS, read off
     /// the stored record — the same composition every later read of it answers
     /// with ([`crate::state::environment_description`]).
@@ -739,6 +778,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
             platform_arn.as_deref(),
             input.option_settings.as_deref().unwrap_or_default(),
         ) {
+            return Err(CreateEnvironmentError::configuration_validation(message));
+        }
+        // An option value that NAMES an Amazon EC2 resource is resolved against
+        // that service's own records before the environment is launched: a
+        // configuration naming a security group, a key pair or a subnet the
+        // account does not hold — or an instance-type set spanning two processor
+        // architectures — launches instances that could not come up, so the
+        // request is refused and no environment is left behind
+        // (`crate::state::ec2_resource_options`).
+        if let Some(message) =
+            crate::state::ec2_option_reference_refusal(&*self.engine, &option_settings)
+        {
             return Err(CreateEnvironmentError::configuration_validation(message));
         }
         // "IamInstanceProfile: instance profile that gives the environment's

@@ -88,6 +88,15 @@ pub struct ConfigurationOption {
     pub service_owned: bool,
     /// One of [`OPTION_VALUE_TYPE_LIST`] and [`OPTION_VALUE_TYPE_SCALAR`].
     pub value_type: &'static str,
+    /// Whether the option's values are "either true or false" —
+    /// `ConfigurationOptionDescription$ValueType` documents a `Boolean` type the
+    /// model's own enum does not declare, so a boolean option publishes the
+    /// declared `Scalar` with [`BOOLEAN_VALUE_OPTIONS`] as its value set
+    /// ([`OPTION_VALUE_TYPE_SCALAR`]) and records HERE that the set is a
+    /// boolean's. What reads it is the refusal a value outside the set earns:
+    /// Elastic Beanstalk words a non-boolean value for a boolean option as not
+    /// being a boolean rather than as being outside a list of allowed values.
+    pub boolean: bool,
     pub value_options: &'static [&'static str],
     pub min_value: Option<i32>,
     pub max_value: Option<i32>,
@@ -115,6 +124,7 @@ impl ConfigurationOption {
             change_severity,
             service_owned: false,
             value_type: OPTION_VALUE_TYPE_SCALAR,
+            boolean: false,
             value_options: &[],
             min_value: None,
             max_value: None,
@@ -131,8 +141,9 @@ impl ConfigurationOption {
     }
 
     /// A boolean-valued option: a scalar whose value set is `true` | `false`.
-    /// See [`OPTION_VALUE_TYPE_SCALAR`].
-    pub const fn boolean(self) -> Self {
+    /// See [`OPTION_VALUE_TYPE_SCALAR`] and [`Self::boolean`].
+    pub const fn boolean(mut self) -> Self {
+        self.boolean = true;
         self.with_values(BOOLEAN_VALUE_OPTIONS)
     }
 
@@ -362,6 +373,13 @@ pub(super) const LISTENER_PROTOCOL_HTTP: &str = "HTTP";
 /// the service's own (see [`SERVICE_RESOLVED_OPTIONS`]). Named here so the two
 /// entries and the attribution cannot spell the option three ways.
 pub(super) const OPTION_SECURITY_GROUPS: &str = "SecurityGroups";
+/// The option of the instance-launch namespace saying whether the environment's
+/// own tags travel to the instances its launch template launches — "Launch
+/// Template Tag Propagation Enabled", which the environment either does or does
+/// not. Named here so the catalog entry and the provisioning that honours it
+/// cannot spell it two ways.
+pub(super) const OPTION_LAUNCH_TEMPLATE_TAG_PROPAGATION_ENABLED: &str =
+    "LaunchTemplateTagPropagationEnabled";
 /// The option of the load balancer's namespace naming the certificate it
 /// presents on its secure listener.
 pub(super) const OPTION_SSL_CERTIFICATE_ID: &str = "SSLCertificateId";
@@ -549,7 +567,7 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
         NAMESPACE_AUTOSCALING_ASG,
         OPTION_MAX_SIZE,
         CHANGE_SEVERITY_NO_INTERRUPTION,
-        "4",
+        DEFAULT_MAX_SIZE_VALUE,
     )
     .with_range(0, MAX_PUBLISHED_ASG_SIZE),
     ConfigurationOption::new(
@@ -698,6 +716,20 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
         "",
     ),
+    // Whether the environment's own tags travel to the instances its launch
+    // template launches — the option reference's
+    // `LaunchTemplateTagPropagationEnabled`, whose documented default is
+    // `false`. Honoured by the provisioning that creates the environment's Auto
+    // Scaling group ([`super::environment_capacity`]): with it on, the
+    // environment's tags are the group's `PropagateAtLaunch` tags, so the
+    // instance Amazon EC2 launches carries them.
+    ConfigurationOption::new(
+        NAMESPACE_LAUNCH_CONFIGURATION,
+        OPTION_LAUNCH_TEMPLATE_TAG_PROPAGATION_ENABLED,
+        CHANGE_SEVERITY_RESTART_ENVIRONMENT,
+        BOOLEAN_FALSE,
+    )
+    .boolean(),
     // aws:autoscaling:updatepolicy:rollingupdate — how a configuration change
     // is rolled out across the group.
     ConfigurationOption::new(
@@ -1444,6 +1476,17 @@ pub const MAX_PUBLISHED_ASG_SIZE: i32 = 10000;
 /// so the two cannot drift apart.
 pub(super) const DEFAULT_MIN_SIZE_VALUE: &str = "1";
 const _: () = assert!(DEFAULT_MIN_SIZE == 1, "MinSize's published default is DEFAULT_MIN_SIZE");
+
+/// `aws:autoscaling:asg` / `MaxSize`'s documented default — "maximum number of
+/// instances you want running", the bound a load-balanced environment's group
+/// carries when the configuration states none. Read by the catalog entry that
+/// publishes it and by the provisioning that configures the group with it
+/// ([`super::environment_capacity`]), so the published default and the group's
+/// own maximum cannot drift apart.
+pub const DEFAULT_MAX_SIZE: i32 = 4;
+/// [`DEFAULT_MAX_SIZE`] as the catalog publishes it.
+pub(super) const DEFAULT_MAX_SIZE_VALUE: &str = "4";
+const _: () = assert!(DEFAULT_MAX_SIZE == 4, "MaxSize's published default is DEFAULT_MAX_SIZE");
 
 /// The options the Amazon SQS daemon of a WORKER environment defines
 /// (`aws:elasticbeanstalk:sqsd`): the queue it reads and how it hands each

@@ -636,6 +636,12 @@ pub(super) const OPTION_DESCRIPTIONS: &[OptionDescription] = &[
     ),
     (
         NAMESPACE_LAUNCH_CONFIGURATION,
+        "LaunchTemplateTagPropagationEnabled",
+        "Whether the environment's tags are propagated to the Amazon EC2 instances its launch \
+         template launches.",
+    ),
+    (
+        NAMESPACE_LAUNCH_CONFIGURATION,
         "RootVolumeIOPS",
         "Input/output operations per second to provision for the root volume attached to each \
          of the environment's instances.",

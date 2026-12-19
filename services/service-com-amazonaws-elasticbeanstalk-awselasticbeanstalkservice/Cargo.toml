@@ -76,6 +76,22 @@ service-common = { path = "../common" }
 # credential speaks for and the user a long-term key belongs to, plus the policy documents
 # in force on each, which is what that gate reads the caller's permissions from.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The account's own Amazon EC2 records. A configuration option value can NAME an EC2
+# resource — the security groups and the key pair the environment's instances launch with,
+# the subnets of its VPC, the instance types its group may launch — and such a reference is
+# resolved against that service's own store before a template or an environment is stored
+# (`state::ec2_resource_options`), so a reference this service accepts is one EC2 can
+# resolve. The environment's own launch template is written through that same store's own
+# writer, and its platform's machine image read out of that store's image catalog
+# (`state::environment_capacity`).
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# The AWS SDK client the environment-provisioning path CREATES the environment's Auto
+# Scaling group with, over the in-process callback (`state::environment_capacity`): the
+# group is what launches the environment's instances, so it is created by the service that
+# OWNS groups rather than written into its store. Only the generated client is needed — the
+# emulator supplies the transport. (The Amazon EC2 launch template the group launches from
+# goes in through that service's own store writer, which is why no EC2 client is needed.)
+aws-sdk-autoscaling = { version = "1", default-features = false }
 # A configuration option's published `Regex` restriction is "the regular expression pattern
 # that a string configuration option value with this restriction must match", so
 # `ValidateConfigurationSettings` matches a desired value against it with a
@@ -131,6 +147,12 @@ proptest = { version = "1", default-features = false, features = ["std", "bit-se
 # them by calling that service in process — and the suite asserts the groups, their
 # retention and their events where a client reads them: in CloudWatch Logs itself.
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
+# Amazon EC2 Auto Scaling is mounted beside Elastic Beanstalk on one engine in the
+# environment-capacity suite, because a launch CREATES the environment's Auto Scaling
+# group there by calling that service in process, and the suite asserts the group and
+# its instances where a client reads them. (Amazon EC2 itself is a dependency of this
+# crate already, so the launch template and the instances need no second entry here.)
+service-com-amazonaws-autoscaling-autoscaling-2011-01-01 = { workspace = true }
 
 [lints]
 workspace = true

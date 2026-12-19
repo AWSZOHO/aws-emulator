@@ -412,9 +412,9 @@ fn notification_message(event: &Event) -> String {
     body
 }
 
-/// An Amazon SNS client over the in-process callback into this same emulator —
-/// the framework's documented seam for calling another emulated service, so no
-/// network client is configured and this crate names no other service's crate.
+/// An Amazon SNS client over the in-process callback into this same emulator,
+/// built the one way this service builds such a client
+/// ([`super::callback_client`]).
 ///
 /// `region` is the environment's own Region, because a publish only reaches
 /// "topics and endpoints in the same Amazon Web Services Region".
@@ -422,22 +422,12 @@ fn sns_client(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
 ) -> ::aws_sdk_sns::Client {
-    let config = ::aws_sdk_sns::Config::builder()
-        .behavior_version(::aws_sdk_sns::config::BehaviorVersion::latest())
-        .http_client(callback.http_client())
-        .credentials_provider(callback.aws_credentials_provider())
-        .region(::aws_sdk_sns::config::Region::new(region.to_string()))
-        .endpoint_url(format!("https://sns.{region}.amazonaws.com"))
-        // The transport is in-process: there is nothing to retry, time out or
-        // watch for a stalled stream, and each of those would need a sleep
-        // implementation this client is not given. The same goes for caching the
-        // identity: the credentials are handed over directly.
-        .retry_config(::aws_sdk_sns::config::retry::RetryConfig::disabled())
-        .timeout_config(::aws_sdk_sns::config::timeout::TimeoutConfig::disabled())
-        .identity_cache(::aws_sdk_sns::config::IdentityCache::no_cache())
-        .stalled_stream_protection(::aws_sdk_sns::config::StalledStreamProtectionConfig::disabled())
-        .build();
-    ::aws_sdk_sns::Client::from_conf(config)
+    super::callback_client::callback_client!(
+        aws_sdk_sns,
+        callback = callback,
+        format!("https://sns.{region}.amazonaws.com"),
+        region
+    )
 }
 
 #[cfg(test)]

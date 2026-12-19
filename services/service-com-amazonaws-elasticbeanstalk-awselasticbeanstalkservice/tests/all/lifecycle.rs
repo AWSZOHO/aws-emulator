@@ -120,6 +120,9 @@ struct Mounts {
     notifications: bool,
     identity: bool,
     log_service: bool,
+    /// Amazon EC2 and Amazon EC2 Auto Scaling, the two services an environment's
+    /// own capacity is created in.
+    compute: bool,
 }
 
 impl Mounts {
@@ -129,6 +132,7 @@ impl Mounts {
         notifications: false,
         identity: false,
         log_service: false,
+        compute: false,
     };
 }
 
@@ -197,6 +201,21 @@ impl Emulator {
         })
     }
 
+    /// A fresh emulator with Amazon EC2 and Amazon EC2 Auto Scaling mounted
+    /// beside Elastic Beanstalk on the SAME engine — which is what the assembled
+    /// emulator does.
+    ///
+    /// A launch CREATES the environment's own capacity in those two services —
+    /// the launch template its instances come up from and the Auto Scaling group
+    /// that launches them — by calling them in process, so a suite that asserts
+    /// the group, its instances or the image they run needs both answering.
+    pub(crate) fn with_compute_services() -> Self {
+        Self::mounting(Mounts {
+            compute: true,
+            ..Mounts::NONE
+        })
+    }
+
     /// The one shared engine the mounted services reach their stores through, for
     /// a suite that has to SEED a record in ANOTHER mounted service's store (the
     /// IAM role and policy a caller is judged on) before driving this service
@@ -244,6 +263,16 @@ impl Emulator {
         if mounts.log_service {
             router.register_service(
                 service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(
+                    Arc::clone(&engine),
+                ),
+            );
+        }
+        if mounts.compute {
+            router.register_service(
+                service_com_amazonaws_ec2_amazonec2::EmulatedService::new(Arc::clone(&engine)),
+            );
+            router.register_service(
+                service_com_amazonaws_autoscaling_autoscaling_2011_01_01::EmulatedService::new(
                     Arc::clone(&engine),
                 ),
             );
