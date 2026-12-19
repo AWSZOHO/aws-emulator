@@ -21,15 +21,15 @@
 //!
 //! SOURCE: the service model declares no shape for the catalog of types the service ships
 //! — it models the asset-type API, not that catalog — so which types a new domain holds,
-//! which metadata form each declares and that the form is required of an asset of the type
-//! are RECORDED behaviour of a managed types search in a freshly created domain. Every
-//! domain holds exactly these, so nothing here is keyed to one request: the forms they
-//! declare are form types the service itself defines, registered in the same domain at the
-//! same instant ([`super::managed_form_types`]).
+//! the revision each is published at, which metadata form each declares and that the form is
+//! required of an asset of the type are RECORDED behaviour of a managed types search in a
+//! freshly created domain. Every domain holds exactly these, so nothing here is keyed to one
+//! request: the forms they declare are form types the service itself defines, registered in
+//! the same domain at the same instant ([`super::managed_form_types`]).
 
 use std::collections::BTreeMap;
 
-use super::{AssetType, AssetTypeForm, AssetTypeRevision, FIRST_REVISION, FIRST_REVISION_NUMBER};
+use super::{AssetType, AssetTypeForm, AssetTypeRevision, FIRST_REVISION};
 
 /// The `createdBy` a type the SERVICE defines reports: the service itself, not a DataZone
 /// user of the caller's domain. Recorded behaviour of a managed asset type.
@@ -45,11 +45,23 @@ pub const MANAGED_CATALOG_DOMAIN_ID: &str = "dzd_amazon_datazone_domain";
 /// behaviour; it satisfies `ProjectId`'s modelled `^[a-zA-Z0-9_-]{1,36}$`.
 pub const MANAGED_CATALOG_PROJECT_ID: &str = "dzd_amazon_datazone_domain_project";
 
-/// One asset type the service defines: the name it is published under, and the metadata
-/// form it declares.
+/// One asset type the service defines: the name it is published under, the revision its
+/// published schema stands at, and the metadata form it declares.
 pub struct ManagedAssetType {
     /// The qualified `TypeName` a read addresses it by.
     pub name: &'static str,
+    /// The revision the service's own catalog PUBLISHES this type at, which is the revision
+    /// a domain registers it at and therefore the one every read of it reports and every
+    /// asset created against it is bound to.
+    ///
+    /// A type the service publishes is revised as the service evolves its schema, and a
+    /// domain registers whatever the catalog stands at rather than a first revision it never
+    /// had — which is why a caller cannot pin such a type to revision one. SOURCE: recorded
+    /// behaviour, like the rest of this catalog; the revision a domain's type registry
+    /// reports for the published type, and [`PUBLISHED_CATALOG_REVISION`] says which entry it
+    /// was recorded for. The service may revise one of its types without the other, so the
+    /// revision is carried per type.
+    pub revision: u32,
     /// The `formName` its one metadata form is reported under — the naming convention the
     /// service's own forms follow, the form type's name with the `amazon.datazone.`
     /// namespace and the `Type` suffix dropped.
@@ -60,6 +72,16 @@ pub struct ManagedAssetType {
     pub form_type_name: &'static str,
 }
 
+/// The revision the published catalog of asset types this emulator mirrors stands at.
+///
+/// The catalog is a snapshot of types the service has revised many times over, so its entries
+/// are registered well past a first revision. SOURCE: this is the revision RECORDED for
+/// `amazon.datazone.GlueTableAssetType`; the catalog's other entry carries it as the
+/// snapshot's revision because no recording states its own, and each entry names its revision
+/// separately ([`ManagedAssetType::revision`]) so a later recording can correct one of them
+/// alone.
+pub const PUBLISHED_CATALOG_REVISION: u32 = 24;
+
 /// Every asset type the service defines, in name order.
 ///
 /// See this module's own documentation for where the catalog comes from. A type is listed
@@ -68,14 +90,19 @@ pub struct ManagedAssetType {
 /// refused on.
 pub const MANAGED_ASSET_TYPES: &[ManagedAssetType] = &[
     ManagedAssetType {
-        // The type an asset imported from a table of the AWS Glue Data Catalog is of.
+        // The type an asset imported from a table of the AWS Glue Data Catalog is of. Its
+        // published revision is the one RECORDED for this type.
         name: "amazon.datazone.GlueTableAssetType",
+        revision: PUBLISHED_CATALOG_REVISION,
         form_name: "GlueTableForm",
         form_type_name: "amazon.datazone.GlueTableFormType",
     },
     ManagedAssetType {
-        // The type an asset imported from a collection of Amazon S3 objects is of.
+        // The type an asset imported from a collection of Amazon S3 objects is of. No
+        // recording states a revision of its own, so it stands at the snapshot's revision
+        // until one does.
         name: "amazon.datazone.S3ObjectCollectionAssetType",
+        revision: PUBLISHED_CATALOG_REVISION,
         form_name: "S3ObjectCollectionForm",
         form_type_name: "amazon.datazone.S3ObjectCollectionFormType",
     },
@@ -99,10 +126,13 @@ pub fn managed_asset_type(name: &str) -> Option<&'static ManagedAssetType> {
 /// service defines ([`MANAGED_ASSET_TYPES`]), keyed the way every asset type of a domain is
 /// (by its name).
 ///
-/// Each is registered at its first revision and at the instant the domain was — the service
-/// registered it as part of creating the domain — and carries the catalog's own ownership
-/// rather than the caller's, so every projection of it reports the service as its creator
-/// and the catalog domain and project as where it came from.
+/// Each is registered at the revision the catalog publishes it at
+/// ([`ManagedAssetType::revision`]) and at the instant the domain was — the service registered
+/// it as part of creating the domain — and carries the catalog's own ownership rather than
+/// the caller's, so every projection of it reports the service as its creator and the catalog
+/// domain and project as where it came from. The registration holds the published revision
+/// alone: a domain registers the type as the catalog publishes it, not a history of revisions
+/// it never served.
 #[must_use]
 pub fn managed_asset_types(domain_id: &str, created_at_ms: i64) -> BTreeMap<String, AssetType> {
     MANAGED_ASSET_TYPES
@@ -117,9 +147,9 @@ pub fn managed_asset_types(domain_id: &str, created_at_ms: i64) -> BTreeMap<Stri
                     origin_domain_id: Some(MANAGED_CATALOG_DOMAIN_ID.to_string()),
                     origin_project_id: Some(MANAGED_CATALOG_PROJECT_ID.to_string()),
                     revisions: BTreeMap::from([(
-                        FIRST_REVISION_NUMBER,
+                        managed.revision,
                         AssetTypeRevision {
-                            revision: FIRST_REVISION_NUMBER,
+                            revision: managed.revision,
                             description: None,
                             forms: BTreeMap::from([(
                                 managed.form_name.to_string(),

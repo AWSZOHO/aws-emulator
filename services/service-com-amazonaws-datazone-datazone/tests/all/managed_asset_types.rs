@@ -40,6 +40,10 @@ const CATALOG_PROJECT: &str = "dzd_amazon_datazone_domain_project";
 struct ManagedCase {
     /// The `AssetTypeIdentifier` a read addresses it by.
     name: &'static str,
+    /// The revision the catalog publishes it at, which is the revision the domain's registry
+    /// holds it at. Read from the catalog itself, so a case asserts the registry rather than
+    /// a literal.
+    revision: String,
     /// The `formName` its one metadata form is reported under.
     form_name: &'static str,
     /// The `FormTypeName` that form must satisfy, itself a form type the service defines.
@@ -47,18 +51,15 @@ struct ManagedCase {
 }
 
 fn managed_cases() -> Vec<ManagedCase> {
-    vec![
-        ManagedCase {
-            name: "amazon.datazone.GlueTableAssetType",
-            form_name: "GlueTableForm",
-            form_type_name: "amazon.datazone.GlueTableFormType",
-        },
-        ManagedCase {
-            name: "amazon.datazone.S3ObjectCollectionAssetType",
-            form_name: "S3ObjectCollectionForm",
-            form_type_name: "amazon.datazone.S3ObjectCollectionFormType",
-        },
-    ]
+    service_com_amazonaws_datazone_datazone::state::MANAGED_ASSET_TYPES
+        .iter()
+        .map(|managed| ManagedCase {
+            name: managed.name,
+            revision: managed.revision.to_string(),
+            form_name: managed.form_name,
+            form_type_name: managed.form_type_name,
+        })
+        .collect()
 }
 
 impl ManagedCase {
@@ -148,7 +149,7 @@ async fn a_new_domain_serves_the_asset_types_the_service_defines() {
         for (member, expected) in [
             ("domainId", domain.clone()),
             ("name", case.name.to_string()),
-            ("revision", "1".to_string()),
+            ("revision", case.revision.clone()),
             ("owningProjectId", CATALOG_PROJECT.to_string()),
             ("originDomainId", CATALOG_DOMAIN.to_string()),
             ("originProjectId", CATALOG_PROJECT.to_string()),
@@ -324,7 +325,7 @@ async fn an_asset_type_the_service_defines_cannot_be_created_or_deleted() {
         let got = dz.call("GET", &asset_type_uri(&domain, case.name), None).await;
         assert_eq!(
             (got.status, got.s("revision"), got.s("createdBy")),
-            (200, "1".to_string(), SYSTEM.to_string()),
+            (200, case.revision.clone(), SYSTEM.to_string()),
             "case {:?}: expected the catalog entry to be untouched, got {} {:?}",
             case.name,
             got.status,

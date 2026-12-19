@@ -14,8 +14,8 @@
 //! 2. A created asset is its own first revision, created by the CALLER, and carries the
 //!    metadata forms the request listed, in order.
 //! 3. A member the request left out is filled from the rule the model states
-//!    (`typeRevision` defaults to the type's first revision) and nothing else is
-//!    invented.
+//!    (`typeRevision` defaults to the revision the domain's registry holds the named
+//!    asset type at) and nothing else is invented.
 //! 4. The preconditions are refused with the operation's own modelled errors: a missing
 //!    domain or project with `ResourceNotFoundException`, an unsettled domain or a
 //!    reused `externalIdentifier` with `ConflictException`, a request naming one form
@@ -46,8 +46,19 @@ struct AssetCase {
     /// project it created.
     body: Value,
     /// What `typeRevision` must come back as: the one the request pinned, or the
-    /// asset type's first revision when it pinned none.
-    expect_type_revision: &'static str,
+    /// revision the named asset type stands at in the domain's registry when it pinned
+    /// none — the first revision for a type the SERVICE defines that no store holds.
+    expect_type_revision: String,
+}
+
+/// The revision the domain's registry holds a type the service PUBLISHES at, read from the
+/// catalog every domain is born holding (`crate::state::MANAGED_ASSET_TYPES`) rather than
+/// written out here, so this expectation follows the registry instead of a literal.
+fn published_revision(type_name: &str) -> String {
+    service_com_amazonaws_datazone_datazone::state::managed_asset_type(type_name)
+        .unwrap_or_else(|| panic!("{type_name} is one of the asset types the service defines"))
+        .revision
+        .to_string()
 }
 
 fn asset_cases() -> Vec<AssetCase> {
@@ -61,7 +72,7 @@ fn asset_cases() -> Vec<AssetCase> {
                 // smithy_query shape="FormTypeName").
                 "typeIdentifier": "amazon.datazone.RelationalTable",
             }),
-            expect_type_revision: "1",
+            expect_type_revision: "1".to_string(),
         },
         AssetCase {
             label: "description, one form and an external identifier",
@@ -76,7 +87,7 @@ fn asset_cases() -> Vec<AssetCase> {
                     "content": "{\"columns\":[{\"columnName\":\"order_id\",\"dataType\":\"bigint\"}]}",
                 }],
             }),
-            expect_type_revision: "1",
+            expect_type_revision: "1".to_string(),
         },
         AssetCase {
             label: "pinned type revision, three forms, glossary terms and a prediction configuration",
@@ -101,9 +112,12 @@ fn asset_cases() -> Vec<AssetCase> {
                     },
                 ],
             }),
-            expect_type_revision: "7",
+            expect_type_revision: "7".to_string(),
         },
         AssetCase {
+            // A type the service PUBLISHES, which every domain is born holding at the
+            // revision the catalog publishes it at — so the asset takes that revision,
+            // not a first revision the registry never held.
             label: "an empty form list and a long description",
             body: json!({
                 "name": "a".repeat(256),
@@ -111,7 +125,7 @@ fn asset_cases() -> Vec<AssetCase> {
                 "description": "d".repeat(2048),
                 "formsInput": [],
             }),
-            expect_type_revision: "1",
+            expect_type_revision: published_revision("amazon.datazone.GlueTableAssetType"),
         },
         AssetCase {
             // `PredictionConfiguration` and its `businessNameGeneration` are both
@@ -124,7 +138,7 @@ fn asset_cases() -> Vec<AssetCase> {
                 "predictionConfiguration": { "businessNameGeneration": {} },
                 "formsInput": [{ "formName": "OnlyAName" }],
             }),
-            expect_type_revision: "1",
+            expect_type_revision: "1".to_string(),
         },
     ]
 }
@@ -225,7 +239,7 @@ async fn created_assets_are_persisted_and_reported_by_get_asset() {
         );
         assert_eq!(
             answer.s("typeRevision"),
-            case.expect_type_revision,
+            case.expect_type_revision.as_str(),
             "case {:?}: unexpected typeRevision",
             case.label
         );
