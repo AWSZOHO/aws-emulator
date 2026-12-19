@@ -306,7 +306,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             cluster_state, forces_termination_protection, implied_instance_group_configs,
             primary_node_count, validate_instance_group_config, AuditOutcome, ClusterRecord,
             ClusterStatusRecord, InstanceFleetRecord, InstanceGroupRecord, InstancesRecord,
-            StepRecord, CLUSTER_PHASE_SPAN, DEFAULT_STEP_CONCURRENCY_LEVEL, MAX_CLUSTERS,
+            StepRecord, CLUSTER_BRING_UP_SPAN, CLUSTER_PHASE_SPAN, DEFAULT_STEP_CONCURRENCY_LEVEL,
+            MAX_CLUSTERS,
             MAX_INSTANCE_FLEETS_PER_CLUSTER, MAX_INSTANCE_GROUPS_PER_CLUSTER,
             MAX_STEPS_PER_JOB_FLOW,
         };
@@ -902,7 +903,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ready_date_time: None,
                 end_date_time: None,
                 bootstrapping_due_at: Some(now + CLUSTER_PHASE_SPAN),
-                ready_due_at: Some(now + CLUSTER_PHASE_SPAN + CLUSTER_PHASE_SPAN),
+                ready_due_at: Some(now + CLUSTER_BRING_UP_SPAN),
                 terminated_due_at: None,
             },
             steps,

@@ -1832,18 +1832,27 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// observes the transient state, and it is stored as a due instant — nothing sleeps.
 pub const TRANSITION_SPAN: Duration = Duration::from_millis(500);
 
-/// How long a new cluster spends in EACH phase of coming up: `STARTING` while the cluster's
-/// Amazon EC2 capacity is provisioned, and then `BOOTSTRAPPING` while its bootstrap actions
-/// run — "a list of bootstrap actions to run before Hadoop starts on the cluster nodes"
-/// (`RunJobFlow$BootstrapActions` doc, Smithy model) — after which the cluster is ready and
-/// its steps can run.
+/// How long a new cluster takes to come up ALTOGETHER: the whole walk from the launch to the
+/// cluster reporting itself ready, through the two phases of coming up — `STARTING` while its
+/// Amazon EC2 capacity is provisioned, and then `BOOTSTRAPPING` while its bootstrap actions run
+/// ("a list of bootstrap actions to run before Hadoop starts on the cluster nodes",
+/// `RunJobFlow$BootstrapActions` doc, Smithy model) — after which its steps can run.
 ///
-/// CHOSEN, not documented: the real service spends minutes on each phase, since it acquires
-/// real instances. It is one span PER PHASE rather than one for the whole launch because
-/// each phase is a state of its own a client reads and waits on, and it is deliberately
-/// long enough that a client polling `DescribeCluster` right after `RunJobFlow` observes
-/// the cluster before it is ready. Stored as a due instant — nothing sleeps.
-pub const CLUSTER_PHASE_SPAN: Duration = Duration::from_secs(3);
+/// CHOSEN, not documented: the real service spends minutes on it, since it acquires real
+/// instances. It is ONE span for the whole bring-up, because that is the single transition the
+/// clock owes a launch and the one a client polls for, and the capacity it waits on is up a far
+/// shorter span after the launch ([`TRANSITION_SPAN`], what one instance group, fleet and
+/// instance takes): a cluster that spent this span in each phase in turn would take twice the
+/// transition it owes, and a client polling inside its own window would not see it leave
+/// provisioning. Stored as a due instant — nothing sleeps.
+pub const CLUSTER_BRING_UP_SPAN: Duration = Duration::from_secs(3);
+
+/// How long a new cluster spends in EACH of those two phases: half the bring-up, so a client
+/// polling `DescribeCluster` right after `RunJobFlow` observes the cluster coming up through
+/// both states the model names for it — neither phase is zero — and the two together are the
+/// one span the whole bring-up takes ([`CLUSTER_BRING_UP_SPAN`]).
+pub const CLUSTER_PHASE_SPAN: Duration =
+    Duration::from_millis(CLUSTER_BRING_UP_SPAN.as_millis() as u64 / 2);
 
 /// The least a step occupies one of its cluster's concurrency slots for: the span between the
 /// `Status.Timeline.StartDateTime` and the `EndDateTime` of a step whose own work states no
