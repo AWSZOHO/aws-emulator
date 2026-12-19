@@ -621,7 +621,7 @@ async fn a_restored_database_is_still_bounded_by_the_engines_storage_limit() {
         "bound-dst-wg",
         "dev",
         "CREATE TABLE bulk AS WITH RECURSIVE counter(x) AS (SELECT 1 UNION ALL \
-         SELECT x + 1 FROM counter WHERE x < 400) SELECT x, randomblob(900000) AS pad \
+         SELECT x + 1 FROM counter WHERE x < 700) SELECT x, randomblob(900000) AS pad \
          FROM counter",
     )
     .await;

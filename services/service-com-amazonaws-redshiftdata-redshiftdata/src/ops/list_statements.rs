@@ -313,9 +313,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn statement_data(statement: &Statement) -> StatementData {
     StatementData {
         id: statement.id.clone(),
+        // "The SQL statement": the text of the one statement a single
+        // submission ran, and of the statements a BATCH ran together.
         query_string: statement.query_string(),
-        // `QueryStrings` carries a batch request's statements; a single
-        // `ExecuteStatement` submits exactly one, reported as `QueryString`.
+        // `QueryStrings` carries a batch request's statements one by one —
+        // "each query string in the array corresponds to one of the queries in
+        // a batch query request"; a single `ExecuteStatement` submits exactly
+        // one, so it reports no array.
         query_strings: statement.query_strings(),
         secret_arn: statement.secret_arn.clone(),
         status: Some(statement.status.as_str().to_string()),

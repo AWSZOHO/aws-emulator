@@ -43,11 +43,13 @@ const HIDDEN_COLUMN_WIDTH: u64 = 8;
 /// The most blocks one column of one table can be reported as holding.
 ///
 /// A column cannot really occupy more of the engine's storage than the whole
-/// database may ([`super::MAX_DATABASE_PAGES`] pages of 4 KiB, which is 256 MiB
-/// and so this many blocks of [`BLOCK_BYTES`]), so a declared width multiplied
-/// by a row count that would exceed it is held here — what is reported stays
+/// database may ([`super::MAX_DATABASE_PAGES`] pages of
+/// [`super::capture::ENGINE_PAGE_BYTES`]), so a declared width multiplied by a
+/// row count that would exceed it is held here — what is reported stays
 /// something this engine could really be storing.
-const MAX_BLOCKS_PER_COLUMN: i64 = 256;
+const MAX_BLOCKS_PER_COLUMN: i64 = super::MAX_DATABASE_PAGES
+    * super::capture::ENGINE_PAGE_BYTES
+    / (BLOCK_BYTES as i64);
 
 /// The slices one node of a provisioned cluster has.
 ///

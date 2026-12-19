@@ -270,13 +270,27 @@ pub fn holds_objects_under(plane: &DataPlane, address: &ObjectAddress) -> bool {
     })
 }
 
-/// Write `objects` — each a key and its bytes — into `bucket` through the object
-/// store's own write path, so what this writes is what that service then serves.
+/// One object a statement writes: its key, its bytes, and the media type it is
+/// stored under — the type of the FORMAT that object was written in, which may
+/// differ between the objects of one statement (an export's data object and the
+/// manifest that lists it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenObject {
+    /// The key the object is written under.
+    pub key: String,
+    /// Its bytes.
+    pub body: Vec<u8>,
+    /// The media type it is stored under.
+    pub content_type: &'static str,
+}
+
+/// Write `objects` into `bucket` through the object store's own write path, so
+/// what this writes is what that service then serves.
 pub fn write_objects(
     plane: &DataPlane,
     role_arn: Option<&str>,
     bucket: &str,
-    objects: &[(String, Vec<u8>)],
+    objects: &[WrittenObject],
 ) -> Result<(), S3Failure> {
     let store = plane.objects.as_ref().ok_or(S3Failure::Unreachable)?;
     if objects.len() > MAX_TRANSFER_OBJECTS {
@@ -285,21 +299,21 @@ pub fn write_objects(
              statement of this emulator writes"
         )));
     }
-    let bytes: usize = objects.iter().map(|(_, body)| body.len()).sum();
+    let bytes: usize = objects.iter().map(|object| object.body.len()).sum();
     if bytes > MAX_TRANSFER_BYTES {
         return Err(too_much(format!(
             "this statement would write more than the {MAX_TRANSFER_BYTES} bytes one statement \
              of this emulator writes"
         )));
     }
-    for (key, _) in objects {
+    for object in objects {
         authorize(
             plane,
             role_arn,
             OBJECT_WRITE_ACTION,
             &ObjectAddress {
                 bucket: bucket.to_string(),
-                key: key.clone(),
+                key: object.key.clone(),
             },
         )?;
     }
@@ -307,14 +321,12 @@ pub fn write_objects(
     if held.bucket(bucket).is_none() {
         return Err(S3Failure::NoSuchBucket);
     }
-    for (key, body) in objects {
+    for object in objects {
         let stored = ::service_com_amazonaws_s3_amazons3::state::Object::stored(
-            body.clone(),
-            // The objects an export writes are text, which is what the engine
-            // writes them as.
-            Some(EXPORTED_CONTENT_TYPE.to_string()),
+            object.body.clone(),
+            Some(object.content_type.to_string()),
         );
-        let written = held.put_object(bucket, key, stored);
+        let written = held.put_object(bucket, &object.key, stored);
         if !matches!(
             written,
             Some(
@@ -326,16 +338,13 @@ pub fn write_objects(
             // the export did NOT write what it was asked to, and says so rather
             // than reporting objects nothing holds.
             return Err(too_much(format!(
-                "the object store would not take the object {key} this statement writes"
+                "the object store would not take the object {} this statement writes",
+                object.key
             )));
         }
     }
     Ok(())
 }
-
-/// The media type the objects an export writes carry: they are the delimited
-/// text an `UNLOAD` renders.
-const EXPORTED_CONTENT_TYPE: &str = "text/plain";
 
 /// Report that a statement names more data than one statement of this emulator
 /// moves.

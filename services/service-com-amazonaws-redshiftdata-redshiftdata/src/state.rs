@@ -114,6 +114,9 @@ pub mod table_owners;
 /// `UNLOAD`: the objects an export writes to Amazon S3, and its manifest.
 pub mod unload_export;
 
+/// The PARQUET object an `UNLOAD … FORMAT AS PARQUET` writes.
+mod unload_parquet;
+
 /// Spectrum: an external schema bound to a Glue database, and the rows its
 /// tables serve out of Amazon S3.
 pub mod external_schemas;
@@ -632,25 +635,29 @@ const MAX_BOUND_PARAMETERS: i32 = 999;
 
 /// `PRAGMA max_page_count`: the engine's own storage bound, in pages, applied to
 /// BOTH schemas a statement can write — `main` and `temp`. At SQLite's default
-/// 4 KiB page this is 256 MiB each, so a statement that builds a huge table, or
-/// a huge TEMP table, runs out of database rather than out of the host's memory.
+/// 4 KiB page ([`capture::ENGINE_PAGE_BYTES`]) this is 512 MiB each, so a
+/// statement that builds a huge table, or a huge TEMP table, runs out of
+/// database rather than out of the host's memory.
 ///
-/// It has to admit the tables a Data API caller really builds: the service's own
-/// documented ceiling on what ONE query may answer with is 100 MB, so a caller
-/// paging through a large result set has a table of that order to build first,
-/// and a bound below it would refuse work the real service serves. What bounds
-/// the TOTAL across the databases a caller can open is the engine's allocator
-/// ceiling ([`MAX_ENGINE_HEAP_BYTES`]), which is process-wide.
-const MAX_DATABASE_PAGES: i64 = 65_536;
+/// It has to admit the tables a Data API caller really builds: a caller loading
+/// a realistic volume of rows writes a few hundred megabytes in ONE statement —
+/// the service's own documented ceiling on what one query may ANSWER with is 100
+/// MB, and the table paged through to answer that is larger still — and a value
+/// wider than the engine stores on one page is spread over overflow pages, so
+/// the pages a table occupies are rather more than the bytes its rows carry. A
+/// bound below that refuses work the real service serves. What bounds the TOTAL
+/// across the databases a caller can open is the engine's allocator ceiling
+/// ([`MAX_ENGINE_HEAP_BYTES`]), which is process-wide.
+const MAX_DATABASE_PAGES: i64 = 131_072;
 
 /// `PRAGMA hard_heap_limit`: the ceiling on what the SQL engine may allocate.
 /// The page counts above bound each schema; this bounds the allocator itself, so
 /// aggregate engine memory is capped however many databases are open and
 /// whatever a statement does inside one. Above the per-schema bound, so one
-/// database may really fill the pages it is allowed, and far below it times
-/// [`MAX_OPEN_DATABASES`], so the databases a caller opens cannot add up to the
-/// host's memory.
-const MAX_ENGINE_HEAP_BYTES: i64 = 1024 * 1024 * 1024;
+/// database may really fill the pages it is allowed while still sorting a result
+/// of that size in `temp`, and far below it times [`MAX_OPEN_DATABASES`], so the
+/// databases a caller opens cannot add up to the host's memory.
+const MAX_ENGINE_HEAP_BYTES: i64 = 2 * 1024 * 1024 * 1024;
 
 /// How many distinct connection targets and database names may be open at once.
 /// The key is caller-chosen, so without this bound a caller could make the
@@ -1480,6 +1487,11 @@ pub struct Execution {
     /// completion then leaves that statement as the execution left it rather
     /// than applying one outcome twice.
     reported: bool,
+    /// Whether this is a CONNECTION that never opened rather than a query the
+    /// engine refused ([`connection_failures`]): no statement of the submission
+    /// ran, so the failure belongs to the submission and not to one of its
+    /// queries.
+    connection_refused: bool,
 }
 
 /// What one statement did to the CONNECTION it ran on: the temporary relations
@@ -1544,6 +1556,7 @@ impl Execution {
             catalogue: Vec::new(),
             connection: ConnectionOutcome::default(),
             reported: false,
+            connection_refused: false,
         }
     }
 
@@ -1568,6 +1581,7 @@ impl Execution {
             catalogue: Vec::new(),
             connection: ConnectionOutcome::default(),
             reported: false,
+            connection_refused: false,
         }
     }
 
@@ -1724,9 +1738,15 @@ pub fn unreported_executions(statements: usize) -> Vec<Execution> {
 /// fails: a statement naming a database the warehouse does not hold is admitted
 /// like any other and then fails with the backend's own message for a database
 /// that is not there, rather than running against a database nobody created.
+/// Each entry is marked as the connection's failure rather than a query's, so a
+/// BATCH reports the line the connection ended on instead of summarising
+/// statements that never ran ([`batch_outcome`]).
 pub fn connection_failures(statements: usize, message: &str) -> Vec<Execution> {
     (0..statements)
-        .map(|_| Execution::failed(message.to_string()))
+        .map(|_| Execution {
+            connection_refused: true,
+            ..Execution::failed(message.to_string())
+        })
         .collect()
 }
 
@@ -2085,6 +2105,7 @@ fn run_sql(
             catalogue,
             connection,
             reported: false,
+            connection_refused: false,
         },
         Ok(Produced::Affected(rows)) => Execution {
             status: StatementStatus::Finished,
@@ -2103,6 +2124,7 @@ fn run_sql(
             catalogue,
             connection,
             reported: false,
+            connection_refused: false,
         },
         Err(failure) => Execution {
             status: StatementStatus::Failed,
@@ -2125,6 +2147,7 @@ fn run_sql(
             // took is held.
             connection,
             reported: false,
+            connection_refused: false,
         },
     }
 }
@@ -2769,6 +2792,11 @@ fn analyse_compression(
 
 /// `UNLOAD`: run the query the statement carries and write its rows to Amazon
 /// S3.
+///
+/// The rows it WROTE are the export's own count and not the statement's:
+/// `ResultRows` is "either the number of rows returned from the SQL statement or
+/// the number of rows affected", and the rows an export wrote to Amazon S3 are
+/// neither — exactly as a `COPY`'s ingested rows are neither ([`copy_into`]).
 fn unload_from(
     database: &mut Database,
     unload: &warehouse_statements::UnloadStatement,
@@ -2778,7 +2806,7 @@ fn unload_from(
     // the relations it references are put on the engine first.
     prepare_references(database, plane, &unload.query)?;
     match unload_export::export(&database.connection, plane, unload) {
-        Ok(exported) => Ok(Produced::Affected(exported.rows)),
+        Ok(_exported) => Ok(Produced::Affected(NO_REPORTED_ROWS)),
         Err(unload_export::ExportFailure::Objects(failure)) => {
             Err(ExecutionFailure::Warehouse(failure.message()))
         }
@@ -4686,8 +4714,10 @@ fn batch_outcome(executions: &[Execution]) -> Execution {
         // WHICH of its statements failed, which is what a batch has to report
         // instead of one statement's engine message: a batch is not itself a
         // query, so it has no message of its own, and each statement of it
-        // reports the engine's own words for itself.
-        error: failed_sub_queries(executions),
+        // reports the engine's own words for itself. A batch whose CONNECTION
+        // never opened reports that connection's own line instead: no statement
+        // of it ran, so there is no failed query to summarise.
+        error: refused_connection(executions).or_else(|| failed_sub_queries(executions)),
         duration_nanos: executions.iter().fold(0_i64, |total, execution| {
             total.saturating_add(execution.duration_nanos)
         }),
@@ -4710,7 +4740,26 @@ fn batch_outcome(executions: &[Execution]) -> Execution {
         // The batch's own outcome is recorded by the completion that computes
         // it, never while the batch is still running.
         reported: false,
+        // Whether the CONNECTION is what failed is a property of the statements'
+        // executions, read off them above rather than carried on the batch.
+        connection_refused: false,
     }
+}
+
+/// The `Error` a submission whose CONNECTION never opened reports: the line the
+/// connection attempt ended on, as the backend wrote it.
+///
+/// Every statement of such a submission carries that one line
+/// ([`connection_failures`]) because none of them ran — a login the warehouse
+/// refused, a database it does not hold — so what the submission reports is the
+/// connection's failure and not which of its queries failed. `None` as soon as
+/// any statement really reached the engine, and for a submission with no
+/// statements at all.
+fn refused_connection(executions: &[Execution]) -> Option<String> {
+    if executions.is_empty() || !executions.iter().all(|execution| execution.connection_refused) {
+        return None;
+    }
+    executions.first().and_then(|execution| execution.error.clone())
 }
 
 /// The `Error` a BATCH reports: the statements of it the engine REFUSED, by the

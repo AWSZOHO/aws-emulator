@@ -456,12 +456,14 @@ async fn a_batch_statement_reports_the_batch_id_and_its_results_live_per_stateme
                 "case {label}: statement {position} must report the batch's Id, got \
                  {described_sub}"
             );
-            // The record is the batch's own, so it carries no single
-            // QueryString; the addressed statement's text is read off the
-            // SubStatements entry the address narrows the list to.
-            assert!(
-                described_sub.get("QueryString").is_none(),
-                "case {label}: a batch record has no single QueryString, got {described_sub}"
+            // The record is the batch's own, so its QueryString is the batch's:
+            // its statements run together. The addressed statement's own text is
+            // read off the SubStatements entry the address narrows the list to.
+            assert_eq!(
+                described_sub["QueryString"],
+                json!(sqls.concat()),
+                "case {label}: a batch record reports the batch's QueryString, got \
+                 {described_sub}"
             );
             let narrowed = list(&described_sub, "SubStatements");
             assert_eq!(

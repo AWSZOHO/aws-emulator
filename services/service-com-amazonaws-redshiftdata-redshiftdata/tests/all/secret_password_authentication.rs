@@ -491,8 +491,10 @@ async fn a_submitted_statement_fails_on_credentials_the_warehouse_refuses() {
             "case {operation}: a statement whose credentials the warehouse refuses must fail, \
              got {refused}"
         );
-        // A batch reports its own summary and carries the backend's line on each
-        // statement of it; a single submission carries it itself.
+        // Every statement of the submission carries the backend's line, and so
+        // does the submission itself: no statement of a batch whose connection
+        // was refused ever ran, so the batch reports that refusal rather than a
+        // summary of its queries.
         let reported: Vec<String> = match refused["SubStatements"].as_array() {
             Some(statements) => statements
                 .iter()
@@ -504,6 +506,12 @@ async fn a_submitted_statement_fails_on_credentials_the_warehouse_refuses() {
             !reported.is_empty() && reported.iter().all(|error| *error == expected),
             "case {operation}: every statement must carry the backend's fatal line \
              {expected:?}, got {reported:?} in {refused}"
+        );
+        assert_eq!(
+            refused["Error"].as_str(),
+            Some(expected.as_str()),
+            "case {operation}: the submission itself must report the login the warehouse \
+             refused, got {refused}"
         );
 
         let served = warehouse

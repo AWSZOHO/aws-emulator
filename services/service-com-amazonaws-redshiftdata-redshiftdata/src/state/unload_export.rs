@@ -24,7 +24,8 @@
 //!   is what lets it.
 
 use super::data_plane::DataPlane;
-use super::object_store::{self, S3Failure};
+use super::object_store::{self, S3Failure, WrittenObject};
+use super::unload_parquet::{self, PARQUET_CONTENT_TYPE, PARQUET_EXTENSION};
 use super::warehouse_statements::{DataFormat, UnloadStatement};
 
 /// What an export that did not write its objects ran into.
@@ -49,8 +50,9 @@ impl From<rusqlite::Error> for ExportFailure {
 /// What an export wrote.
 #[derive(Debug, Default)]
 pub struct Exported {
-    /// How many rows it wrote, which is what the statement reports as the rows
-    /// it affected.
+    /// How many rows it wrote to Amazon S3. Neither rows the statement returned
+    /// nor rows it affected, so the statement reports none of either (see
+    /// `state::unload_from`).
     pub rows: i64,
     /// The keys it wrote, in the order it wrote them.
     pub keys: Vec<String>,
@@ -59,11 +61,15 @@ pub struct Exported {
 /// What an `UNLOAD` whose destination already holds objects reports.
 ///
 /// The engine's own wording for it, which names the option that would let the
-/// export overwrite them.
-pub fn destination_not_empty_message() -> String {
-    "ERROR: Specified unload destination on S3 is not empty. Consider using a different bucket / \
-     prefix, manually removing the target files in S3, or using the ALLOWOVERWRITE option."
-        .to_string()
+/// export overwrite them, followed by the context line naming the path prefix
+/// the export would have written under — the destination the statement gave it,
+/// and the objects beneath it.
+pub fn destination_not_empty_message(destination: &str) -> String {
+    format!(
+        "ERROR: Specified unload destination on S3 is not empty. Consider using a different bucket \
+         / prefix, manually removing the target files in S3, or using the ALLOWOVERWRITE \
+         option.\ncontext:   Path prefix: {destination}*"
+    )
 }
 
 /// Carry out one `UNLOAD` on `connection`.
@@ -79,18 +85,30 @@ pub fn export(
     // Asked BEFORE the query runs, as the real service asks it: an export that
     // would overwrite objects writes nothing and says so.
     if !statement.allow_overwrite && object_store::holds_objects_under(plane, &address) {
-        return Err(ExportFailure::Refused(destination_not_empty_message()));
+        return Err(ExportFailure::Refused(destination_not_empty_message(
+            &statement.destination,
+        )));
     }
-    let (body, written) = rendered_body(connection, statement)?;
+    let (body, written) = exported_object(connection, statement)?;
     let data_key = format!(
         "{}{SLICE_PREFIX}{}",
         address.key,
-        statement.extension.clone().unwrap_or_default()
+        object_extension(statement)
     );
-    let mut objects: Vec<(String, Vec<u8>)> = vec![(data_key.clone(), body.into_bytes())];
+    let mut objects: Vec<WrittenObject> = vec![WrittenObject {
+        key: data_key,
+        body,
+        content_type: content_type(statement),
+    }];
     if statement.manifest {
+        // The manifest is a document of its own: "a text file in JSON format",
+        // whatever format the data objects it lists were written in.
         let manifest = manifest(&address.bucket, &objects);
-        objects.push((format!("{}manifest", address.key), manifest.into_bytes()));
+        objects.push(WrittenObject {
+            key: format!("{}manifest", address.key),
+            body: manifest.into_bytes(),
+            content_type: MANIFEST_CONTENT_TYPE,
+        });
     }
     object_store::write_objects(
         plane,
@@ -101,8 +119,53 @@ pub fn export(
     .map_err(ExportFailure::Objects)?;
     Ok(Exported {
         rows: written,
-        keys: objects.into_iter().map(|(key, _)| key).collect(),
+        keys: objects.into_iter().map(|object| object.key).collect(),
     })
+}
+
+/// The file extension each written object's name ends with: the one `EXTENSION`
+/// named, and otherwise the extension the FORMAT is written under — `.parquet`
+/// for the columnar format, and none for the text forms, which Amazon Redshift
+/// writes without one.
+fn object_extension(statement: &UnloadStatement) -> String {
+    if let Some(extension) = statement.extension.clone() {
+        return extension;
+    }
+    match statement.format {
+        DataFormat::Parquet => PARQUET_EXTENSION.to_string(),
+        DataFormat::Csv | DataFormat::Delimited | DataFormat::Json => String::new(),
+    }
+}
+
+/// The media type the written objects carry: the columnar format's own, and the
+/// text one for the forms an export renders as text.
+fn content_type(statement: &UnloadStatement) -> &'static str {
+    match statement.format {
+        DataFormat::Parquet => PARQUET_CONTENT_TYPE,
+        DataFormat::Csv | DataFormat::Delimited | DataFormat::Json => EXPORTED_CONTENT_TYPE,
+    }
+}
+
+/// The media type the objects a TEXT export writes carry: they are the delimited
+/// text an `UNLOAD` renders.
+const EXPORTED_CONTENT_TYPE: &str = "text/plain";
+
+/// The media type the manifest carries: "the manifest file is a text file in
+/// JSON format".
+const MANIFEST_CONTENT_TYPE: &str = "application/json";
+
+/// The body of the one data object this export writes, and how many rows it
+/// carries: the columnar object for `FORMAT AS PARQUET`, and the rendered text
+/// for the delimited, CSV and JSON forms.
+fn exported_object(
+    connection: &rusqlite::Connection,
+    statement: &UnloadStatement,
+) -> Result<(Vec<u8>, i64), ExportFailure> {
+    if statement.format == DataFormat::Parquet {
+        return unload_parquet::object(connection, statement);
+    }
+    let (body, written) = rendered_body(connection, statement)?;
+    Ok((body.into_bytes(), written))
 }
 
 /// The name one slice's data object carries after the statement's own prefix:
@@ -145,10 +208,7 @@ fn rendered_body(
         // nothing still costs a line, so a query that produces them without end
         // is stopped by the row count.
         if written >= exported_row_bound() {
-            return Err(too_much(format!(
-                "this export would write more than the {MAX_EXPORTED_ROWS} rows one statement of \
-                 this emulator writes"
-            )));
+            return Err(too_many_rows());
         }
         let mut values: Vec<Option<String>> = Vec::with_capacity(width);
         // What the row has cost so far, counted from the body it will be
@@ -187,10 +247,19 @@ fn rendered_body(
 }
 
 /// What an export that would write more than one statement moves reports.
-fn oversized() -> ExportFailure {
+pub(super) fn oversized() -> ExportFailure {
     too_much(format!(
         "this export would write more than the {} bytes one statement of this emulator writes",
         object_store::MAX_TRANSFER_BYTES
+    ))
+}
+
+/// What an export of more rows than one statement of this emulator writes
+/// reports.
+pub(super) fn too_many_rows() -> ExportFailure {
+    too_much(format!(
+        "this export would write more than the {MAX_EXPORTED_ROWS} rows one statement of this \
+         emulator writes"
     ))
 }
 
@@ -201,7 +270,7 @@ fn too_much(detail: String) -> ExportFailure {
 }
 
 /// [`MAX_EXPORTED_ROWS`] as the counter compares against it.
-fn exported_row_bound() -> i64 {
+pub(super) fn exported_row_bound() -> i64 {
     i64::try_from(MAX_EXPORTED_ROWS).unwrap_or(i64::MAX)
 }
 
@@ -209,7 +278,7 @@ fn exported_row_bound() -> i64 {
 /// engine's own buffer without copying it: a text or a blob its own length (a
 /// blob is written hexadecimal, so twice its bytes), and a number the digits it
 /// renders as.
-fn value_bytes(value: rusqlite::types::ValueRef<'_>) -> usize {
+pub(super) fn value_bytes(value: rusqlite::types::ValueRef<'_>) -> usize {
     match value {
         rusqlite::types::ValueRef::Null => 0,
         rusqlite::types::ValueRef::Integer(_) | rusqlite::types::ValueRef::Real(_) => {
@@ -290,13 +359,13 @@ fn json_line(columns: &[String], values: &[Option<String>], null: &str) -> Strin
 /// file that was written to Amazon S3", with the byte count of each
 /// (`meta.content_length`), which is what lets a reader fetch the parts and
 /// reassemble the unloaded result.
-fn manifest(bucket: &str, objects: &[(String, Vec<u8>)]) -> String {
+fn manifest(bucket: &str, objects: &[WrittenObject]) -> String {
     let entries: Vec<::serde_json::Value> = objects
         .iter()
-        .map(|(key, body)| {
+        .map(|object| {
             ::serde_json::json!({
-                "url": format!("s3://{bucket}/{key}"),
-                "meta": {"content_length": body.len()},
+                "url": format!("s3://{bucket}/{}", object.key),
+                "meta": {"content_length": object.body.len()},
             })
         })
         .collect();

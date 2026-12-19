@@ -86,6 +86,10 @@ pub enum DataFormat {
     /// `JSON`: one JSON object per record, mapped to the table's columns by
     /// name (`JSON 'auto'`).
     Json,
+    /// `PARQUET`: the columnar format an `UNLOAD` writes, "in Apache Parquet
+    /// format" — a format an export WRITES and this engine's loader does not
+    /// read, so no `COPY` is read as naming it.
+    Parquet,
 }
 
 /// `COPY`, as the caller wrote it.
@@ -181,7 +185,9 @@ impl CopyStatement {
         }
         match self.format {
             DataFormat::Csv => DEFAULT_CSV_DELIMITER,
-            DataFormat::Delimited | DataFormat::Json => DEFAULT_DELIMITED_DELIMITER,
+            DataFormat::Delimited | DataFormat::Json | DataFormat::Parquet => {
+                DEFAULT_DELIMITED_DELIMITER
+            }
         }
     }
 }
@@ -261,7 +267,9 @@ impl UnloadStatement {
         }
         match self.format {
             DataFormat::Csv => DEFAULT_CSV_DELIMITER,
-            DataFormat::Delimited | DataFormat::Json => DEFAULT_DELIMITED_DELIMITER,
+            DataFormat::Delimited | DataFormat::Json | DataFormat::Parquet => {
+                DEFAULT_DELIMITED_DELIMITER
+            }
         }
     }
 }
@@ -520,6 +528,17 @@ fn unload(tokens: &[Token]) -> Option<WarehouseStatement> {
 fn unload_option<'a>(statement: &mut UnloadStatement, tokens: &'a [Token]) -> Option<&'a [Token]> {
     let head = tokens.first()?;
     if let Some(rest) = value_clause(tokens, "iam_role") {
+        // "IAM_ROLE { default | 'arn:aws:iam::<account-id>:role/<role-name>' }":
+        // `default` names the role the WAREHOUSE itself holds as its default
+        // rather than one the statement names, and this emulator resolves no
+        // such role, so the export is made under no named role — which is the
+        // same thing a statement authorizing another way reports, and leaves
+        // the write to be decided as every call this emulator could get no
+        // answer about is ([`super::object_store`]).
+        if is_keyword(rest.first()?, "default") {
+            statement.role_arn = None;
+            return rest.get(1..);
+        }
         statement.role_arn = Some(literal(rest.first()?)?);
         return rest.get(1..);
     }
@@ -540,12 +559,18 @@ fn unload_option<'a>(statement: &mut UnloadStatement, tokens: &'a [Token]) -> Op
         return rest.get(1..);
     }
     if let Some(rest) = value_clause(tokens, "format") {
-        let (format, rest) = data_format(rest)?;
+        let (format, rest) = unload_format(rest)?;
         statement.format = format;
         return Some(rest);
     }
     if is_keyword(head, "csv") {
         statement.format = DataFormat::Csv;
+        return tokens.get(1..);
+    }
+    // "[ FORMAT [ AS ] ] { CSV | PARQUET | JSON }": each format keyword stands
+    // on its own as well as after `FORMAT`.
+    if is_keyword(head, "parquet") {
+        statement.format = DataFormat::Parquet;
         return tokens.get(1..);
     }
     if is_keyword(head, "manifest") {
@@ -576,10 +601,10 @@ fn unload_option<'a>(statement: &mut UnloadStatement, tokens: &'a [Token]) -> Op
     }
     // `CLEANPATH` deletes the objects already at the destination, and this
     // emulator does not delete a caller's objects as a side effect of an
-    // export; a compression, a columnar format, `FIXEDWIDTH`, `ESCAPE`,
-    // `ENCRYPTED`, `MAXFILESIZE`, `ROWGROUPSIZE` and `PARTITION BY` each change
-    // what is written. None of them is read, so a statement naming one is left
-    // to the engine rather than exported as if it had been honoured.
+    // export; a compression, `FIXEDWIDTH`, `ESCAPE`, `ENCRYPTED`,
+    // `MAXFILESIZE`, `ROWGROUPSIZE` and `PARTITION BY` each change what is
+    // written. None of them is read, so a statement naming one is left to the
+    // engine rather than exported as if it had been honoured.
     None
 }
 
@@ -1517,6 +1542,21 @@ fn switch_clause<'a>(tokens: &'a [Token], keyword: &str) -> Option<&'a [Token]> 
         return rest.get(1..);
     }
     Some(rest)
+}
+
+/// `FORMAT [AS] { CSV | PARQUET | JSON }` of an `UNLOAD`, after the keyword and
+/// its noise word.
+///
+/// An export WRITES the rows, so it writes the columnar format as well: the
+/// object is written by the Apache Parquet implementation this crate links
+/// ([`super::unload_parquet`]). A `COPY` reading that format would have to parse
+/// it back into a table and does not, which is why [`data_format`] still leaves
+/// it unread.
+fn unload_format(tokens: &[Token]) -> Option<(DataFormat, &[Token])> {
+    if is_keyword(tokens.first()?, "parquet") {
+        return Some((DataFormat::Parquet, tokens.get(1..)?));
+    }
+    data_format(tokens)
 }
 
 /// `FORMAT [AS] { CSV | JSON … }`, after the keyword and its noise word: the

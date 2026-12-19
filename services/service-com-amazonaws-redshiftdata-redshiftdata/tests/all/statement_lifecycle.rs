@@ -1959,7 +1959,7 @@ async fn statements_outside_the_engine_s_bounds_are_interrupted_or_refused() {
             // bound is reached in few rows rather than many.
             "a table larger than the database may hold",
             "CREATE TABLE bulk AS WITH RECURSIVE counter(x) AS (SELECT 1 UNION ALL \
-             SELECT x + 1 FROM counter WHERE x < 400) SELECT x, randomblob(900000) AS pad \
+             SELECT x + 1 FROM counter WHERE x < 700) SELECT x, randomblob(900000) AS pad \
              FROM counter"
                 .to_string(),
         ),
@@ -1968,7 +1968,7 @@ async fn statements_outside_the_engine_s_bounds_are_interrupted_or_refused() {
             // puts on the process heap and which a `main`-only bound would miss.
             "a temporary table larger than the database may hold",
             "CREATE TEMP TABLE bulk AS WITH RECURSIVE counter(x) AS (SELECT 1 UNION ALL \
-             SELECT x + 1 FROM counter WHERE x < 400) SELECT x, randomblob(900000) AS pad \
+             SELECT x + 1 FROM counter WHERE x < 700) SELECT x, randomblob(900000) AS pad \
              FROM counter"
                 .to_string(),
         ),

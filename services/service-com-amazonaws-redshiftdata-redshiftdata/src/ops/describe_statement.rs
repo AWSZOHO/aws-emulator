@@ -242,8 +242,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An `Id` carrying the `:<n>` suffix addresses one statement of a
         // batch, and the record answered for it is the BATCH's own, narrowed to
         // that position: a batch is one submission, so its record reports the
-        // batch's `Id`, no single `QueryString` — a batch has no one query —
-        // and the addressed statement as the single `SubStatements` entry.
+        // batch's `Id`, the batch's own `QueryString` — its statements run
+        // together — and the addressed statement as the single `SubStatements`
+        // entry.
         let Some((statement, addressed)) = store.addressed_statement(&input.id) else {
             return Err(no_such_query(&input.id));
         };

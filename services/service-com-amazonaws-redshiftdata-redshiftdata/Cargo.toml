@@ -126,6 +126,14 @@ service-common = { path = "../common" }
 service-com-amazonaws-s3-amazons3 = { workspace = true }
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 service-com-amazonaws-glue-awsglue = { workspace = true }
+# `state::unload_parquet`: the Apache implementation of the columnar PARQUET
+# format, which an `UNLOAD … FORMAT AS PARQUET` writes its objects with — a real
+# object a reader opens with any Parquet reader rather than bytes shaped to look
+# like one. A LIBRARY only: it computes over data in this process, opens no
+# listener, reads no file and runs no caller-supplied code. `default-features =
+# false` leaves out the Arrow bindings and every codec but the one below;
+# `snap` is the compression Amazon Redshift writes this format under.
+parquet = { version = "60.2", default-features = false, features = ["snap"] }
 # `state::system_tables` renders the timestamps a system table reports, and
 # `state::copy_load` reads the date and timestamp formats a load accepts, in
 # this date and time library rather than in a hand-written civil-calendar

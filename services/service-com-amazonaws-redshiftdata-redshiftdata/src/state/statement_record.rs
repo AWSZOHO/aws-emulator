@@ -30,7 +30,8 @@ pub struct Statement {
     /// submissions.
     pub seq: u64,
     /// The SQL text as submitted, reported as `QueryString`. Empty for a batch,
-    /// whose statements each carry their own text.
+    /// whose statements each carry their own text and whose `QueryString` is
+    /// read off them ([`Statement::query_string`]).
     pub(super) sql: String,
     /// The caller's `StatementName`, if any.
     pub statement_name: Option<String>,
@@ -344,11 +345,29 @@ impl Statement {
         super::result_format_is_csv(&self.result_format)
     }
 
-    /// `QueryString`: the text of one statement. A batch has no single query
-    /// string — its statements are reported as `QueryStrings` and as
-    /// `SubStatements` — so it reports none.
+    /// `QueryString`: "the SQL statement text" of this submission, which every
+    /// record of a statement carries.
+    ///
+    /// A single submission reports the one text it submitted. A BATCH submitted
+    /// several, which it ran TOGETHER as one submission: its `QueryString` is
+    /// therefore its statements' texts run together in submission order — the
+    /// same texts it reports one by one as `QueryStrings` and as
+    /// `SubStatements`. The texts are concatenated exactly as the caller wrote
+    /// them, so whatever separates two statements is whatever the caller's own
+    /// text carries between them.
     pub fn query_string(&self) -> Option<String> {
-        (!self.is_batch).then(|| self.sql.clone())
+        if self.is_batch {
+            return Some(self.batch_query_string());
+        }
+        Some(self.sql.clone())
+    }
+
+    /// The texts of a batch's statements run together, in submission order.
+    fn batch_query_string(&self) -> String {
+        self.sub_statements
+            .iter()
+            .map(|sub_statement| sub_statement.sql.as_str())
+            .collect()
     }
 
     /// `QueryStrings`: the texts of a batch's statements, in submission order.

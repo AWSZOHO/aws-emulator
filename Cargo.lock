@@ -22086,6 +22086,7 @@ dependencies = [
  "hex",
  "http",
  "md-5 0.10.6",
+ "parquet",
  "percent-encoding",
  "rusqlite",
  "serde_json",
