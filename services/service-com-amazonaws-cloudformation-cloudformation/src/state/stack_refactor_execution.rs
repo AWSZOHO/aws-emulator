@@ -12,6 +12,14 @@
 //! renaming a resource, or moving it into another stack, something other than deleting one
 //! resource and creating another.
 //!
+//! Nothing is carried out against the resource itself either, so it keeps the
+//! `ResourceStatus` it already had: "Current status of the resource" is what the action that
+//! last acted on it left behind, and a move is no such action — it rewrites CloudFormation's
+//! mapping from logical id to an instance that is already there, neither creating, updating,
+//! deleting nor bringing it under management. A resource a stack created goes on reporting
+//! `CREATE_COMPLETE` once it has been moved, and one that really was imported goes on
+//! reporting `IMPORT_COMPLETE`.
+//!
 //! ## What a stack ends up with
 //!
 //! `StackDefinition` is "the stack and the template used by the stack", so the template each
@@ -151,7 +159,7 @@ impl ComAmazonawsCloudformationCloudformationState {
         // creates come first — in the order the refactor named them.
         let created = self.create_refactored_stacks(region, &named, prepared, now);
         for mapping in &moves {
-            self.move_refactored_resource(region, mapping, now);
+            self.move_refactored_resource(region, mapping);
         }
         // ...and the template each definition submitted is what its stack carries from here
         // on. A stack this execution CREATED was created with it already, and has no update to
@@ -311,12 +319,12 @@ impl ComAmazonawsCloudformationCloudformationState {
     /// Move ONE resource: out of the stack that holds it, into the stack that is to hold it,
     /// under the logical id the move names.
     ///
-    /// The resource is neither deleted nor created, so its record travels as it stands — the
-    /// physical instance, its attributes and the configuration it was provisioned with — and
-    /// only what the move changes changes: the logical id it is known by, the stack that
-    /// records it, and the resource-level status that says what happened to it. A drift result
-    /// does not travel with it: a comparison belongs to the stack and the template it was
-    /// carried out against.
+    /// The resource is neither deleted nor created nor brought under management, so its record
+    /// travels as it stands — the physical instance, its attributes, the configuration it was
+    /// provisioned with AND the status the action that last acted on it left — and only what
+    /// the move changes changes: the logical id it is known by and the stack that records it.
+    /// A drift result does not travel with it: a comparison belongs to the stack and the
+    /// template it was carried out against.
     ///
     /// Both ends were resolved before anything was changed, so a move whose ends no longer
     /// resolve does nothing rather than taking a resource out of a stack and dropping it.
@@ -324,7 +332,6 @@ impl ComAmazonawsCloudformationCloudformationState {
         &mut self,
         region: &str,
         mapping: &stack_refactors::RefactorResourceMapping,
-        now: SystemTime,
     ) {
         let Some(source) = self.position_of(region, &mapping.source.stack_name) else {
             return;
@@ -346,12 +353,12 @@ impl ComAmazonawsCloudformationCloudformationState {
             .adopted
             .remove(&mapping.source.logical_resource_id);
         moved.resource.logical_id = mapping.destination.logical_resource_id.clone();
-        // "IMPORT_COMPLETE": the stack took over a resource that already exists rather than
-        // creating one, which is the resource status this service reports for every resource
-        // brought under a stack's management that way ([`resource_status`]).
-        moved.status = resource_status::IMPORT_COMPLETE.to_string();
-        moved.status_timestamp = now;
-        moved.status_reason = None;
+        // "Current status of the resource": a status is what an action CloudFormation carried
+        // out AGAINST THE RESOURCE left behind, and a move carries none out — nothing is
+        // created, updated, deleted or brought under management, only the mapping from logical
+        // id to the instance already there is rewritten. So the record keeps the status, the
+        // reason and the instant the operation that really acted on it left ([`resource_status`]),
+        // exactly as a completed operation that found a resource and left it leaves them.
         moved.drift_status = resource_drift_status::NOT_CHECKED.to_string();
         moved.drift_checked_at = None;
         moved.drift_detail = None;

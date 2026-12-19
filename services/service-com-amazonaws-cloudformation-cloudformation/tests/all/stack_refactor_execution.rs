@@ -7,7 +7,8 @@
 //! **The rule every case here holds the service to: executing a refactor carries out ITS PLAN —
 //! every stack the plan is to create is created, and every resource it is to move leaves the
 //! stack that holds it for the stack that is to hold it, under the logical id the move names
-//! and as the SAME physical instance, while the template each definition submitted becomes its
+//! and as the SAME physical instance, keeping the `ResourceStatus` the action that last acted
+//! on the resource left, while the template each definition submitted becomes its
 //! stack's. The refactor reports `EXECUTE_IN_PROGRESS` until the conclusion the clock owes falls
 //! due and `EXECUTE_COMPLETE` after it; a plan that no longer holds against the stacks as they
 //! stand concludes `EXECUTE_FAILED` with the reason and moves nothing; and a request to execute
@@ -416,7 +417,7 @@ async fn executing_a_refactor_carries_out_its_plan() {
                     )
                 })
                 .clone();
-            let (was, _) = before
+            let (was, was_status) = before
                 .get(source)
                 .and_then(|held| held.get(*source_id))
                 .unwrap_or_else(|| {
@@ -429,10 +430,9 @@ async fn executing_a_refactor_carries_out_its_plan() {
                  was, got {physical_id:?}"
             );
             assert_eq!(
-                reported_status,
-                resource_status::IMPORT_COMPLETE,
-                "case {case:?}: expected the moved resource to report the status of one brought \
-                 under a stack's management, got {reported_status:?}"
+                reported_status, was_status,
+                "case {case:?}: a move carries nothing out against the resource, so it keeps the \
+                 status its last action left ({was_status:?}), got {reported_status:?}"
             );
         }
 
@@ -445,6 +445,209 @@ async fn executing_a_refactor_carries_out_its_plan() {
                  {served:?}"
             );
         }
+    }
+}
+
+/// The template the preserved-status rows deploy: one topic carrying a name of its own, so an
+/// update that changes that name is an action against the RESOURCE rather than the stack alone.
+const STATUS_TOPIC: &str = r#"{"Resources":{"Topic":{"Type":"AWS::SNS::Topic","Properties":{"TopicName":"refactor-status-first"}}}}"#;
+
+/// [`STATUS_TOPIC`] with the topic's own name changed: the update whose completion leaves the
+/// resource `UPDATE_COMPLETE`.
+const STATUS_TOPIC_UPDATED: &str = r#"{"Resources":{"Topic":{"Type":"AWS::SNS::Topic","Properties":{"TopicName":"refactor-status-second"}}}}"#;
+
+/// The final state of a stack whose [`STATUS_TOPIC`] the refactor renames.
+const STATUS_RENAMED: &str = r#"{"Resources":{"Renamed":{"Type":"AWS::SNS::Topic","Properties":{"TopicName":"refactor-status-first"}}}}"#;
+
+/// The final state of a stack whose [`STATUS_TOPIC_UPDATED`] the refactor renames.
+const STATUS_RENAMED_UPDATED: &str = r#"{"Resources":{"Renamed":{"Type":"AWS::SNS::Topic","Properties":{"TopicName":"refactor-status-second"}}}}"#;
+
+/// One row of the preserved-status table: how the resource came to carry the status it does,
+/// and the move the refactor then carries out over it.
+struct PreservedStatusCase {
+    case: &'static str,
+    /// The stacks deployed before the refactor, one `(name, template)` each.
+    stacks: &'static [(&'static str, &'static str)],
+    /// An `UpdateStack` carried out before the refactor, where the row puts the resource
+    /// through one: `(stack, template)`.
+    updated: Option<(&'static str, &'static str)>,
+    /// The status that leaves the resource in — the one the refactor must leave where it is.
+    expected: &'static str,
+    definitions: Vec<Definition>,
+    /// The move the refactor carries out over that resource.
+    mapping: Mapping,
+}
+
+/// The rows of the preserved-status table: the two actions that leave a resource of a stack
+/// in a status of its own — the create that provisioned it and an update that changed it —
+/// each followed by the two shapes a move takes, a rename inside one stack and a move into
+/// another stack.
+fn preserved_status_cases() -> Vec<PreservedStatusCase> {
+    vec![
+        PreservedStatusCase {
+            case: "a resource the stack created, renamed inside its stack",
+            stacks: &[("refactor-status-created", STATUS_TOPIC)],
+            updated: None,
+            expected: resource_status::CREATE_COMPLETE,
+            definitions: vec![Definition::inline(
+                "refactor-status-created",
+                STATUS_RENAMED,
+            )],
+            mapping: Mapping {
+                source: ("refactor-status-created", "Topic"),
+                destination: ("refactor-status-created", "Renamed"),
+            },
+        },
+        PreservedStatusCase {
+            case: "a resource an update changed, renamed inside its stack",
+            stacks: &[("refactor-status-updated", STATUS_TOPIC)],
+            updated: Some(("refactor-status-updated", STATUS_TOPIC_UPDATED)),
+            expected: resource_status::UPDATE_COMPLETE,
+            definitions: vec![Definition::inline(
+                "refactor-status-updated",
+                STATUS_RENAMED_UPDATED,
+            )],
+            mapping: Mapping {
+                source: ("refactor-status-updated", "Topic"),
+                destination: ("refactor-status-updated", "Renamed"),
+            },
+        },
+        PreservedStatusCase {
+            case: "a resource the stack created, moved into another stack",
+            stacks: &[
+                ("refactor-status-from", STATUS_TOPIC),
+                ("refactor-status-into", NO_RESOURCES),
+            ],
+            updated: None,
+            expected: resource_status::CREATE_COMPLETE,
+            definitions: vec![
+                Definition::inline("refactor-status-from", NO_RESOURCES),
+                Definition::inline("refactor-status-into", STATUS_TOPIC),
+            ],
+            mapping: Mapping {
+                source: ("refactor-status-from", "Topic"),
+                destination: ("refactor-status-into", "Topic"),
+            },
+        },
+        PreservedStatusCase {
+            case: "a resource an update changed, moved into another stack",
+            stacks: &[
+                ("refactor-status-changed", STATUS_TOPIC),
+                ("refactor-status-holder", NO_RESOURCES),
+            ],
+            updated: Some(("refactor-status-changed", STATUS_TOPIC_UPDATED)),
+            expected: resource_status::UPDATE_COMPLETE,
+            definitions: vec![
+                Definition::inline("refactor-status-changed", NO_RESOURCES),
+                Definition::inline("refactor-status-holder", STATUS_TOPIC_UPDATED),
+            ],
+            mapping: Mapping {
+                source: ("refactor-status-changed", "Topic"),
+                destination: ("refactor-status-holder", "Topic"),
+            },
+        },
+    ]
+}
+
+/// A moved resource keeps the `ResourceStatus` the action that really acted on it left: a
+/// refactor neither creates, updates, deletes nor brings a resource under management, so it is
+/// `CREATE_COMPLETE` that a created resource goes on reporting once it has been renamed or
+/// moved, and `UPDATE_COMPLETE` that one an update changed does.
+#[tokio::test]
+async fn a_moved_resource_keeps_the_status_its_last_action_left() {
+    for row in preserved_status_cases() {
+        let case = row.case;
+        let router = router();
+
+        for (name, template) in row.stacks {
+            deploy(&router, name, template).await;
+        }
+        if let Some((stack, template)) = row.updated {
+            let (status_code, body) = call(
+                &router,
+                "UpdateStack",
+                &[
+                    member("StackName", stack),
+                    member("TemplateBody", template),
+                ],
+            )
+            .await;
+            assert_eq!(
+                status_code, 200,
+                "case {case:?}: expected the update to be accepted, got {status_code} {body}"
+            );
+            settled_stack(&router, case, stack).await;
+        }
+
+        // What the stack reports for the resource BEFORE the refactor: the status the action
+        // that acted on it left, and the physical instance it is.
+        let (source_stack, source_id) = row.mapping.source;
+        let (destination_stack, destination_id) = row.mapping.destination;
+        let held = held_resources(&router, case, source_stack).await;
+        let (physical_id, status_before) = held
+            .get(source_id)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected {source_stack} to hold {source_id}, got {held:?}")
+            })
+            .clone();
+        assert_eq!(
+            status_before, row.expected,
+            "case {case:?}: expected the action before the refactor to leave {:?}, got \
+             {status_before:?}",
+            row.expected
+        );
+
+        let (status_code, body) = create_stack_refactor(
+            &router,
+            Some(case),
+            Some(false),
+            &row.definitions,
+            &[row.mapping],
+        )
+        .await;
+        assert_eq!(
+            status_code, 200,
+            "case {case:?}: expected CreateStackRefactor to succeed, got {status_code} {body}"
+        );
+        let stack_refactor_id = xml_text(&body, "StackRefactorId")
+            .unwrap_or_else(|| panic!("case {case:?}: expected a StackRefactorId, got {body}"));
+        wait_for_the_transition().await;
+        let (status_code, body) = execute_stack_refactor(&router, &stack_refactor_id).await;
+        assert_eq!(
+            status_code, 200,
+            "case {case:?}: expected ExecuteStackRefactor to be accepted, got {status_code} {body}"
+        );
+        wait_for_the_transition().await;
+        let (_, body) = describe_stack_refactor(&router, &stack_refactor_id).await;
+        assert_eq!(
+            xml_text(&body, "ExecutionStatus").as_deref(),
+            Some(refactors::execution_status::EXECUTE_COMPLETE),
+            "case {case:?}: expected the execution to conclude EXECUTE_COMPLETE, got {body}"
+        );
+        for (name, _) in row.stacks {
+            settled_stack(&router, case, name).await;
+        }
+
+        let arrived = held_resources(&router, case, destination_stack).await;
+        let (moved_physical_id, status_after) = arrived
+            .get(destination_id)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected {destination_stack} to hold {destination_id}, got \
+                     {arrived:?}"
+                )
+            })
+            .clone();
+        assert_eq!(
+            moved_physical_id, physical_id,
+            "case {case:?}: expected the move to keep the instance {physical_id:?}, got \
+             {moved_physical_id:?}"
+        );
+        assert_eq!(
+            status_after, status_before,
+            "case {case:?}: a move carries nothing out against the resource, so \
+             {destination_id} must still report {status_before:?}, got {status_after:?}"
+        );
     }
 }
 
