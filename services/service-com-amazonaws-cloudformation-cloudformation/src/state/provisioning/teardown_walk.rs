@@ -241,6 +241,9 @@ pub(super) async fn delete_pass(
                             ctx,
                             region,
                             &outcome.resources[index].physical_resource_id,
+                            // The declaration this record carries, which is what a CHILD
+                            // resource is read back by its parent from.
+                            Some(&outcome.resources[index].properties),
                         ))
                         .await
                     }

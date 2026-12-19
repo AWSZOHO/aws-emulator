@@ -42,8 +42,13 @@ use crate::harness::{
 use crate::stack_lifecycle::{autoscaling, ec2, output_value};
 
 /// The two resource types under test.
-const ADDON: &str = "AWS::EKS::Addon";
-const NODEGROUP: &str = "AWS::EKS::Nodegroup";
+///
+/// `pub(crate)` because the teardown half of the same rule is read against the same two types
+/// ([`crate::eks_cluster_workload_teardown`]): a second spelling of either would let the two
+/// suites disagree about which types they are about.
+pub(crate) const ADDON: &str = "AWS::EKS::Addon";
+/// See [`ADDON`].
+pub(crate) const NODEGROUP: &str = "AWS::EKS::Nodegroup";
 
 /// The `StackStatus` a completed create reports, and the one a create that could not be
 /// completed settles at once CloudFormation has rolled it back.
@@ -56,14 +61,19 @@ const ACTIVE: &str = "ACTIVE";
 
 /// The status Amazon EKS answers for a resource it does not hold (the modelled 404 of
 /// `DescribeAddon` and `DescribeNodegroup`).
-const NOT_FOUND_STATUS: u16 = 404;
+pub(crate) const NOT_FOUND_STATUS: u16 = 404;
 
-/// The logical ids the templates below declare their resources under.
-const VPC_ID: &str = "Net";
-const SUBNET_IDS: [&str; 3] = ["SubnetA", "SubnetB", "SubnetC"];
-const CLUSTER_ID: &str = "Cluster";
-const ADDON_ID: &str = "Addon";
-const NODEGROUP_ID: &str = "NodeGroup";
+/// The logical ids the templates below declare their resources under. `pub(crate)` for the
+/// reason [`ADDON`] is.
+pub(crate) const VPC_ID: &str = "Net";
+/// See [`VPC_ID`].
+pub(crate) const SUBNET_IDS: [&str; 3] = ["SubnetA", "SubnetB", "SubnetC"];
+/// See [`VPC_ID`].
+pub(crate) const CLUSTER_ID: &str = "Cluster";
+/// See [`VPC_ID`].
+pub(crate) const ADDON_ID: &str = "Addon";
+/// See [`VPC_ID`].
+pub(crate) const NODEGROUP_ID: &str = "NodeGroup";
 
 /// The Availability Zones the subnets are created in, in declaration order: a cluster's
 /// control plane is placed across the zones of the subnets it names, so a row that declares
@@ -106,7 +116,11 @@ pub(crate) async fn eks(
 }
 
 /// That service's own read of one add-on of one cluster.
-async fn describe_addon(router: &MultiServiceRouter, cluster: &str, addon: &str) -> (u16, Value) {
+pub(crate) async fn describe_addon(
+    router: &MultiServiceRouter,
+    cluster: &str,
+    addon: &str,
+) -> (u16, Value) {
     eks(
         router,
         "GET",
@@ -117,7 +131,7 @@ async fn describe_addon(router: &MultiServiceRouter, cluster: &str, addon: &str)
 }
 
 /// That service's own read of one managed node group of one cluster.
-async fn describe_nodegroup(
+pub(crate) async fn describe_nodegroup(
     router: &MultiServiceRouter,
     cluster: &str,
     nodegroup: &str,
@@ -196,7 +210,7 @@ pub(crate) fn subnet_refs(count: usize) -> Value {
 
 /// Deploy `template` as `stack_name` and answer the `DescribeStacks` body of the COMPLETED
 /// stack, quoting the stack's own failure reasons when the create did not complete.
-async fn deployed(
+pub(crate) async fn deployed(
     router: &MultiServiceRouter,
     case: &str,
     stack_name: &str,

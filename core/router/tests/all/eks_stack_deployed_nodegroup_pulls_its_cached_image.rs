@@ -131,6 +131,9 @@ const CAPABILITY_IAM: &str = "CAPABILITY_IAM";
 /// The stack status a create that provisioned every declared resource settles in.
 const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 
+/// The stack status a teardown that released every declared resource settles in.
+const DELETE_COMPLETE: &str = "DELETE_COMPLETE";
+
 /// The upstream registry the declared cache rule caches from, and the repository a row's
 /// image names under the rule's prefix.
 const UPSTREAM_REGISTRY_URL: &str = "public.ecr.aws";
@@ -523,6 +526,58 @@ fn deployed(
     panic!("case {case:?}: the deploy of {stack:?} must settle");
 }
 
+/// Tear `stack` down and answer once CloudFormation has settled the teardown.
+///
+/// The same rule the deploy is held to, read from the other end: a stack reaches
+/// `DELETE_COMPLETE` only once the service that owns each declared resource no longer holds
+/// it, so a client that deleted the stack converges rather than waiting on a status nothing
+/// will move. A stack whose deletion finished is no longer held BY NAME at all, which is the
+/// other answer a read of it gives.
+fn torn_down(
+    router: &MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    case: &str,
+    stack: &str,
+) {
+    let deleted = cfn(router, runtime, "DeleteStack", &[("StackName", stack)]);
+    assert_eq!(
+        deleted.status, 200,
+        "case {case:?}: DeleteStack must be accepted, got {deleted:?}"
+    );
+    for _ in 0..DEPLOY_POLLS {
+        let described = cfn(router, runtime, "DescribeStacks", &[("StackName", stack)]);
+        // A deleted stack is not held by its name any more, so a read that no longer
+        // resolves it is the teardown having finished.
+        if described.status != 200 {
+            return;
+        }
+        let status = elements(&described.text, "StackStatus")
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        if !status.ends_with("_IN_PROGRESS") {
+            assert_eq!(
+                status, DELETE_COMPLETE,
+                "case {case:?}: the teardown must complete, got {status} with the stack's own \
+                 reasons {:?}",
+                elements(
+                    &cfn(
+                        router,
+                        runtime,
+                        "DescribeStackEvents",
+                        &[("StackName", stack)],
+                    )
+                    .text,
+                    "ResourceStatusReason",
+                )
+            );
+            return;
+        }
+        look_again(runtime);
+    }
+    panic!("case {case:?}: the teardown of {stack:?} must settle");
+}
+
 #[test]
 fn a_stack_deployed_node_group_runs_a_pod_on_its_cached_image() {
     std::thread::Builder::new()
@@ -784,6 +839,36 @@ fn a_stack_deployed_node_group_runs_a_pod_on_its_cached_image() {
                     held.contains(&mirrored),
                     "case {case:?}: the pull must materialise {mirrored:?} in the private \
                      registry, got {held:?}"
+                );
+
+                // AND THE ESTATE TEARS DOWN AGAIN: the stack a client deletes reaches
+                // `DELETE_COMPLETE`, and Amazon EKS then holds neither the node group nor the
+                // cluster it was declared on — the same rule the deploy is held to, read from
+                // the other end.
+                torn_down(&router, &runtime, case, row.stack);
+                let nodegroup_gone = eks(
+                    &router,
+                    &runtime,
+                    "GET",
+                    &format!("/clusters/{cluster_name}/node-groups/{}", row.nodegroup),
+                    None,
+                );
+                assert_eq!(
+                    nodegroup_gone.status, 404,
+                    "case {case:?}: a completed teardown must leave no node group, got {}",
+                    nodegroup_gone.text
+                );
+                let cluster_gone = eks(
+                    &router,
+                    &runtime,
+                    "GET",
+                    &format!("/clusters/{cluster_name}"),
+                    None,
+                );
+                assert_eq!(
+                    cluster_gone.status, 404,
+                    "case {case:?}: a completed teardown must leave no cluster, got {}",
+                    cluster_gone.text
                 );
             }
         })

@@ -1623,6 +1623,10 @@ pub async fn advance_stabilisations_in(
                             ctx,
                             region,
                             &barrier.physical_resource_id,
+                            // The declaration, for the reason the readiness arm above reads
+                            // it: a CHILD resource is read back by its parent, which is a
+                            // property of the declaration rather than part of the physical id.
+                            declared.as_ref(),
                         ))
                         .await
                         .map(|removal| match removal {
@@ -4382,8 +4386,20 @@ async fn settle_accepted_removals(
                 // BOXED, for the reason the walk's own calls are: the read is the owning
                 // service's whole handler.
                 Some(provisioner) => matches!(
-                    Box::pin(provisioner.removal(ctx, region, &pending.physical_resource_id))
-                        .await,
+                    Box::pin(provisioner.removal(
+                        ctx,
+                        region,
+                        &pending.physical_resource_id,
+                        // The declaration the stack holds for the resource, which is what a
+                        // CHILD resource is read back by its parent from: the walk's own
+                        // records are what this pass is settling.
+                        outcome
+                            .resources
+                            .iter()
+                            .find(|resource| resource.logical_id == pending.logical_id)
+                            .map(|resource| &resource.properties),
+                    ))
+                    .await,
                     Ok(Removal::Gone)
                 ),
                 // No service of this emulator owns the type, so no read will ever answer

@@ -1153,11 +1153,19 @@ impl Provisioner {
     ///
     /// `Err` is the owning service's own refusal of the READ, which says nothing about the
     /// resource: the caller decides what an unanswered read means.
+    ///
+    /// `declared` is the properties the resource was declared with, read for the same reason
+    /// [`Self::readiness`] reads them: a CHILD resource is read back by its parent and its own
+    /// name, and the parent is a property of the declaration rather than part of the physical
+    /// id (an Amazon EKS add-on's and node group's cluster). An arm that needs none of them
+    /// ignores it, and `None` is a declaration the caller does not hold, which such an arm
+    /// reports as the refused read it is.
     pub(crate) async fn removal(
         self,
         ctx: &smithy_server_runtime::OperationContext<'_>,
         region: &str,
         physical_resource_id: &str,
+        declared: Option<&Value>,
     ) -> Result<Removal, Refusal> {
         match self {
             // "DeleteDeliveryStream is an asynchronous API. When an API request to
@@ -1429,6 +1437,32 @@ impl Provisioner {
             // once that service no longer holds it
             // ([`compute_and_developer_tools::eks_cluster_removal`]).
             Self::EksCluster => eks_cluster_removal(ctx, region, physical_resource_id).await,
+            // The CHILDREN of a cluster whose delete that service carries out asynchronously
+            // too: each answers with the resource in its own `DELETING` status and goes on
+            // reporting it until the removal is through, so none is gone when the delete
+            // answers and each is held open on Amazon EKS's own read of it
+            // ([`eks_cluster_workloads::eks_nodegroup_removal`] and its siblings). That is
+            // what keeps a teardown from deleting the CLUSTER one of them is still attached
+            // to — a delete that service refuses while it holds a node group — and the node
+            // role and subnets a group's instances are still running in. Each is read by the
+            // cluster the declaration names and the resource's own name, exactly as its
+            // readiness is.
+            Self::EksNodegroup => {
+                let identity = eks_child_identity(EKS_NODEGROUP, declared, physical_resource_id)?;
+                eks_nodegroup_removal(ctx, region, &identity).await
+            }
+            Self::EksAddon => {
+                let identity = eks_child_identity(EKS_ADDON, declared, physical_resource_id)?;
+                eks_addon_removal(ctx, region, &identity).await
+            }
+            Self::EksIdentityProviderConfig => {
+                let identity = eks_child_identity(
+                    eks_identity_provider_config::EKS_IDENTITY_PROVIDER_CONFIG,
+                    declared,
+                    physical_resource_id,
+                )?;
+                eks_identity_provider_config_removal(ctx, region, &identity).await
+            }
             // The association's delete is the same `PutClusterCapacityProviders` its create is,
             // with nothing associated, so it leaves the cluster's attachments
             // `UPDATE_IN_PROGRESS` — "the available capacity providers for the cluster are

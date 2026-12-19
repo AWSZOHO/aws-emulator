@@ -390,6 +390,26 @@ pub(crate) async fn delete_eks_identity_provider_config(
     }
 }
 
+/// Whether Amazon EKS has finished disassociating the identity provider a stack deleted.
+///
+/// The disassociation is asynchronous, exactly as the association is: the call answers with
+/// the `Update` that tracks it and `DescribeIdentityProviderConfig` goes on reporting the
+/// configuration — in the status that service is taking it off the cluster in — until the
+/// update completes, so the configuration is still there when the delete answers and the
+/// deletion is finished once that service no longer holds it. Which is what keeps a teardown
+/// from deleting the CLUSTER the configuration is still associated with while that is going
+/// on. Judged by the ONE reading every child of a cluster is judged by
+/// ([`eks_child_removal_of`]); only the read that answers for it is this type's own.
+pub(crate) async fn eks_identity_provider_config_removal(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    identity: &EksChildIdentity,
+) -> Result<Removal, Refusal> {
+    Ok(eks_child_removal_of(
+        read_identity_provider_config(ctx, region, &identity.cluster_name, &identity.name).await?,
+    ))
+}
+
 /// Apply a CHANGED `AWS::EKS::IdentityProviderConfig` declaration to the configuration the
 /// stack already has.
 ///

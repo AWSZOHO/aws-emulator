@@ -984,17 +984,19 @@ impl Owner {
     }
 
     /// Whether the owning service has finished removing a deleted resource — see
-    /// [`Provisioner::removal`](super::provisioner::Provisioner::removal).
+    /// [`Provisioner::removal`](super::provisioner::Provisioner::removal), whose `declared`
+    /// this passes straight through.
     pub(super) async fn removal(
         self,
         ctx: &smithy_server_runtime::OperationContext<'_>,
         region: &str,
         physical_resource_id: &str,
+        declared: Option<&Value>,
     ) -> Result<Removal, Refusal> {
         match self {
             Self::Builtin(provisioner) => {
                 // Boxed for the reason [`Self::create`]'s arm records.
-                Box::pin(provisioner.removal(ctx, region, physical_resource_id)).await
+                Box::pin(provisioner.removal(ctx, region, physical_resource_id, declared)).await
             }
             // The table in the stack's own Region is the resource either DynamoDB type is
             // addressed by, so the same read answers whether that service still holds it.

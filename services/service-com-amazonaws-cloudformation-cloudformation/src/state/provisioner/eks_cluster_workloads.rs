@@ -45,6 +45,12 @@ pub(crate) const EKS_NODEGROUP_ACTIVE: &str = "ACTIVE";
 /// Amazon EKS is still bringing the group's Auto Scaling group and its instances up.
 pub(crate) const EKS_NODEGROUP_CREATING: &str = "CREATING";
 
+/// The status a DELETED child of a cluster is reported in while Amazon EKS is still taking
+/// it away — `NodegroupStatus$DELETING` and `AddonStatus$DELETING`, which both spell it the
+/// same way. Reported as the state a removal is still pending in where that service answered
+/// the read without a status of its own.
+pub(crate) const EKS_CHILD_DELETING: &str = "DELETING";
+
 /// The property both types name the cluster they live on in, which is also the
 /// `@httpLabel` of every operation of that service on one of these resources.
 pub(crate) const EKS_CLUSTER_NAME_PROPERTY: &str = "ClusterName";
@@ -552,6 +558,76 @@ pub(crate) async fn delete_eks_nodegroup(
 ) -> Result<(), Refusal> {
     let uri = eks_child_identity_of(resource)?.uri(EKS_NODE_GROUPS_PATH);
     delete_eks_child(ctx, region, &uri).await
+}
+
+/// Whether Amazon EKS has finished removing the managed node group a stack deleted.
+///
+/// `DeleteNodegroup` does not take the group away while the caller waits: it answers with the
+/// node group in `DELETING` — "the current status of the managed node group" — and that
+/// service goes on serving `DescribeNodegroup` for it in that status until the group's
+/// instances are gone, so the resource is still there when the delete answers and the
+/// deletion is finished once Amazon EKS no longer holds the group. Which is what keeps a
+/// teardown from deleting the CLUSTER the group is still attached to — a delete that service
+/// refuses while it holds one ("If you have managed node groups or Fargate profiles attached
+/// to the cluster, you must delete them first", `DeleteCluster`) — and from releasing the node
+/// role and the subnets its instances are still running in and placed in.
+pub(crate) async fn eks_nodegroup_removal(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    identity: &EksChildIdentity,
+) -> Result<Removal, Refusal> {
+    eks_child_removal(ctx, region, identity, EKS_NODE_GROUPS_PATH, "nodegroup").await
+}
+
+/// Whether Amazon EKS has finished removing the add-on a stack deleted.
+///
+/// The same reading as [`eks_nodegroup_removal`], for the other child of a cluster whose
+/// delete that service carries out asynchronously: `DeleteAddon` answers with the add-on
+/// `DELETING` and `DescribeAddon` goes on reporting it in that status while its Kubernetes
+/// resources are removed from the cluster, so the add-on is still there when the delete
+/// answers — and an add-on Amazon EKS still holds still occupies the `addonName` of its
+/// cluster.
+pub(crate) async fn eks_addon_removal(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    identity: &EksChildIdentity,
+) -> Result<Removal, Refusal> {
+    eks_child_removal(ctx, region, identity, EKS_ADDONS_PATH, "addon").await
+}
+
+/// Whether Amazon EKS still holds one child of a cluster that a stack deleted, read by the
+/// `Describe` of that child's own collection and judged by the ONE reading every child of a
+/// cluster is judged by ([`eks_child_removal_of`]).
+async fn eks_child_removal(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    identity: &EksChildIdentity,
+    path: &str,
+    member: &str,
+) -> Result<Removal, Refusal> {
+    Ok(eks_child_removal_of(
+        read_eks_child(ctx, region, identity, path, member).await?,
+    ))
+}
+
+/// What Amazon EKS's own read of one child of a cluster SAYS about its removal, as the answer
+/// a teardown is held open on.
+///
+/// Taken apart from the read so every child of a cluster is judged by literally one reading,
+/// whichever operation answers for it: a child whose record that service no longer answers with
+/// is gone, and one it still answers for is still being removed, reported in the status the
+/// record carries ([`EKS_CHILD_DELETING`] where it carries none).
+pub(crate) fn eks_child_removal_of(read: Option<Value>) -> Removal {
+    match read {
+        None => Removal::Gone,
+        Some(child) => Removal::Pending(
+            child
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or(EKS_CHILD_DELETING)
+                .to_string(),
+        ),
+    }
 }
 
 /// What identifies one resource that lives INSIDE an Amazon EKS cluster: the cluster that
