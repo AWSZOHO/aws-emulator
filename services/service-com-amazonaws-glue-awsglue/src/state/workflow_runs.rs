@@ -1485,11 +1485,11 @@ pub(super) static MINTED_DATA_QUALITY_RESULT_IDS: AtomicU64 = AtomicU64::new(0);
 /// `ResultIds`, what a publish of a result answers with, and the id the data quality result
 /// surface addresses one result by.
 ///
-/// [`DATA_QUALITY_RESULT_ID_PREFIX`] followed by 32 lowercase hexadecimal characters, i.e.
-/// 128 bits, which is inside the `DataQualityResultIdList` member type's `length 1..255`.
-/// That spelling is the id grammar this service states for its own data quality records —
-/// the KIND of record, then that record's own token, which is how a run id
-/// ([`DATA_QUALITY_RUN_ID_PREFIX`]) and a profile id
+/// [`DATA_QUALITY_RESULT_ID_PREFIX`] followed by [`DATA_QUALITY_RESULT_ID_TOKEN_CHARS`]
+/// lowercase hexadecimal characters, which is inside the `DataQualityResultIdList` member
+/// type's `length 1..255`. That spelling is the id grammar this service states for its own
+/// data quality records — the KIND of record, then that record's own token, which is how a run
+/// id ([`DATA_QUALITY_RUN_ID_PREFIX`]) and a profile id
 /// ([`crate::state::DATA_QUALITY_PROFILE_ID_PREFIX`]) read in the service's own refusals.
 ///
 /// What the CONTRACT holds this value to is the constraints the model puts on the member
@@ -1505,11 +1505,27 @@ pub(super) static MINTED_DATA_QUALITY_RESULT_IDS: AtomicU64 = AtomicU64::new(0);
 /// every operation that takes the id resolves the one record it addresses
 /// (`tests/all/published_result_handle.rs` pins all of it).
 pub fn new_data_quality_result_id() -> String {
+    let drawn = mint_hex_id(
+        &MINTED_DATA_QUALITY_RESULT_IDS,
+        DATA_QUALITY_RESULT_ID_WORDS,
+    );
     format!(
         "{DATA_QUALITY_RESULT_ID_PREFIX}{}",
-        mint_hex_id(&MINTED_DATA_QUALITY_RESULT_IDS, DATA_QUALITY_RUN_ID_WORDS)
+        &drawn[..DATA_QUALITY_RESULT_ID_TOKEN_CHARS.min(drawn.len())]
     )
 }
+
+/// How many hexadecimal characters the TOKEN of a data quality result id carries.
+///
+/// RECORDED form: a data quality result is addressed by a token of this width, which is the
+/// form every surface that takes a result id back is given one in. The draws it is written
+/// from are the id's own and are not part of the form.
+pub const DATA_QUALITY_RESULT_ID_TOKEN_CHARS: usize = 40;
+
+/// How many 64-bit words are DRAWN for one: enough to write
+/// [`DATA_QUALITY_RESULT_ID_TOKEN_CHARS`] of them, since a word renders as sixteen. The
+/// characters past that width are not written into the id, so the token carries 160 drawn bits.
+const DATA_QUALITY_RESULT_ID_WORDS: usize = DATA_QUALITY_RESULT_ID_TOKEN_CHARS.div_ceil(16);
 
 /// What every data quality RESULT id begins with — the results an evaluation run produces
 /// ([`crate::state::DataQualityResultEntry`]) and the ones a client publishes

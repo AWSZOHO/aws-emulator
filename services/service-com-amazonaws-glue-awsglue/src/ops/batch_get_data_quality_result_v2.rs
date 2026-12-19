@@ -11,7 +11,8 @@
 //! single-result read projects it ([`crate::state::PublishedDataQualityResultEntry::to_result_v2_item`]),
 //! so a batch cannot report a result the single read reports differently.
 //!
-//! A `ResultIds` element outside the `@pattern` its member declares, or outside the grammar
+//! A `ResultIds` carrying more ids than its member admits or none at all ([`MIN_RESULT_IDS`]),
+//! an element outside the `@pattern` its member declares, or one outside the grammar
 //! every data quality result id carries ([`crate::state::DATA_QUALITY_RESULT_ID_PREFIX`]), is a
 //! MALFORMED request rather than a miss, so ONE such element refuses the whole batch with the
 //! modelled `InvalidInputException` — what is malformed is the request's `ResultIds`, not one
@@ -78,6 +79,21 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// The fewest result ids one batch may address, and the most — the bounds the modelled
+/// `DataQualityResultV2IdList` declares for this operation's `ResultIds`
+/// (`@length min 1 max 100`, `smithy_query(query="operation",
+/// operation="BatchGetDataQualityResultV2")`).
+///
+/// They are enforced HERE rather than at the framework boundary (`skip_validation` on the
+/// input shape) because the error class they are enforced in is this operation's own
+/// `InvalidInputException` — the class a Glue client matches, and the only input error this
+/// operation models — exactly as the V1 batch read of results beside it enforces its own
+/// (`crate::ops::batch_get_data_quality_result`).
+const MIN_RESULT_IDS: usize = 1;
+
+/// The most result ids one batch may address — see [`MIN_RESULT_IDS`].
+const MAX_RESULT_IDS: usize = 100;
 
 /// The member path a constraint clause names ONE element of `ResultIds` by: the list member as
 /// the wire spells it, lower-camel-cased, then the element's index and the list's own member
@@ -160,11 +176,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Published results live in one per-account namespace, so nothing here depends on the
         // request's Region.
         let _ = ctx;
-        // A malformed address is refused BEFORE anything is read: an element outside the
-        // `@pattern` its member declares, or without the grammar every data quality result id
+        // A malformed address is refused BEFORE anything is read: a batch outside the bounds
+        // `ResultIds` declares ([`MIN_RESULT_IDS`]), an element outside the `@pattern` its
+        // member declares, or one without the grammar every data quality result id
         // carries, names no result that could ever have been published, so reporting it in
         // `ResultsNotFound` would tell the caller the request was well-formed and that the
         // result simply does not exist.
+        if !(MIN_RESULT_IDS..=MAX_RESULT_IDS).contains(&input.result_ids.len()) {
+            return Err(rejected_result_ids());
+        }
         for (index, result_id) in input.result_ids.iter().enumerate() {
             if let Some(message) = crate::service::hash_string_pattern_refusal(
                 &result_ids_member_path(index),
@@ -181,21 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
             if !crate::state::is_data_quality_result_id(result_id) {
-                return Err(
-                    BatchGetDataQualityResultV2ErrorModeled::InvalidInputException(
-                        InvalidInputException {
-                            // The recorded refusal of a `ResultIds` this service rejects
-                            // carries the class alone, exactly as the batch read of evaluation
-                            // runs beside this one refuses one. The BATCH is where the grammar
-                            // is stated at all: the read that addresses ONE result models the
-                            // miss (`EntityNotFoundException`) and answers that for such an id,
-                            // where this batch models no miss of a single id.
-                            message: None,
-                            from_federation_source: None,
-                        },
-                    )
-                    .into(),
-                );
+                return Err(rejected_result_ids());
             }
         }
 
@@ -251,4 +257,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             results_not_found: (!results_not_found.is_empty()).then_some(results_not_found),
         })
     }
+}
+
+/// This operation's refusal of a `ResultIds` it rejects: its own modelled
+/// `InvalidInputException`, carrying the error CLASS alone.
+///
+/// RECORDED: the refusal of a `ResultIds` outside its bounds and of one naming no result this
+/// surface could ever have published carry no sentence at all — the same refusal the V1 batch
+/// read of results beside this one answers (`crate::ops::batch_get_data_quality_result`) — so
+/// none is invented for either. The BATCH is where the bounds and the grammar are stated at
+/// all: the read that addresses ONE result models the miss (`EntityNotFoundException`) and
+/// answers that for such an id, where this batch models no miss of a single id.
+fn rejected_result_ids() -> BatchGetDataQualityResultV2Error {
+    BatchGetDataQualityResultV2ErrorModeled::InvalidInputException(InvalidInputException {
+        message: None,
+        from_federation_source: None,
+    })
+    .into()
 }

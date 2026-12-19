@@ -34,8 +34,9 @@ use crate::wire::{call, emulator, error_code, error_message, ok};
 /// from the crate's own constant so this suite pins the grammar.
 const RESULT_ID_PREFIX: &str = "dqresult-";
 
-/// How many hexadecimal characters the token of a data quality identifier carries.
-const RESULT_ID_TOKEN_WIDTH: usize = 32;
+/// How many hexadecimal characters the token of a data quality RESULT id carries, written out
+/// here rather than read from the crate's own constant so this suite pins the grammar.
+const RESULT_ID_TOKEN_WIDTH: usize = 40;
 
 /// The sentence the publish states its `ClientToken` requirement with.
 const CLIENT_TOKEN_REQUIRED: &str = "Invalid request: ClientToken is required";

@@ -10,7 +10,9 @@
 //! runs a caller-supplied Spark program — so what an application computes here is what one
 //! computes there, and the way a submitted program is run and reported is the same in both.
 //! What this module adds is the part that is this service's own: the names that runtime is
-//! reached under from this crate, and how much of a stream one step keeps.
+//! reached under from this crate, how much of a stream one step keeps, and the Glue Data
+//! Quality library the engine's own runtime carries beside the package
+//! ([`super::data_quality_runtime`]).
 //!
 //! What those modules are, where their filesystem reads and writes land, and why neither the
 //! bounds nor the containment live in them is stated by the shared module: both are the
@@ -22,18 +24,23 @@ use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::package::
 
 /// The modules this emulator puts on a submitted application's import path, as the
 /// interpreter takes them: the shared `pyspark` package and the shared entry module that RUNS
-/// the application ([`::service_common::spark_runtime::submitted_program_modules_of`]).
+/// the application ([`::service_common::spark_runtime::submitted_program_modules_of`]), plus
+/// the Glue Data Quality library that engine's runtime carries beside them
+/// ([`super::data_quality_modules`]).
 ///
 /// `spark_version` is the version of Spark the cluster's own release ships, which is what the
 /// application is told it is running on — `None` for a cluster whose release bundles no
 /// Spark, where nothing is known to tell it. `settings` are the Spark properties the
 /// CLUSTER's own configuration sets ([`super::spark_default_properties`]), which are the
 /// defaults the application's configuration starts with, the way `spark-submit` loads a
-/// node's `spark-defaults.conf` for the application it submits.
+/// node's `spark-defaults.conf` for the application it submits. `site` is the cluster and the
+/// step an evaluation the data quality library performs RAN on, which is what the publish of
+/// such an evaluation identifies it by.
 #[must_use]
 pub fn spark_runtime_modules(
     spark_version: Option<&str>,
     settings: &[(String, String)],
+    site: super::DataQualitySite<'_>,
 ) -> Vec<PackageModule> {
     ::service_common::spark_runtime::submitted_program_modules_of(
         ::service_common::spark_runtime::SparkEnvironment::shipping(spark_version)
@@ -41,6 +48,7 @@ pub fn spark_runtime_modules(
     )
     .into_iter()
     .map(|(path, source)| PackageModule { path, source })
+    .chain(super::data_quality_modules(site))
     .collect()
 }
 

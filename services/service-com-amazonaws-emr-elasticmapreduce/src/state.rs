@@ -269,6 +269,12 @@ pub use spark_application::*;
 mod spark_runtime;
 pub use spark_runtime::*;
 
+/// The Glue DATA QUALITY library that same runtime carries — the rules of a ruleset decided
+/// over a submitted program's own frame, and the result of that evaluation published to AWS
+/// Glue — split out and re-exported the same way.
+mod data_quality_runtime;
+pub use data_quality_runtime::*;
+
 /// What a cluster ADMITS a `spark-submit` step to — the containers its submission asks for
 /// against the largest the cluster's own capacity can allocate — split out and re-exported
 /// the same way.

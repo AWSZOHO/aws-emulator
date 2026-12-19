@@ -96,6 +96,9 @@ struct Submission {
 pub struct InstalledSpark {
     /// The version its release ships, which is what an application is told it runs on.
     version: String,
+    /// The cluster whose nodes have it, which is one of the identifiers a data quality
+    /// evaluation a submitted application performs is published under ([`DataQualitySite`]).
+    cluster_id: String,
     /// The Spark properties the cluster's own configuration sets, which are the defaults an
     /// application's configuration starts with ([`spark_default_properties`]).
     settings: Vec<(String, String)>,
@@ -111,6 +114,7 @@ pub struct InstalledSpark {
 pub fn cluster_installed_spark(cluster: &ClusterRecord) -> Option<InstalledSpark> {
     Some(InstalledSpark {
         version: cluster.installed_spark_version()?.to_string(),
+        cluster_id: cluster.id.clone(),
         settings: spark_default_properties(&cluster.node_configurations()),
         capacity: ClusterSubmissionCapacity::of(cluster),
     })
@@ -341,6 +345,7 @@ impl StepSparkSubmit {
         .to_string();
         let step_id = self.step_id.clone();
         let version = self.installed.version.clone();
+        let cluster_id = self.installed.cluster_id.clone();
         let settings = self.installed.settings.clone();
         let access = self.access.clone();
         let started = ::std::time::Instant::now();
@@ -348,7 +353,14 @@ impl StepSparkSubmit {
             .name(SUBMISSION_THREAD_NAME.to_string())
             .stack_size(APPLICATION_STACK_BYTES)
             .spawn(move || {
-                let modules = spark_runtime_modules(Some(&version), &settings);
+                let modules = spark_runtime_modules(
+                    Some(&version),
+                    &settings,
+                    DataQualitySite {
+                        cluster_id: &cluster_id,
+                        step_id: &step_id,
+                    },
+                );
                 let handler = application_entry_handler();
                 python::run_against(
                     &python::Run {

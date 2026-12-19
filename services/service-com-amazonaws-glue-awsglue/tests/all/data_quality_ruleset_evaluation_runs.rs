@@ -240,30 +240,36 @@ fn reported_result_ids(run: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Whether `id` is one of this service's minted data quality ids: 32 lowercase hexadecimal
-/// characters, which is inside `HashString`'s `length 1..255`.
-fn is_minted_id(id: &str) -> bool {
-    id.len() == 32
+/// Whether `id` is one of this service's minted data quality ids: `width` lowercase
+/// hexadecimal characters, which is inside `HashString`'s `length 1..255`.
+fn is_minted_token(id: &str, width: usize) -> bool {
+    id.len() == width
         && id
             .bytes()
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
+/// How many hexadecimal characters the token of a minted RUN id carries, and how many the
+/// token of a minted RESULT id does — written out here rather than read from the crate's own
+/// constants so this suite pins each grammar.
+const RUN_ID_TOKEN_WIDTH: usize = 32;
+const RESULT_ID_TOKEN_WIDTH: usize = 40;
+
 /// Whether `id` is one of this service's minted data quality RUN ids: the grammar every run
-/// id carries ([`DATA_QUALITY_RUN_ID_PREFIX`]) over a minted token ([`is_minted_id`]). An id
+/// id carries ([`DATA_QUALITY_RUN_ID_PREFIX`]) over a minted token ([`is_minted_token`]). An id
 /// outside that grammar addresses no run, so the reads refuse it rather than miss.
 fn is_minted_run_id(id: &str) -> bool {
     id.strip_prefix(DATA_QUALITY_RUN_ID_PREFIX)
-        .is_some_and(is_minted_id)
+        .is_some_and(|token| is_minted_token(token, RUN_ID_TOKEN_WIDTH))
 }
 
 /// Whether `id` is one of this service's minted data quality RESULT ids: the grammar every
 /// result id carries ([`DATA_QUALITY_RESULT_ID_PREFIX`]) over a minted token
-/// ([`is_minted_id`]) — each kind of data quality record is identified by the kind of record
+/// ([`is_minted_token`]) — each kind of data quality record is identified by the kind of record
 /// it is, then the token of the one record.
 fn is_minted_result_id(id: &str) -> bool {
     id.strip_prefix(DATA_QUALITY_RESULT_ID_PREFIX)
-        .is_some_and(is_minted_id)
+        .is_some_and(|token| is_minted_token(token, RESULT_ID_TOKEN_WIDTH))
 }
 
 // ---------------------------------------------------------------------------
@@ -409,7 +415,8 @@ async fn a_started_run_is_read_back_through_get_data_quality_ruleset_evaluation_
         let run_id = start_run(&router, &start_body(&data_source, rulesets, extra.clone())).await;
         assert!(
             is_minted_run_id(&run_id),
-            "case {case:?}: the run id must be '{DATA_QUALITY_RUN_ID_PREFIX}' and 32 lowercase \
+            "case {case:?}: the run id must be '{DATA_QUALITY_RUN_ID_PREFIX}' and \
+             {RUN_ID_TOKEN_WIDTH} lowercase \
              hex characters, got {run_id:?}"
         );
 
@@ -554,8 +561,8 @@ async fn a_started_run_is_read_back_through_get_data_quality_ruleset_evaluation_
         for result_id in &result_ids {
             assert!(
                 is_minted_result_id(result_id),
-                "case {case:?}: a result id must be '{DATA_QUALITY_RESULT_ID_PREFIX}' and 32 \
-                 lowercase hex characters, got {result_id:?}"
+                "case {case:?}: a result id must be '{DATA_QUALITY_RESULT_ID_PREFIX}' and \
+                 {RESULT_ID_TOKEN_WIDTH} lowercase hex characters, got {result_id:?}"
             );
             assert!(
                 minted_result_ids.insert(result_id.clone()),

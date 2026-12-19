@@ -278,6 +278,9 @@ pub fn application_unreadable_message(path: &str, detail: &str) -> String {
 pub struct StepApplicationPlan {
     /// The step that submitted it.
     pub step_id: String,
+    /// The cluster that step belongs to, which is one of the identifiers a data quality
+    /// evaluation the application performs is published under ([`DataQualitySite`]).
+    pub cluster_id: String,
     /// The application the step's command named.
     pub application: SparkApplication,
     /// The step's own runtime role, where it carries one ("the Amazon Resource Name (ARN) of
@@ -316,6 +319,7 @@ impl ClusterRecord {
             .filter_map(|step| {
                 Some(StepApplicationPlan {
                     step_id: step.id.clone(),
+                    cluster_id: self.id.clone(),
                     application: step.application.clone()?,
                     execution_role_arn: step.execution_role_arn.clone(),
                     spark_version: spark_version.clone(),
@@ -820,6 +824,7 @@ async fn run_application(
     })
     .to_string();
     let step_id = plan.step_id.clone();
+    let plan_cluster_id = plan.cluster_id.clone();
     let plan_spark_version = plan.spark_version.clone();
     let plan_settings = plan.settings.clone();
     let (sender, mut receiver) = ::tokio::sync::oneshot::channel();
@@ -829,7 +834,14 @@ async fn run_application(
         .spawn(move || {
             // Held for as long as the application runs, whoever is still waiting for it.
             let _permit = permit;
-            let modules = spark_runtime_modules(plan_spark_version.as_deref(), &plan_settings);
+            let modules = spark_runtime_modules(
+                plan_spark_version.as_deref(),
+                &plan_settings,
+                DataQualitySite {
+                    cluster_id: &plan_cluster_id,
+                    step_id: &step_id,
+                },
+            );
             let handler = application_entry_handler();
             let finished = python::run_against(
                 &python::Run {
