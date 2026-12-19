@@ -254,10 +254,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: crate::state::STATUS_AVAILABLE.to_string(),
             owner_account_id: ::engine::emulator_account_id().to_string(),
             // Nothing is associated with a configuration this call just minted, so it
-            // has consumed no license through any resource type and no resource of
-            // any type is associated with it.
+            // has consumed no license through any resource type, no resource of
+            // any type is associated with it, and no stopped resource of any type
+            // holds a license of it.
             consumed_licenses_by_resource_type: Default::default(),
             associated_resources_by_resource_type: Default::default(),
+            licenses_held_by_stopped_resources: Default::default(),
         });
         if !stored {
             return Err(

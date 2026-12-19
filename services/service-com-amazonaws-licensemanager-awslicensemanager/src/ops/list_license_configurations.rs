@@ -5,6 +5,13 @@
 //! scoped by the requested ARNs and by the documented filters. A pure read: it
 //! writes nothing.
 //!
+//! NOTE ON THE MODEL: every element is the same projection
+//! `GetLicenseConfiguration` reports, `ConsumedLicensesByStoppedInstances` included —
+//! a member the model snapshot declares on neither shape, so `LicenseConfiguration`
+//! is declared from this crate's own overlay model
+//! (`src/ops/types/license_configuration_wire.rs`, see
+//! `smithy-model/LOCAL-ADDITIONS.md`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements

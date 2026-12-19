@@ -156,9 +156,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let license = store.license(&input.license_arn).ok_or_else(|| {
             GetLicenseErrorModeled::InvalidParameterValueException(
                 InvalidParameterValueException {
-                    message: Some(format!(
-                        "no license exists with the ARN '{}'",
-                        input.license_arn
+                    // The sentence every ARN-bearing parameter of this service
+                    // states for an ARN that names no such resource: the resource
+                    // the parameter identifies, and the ARN as supplied.
+                    message: Some(crate::state::invalid_license_arn_message(
+                        &input.license_arn,
                     )),
                 },
             )

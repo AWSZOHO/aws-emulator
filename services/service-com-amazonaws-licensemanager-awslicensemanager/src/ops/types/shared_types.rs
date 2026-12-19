@@ -417,27 +417,12 @@ pub struct Filter {
     pub values: Option<Vec<String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.licensemanager#LicenseConfiguration")]
-#[derive(Debug, Clone, Default)]
-pub struct LicenseConfiguration {
-    pub license_configuration_id: Option<String>,
-    pub license_configuration_arn: Option<String>,
-    pub name: Option<String>,
-    pub description: Option<String>,
-    pub license_counting_type: Option<String>,
-    pub license_rules: Option<Vec<String>>,
-    pub license_count: Option<i64>,
-    pub license_count_hard_limit: Option<bool>,
-    pub disassociate_when_not_found: Option<bool>,
-    pub consumed_licenses: Option<i64>,
-    pub status: Option<String>,
-    pub owner_account_id: Option<String>,
-    pub consumed_license_summary_list: Option<Vec<ConsumedLicenseSummary>>,
-    pub managed_resource_summary_list: Option<Vec<ManagedResourceSummary>>,
-    pub product_information_list: Option<Vec<ProductInformation>>,
-    pub automated_discovery_information: Option<AutomatedDiscoveryInformation>,
-    pub license_expiry: Option<i64>,
-}
+// `LicenseConfiguration` is NOT declared here: it is declared once, in
+// `types/license_configuration_wire.rs`, from the overlay model beside the
+// snapshot, because AWS answers with a member the snapshot does not declare (see
+// `smithy-model/LOCAL-ADDITIONS.md`). Re-exported so every module rendered
+// against the snapshot still resolves `crate::ops::types::LicenseConfiguration`.
+pub use crate::service::types_local::license_configuration_wire::LicenseConfiguration;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.licensemanager#LicenseSpecification")]
 #[derive(Debug, Clone, Default)]

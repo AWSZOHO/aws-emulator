@@ -5,6 +5,15 @@
 //! ARN, with the tags stored against that ARN. A pure read: it writes nothing, and
 //! an ARN the store does not hold is a modelled 400.
 //!
+//! NOTE ON THE MODEL: AWS answers this read with `ConsumedLicensesByStoppedInstances`
+//! — the licenses a configuration's stopped resources hold — beside the modelled
+//! `ConsumedLicenses`, and the model snapshot declares no such member on
+//! `GetLicenseConfigurationResponse`. The snapshot is kept exactly as shipped, so the
+//! output shape is declared from this crate's own overlay model instead
+//! (`src/ops/types/license_configuration_wire.rs`, see
+//! `smithy-model/LOCAL-ADDITIONS.md`). Like every other count on this projection it is
+//! read off the stored record, so a configuration nothing is associated with reports 0.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -200,6 +209,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             license_count: configuration.license_count,
             license_count_hard_limit: configuration.license_count_hard_limit,
             consumed_licenses: Some(configuration.consumed_licenses()),
+            consumed_licenses_by_stopped_instances: Some(
+                configuration.consumed_licenses_by_stopped_instances(),
+            ),
             status: Some(configuration.status.clone()),
             owner_account_id: Some(configuration.owner_account_id.clone()),
             consumed_license_summary_list: Some(configuration.consumed_license_summaries()),

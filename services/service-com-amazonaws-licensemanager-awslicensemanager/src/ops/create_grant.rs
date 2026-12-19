@@ -225,10 +225,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // share unless this store HOLDS that license: a stored grant can never name
         // a license a read cannot resolve.
         if store.license(&input.license_arn).is_none() {
-            return Err(invalid_parameter(format!(
-                "no license exists with the ARN '{}'",
-                input.license_arn
-            )));
+            return Err(invalid_parameter(
+                crate::state::invalid_license_arn_message(&input.license_arn),
+            ));
         }
 
         let id = store.fresh_grant_id();

@@ -169,7 +169,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // delete can only be recorded on a license this store HOLDS.
         let license = store
             .license(&input.license_arn)
-            .ok_or_else(|| not_found(crate::state::LICENSE_ARN_MEMBER))?;
+            .ok_or_else(|| not_found(&input.license_arn))?;
 
         // `SourceVersion` is "the current version of the license", so the delete is
         // applied to the version the caller still believes the record is at: a stale
@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // back off the record this call just wrote.
         let recorded = store
             .record_license_deletion(&input.license_arn, at)
-            .ok_or_else(|| not_found(crate::state::LICENSE_ARN_MEMBER))?;
+            .ok_or_else(|| not_found(&input.license_arn))?;
 
         crate::state::record_mutation(Self::NAME, &input.license_arn, ctx.parts());
         Ok(DeleteLicenseOutput {
@@ -205,11 +205,14 @@ fn store_unavailable() -> DeleteLicenseError {
     .into()
 }
 
-/// The modelled 400 this service answers for a member naming a license it cannot
-/// resolve.
-fn not_found(member: &str) -> DeleteLicenseError {
+/// The modelled 400 this service answers for a `LicenseArn` naming a license it
+/// cannot resolve: the sentence every ARN-bearing parameter of this service states
+/// for an ARN that names no such resource — the resource the parameter identifies
+/// and the ARN exactly as the request supplied it
+/// ([`crate::state::invalid_license_arn_message`]).
+fn not_found(license_arn: &str) -> DeleteLicenseError {
     DeleteLicenseErrorModeled::InvalidParameterValueException(InvalidParameterValueException {
-        message: Some(crate::state::invalid_value_message(member)),
+        message: Some(crate::state::invalid_license_arn_message(license_arn)),
     })
     .into()
 }

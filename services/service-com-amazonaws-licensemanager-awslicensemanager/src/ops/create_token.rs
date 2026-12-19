@@ -195,9 +195,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // about the VALUE the request carried rather than about a license that was
         // here and is gone, so it is refused as invalid input.
         if store.license(&input.license_arn).is_none() {
-            return Err(validation(crate::state::invalid_license_arn_message(
-                &input.license_arn,
-            )));
+            return Err(validation(
+                crate::state::invalid_token_license_arn_message(&input.license_arn),
+            ));
         }
 
         let created_at_secs = crate::state::now_epoch_secs();

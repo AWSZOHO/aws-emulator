@@ -910,21 +910,22 @@ async fn a_delete_this_service_cannot_apply_is_refused_and_deletes_nothing() {
         );
     }
 
-    // The refusal of an unresolvable license names the member it was refused at and
-    // echoes no value.
+    // The refusal of an unresolvable license names the resource the parameter
+    // identifies and echoes the ARN the request supplied, as every ARN-bearing
+    // parameter of this service refuses one that names no such resource. The ARN is
+    // asserted against the one this call sent rather than a literal, so the template
+    // is what is pinned.
+    let unknown = "arn:aws:license-manager::000000000000:license:l-00000000000000000000000000000000";
     let (_, response) = call(
         &router,
         "DeleteLicense",
-        &json!({
-            "LicenseArn": "arn:aws:license-manager::000000000000:license:l-00000000000000000000000000000000",
-            "SourceVersion": "1",
-        }),
+        &json!({"LicenseArn": unknown, "SourceVersion": "1"}),
     )
     .await;
     assert_eq!(
         response["Message"].as_str(),
-        Some("Invalid value of licenseArn."),
-        "expected the refusal to name the member it was refused at, got {response}"
+        Some(format!("Invalid license ARN {unknown}.").as_str()),
+        "expected the refusal to name the license ARN it was refused at, got {response}"
     );
 }
 

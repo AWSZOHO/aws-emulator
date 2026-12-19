@@ -98,6 +98,11 @@ pub(crate) mod test_support;
 #[cfg(test)]
 mod license_count_tests;
 
+/// The count a read reports for the licenses a configuration's stopped resources
+/// hold, over a holding no operation of this service can produce yet.
+#[cfg(test)]
+mod stopped_license_count_tests;
+
 /// The ARN service namespace for this service: the model's `arnNamespace` and sigv4
 /// name, `license-manager`
 /// (`smithy_query(query="service_info")`).
@@ -361,6 +366,14 @@ pub struct StoredLicenseConfiguration {
     /// How many resources of each resource type are associated with this
     /// configuration, keyed by that `ResourceType`, for the same reason.
     pub associated_resources_by_resource_type: BTreeMap<String, i64>,
+    /// How many of the licenses above are held by resources that are STOPPED
+    /// rather than running, keyed by that `ResourceType`. A stopped resource keeps
+    /// the licenses it was assigned, so this is a part of
+    /// [`Self::consumed_licenses_by_resource_type`] rather than a second total.
+    /// Nothing in this slice associates a resource with a configuration, let alone
+    /// stops one, so it holds what a configuration nothing is associated with
+    /// holds: nothing.
+    pub licenses_held_by_stopped_resources: BTreeMap<String, i64>,
 }
 
 impl StoredLicenseConfiguration {
@@ -385,6 +398,19 @@ impl StoredLicenseConfiguration {
         self.consumed_licenses_by_resource_type
             .values()
             .fold(0_i64, |total, consumed| total.saturating_add(*consumed))
+    }
+
+    /// Licenses held by stopped resources: the total over every resource type this
+    /// configuration holds licenses through a stopped resource of, which is zero
+    /// while nothing is associated with it.
+    ///
+    /// Counted the same way [`Self::consumed_licenses`] is, off this record's own
+    /// map, so both reads of a configuration report one count per configuration
+    /// rather than a constant.
+    pub fn consumed_licenses_by_stopped_instances(&self) -> i64 {
+        self.licenses_held_by_stopped_resources
+            .values()
+            .fold(0_i64, |total, held| total.saturating_add(*held))
     }
 
     /// Summaries of the licenses consumed by resources: ONE entry per resource type
@@ -450,6 +476,9 @@ impl StoredLicenseConfiguration {
             license_count_hard_limit: self.license_count_hard_limit,
             disassociate_when_not_found: Some(self.disassociate_when_not_found),
             consumed_licenses: Some(self.consumed_licenses()),
+            consumed_licenses_by_stopped_instances: Some(
+                self.consumed_licenses_by_stopped_instances(),
+            ),
             status: Some(self.status.clone()),
             owner_account_id: Some(self.owner_account_id.clone()),
             consumed_license_summary_list: Some(self.consumed_license_summaries()),
@@ -1855,21 +1884,6 @@ pub fn unsupported_filter_message(name: &str) -> String {
     format!("{name} is not a supported filter.")
 }
 
-/// The wire name of the member a license's own ARN arrives at, which every operation
-/// that resolves a license by ARN refuses an unresolvable value at.
-pub const LICENSE_ARN_MEMBER: &str = "licenseArn";
-
-/// How this service states that a member named a resource it cannot resolve: fixed
-/// text around the member's own wire name, as License Manager words a
-/// `ResourceNotFoundException` about one ([`INVALID_CONSUMPTION_TOKEN`] is this same
-/// sentence for the consumption token).
-///
-/// The value is NOT echoed back: the refusal names the member and the rule, and the
-/// value is the caller's own input, which this error class does not carry back.
-pub fn invalid_value_message(member: &str) -> String {
-    format!("Invalid value of {member}.")
-}
-
 /// How this service states that a request carried a parameter it requires with a
 /// blank value: fixed text around the one variable part, the member's name as the
 /// MODEL declares it.
@@ -1879,7 +1893,7 @@ pub fn invalid_value_message(member: &str) -> String {
 /// name at all when it is blank, so there is nothing to look up and the refusal says
 /// the parameter was not supplied. It names the member the way the model spells it,
 /// which is how this class of refusal names one, where the sentences about a
-/// parameter's VALUE ([`invalid_value_message`] and its neighbours) name the member by
+/// parameter's VALUE ([`invalid_parameter_message`] and its neighbours) name the member by
 /// its lowerCamel wire name.
 pub fn blank_parameter_message(member: &str) -> String {
     format!("Required request parameter is blank: {member}.")
@@ -2116,6 +2130,9 @@ pub fn invalid_arn_message(resource: &str, arn: &str) -> String {
 /// The resource a `licenseConfigurationArn` identifies.
 const CONFIGURATION_RESOURCE: &str = "license configuration";
 
+/// The resource a `licenseArn` identifies.
+const LICENSE_RESOURCE: &str = "license";
+
 /// The resource a `resourceArn` identifies: the tagging operations are modelled
 /// against a generic `ResourceArn` rather than against one resource kind, so their
 /// refusal names the resource generically too.
@@ -2191,6 +2208,21 @@ pub fn invalid_grant_arn_message(arn: &str) -> String {
 /// unresolvable ARN is refused the same way whichever of them was called.
 pub fn invalid_configuration_arn_message(arn: &str) -> String {
     invalid_arn_message(CONFIGURATION_RESOURCE, arn)
+}
+
+/// How this service refuses a license ARN it resolves to no stored license.
+///
+/// Shared by every operation that reaches a license through that ARN and answers
+/// an unresolvable one itself, so one unresolvable ARN is refused the same way
+/// whichever of them was called. `CreateToken` is the one exception, and states
+/// its own recorded sentence ([`invalid_token_license_arn_message`]).
+///
+/// It is NOT in [`ARN_PARAMETER_SENTENCES`]: that catalog also rewords the
+/// PRE-HANDLER refusal of a value the modelled ARN pattern will not admit, and
+/// nothing recorded says this service words that refusal of a license ARN as this
+/// sentence, so the framework's own report keeps it.
+pub fn invalid_license_arn_message(arn: &str) -> String {
+    invalid_arn_message(LICENSE_RESOURCE, arn)
 }
 
 /// How this service refuses a license-asset-ruleset ARN whose grammar no ruleset ARN

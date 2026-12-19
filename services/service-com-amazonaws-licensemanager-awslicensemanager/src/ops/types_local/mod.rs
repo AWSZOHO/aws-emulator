@@ -2,13 +2,16 @@
 
 //! The declaration of this service's HAND-AUTHORED type modules.
 //!
-//! WHY THIS MODULE EXISTS. One of this service's type modules is written by hand
-//! rather than rendered from the model snapshot:
+//! WHY THIS MODULE EXISTS. Some of this service's type modules are written by
+//! hand rather than rendered from the model snapshot:
 //!
 //! * `types/token_data_types.rs` — the one `TokenData` type of this crate,
 //!   declared from the overlay model beside the snapshot because AWS answers
 //!   with a member the snapshot does not declare
 //!   (`smithy-model/LOCAL-ADDITIONS.md`).
+//! * `types/license_configuration_wire.rs` — the two shapes a license
+//!   configuration is READ through, declared from that same overlay for the same
+//!   reason.
 //!
 //! What cannot live in `types/mod.rs` is its DECLARATION. That file carries
 //! `@generated`: a model update rewrites it from the model and lists exactly the
@@ -29,6 +32,15 @@
 /// the overlay model so the member the snapshot omits reaches the wire.
 #[path = "../types/token_data_types.rs"]
 pub mod token_data_types;
+
+/// The `GetLicenseConfigurationResponse` a single-resource read answers with and
+/// the `LicenseConfiguration` a list reports each element through, declared from
+/// the overlay model so the member the snapshot omits reaches both.
+#[path = "../types/license_configuration_wire.rs"]
+pub mod license_configuration_wire;
+
+#[allow(unused_imports)]
+pub use license_configuration_wire::*;
 
 #[allow(unused_imports)]
 pub use token_data_types::*;

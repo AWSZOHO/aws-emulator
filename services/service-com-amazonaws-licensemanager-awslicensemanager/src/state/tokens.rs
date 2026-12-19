@@ -84,20 +84,23 @@ pub const ACCESS_TOKEN_VALID_SECONDS: i64 = 3_600;
 /// its own: fixed text around the ARN the request supplied.
 ///
 /// Like [`invalid_token_id_message`], and unlike the refusals this service states
-/// with [`super::invalid_value_message`], this class carries the VALUE back: the
+/// as fixed text naming the member alone ([`super::INVALID_CONSUMPTION_TOKEN`]),
+/// this class carries the VALUE back: the
 /// ARN is the caller's own text, and naming it is what tells a caller which
 /// license the token could not be minted for. The sentence is the token path's
 /// own — every operation of this service words its license-ARN refusal the way
 /// the recorded service words that operation's
-/// ([`super::invalid_arn_message`] and its neighbours).
-pub fn invalid_license_arn_message(license_arn: &str) -> String {
+/// ([`super::invalid_license_arn_message`] is the sentence the others state, and
+/// [`super::invalid_arn_message`] the family both belong to).
+pub fn invalid_token_license_arn_message(license_arn: &str) -> String {
     format!("Invalid license arn: {license_arn}.")
 }
 
 /// How License Manager states that a token id resolves to no token of its own: fixed
 /// text around the id the request named.
 ///
-/// Unlike the refusals this service states with [`invalid_value_message`], this class
+/// Unlike the refusals this service states as fixed text naming the member alone
+/// ([`super::INVALID_CONSUMPTION_TOKEN`]), this class
 /// carries the VALUE back: the id is the caller's own text, bounded by nothing it can
 /// spend, and naming it is what tells a caller which of its ids resolved nothing.
 pub fn invalid_token_id_message(token_id: &str) -> String {

@@ -17,26 +17,14 @@ pub struct GetLicenseConfigurationInput {
     pub license_configuration_arn: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.licensemanager#GetLicenseConfigurationResponse")]
-#[derive(Debug, Clone, Default)]
-pub struct GetLicenseConfigurationOutput {
-    pub license_configuration_id: Option<String>,
-    pub license_configuration_arn: Option<String>,
-    pub name: Option<String>,
-    pub description: Option<String>,
-    pub license_counting_type: Option<String>,
-    pub license_rules: Option<Vec<String>>,
-    pub license_count: Option<i64>,
-    pub license_count_hard_limit: Option<bool>,
-    pub consumed_licenses: Option<i64>,
-    pub status: Option<String>,
-    pub owner_account_id: Option<String>,
-    pub consumed_license_summary_list: Option<Vec<ConsumedLicenseSummary>>,
-    pub managed_resource_summary_list: Option<Vec<ManagedResourceSummary>>,
-    pub tags: Option<Vec<Tag>>,
-    pub product_information_list: Option<Vec<ProductInformation>>,
-    pub automated_discovery_information: Option<AutomatedDiscoveryInformation>,
-    pub disassociate_when_not_found: Option<bool>,
-    pub license_expiry: Option<i64>,
-}
+// `GetLicenseConfigurationOutput` is NOT declared here: it is declared once, in
+// `types/license_configuration_wire.rs`, from the overlay model beside the
+// snapshot, because AWS answers with a member the snapshot does not declare (see
+// `smithy-model/LOCAL-ADDITIONS.md`). Re-exported, schema and all, so every
+// module rendered against the snapshot still resolves
+// `crate::ops::types::GetLicenseConfigurationOutput` and the generated operation
+// still resolves its output schema.
+pub use crate::service::types_local::license_configuration_wire::{
+    GetLicenseConfigurationOutput, GET_LICENSE_CONFIGURATION_OUTPUT_SCHEMA,
+};
 

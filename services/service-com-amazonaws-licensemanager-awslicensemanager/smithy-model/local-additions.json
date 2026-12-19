@@ -14,8 +14,81 @@
         "CreationTime": { "target": "com.amazonaws.licensemanager#ISO8601DateTime" }
       }
     },
+    "com.amazonaws.licensemanager#GetLicenseConfigurationResponse": {
+      "type": "structure",
+      "members": {
+        "LicenseConfigurationId": { "target": "com.amazonaws.licensemanager#String" },
+        "LicenseConfigurationArn": { "target": "com.amazonaws.licensemanager#String" },
+        "Name": { "target": "com.amazonaws.licensemanager#String" },
+        "Description": { "target": "com.amazonaws.licensemanager#String" },
+        "LicenseCountingType": { "target": "com.amazonaws.licensemanager#LicenseCountingType" },
+        "LicenseRules": { "target": "com.amazonaws.licensemanager#StringList" },
+        "LicenseCount": { "target": "com.amazonaws.licensemanager#BoxLong" },
+        "LicenseCountHardLimit": { "target": "com.amazonaws.licensemanager#BoxBoolean" },
+        "ConsumedLicenses": { "target": "com.amazonaws.licensemanager#BoxLong" },
+        "Status": { "target": "com.amazonaws.licensemanager#String" },
+        "OwnerAccountId": { "target": "com.amazonaws.licensemanager#String" },
+        "ConsumedLicenseSummaryList": {
+          "target": "com.amazonaws.licensemanager#ConsumedLicenseSummaryList"
+        },
+        "ManagedResourceSummaryList": {
+          "target": "com.amazonaws.licensemanager#ManagedResourceSummaryList"
+        },
+        "Tags": { "target": "com.amazonaws.licensemanager#TagList" },
+        "ProductInformationList": {
+          "target": "com.amazonaws.licensemanager#ProductInformationList"
+        },
+        "AutomatedDiscoveryInformation": {
+          "target": "com.amazonaws.licensemanager#AutomatedDiscoveryInformation"
+        },
+        "DisassociateWhenNotFound": { "target": "com.amazonaws.licensemanager#BoxBoolean" },
+        "LicenseExpiry": { "target": "com.amazonaws.licensemanager#BoxLong" },
+        "ConsumedLicensesByStoppedInstances": {
+          "target": "com.amazonaws.licensemanager#BoxLong"
+        }
+      }
+    },
+    "com.amazonaws.licensemanager#LicenseConfiguration": {
+      "type": "structure",
+      "members": {
+        "LicenseConfigurationId": { "target": "com.amazonaws.licensemanager#String" },
+        "LicenseConfigurationArn": { "target": "com.amazonaws.licensemanager#String" },
+        "Name": { "target": "com.amazonaws.licensemanager#String" },
+        "Description": { "target": "com.amazonaws.licensemanager#String" },
+        "LicenseCountingType": { "target": "com.amazonaws.licensemanager#LicenseCountingType" },
+        "LicenseRules": { "target": "com.amazonaws.licensemanager#StringList" },
+        "LicenseCount": { "target": "com.amazonaws.licensemanager#BoxLong" },
+        "LicenseCountHardLimit": { "target": "com.amazonaws.licensemanager#BoxBoolean" },
+        "DisassociateWhenNotFound": { "target": "com.amazonaws.licensemanager#BoxBoolean" },
+        "ConsumedLicenses": { "target": "com.amazonaws.licensemanager#BoxLong" },
+        "Status": { "target": "com.amazonaws.licensemanager#String" },
+        "OwnerAccountId": { "target": "com.amazonaws.licensemanager#String" },
+        "ConsumedLicenseSummaryList": {
+          "target": "com.amazonaws.licensemanager#ConsumedLicenseSummaryList"
+        },
+        "ManagedResourceSummaryList": {
+          "target": "com.amazonaws.licensemanager#ManagedResourceSummaryList"
+        },
+        "ProductInformationList": {
+          "target": "com.amazonaws.licensemanager#ProductInformationList"
+        },
+        "AutomatedDiscoveryInformation": {
+          "target": "com.amazonaws.licensemanager#AutomatedDiscoveryInformation"
+        },
+        "LicenseExpiry": { "target": "com.amazonaws.licensemanager#BoxLong" },
+        "ConsumedLicensesByStoppedInstances": {
+          "target": "com.amazonaws.licensemanager#BoxLong"
+        }
+      }
+    },
     "com.amazonaws.licensemanager#String": {
       "type": "string"
+    },
+    "com.amazonaws.licensemanager#BoxLong": {
+      "type": "long"
+    },
+    "com.amazonaws.licensemanager#BoxBoolean": {
+      "type": "boolean"
     },
     "com.amazonaws.licensemanager#ISO8601DateTime": {
       "type": "string",
@@ -40,6 +113,62 @@
       "traits": {
         "smithy.api#length": { "min": 0, "max": 2048 },
         "smithy.api#pattern": "^arn:aws[a-zA-Z-]*:[A-Za-z0-9][A-Za-z0-9_/.-]{0,62}:[A-Za-z0-9_/.-]{0,63}:[A-Za-z0-9_/.-]{0,63}:[A-Za-z0-9][A-Za-z0-9:_/+=,@.-]{0,1023}$"
+      }
+    },
+    "com.amazonaws.licensemanager#StringList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.licensemanager#String" }
+    },
+    "com.amazonaws.licensemanager#TagList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.licensemanager#Tag" }
+    },
+    "com.amazonaws.licensemanager#Tag": {
+      "type": "structure"
+    },
+    "com.amazonaws.licensemanager#ConsumedLicenseSummaryList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.licensemanager#ConsumedLicenseSummary" }
+    },
+    "com.amazonaws.licensemanager#ConsumedLicenseSummary": {
+      "type": "structure"
+    },
+    "com.amazonaws.licensemanager#ManagedResourceSummaryList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.licensemanager#ManagedResourceSummary" }
+    },
+    "com.amazonaws.licensemanager#ManagedResourceSummary": {
+      "type": "structure"
+    },
+    "com.amazonaws.licensemanager#ProductInformationList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.licensemanager#ProductInformation" }
+    },
+    "com.amazonaws.licensemanager#ProductInformation": {
+      "type": "structure"
+    },
+    "com.amazonaws.licensemanager#AutomatedDiscoveryInformation": {
+      "type": "structure"
+    },
+    "com.amazonaws.licensemanager#LicenseCountingType": {
+      "type": "enum",
+      "members": {
+        "vCPU": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "vCPU" }
+        },
+        "Instance": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Instance" }
+        },
+        "Core": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Core" }
+        },
+        "Socket": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Socket" }
+        }
       }
     }
   }
