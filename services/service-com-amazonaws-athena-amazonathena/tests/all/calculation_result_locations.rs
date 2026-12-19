@@ -186,14 +186,14 @@ async fn a_terminal_calculation_reports_the_locations_its_run_wrote() {
     let (engine, router) = engine_and_router();
     given_spark_work_group(&router).await;
 
-    // (case, the code block, the terminal state it must reach, what stdout must hold, what
-    // stderr must name)
+    // (case, the code block, the terminal state it must reach, what the stdout object must
+    // hold — the stream's lines with nothing after the last one — what stderr must name)
     let rows: Vec<(&str, &str, &str, &str, Option<&str>)> = vec![
         (
             "a cell that computes",
             "print(6 * 7)",
             CALCULATION_STATE_COMPLETED,
-            "42\n",
+            "42",
             None,
         ),
         (
@@ -214,7 +214,7 @@ async fn a_terminal_calculation_reports_the_locations_its_run_wrote() {
             "a cell that raises after writing output",
             "print('before')\nraise KeyError('missing')",
             CALCULATION_STATE_FAILED,
-            "before\n",
+            "before",
             Some("KeyError"),
         ),
         (

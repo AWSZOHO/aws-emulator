@@ -57,10 +57,11 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// See [`POLL_INTERVAL`].
 const POLL_LOOKS: u32 = 1_200;
 
-/// The cell every row below submits, and the output it prints.
+/// The cell every row below submits, and the bytes its stdout object holds: the line the cell
+/// printed, with nothing after it.
 const CODE_BLOCK: &str = "print(6 * 7)";
 /// See [`CODE_BLOCK`].
-const PRINTED: &str = "42\n";
+const PRINTED: &str = "42";
 
 /// Athena and Amazon S3 mounted on ONE shared engine, with the bucket the sessions write into
 /// held in it.

@@ -34,10 +34,11 @@ use std::ops::ControlFlow;
 
 use ::sqlparser::ast::{
     BinaryOperator, Expr, JoinConstraint, JoinOperator, ObjectName, ObjectNamePart, Query,
-    SelectItem, SetExpr, Statement as SqlStatement, TableFactor, Value as SqlValue, Visit, Visitor,
+    SelectItem, SetExpr, Statement as SqlStatement, TableFactor, Value as SqlValue,
 };
 
 use crate::state::catalog_sql::statement::parse_statements;
+use crate::state::sql_walk::{walk, SqlReader};
 
 /// The aggregates whose value depends on NOTHING BUT the number of rows the relation under
 /// them has, each as the engine renders a call of it with its spacing removed and its letters
@@ -124,7 +125,7 @@ pub(super) fn counted(sql: &str) -> Option<String> {
 /// Whether `query` carries a bound PARAMETER's placeholder anywhere in it; see [`counted`].
 fn carries_a_parameter(query: &Query) -> bool {
     let mut bound = Parameters { carried: false };
-    let _ = query.visit(&mut bound);
+    walk(query, &mut bound);
     bound.carried
 }
 
@@ -135,10 +136,8 @@ struct Parameters {
     carried: bool,
 }
 
-impl Visitor for Parameters {
-    type Break = ();
-
-    fn pre_visit_expr(&mut self, expression: &Expr) -> ControlFlow<Self::Break> {
+impl SqlReader for Parameters {
+    fn read_expr(&mut self, expression: &Expr) -> ControlFlow<()> {
         if matches!(expression, Expr::Value(value) if matches!(value.value, SqlValue::Placeholder(..)))
         {
             self.carried = true;
@@ -261,7 +260,7 @@ fn reads_only(expression: &Expr, named: &str) -> bool {
         named,
         only: true,
     };
-    let _ = expression.visit(&mut reading);
+    walk(expression, &mut reading);
     reading.only
 }
 
@@ -275,10 +274,8 @@ struct Reads<'n> {
     only: bool,
 }
 
-impl Visitor for Reads<'_> {
-    type Break = ();
-
-    fn pre_visit_expr(&mut self, expression: &Expr) -> ControlFlow<Self::Break> {
+impl SqlReader for Reads<'_> {
+    fn read_expr(&mut self, expression: &Expr) -> ControlFlow<()> {
         let placed = match expression {
             // A column named on its own is resolved against every relation in scope, which
             // this reading does not do.

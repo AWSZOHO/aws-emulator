@@ -658,9 +658,33 @@ const STDOUT_OBJECT: &str = "stdout";
 /// [`STDOUT_OBJECT`].
 const STDERR_OBJECT: &str = "stderr";
 
-/// The media type the two output objects of a calculation are saved under: what a
-/// calculation wrote to a stream is text.
-pub const CALCULATION_OUTPUT_CONTENT_TYPE: &str = "text/plain";
+/// The media type the two output objects of a calculation are saved under: the OPAQUE one,
+/// because Athena's calculation writer saves a console stream as bytes and declares no text
+/// type for it.
+///
+/// Recorded behaviour: a read of one of those objects is served with
+/// `application/octet-stream`, which is what Amazon S3 echoes back for an object stored under
+/// that type — so a client that branches on the media type is handed the stream as the bytes
+/// it is, rather than as text some HTTP tooling may re-encode or re-terminate on the way. The
+/// RESULT envelope a calculation reports beside them is a different thing with a media type
+/// of its own ([`CALCULATION_RESULT_CONTENT_TYPE`]).
+pub const CALCULATION_OUTPUT_CONTENT_TYPE: &str = "application/octet-stream";
+
+/// The bytes ONE console stream of a calculation is saved as: the text the run wrote, less the
+/// terminator of its last line.
+///
+/// Recorded behaviour: the object holds the stream's LINES, separated by the line separator
+/// and with nothing after the last one — so a cell whose single `print` wrote a line saves
+/// that line's characters alone, and a stream that wrote nothing saves nothing. The run's own
+/// text is otherwise untouched: every line it wrote is there, in order, with its own
+/// separators, and a stream whose last line was never terminated is saved exactly as it
+/// stands.
+fn calculation_stream_object(stream: &str) -> Vec<u8> {
+    let text = stream
+        .strip_suffix('\n')
+        .map_or(stream, |line| line.strip_suffix('\r').unwrap_or(line));
+    text.as_bytes().to_vec()
+}
 
 /// The name of the folder one calculation's RESULTS are saved under, which is the folder
 /// `CalculationResult$ResultS3Uri` names ("the Amazon S3 location of the folder for the
@@ -742,12 +766,12 @@ pub fn calculation_result_objects(
     let objects = vec![
         query_results::ResultObject {
             uri: format!("{folder}/{STDOUT_OBJECT}"),
-            body: run.stdout.clone().into_bytes(),
+            body: calculation_stream_object(&run.stdout),
             content_type: CALCULATION_OUTPUT_CONTENT_TYPE,
         },
         query_results::ResultObject {
             uri: format!("{folder}/{STDERR_OBJECT}"),
-            body: run.stderr.clone().into_bytes(),
+            body: calculation_stream_object(&run.stderr),
             content_type: CALCULATION_OUTPUT_CONTENT_TYPE,
         },
     ];

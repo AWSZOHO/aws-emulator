@@ -356,22 +356,23 @@ async fn a_cell_computes_through_the_session_bound_for_it() {
     let (engine, router) = engine_and_emulator();
     given_spark_work_group(&router).await;
 
-    // (case, the cell, the standard output it must produce)
+    // (case, the cell, the bytes its stdout object must hold — the stream's lines with nothing
+    // after the last one)
     let rows: Vec<(&str, &str, &str)> = vec![
         (
             "an aggregate over the span the session hands out",
             "print('total', spark.range(1, 101).groupBy().sum().collect()[0][0])",
-            "total 5050\n",
+            "total 5050",
         ),
         (
             "a collection mapped through the session's context",
             "print(sc.parallelize(range(1, 11)).map(lambda n: n * n).sum())",
-            "385\n",
+            "385",
         ),
         (
             "rows the cell builds itself",
             "rows = spark.createDataFrame([(1,), (2,), (3,)], ['n'])\nprint(rows.count())",
-            "3\n",
+            "3",
         ),
     ];
 

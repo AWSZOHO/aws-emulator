@@ -19,10 +19,11 @@
 //! the production it writes is one the engine itself reads, so the ordering is the ENGINE's and
 //! not a re-sort of the rows here.
 
-use ::sqlparser::ast::{OrderByKind, Query, VisitMut, VisitorMut};
+use ::sqlparser::ast::{OrderByKind, Query};
 use ::std::ops::ControlFlow;
 
 use crate::state::catalog_sql::statement::parse_statements;
+use crate::state::sql_walk::{walk_mut, SqlRewriter};
 
 /// Where Athena's own default puts the rows whose sort key is NULL: LAST, whichever direction
 /// the key is sorted in — which is `nulls_first = false` in the production the engine reads.
@@ -40,7 +41,7 @@ pub(super) fn ordered(sql: &str) -> Option<String> {
     }
     let mut statement = statements.remove(0);
     let mut defaulted = Defaulted { rewritten: false };
-    let _ = statement.visit(&mut defaulted);
+    walk_mut(&mut statement, &mut defaulted);
     defaulted.rewritten.then(|| statement.to_string())
 }
 
@@ -52,10 +53,8 @@ struct Defaulted {
     rewritten: bool,
 }
 
-impl VisitorMut for Defaulted {
-    type Break = ();
-
-    fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<Self::Break> {
+impl SqlRewriter for Defaulted {
+    fn enter_query(&mut self, query: &mut Query) -> ControlFlow<()> {
         let Some(order_by) = query.order_by.as_mut() else {
             return ControlFlow::Continue(());
         };

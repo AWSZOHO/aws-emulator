@@ -31,6 +31,7 @@ use ::sqlparser::ast::{
 
 use super::hive_types;
 use super::statement::{DeclaredColumn, Position};
+use crate::state::sql_walk::{walk, Expressions};
 
 /// The function whose answer is the TYPE of its one argument, as Athena's SQL names it.
 const TYPE_OF: &str = "typeof";
@@ -264,9 +265,9 @@ pub fn logical_term<N: ::sqlparser::ast::Visit>(
             at: term_position(term),
         });
     };
-    let _ = ::sqlparser::ast::visit_expressions(node, |expression: &Expr| {
+    let mut reading = |expression: &Expr| {
         if found.is_some() {
-            return ControlFlow::<()>::Break(());
+            return ControlFlow::Break(());
         }
         match expression {
             Expr::BinaryOp {
@@ -287,7 +288,8 @@ pub fn logical_term<N: ::sqlparser::ast::Visit>(
             return ControlFlow::Break(());
         }
         ControlFlow::Continue(())
-    });
+    };
+    walk(node, &mut Expressions(&mut reading));
     found
 }
 
@@ -331,9 +333,9 @@ pub fn mismatch(statement: &SqlStatement, types: &ColumnTypes) -> Option<Mismatc
     use ::sqlparser::ast::BinaryOperator;
 
     let mut found: Option<Mismatch> = None;
-    let _ = ::sqlparser::ast::visit_expressions(statement, |expression: &Expr| {
+    let mut reading = |expression: &Expr| {
         if found.is_some() {
-            return ControlFlow::<()>::Break(());
+            return ControlFlow::Break(());
         }
         let Expr::BinaryOp { left, op, right } = expression else {
             return ControlFlow::Continue(());
@@ -363,7 +365,8 @@ pub fn mismatch(statement: &SqlStatement, types: &ColumnTypes) -> Option<Mismatc
             right: right_type,
         });
         ControlFlow::Break(())
-    });
+    };
+    walk(statement, &mut Expressions(&mut reading));
     found
 }
 

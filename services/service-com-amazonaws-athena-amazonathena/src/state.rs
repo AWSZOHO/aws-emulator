@@ -123,6 +123,9 @@
 /// The SQL engine a query execution runs on, and the result set it produces.
 pub mod query_engine;
 
+/// The one walk of a parsed statement every reader and rewriter of one in this crate takes.
+pub mod sql_walk;
+
 /// The Python engine a notebook calculation runs on, and the bounds it is held to.
 pub mod calculation_engine;
 

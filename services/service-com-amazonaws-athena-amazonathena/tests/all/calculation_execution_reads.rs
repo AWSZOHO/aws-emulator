@@ -371,42 +371,42 @@ async fn a_calculation_runs_its_code_and_saves_the_output_the_read_names() {
     given_spark_work_group(&router).await;
     let notebook = given_notebook(&router, "computed").await;
 
-    // (case, the session's notebook, the code block, the stdout it must produce, whether it
-    // must fail)
+    // (case, the session's notebook, the code block, the bytes its stdout object must hold —
+    // the stream's lines with nothing after the last one — whether it must fail)
     let rows: Vec<(&str, Option<String>, &str, &str, bool)> = vec![
         (
             "one sum, in a notebook session",
             Some(notebook.clone()),
             "print(5 + 6)",
-            "11\n",
+            "11",
             false,
         ),
         (
             "a loop whose answer is in no text",
             None,
             "total = 0\nfor index in range(1, 101):\n    total += index\nprint(total)\n",
-            "5050\n",
+            "5050",
             false,
         ),
         (
             "the standard library's own rendering",
             None,
             "import json\nprint(json.dumps({'a': [1, 2]}, separators=(',', ':')))",
-            "{\"a\":[1,2]}\n",
+            "{\"a\":[1,2]}",
             false,
         ),
         (
             "text outside ASCII",
             None,
             "print('héllo wörld ✓'.upper())",
-            "HÉLLO WÖRLD ✓\n",
+            "HÉLLO WÖRLD ✓",
             false,
         ),
         (
             "code that raises",
             None,
             "print('before')\nraise ValueError('no')",
-            "before\n",
+            "before",
             true,
         ),
     ];

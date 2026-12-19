@@ -80,7 +80,8 @@ struct Row {
     deprecated_carrier: bool,
     /// The description the submission carried, if any.
     description: Option<&'static str>,
-    /// What the code must write to its output stream.
+    /// What the stdout object the run leaves must hold: the lines the code wrote, with nothing
+    /// after the last one.
     expected_stdout: &'static str,
     /// The seed of the `ClientRequestToken` this row repeats.
     token_seed: &'static str,
@@ -159,7 +160,7 @@ fn rows() -> Vec<Row> {
             code: "print(6 * 7)",
             deprecated_carrier: false,
             description: None,
-            expected_stdout: "42\n",
+            expected_stdout: "42",
             token_seed: "arithmetic",
         },
         Row {
@@ -167,7 +168,7 @@ fn rows() -> Vec<Row> {
             code: "total = 0\nfor n in range(1, 11):\n    total += n * n\nprint(total)\n",
             deprecated_carrier: true,
             description: Some("the squares"),
-            expected_stdout: "385\n",
+            expected_stdout: "385",
             token_seed: "squares",
         },
         Row {
@@ -175,7 +176,7 @@ fn rows() -> Vec<Row> {
             code: "import math\nprint(math.factorial(10))",
             deprecated_carrier: false,
             description: Some("première cellule ✓"),
-            expected_stdout: "3628800\n",
+            expected_stdout: "3628800",
             token_seed: "factorial",
         },
         Row {

@@ -26,10 +26,10 @@ use std::ops::ControlFlow;
 
 use ::sqlparser::ast::{
     Query, Select, SelectItem, SetExpr, Statement as SqlStatement, TableAlias, TableFactor,
-    VisitMut, VisitorMut,
 };
 
 use crate::state::catalog_sql::statement::parse_statements;
+use crate::state::sql_walk::{walk_mut, SqlRewriter};
 
 /// How the engine names the columns of an inline table read as a derived relation: the
 /// position of each column, counted from one, after this fixed prefix. The one place that
@@ -49,7 +49,7 @@ pub(super) fn named_columns(sql: &str) -> Option<String> {
     }
     let mut statement = statements.remove(0);
     let mut rewrite = Rewrite::default();
-    let _ = statement.visit(&mut rewrite);
+    walk_mut(&mut statement, &mut rewrite);
     rewrite.rewritten.then(|| statement.to_string())
 }
 
@@ -61,10 +61,8 @@ struct Rewrite {
     rewritten: bool,
 }
 
-impl VisitorMut for Rewrite {
-    type Break = ();
-
-    fn pre_visit_table_factor(&mut self, factor: &mut TableFactor) -> ControlFlow<Self::Break> {
+impl SqlRewriter for Rewrite {
+    fn enter_table_factor(&mut self, factor: &mut TableFactor) -> ControlFlow<()> {
         let TableFactor::Derived {
             subquery, alias, ..
         } = factor

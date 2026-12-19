@@ -28,11 +28,10 @@
 
 use std::ops::ControlFlow;
 
-use ::sqlparser::ast::{
-    Expr, Statement as SqlStatement, TableAlias, TableFactor, VisitMut, VisitorMut,
-};
+use ::sqlparser::ast::{Expr, Statement as SqlStatement, TableAlias, TableFactor};
 
 use crate::state::catalog_sql::statement::{parse_statements, unnamed_column};
+use crate::state::sql_walk::{walk_mut, SqlRewriter};
 
 /// The POSITION in the select list of the one column an expanded table function is read
 /// through, which is what names it when the statement's own alias gives it no name: Trino
@@ -58,7 +57,7 @@ pub(super) fn expanded(sql: &str) -> Option<String> {
     }
     let mut statement = statements.remove(0);
     let mut expansion = Expansion::default();
-    let _ = statement.visit(&mut expansion);
+    walk_mut(&mut statement, &mut expansion);
     expansion.expanded.then(|| statement.to_string())
 }
 
@@ -74,10 +73,8 @@ struct Expansion {
     replaced: usize,
 }
 
-impl VisitorMut for Expansion {
-    type Break = ();
-
-    fn pre_visit_table_factor(&mut self, factor: &mut TableFactor) -> ControlFlow<Self::Break> {
+impl SqlRewriter for Expansion {
+    fn enter_table_factor(&mut self, factor: &mut TableFactor) -> ControlFlow<()> {
         let TableFactor::UNNEST {
             alias,
             array_exprs,

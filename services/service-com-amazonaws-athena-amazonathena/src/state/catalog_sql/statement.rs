@@ -24,10 +24,11 @@ use ::sqlparser::ast::{
     ColumnDef, ColumnOption, CreateTable, CreateTableOptions, Expr, HiveDelimiter, HiveFormat,
     HiveIOFormat, HiveRowFormat, Ident, ObjectName, ObjectNamePart, ObjectType,
     ShowCreateObject, ShowStatementOptions, SqlOption, Statement as SqlStatement, Value, Visit,
-    Visitor,
 };
 use ::sqlparser::dialect::{GenericDialect, HiveDialect};
 use ::sqlparser::parser::Parser;
+
+use crate::state::sql_walk::{walk, walk_mut, SqlReader};
 
 use super::query_engine::{STATEMENT_TYPE_DDL, STATEMENT_TYPE_DML, STATEMENT_TYPE_UTILITY};
 
@@ -2127,7 +2128,7 @@ pub struct ColumnConstraint {
 #[must_use]
 pub fn pruning_constraints(statement: &SqlStatement) -> Vec<ColumnConstraint> {
     let mut reading = OnePredicate::default();
-    let _ = statement.visit(&mut reading);
+    walk(statement, &mut reading);
     if reading.queries != 1 {
         return Vec::new();
     }
@@ -2150,10 +2151,8 @@ struct OnePredicate {
     predicate: Option<Expr>,
 }
 
-impl Visitor for OnePredicate {
-    type Break = ();
-
-    fn pre_visit_query(&mut self, query: &::sqlparser::ast::Query) -> ControlFlow<Self::Break> {
+impl SqlReader for OnePredicate {
+    fn enter_query(&mut self, query: &::sqlparser::ast::Query) -> ControlFlow<()> {
         self.queries = self.queries.saturating_add(1);
         if self.queries == 1 {
             if let ::sqlparser::ast::SetExpr::Select(select) = query.body.as_ref() {
@@ -2328,7 +2327,7 @@ pub fn relations_of<N: Visit>(node: &N, context: &QueryContext) -> Vec<Relation>
         context: Some(context),
         ..Relations::default()
     };
-    let _ = node.visit(&mut collector);
+    walk(node, &mut collector);
     collector.relations
 }
 
@@ -2343,7 +2342,7 @@ pub fn relation_reads<N: Visit>(node: &N, context: &QueryContext) -> HashMap<Str
         context: Some(context),
         ..Relations::default()
     };
-    let _ = node.visit(&mut collector);
+    walk(node, &mut collector);
     collector.reads
 }
 
@@ -2359,7 +2358,7 @@ pub fn names_column<N: Visit>(node: &N, name: &str) -> bool {
         name,
         named: false,
     };
-    let _ = node.visit(&mut collector);
+    walk(node, &mut collector);
     collector.named
 }
 
@@ -2372,10 +2371,8 @@ struct Columns<'n> {
     named: bool,
 }
 
-impl Visitor for Columns<'_> {
-    type Break = ();
-
-    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
+impl SqlReader for Columns<'_> {
+    fn read_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
         let named = match expr {
             Expr::Identifier(ident) => ident.value.eq_ignore_ascii_case(self.name),
             // A qualified name's LAST part is the column; the ones in front of it name the
@@ -2403,7 +2400,7 @@ impl Visitor for Columns<'_> {
 /// is read whole whatever the statement projects.
 pub fn read_columns<N: Visit>(node: &N) -> Option<HashSet<String>> {
     let mut collector = ReadColumns::default();
-    let _ = node.visit(&mut collector);
+    walk(node, &mut collector);
     (!collector.every).then_some(collector.named)
 }
 
@@ -2418,10 +2415,8 @@ struct ReadColumns {
     every: bool,
 }
 
-impl Visitor for ReadColumns {
-    type Break = ();
-
-    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
+impl SqlReader for ReadColumns {
+    fn read_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
         match expr {
             Expr::Identifier(ident) => {
                 self.named.insert(glue_state::fold_name(&ident.value));
@@ -2438,7 +2433,7 @@ impl Visitor for ReadColumns {
         ControlFlow::Continue(())
     }
 
-    fn pre_visit_query(&mut self, query: &::sqlparser::ast::Query) -> ControlFlow<Self::Break> {
+    fn enter_query(&mut self, query: &::sqlparser::ast::Query) -> ControlFlow<()> {
         if projects_every_column(query.body.as_ref()) {
             self.every = true;
         }
@@ -2483,10 +2478,8 @@ struct Relations<'c> {
     depth: usize,
 }
 
-impl Visitor for Relations<'_> {
-    type Break = ();
-
-    fn pre_visit_query(&mut self, query: &::sqlparser::ast::Query) -> ControlFlow<Self::Break> {
+impl SqlReader for Relations<'_> {
+    fn enter_query(&mut self, query: &::sqlparser::ast::Query) -> ControlFlow<()> {
         self.depth = self.depth.saturating_add(1);
         for cte in query.with.iter().flat_map(|with| with.cte_tables.iter()) {
             self.defined
@@ -2495,12 +2488,12 @@ impl Visitor for Relations<'_> {
         ControlFlow::Continue(())
     }
 
-    fn post_visit_query(&mut self, _query: &::sqlparser::ast::Query) -> ControlFlow<Self::Break> {
+    fn leave_query(&mut self, _query: &::sqlparser::ast::Query) -> ControlFlow<()> {
         self.depth = self.depth.saturating_sub(1);
         ControlFlow::Continue(())
     }
 
-    fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<Self::Break> {
+    fn read_relation(&mut self, relation: &ObjectName) -> ControlFlow<()> {
         if self.depth == 0 {
             return ControlFlow::Continue(());
         }
@@ -2542,13 +2535,17 @@ pub fn replace_expressions(
     replaced: &mut dyn FnMut(&Expr) -> Option<Expr>,
 ) -> bool {
     let mut rewritten = false;
-    let _ = ::sqlparser::ast::visit_expressions_mut(statement, |expression: &mut Expr| {
+    let mut replacing = |expression: &mut Expr| {
         if let Some(replacement) = replaced(expression) {
             *expression = replacement;
             rewritten = true;
         }
-        ControlFlow::<()>::Continue(())
-    });
+        ControlFlow::Continue(())
+    };
+    walk_mut(
+        statement,
+        &mut crate::state::sql_walk::ExpressionsMut(&mut replacing),
+    );
     rewritten
 }
 
@@ -2562,14 +2559,18 @@ pub fn rewritten(
     statement: &mut SqlStatement,
     local_names: &::std::collections::HashMap<String, String>,
 ) -> String {
-    let _ = ::sqlparser::ast::visit_relations_mut(statement, |relation: &mut ObjectName| {
+    let mut naming = |relation: &mut ObjectName| {
         if let Some(local) = local_names.get(&relation.to_string()) {
             *relation = ObjectName(vec![ObjectNamePart::Identifier(Ident::with_quote(
                 '"', local,
             ))]);
         }
-        ControlFlow::<()>::Continue(())
-    });
+        ControlFlow::Continue(())
+    };
+    walk_mut(
+        statement,
+        &mut crate::state::sql_walk::RelationsMut(&mut naming),
+    );
     statement.to_string()
 }
 
