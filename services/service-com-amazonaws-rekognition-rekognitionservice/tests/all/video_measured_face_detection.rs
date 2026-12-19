@@ -70,10 +70,9 @@ pub(crate) fn portrait() -> Portrait {
     Portrait::one_face()
 }
 
-/// One frame of the clip as the red-green-blue samples the encoder takes: the drawn portrait,
+/// One frame of `drawn` as the red-green-blue samples the encoder takes: the drawn portrait,
 /// whose tones are a grey picture, with each sample repeated over the three channels.
-fn frame_samples() -> (Vec<u8>, u32, u32) {
-    let drawn = portrait();
+fn frame_samples(drawn: &Portrait) -> (Vec<u8>, u32, u32) {
     let gray = drawn.render();
     let mut rgb = Vec::with_capacity((drawn.width * drawn.height * 3) as usize);
     for pixel in gray.pixels() {
@@ -89,16 +88,26 @@ fn frame_samples() -> (Vec<u8>, u32, u32) {
 /// Shared with the suites of the other analyses that measure the FACES of a stored video, so
 /// each of them is given the same pictures to measure.
 pub(crate) fn fixture_clip() -> Vec<u8> {
-    let (rgb, width, height) = frame_samples();
+    encoded_clip(&portrait(), CLIP_FRAMES, CLIP_RATE)
+}
+
+/// `frames` coded pictures of `drawn`, shown `rate` times a second, in an MP4 file: a real
+/// H.264 video, encoded with the same codec this emulator decodes and framed by the workspace's
+/// one H.264/MP4 seam.
+///
+/// The one clip encoder of these suites, so a suite that needs a clip of another length, rate or
+/// geometry asks for one here rather than encoding its own.
+pub(crate) fn encoded_clip(drawn: &Portrait, frames: u32, rate: u32) -> Vec<u8> {
+    let (rgb, width, height) = frame_samples(drawn);
     let mut encoder = ::openh264::encoder::Encoder::with_api_config(
         ::openh264::OpenH264API::from_source(),
         ::openh264::encoder::EncoderConfig::new()
             .rate_control_mode(::openh264::encoder::RateControlMode::Quality)
-            .max_frame_rate(::openh264::encoder::FrameRate::from_hz(CLIP_RATE as f32)),
+            .max_frame_rate(::openh264::encoder::FrameRate::from_hz(rate as f32)),
     )
     .expect("the fixture's encoder starts");
     let mut stream = Vec::new();
-    for _ in 0..CLIP_FRAMES {
+    for _ in 0..frames {
         let yuv = ::openh264::formats::YUVBuffer::from_rgb8_source(
             ::openh264::formats::RgbSliceU8::new(&rgb, (width as usize, height as usize)),
         );
@@ -113,7 +122,7 @@ pub(crate) fn fixture_clip() -> Vec<u8> {
     let track = ::service_common::h264_mp4::VideoTrack {
         width: u16::try_from(width).expect("a short side"),
         height: u16::try_from(height).expect("a short side"),
-        timescale: CLIP_RATE,
+        timescale: rate,
         seq_param_set: ::service_common::h264_mp4::parameter_set(
             &units,
             ::service_common::h264_mp4::SEQUENCE_PARAMETER_SET,

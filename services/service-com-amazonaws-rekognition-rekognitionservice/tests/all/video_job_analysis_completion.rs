@@ -8,13 +8,14 @@
 //!
 //! THE RULE UNDER TEST: a `Start…` of this family "starts asynchronous detection … in a stored
 //! video" and its whole answer is the `JobId`, so the analysis runs OFF the request that
-//! started it and the job is reported running until BOTH the span the clock owes its
-//! completion has passed AND the analysis it was started for has finished; from then on
-//! `GetFaceDetection` "returns an array of detected faces (Faces) sorted by the time the faces
-//! were detected", served a page at a time — "use MaxResults parameter to limit the number of
-//! labels returned. If there are more results than specified in MaxResults, the value of
-//! NextToken in the operation response contains a pagination token for getting the next set of
-//! results" (the operation's own documentation).
+//! started it and the job is reported running until the span the clock owes its completion has
+//! passed AND the analysis it was started for has finished — or the BOUNDED span that analysis
+//! is waited for has run out, after which the job is finished whatever the analysis is doing,
+//! as one that measured nothing. From then on `GetFaceDetection` "returns an array of detected
+//! faces (Faces) sorted by the time the faces were detected", served a page at a time — "use
+//! MaxResults parameter to limit the number of labels returned. If there are more results than
+//! specified in MaxResults, the value of NextToken in the operation response contains a
+//! pagination token for getting the next set of results" (the operation's own documentation).
 //!
 //! The first two tests drive the completion rule at instants the job record is HANDED, so it
 //! is decided by arithmetic and never by how fast the host runs, over a table whose rows differ
@@ -34,7 +35,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_rekognition_rekognitionservice::state::video_jobs::{
-    JobStatus, Measured, VideoJob, VideoJobs, COMPLETION_SPAN,
+    JobStatus, Measured, VideoJob, VideoJobs, COMPLETION_SPAN, MAX_ANALYSIS_WAIT,
 };
 use service_com_amazonaws_rekognition_rekognitionservice::state::video_media::{
     measured_bytes, Measurement,
@@ -52,7 +53,10 @@ const ANALYSIS: &str = "StartFaceDetection";
 
 /// An instant the clock arithmetic below is driven from: a fixed point, so no row of the table
 /// depends on when the test ran.
-fn an_instant() -> SystemTime {
+///
+/// Shared with the suites that drive the completion rule off handed instants, so they all read
+/// the same clock.
+pub(crate) fn an_instant() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1_767_225_600)
 }
 
@@ -71,8 +75,8 @@ fn job(job_id: &str, started_at: SystemTime) -> VideoJob {
 }
 
 /// RULE: a job is reported running until its completion is due AND the analysis it was started
-/// for has landed; a job whose analysis is still running is never reported finished, however
-/// long ago it was started.
+/// for has landed, or until the bounded span that analysis is waited for has run out — from
+/// which instant the job is finished whatever its analysis is doing.
 #[tokio::test]
 async fn a_job_is_finished_only_once_the_clock_is_due_and_its_analysis_has_landed() {
     let started_at = an_instant();
@@ -85,20 +89,24 @@ async fn a_job_is_finished_only_once_the_clock_is_due_and_its_analysis_has_lande
         "the fixture clip must carry measured frames for the landed row to mean anything"
     );
 
-    let analyses: Vec<(&str, Measured, Option<usize>)> = vec![
-        ("its analysis is still running", Measured::Running, None),
+    // Each row: what the job's own analysis has done, whether it has landed, and how many
+    // measured frames the job reports.
+    let analyses: Vec<(&str, Measured, bool, Option<usize>)> = vec![
+        ("its analysis is still running", Measured::Running, false, None),
         (
             "its analysis landed having measured nothing",
             Measured::Landed(None),
+            true,
             Some(0),
         ),
         (
             "its analysis landed with what it measured",
             Measured::Landed(Some(measured.clone())),
+            true,
             Some(measured.frames.len()),
         ),
     ];
-    let instants: [(&str, Duration); 4] = [
+    let instants: [(&str, Duration); 6] = [
         ("the instant it started", Duration::ZERO),
         (
             "a nanosecond before it is due",
@@ -106,17 +114,33 @@ async fn a_job_is_finished_only_once_the_clock_is_due_and_its_analysis_has_lande
         ),
         ("the instant it is due", COMPLETION_SPAN),
         (
-            "long after it is due",
-            COMPLETION_SPAN + Duration::from_secs(3_600),
+            "a nanosecond before its analysis is out of time",
+            MAX_ANALYSIS_WAIT - Duration::from_nanos(1),
+        ),
+        (
+            "the instant its analysis is out of time",
+            MAX_ANALYSIS_WAIT,
+        ),
+        (
+            "long after its analysis is out of time",
+            MAX_ANALYSIS_WAIT + Duration::from_secs(3_600),
         ),
     ];
+    assert!(
+        MAX_ANALYSIS_WAIT > COMPLETION_SPAN,
+        "a job waits for its own analysis past the span the clock owes its completion, got \
+         {MAX_ANALYSIS_WAIT:?} against {COMPLETION_SPAN:?}"
+    );
 
-    for (analysis, state, reported_frames) in analyses {
+    for (analysis, state, landed, reported_frames) in analyses {
         let mut recorded = job("job-under-test", started_at);
         recorded.measured = state;
         for (when, into) in instants {
             let case = format!("{analysis}, read {when}");
-            let expected = if reported_frames.is_some() && into >= COMPLETION_SPAN {
+            let expected = if into < COMPLETION_SPAN {
+                // The span the clock owes the transition is owed whatever the analysis did.
+                JobStatus::InProgress
+            } else if landed || into >= MAX_ANALYSIS_WAIT {
                 JobStatus::Succeeded
             } else {
                 JobStatus::InProgress

@@ -14,7 +14,8 @@
 //! 2. the object store is asked for the video the request names ([`super::video_source`]), so
 //!    a start over an object nothing staged is refused before a job exists;
 //! 3. a start past the ceiling on concurrently running jobs is refused, the condition
-//!    `LimitExceededException` is modelled for ([`super::video_jobs::MAX_CONCURRENT_JOBS`]);
+//!    `LimitExceededException` is modelled for ([`super::video_jobs::MAX_CONCURRENT_JOBS`]) —
+//!    the same ceiling bounds how many analyses of step 5 may be EXECUTING at once;
 //! 4. the job is recorded with a freshly minted `JobId`, which is the answer;
 //! 5. the media is MEASURED — the properties the container declares, and, for an analysis this
 //!    process has a detector for, what its frames carry ([`super::video_media`]) — from a task
@@ -24,10 +25,11 @@
 //! stored video" and its whole answer is the identifier, so the caller gets that identifier as
 //! soon as the job exists and spends its own time polling the `Get…` operation rather than
 //! waiting inside the start for an analysis it was told was asynchronous. The job is reported
-//! running until that measurement has landed ([`super::video_jobs::Measured`]), so nothing is
-//! ever reported finished before the work it was started for finished; how many such
-//! measurements can be in flight at once is bounded by the ceiling of step 3, since a job
-//! whose analysis is still running is a job that is running.
+//! running until that measurement has landed ([`super::video_jobs::Measured`]) or the bounded
+//! span it is waited for has run out ([`super::video_jobs::MAX_ANALYSIS_WAIT`]), so nothing is
+//! ever reported finished before the work it was started for finished and nothing is reported
+//! running for ever either; how many such measurements can be in flight at once is bounded by
+//! the ceiling of step 3, since a job whose analysis is still running is a job that is running.
 //!
 //! A refused start records nothing and commits no token, so a caller may send the same
 //! request again; the steps that write run under one lock, and no lock is held across the
@@ -173,6 +175,11 @@ pub async fn start(
     let started_at = SystemTime::now();
     let mut held = state.lock();
 
+    // A job whose own analysis was owed no more time is finished before the running ones are
+    // counted ([`super::video_jobs::VideoJobs::settle_due`]): a measurement that never landed
+    // may not hold a slot of the ceiling below for ever.
+    held.video_jobs.settle_due(started_at);
+
     // The jobs live in this process's memory and an analysis runs for a span, so there is a
     // ceiling on how many may run at once: past it a start is refused with the modelled limit
     // error — the condition that error is modelled for — rather than allowed to grow the
@@ -210,6 +217,13 @@ pub async fn start(
         held.client_request_tokens
             .commit(request.analysis, token, &compared);
     }
+    // The analysis about to be started is counted as executing while the guard is still held,
+    // so the ceiling of step 3 bounds the measurements in flight and not only the jobs reported
+    // running: a job the clock finished without its analysis stops being a running job, but the
+    // measurement it was waiting for is still holding the media it was started on.
+    if stored.media.is_some() {
+        held.video_jobs.began_measuring();
+    }
     // The guard is released before the measurement is started, so nothing of this service's
     // store is held while the analysis runs.
     drop(held);
@@ -223,10 +237,11 @@ pub async fn start(
     // ([`super::video_jobs::VideoJob::status_at`]).
     //
     // The landing happens on EVERY path out of the measurement, including a panic the read's
-    // own barrier did not catch: a job whose analysis never landed would be reported running
-    // for as long as the store remembers it and would hold a slot of the concurrency ceiling
-    // with it, so a measurement that did not complete lands as one that measured nothing —
-    // which is the same answer as media this process could not read.
+    // own barrier did not catch: a job whose analysis never landed would report nothing of what
+    // it was started for, so a measurement that did not complete lands as one that measured
+    // nothing — which is the same answer as media this process could not read. The analysis
+    // stops being counted as executing on those same paths, so one that ended releases the slot
+    // it held of the ceiling above.
     if let Some(media) = stored.media {
         let store = state.clone();
         let measuring = job_id.clone();
@@ -242,7 +257,9 @@ pub async fn start(
                 );
                 None
             });
-            store.lock().video_jobs.landed(&measuring, measured);
+            let mut held = store.lock();
+            held.video_jobs.landed(&measuring, measured);
+            held.video_jobs.finished_measuring();
         });
     }
 

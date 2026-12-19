@@ -12,9 +12,11 @@
 //!    analysis reads the jobs its own `Start…` minted, so an identifier naming none — one this
 //!    service never minted, one the bounded store has since forgotten, or one belonging to
 //!    another analysis of the family — is the modelled `ResourceNotFoundException`;
-//! 2. the job's status is read off the clock ([`super::video_jobs::VideoJob::status_at`]) and
-//!    nothing is written: reporting a job is a READ, so a job's status is the same for the
-//!    caller that polls it and the caller that never does;
+//! 2. the job's status is read off the clock ([`super::video_jobs::VideoJob::status_at`]): a job
+//!    whose own analysis was owed no more time is first finished as one that measured nothing
+//!    ([`super::video_jobs::VideoJobs::settle_due`]), which is only the clock's own answer
+//!    written down, and nothing else is written — reporting a job is a READ, so a job's status
+//!    and its results are the same for the caller that polls it and the caller that never does;
 //! 3. the results are served one page at a time ([`results_page`]), which a `NextToken` no
 //!    `Get…` of this service minted is refused at with the modelled
 //!    `InvalidPaginationTokenException`.
@@ -94,14 +96,18 @@ pub struct ReportedJob {
 ///
 /// This is the resolution step of every `Get…` operation of the family — see this module's
 /// docs for the order of the steps and what each of them refuses. It takes the store's guard
-/// for the read and releases it, and writes nothing.
+/// for the read and releases it, and the only thing it writes is the clock's own answer for a
+/// job whose analysis was owed no more time.
 pub fn report(
     state: &::engine::ServiceState<ComAmazonawsRekognitionRekognitionserviceState>,
     analysis: &str,
     job_id: &str,
     now: SystemTime,
 ) -> Result<ReportedJob, NotReported> {
-    let held = state.lock();
+    let mut held = state.lock();
+    // What the clock owes a job whose analysis has not landed within the span it is waited for,
+    // written down before the job is read so every later caller is served the same answer.
+    held.video_jobs.settle_due(now);
     let job = held
         .video_jobs
         .get(job_id)

@@ -24,10 +24,17 @@
 //! running until its own analysis has finished and the span the clock owes the transition has
 //! passed, and never finished with a result some other call measured.
 //!
+//! A job's terminal status is nevertheless the CLOCK's and not the measurement's: the span a job
+//! waits for its own analysis is BOUNDED ([`MAX_ANALYSIS_WAIT`]), and an analysis that has not
+//! landed when that span runs out finishes the job as one that measured nothing — the same
+//! answer as media this process could not read. Nothing a measurement does, however long it
+//! runs and whether it returns at all, can leave a job running for ever, holding a slot of the
+//! ceiling below with it.
+//!
 //! The store lives in this process's memory, so it is BOUNDED twice: by how many jobs may be
 //! running at one instant ([`MAX_CONCURRENT_JOBS`], the condition the modelled
-//! `LimitExceededException` describes) and by how many it remembers at all
-//! ([`MAX_REMEMBERED_JOBS`]).
+//! `LimitExceededException` describes, which bounds the analyses EXECUTING at that instant
+//! too) and by how many it remembers at all ([`MAX_REMEMBERED_JOBS`]).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, SystemTime};
@@ -45,6 +52,28 @@ use super::video_source::VideoLocation;
 /// every analysis of the family.
 pub const COMPLETION_SPAN: Duration = Duration::from_secs(3);
 
+/// How long a job waits for the analysis started with it before it is finished WITHOUT it.
+///
+/// The measurement runs off the request that started the job and the job reports what it
+/// measured once it has landed; the work it may cost is bounded before any of it begins
+/// ([`super::video_media`]), but those ceilings are checked between frames, so a decode that
+/// does not return is bounded by none of them. A job's terminal status may not hang on that: an
+/// asynchronous stored-video analysis leaves IN_PROGRESS within a bounded time, so when this
+/// span has passed the clock finishes the job whatever its analysis is doing, with the answer a
+/// measurement that did not complete has — nothing measured.
+///
+/// It is the measurement's own ceiling ([`super::video_media::MAX_ANALYSIS_TIME`]) on top of the
+/// span above, so an analysis that finishes inside its own budget has always landed first and
+/// this bounds only one that did not.
+pub const MAX_ANALYSIS_WAIT: Duration = match COMPLETION_SPAN
+    .checked_add(super::video_media::MAX_ANALYSIS_TIME)
+{
+    Some(wait) => wait,
+    // Unreachable for the two constants above; a span no `Duration` can express is the
+    // longest one it can, never a shorter one.
+    None => Duration::MAX,
+};
+
 /// How many jobs of this service may be running at one instant.
 ///
 /// `LimitExceededException` is modelled for exactly this: "if you start too many jobs
@@ -53,6 +82,12 @@ pub const COMPLETION_SPAN: Duration = Duration::from_secs(3);
 /// service limit"
 /// (`smithy_query(query="doc",shape="LimitExceededException")`). The published default for
 /// concurrently running stored-video analysis jobs is 20 per Region.
+///
+/// It bounds two things at once, which is why it is one ceiling: how many jobs are reported
+/// running, and how many of this store's analyses are EXECUTING ([`VideoJobs::measuring`]) —
+/// a job the clock has finished without its analysis is no longer running, but the
+/// measurement it was waiting for is still holding the media it was started on, so the work
+/// in flight stays bounded by this same number whatever the clock did to the job's status.
 pub const MAX_CONCURRENT_JOBS: usize = 20;
 
 /// How many jobs the store remembers before the oldest is forgotten.
@@ -144,6 +179,10 @@ pub struct VideoJob {
     /// instant is STORED rather than waited for: nothing sleeps, and the status below is
     /// computed from the clock whenever it is asked for.
     pub completes_at: SystemTime,
+    /// When the job is finished whatever the analysis started with it has done —
+    /// [`MAX_ANALYSIS_WAIT`] after [`Self::started_at`], and stored for the same reason
+    /// [`Self::completes_at`] is.
+    pub analysis_due_at: SystemTime,
     /// What the analysis started with this job measured off the media it runs on: the job's
     /// RESULT, which the matching `Get…` operation reports once it has landed.
     pub measured: Measured,
@@ -172,6 +211,7 @@ impl VideoJob {
             parameters: Vec::new(),
             started_at,
             completes_at: started_at + COMPLETION_SPAN,
+            analysis_due_at: started_at + MAX_ANALYSIS_WAIT,
             measured: Measured::Landed(None),
         }
     }
@@ -182,17 +222,26 @@ impl VideoJob {
     }
 
     /// The job's status at `now`: still running until the instant its analysis is due AND the
-    /// measurement it was started for has landed, and finished from then on.
+    /// measurement it was started for has landed or the span it is waited for has run out, and
+    /// finished from then on.
     ///
-    /// Both have to hold: the span is what a caller polling straight after the start observes,
-    /// and the landed measurement is what makes a finished job's results the ones its own
-    /// analysis measured rather than the empty answer of work still running.
+    /// The span is what a caller polling straight after the start observes, and waiting for the
+    /// measurement is what makes a finished job's results the ones its own analysis measured
+    /// rather than the empty answer of work still running. That wait is BOUNDED
+    /// ([`MAX_ANALYSIS_WAIT`]): past it the clock finishes the job whatever the measurement is
+    /// doing, so no analysis can keep a job running for ever.
     pub fn status_at(&self, now: SystemTime) -> JobStatus {
-        if now < self.completes_at || !self.measured.has_landed() {
+        if now < self.completes_at || (!self.measured.has_landed() && now < self.analysis_due_at) {
             JobStatus::InProgress
         } else {
             JobStatus::Succeeded
         }
+    }
+
+    /// Whether the analysis started with this job is owed no more time at `now`: it has not
+    /// landed and the span the job waits for it has run out.
+    pub fn analysis_overdue_at(&self, now: SystemTime) -> bool {
+        !self.measured.has_landed() && now >= self.analysis_due_at
     }
 
     /// The value the start stated for the member `member`, or `None` for one the request left
@@ -232,6 +281,9 @@ impl VideoJob {
 pub struct VideoJobs {
     jobs: BTreeMap<String, VideoJob>,
     order: VecDeque<String>,
+    /// How many analyses started from this store are EXECUTING right now; see
+    /// [`Self::measuring`].
+    measuring: usize,
 }
 
 impl VideoJobs {
@@ -256,10 +308,35 @@ impl VideoJobs {
             .count()
     }
 
+    /// How many of this store's analyses are EXECUTING right now: counted from the start that
+    /// began one until it ends, whatever the clock has since done to the status of the job it
+    /// was started for.
+    ///
+    /// A measurement holds the media it was started on while it runs, so this is what keeps the
+    /// work in flight bounded by [`MAX_CONCURRENT_JOBS`] even once a job the clock finished
+    /// without its analysis has stopped being counted as running.
+    pub fn measuring(&self) -> usize {
+        self.measuring
+    }
+
+    /// Count an analysis this store started as executing.
+    pub fn began_measuring(&mut self) {
+        self.measuring = self.measuring.saturating_add(1);
+    }
+
+    /// Stop counting one: the analysis has ended, whatever it measured.
+    pub fn finished_measuring(&mut self) {
+        self.measuring = self.measuring.saturating_sub(1);
+    }
+
     /// Whether a job started at `now` would be one job too many; see
     /// [`MAX_CONCURRENT_JOBS`].
+    ///
+    /// The ceiling is reached by whichever of the two the number bounds is at it: the jobs
+    /// reported running, and the analyses executing. A running job's own analysis is usually
+    /// one of those, so the two are taken as the larger rather than added.
     pub fn at_concurrency_limit(&self, now: SystemTime) -> bool {
-        self.running_at(now) >= MAX_CONCURRENT_JOBS
+        self.running_at(now).max(self.measuring) >= MAX_CONCURRENT_JOBS
     }
 
     /// Land what the analysis of the job `job_id` measured, as the measurement started with it
@@ -274,6 +351,29 @@ impl VideoJobs {
             .filter(|job| !job.measured.has_landed())
         {
             job.measured = Measured::Landed(measured);
+        }
+    }
+
+    /// Finish every job whose own analysis was owed no more time at `now` as one that measured
+    /// nothing, which is what the clock already did to its status
+    /// ([`VideoJob::status_at`]).
+    ///
+    /// Writing it onto the record is what keeps a finished job's answer STABLE: from here on the
+    /// measurement it was waiting for can no longer replace it ([`Self::landed`] keeps the first
+    /// landing), so the caller that reads the job after it fell due and every caller after that
+    /// are served the same result. A job whose analysis landed keeps what it measured, and a job
+    /// still inside its span is left alone.
+    pub fn settle_due(&mut self, now: SystemTime) {
+        for job in self.jobs.values_mut() {
+            if job.analysis_overdue_at(now) {
+                ::tracing::warn!(
+                    job = ?job.job_id,
+                    analysis = ?job.analysis,
+                    "a stored video's analysis did not land within the span its job waits for; \
+                     the job measured nothing"
+                );
+                job.measured = Measured::Landed(None);
+            }
         }
     }
 
