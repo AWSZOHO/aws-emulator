@@ -98,7 +98,10 @@ pub(crate) fn assert_resource_arn(arn: &str, kind: &str, id: &str, case: &str) {
 /// `Email`'s `Primary`, say) may come back on a response that did not send it, which
 /// is why this is containment rather than equality — the assertion that nothing was
 /// invented is [`assert_absent`] below.
-fn contains(sent: &Value, got: &Value) -> bool {
+///
+/// `pub(crate)` so a sibling suite reads the same containment rather than growing a
+/// second copy of it.
+pub(crate) fn contains(sent: &Value, got: &Value) -> bool {
     match (sent, got) {
         (Value::Object(sent), Value::Object(got)) => sent
             .iter()

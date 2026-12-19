@@ -21,10 +21,13 @@
 //! back to back, so the whole sequence lands inside a millisecond or two and the
 //! ordering is a property of the stamps rather than of the wall clock.
 //!
-//! The other half of the same rule, pinned by the last test here: a call this service
-//! REFUSES records no change, so it draws no recorded instant either and leaves the
-//! store's timeline where it found it — otherwise a caller repeating a refusal would push
-//! that timeline past the clock and every instant recorded afterwards with it.
+//! The other half of the same rule, pinned by the tests at the end: a call this service
+//! REFUSES records nothing beyond the attempt the call itself spends, so it draws no
+//! recorded instant and leaves the store's timeline where it found it — otherwise a caller
+//! repeating a refusal would push that timeline past the clock and every instant recorded
+//! afterwards with it. The one thing a refusal of this service spends is an attempt of an
+//! outstanding activation token, the budget the submitted code's own documentation bounds;
+//! that spend moves the token's attempt count and nothing else, the timeline included.
 
 use serde_json::Value;
 use service_com_amazonaws_notificationscontacts_notificationscontacts::state::{
@@ -401,27 +404,43 @@ async fn a_refused_send_records_nothing_and_leaves_the_instant_timeline_alone() 
     );
 }
 
-/// The same rule over EVERY refusal this service answers, not just the two `SendActivationCode`
-/// has: a call this service refuses persists no change, so it draws nothing from the store's
-/// recording accessors — the record set, the generator the ids and activation codes come from,
-/// and the instant timeline a recorded `creationTime`/`updateTime` is stamped from are all
+/// The same rule over EVERY refusal this service answers, not just the two
+/// `SendActivationCode` has: a refused call persists nothing beyond the attempt the call
+/// ITSELF spends, so what it draws from the store's recording accessors is that attempt and
+/// nothing more — the record set, the generator the ids and activation codes come from, and
+/// the instant timeline a recorded `creationTime`/`updateTime` is stamped from are otherwise
 /// exactly as the refusal found them — and the next change the service records is therefore
 /// still stamped on the real clock however many refusals preceded it.
 ///
-/// The rows span what the rule generalises over: WHICH refusal the call earns (the modelled 404
-/// for an ARN no record uses, the 400 for an input the shape refuses, the 402 for a create past
-/// the published quota), WHICH operation answers it (`GetEmailContact`, `DeleteEmailContact`,
-/// `ActivateEmailContact`, `CreateEmailContact`, `SendActivationCode` for a deleted contact) and
-/// how MANY times the caller repeats it ([`REFUSALS`]).
-mod every_refusal_records_nothing {
+/// The attempt a call spends is what the submitted activation code's own documentation
+/// bounds (`smithy_query(query="doc",shape="ActivateEmailContactRequest",member="code")`
+/// reads "An email contact has a maximum of five activation attempts."), so exactly one
+/// refusal of this service spends anything: a code compared against an OUTSTANDING token,
+/// which takes one of that token's attempts before it is refused. Every other refusal
+/// spends nothing at all, which is why the rule splits into the two tests below rather than
+/// into a rule that would have to call that one spend a defect:
+///
+/// * [`a_refused_call_records_nothing_and_leaves_the_instant_timeline_alone`] spans the
+///   refusals that spend nothing — WHICH refusal the call earns (the modelled 404 for an ARN
+///   no record uses, the 400 for an input the shape refuses, the 402 for a create past the
+///   published quota), WHICH operation answers it (`GetEmailContact`,
+///   `DeleteEmailContact`, `ActivateEmailContact` where it resolves no token,
+///   `CreateEmailContact`, `SendActivationCode` for a deleted contact) and how MANY times
+///   the caller repeats it ([`REFUSALS`]) — and reads the whole store back unchanged.
+/// * [`a_refused_activation_against_an_outstanding_token_spends_only_that_attempt`] spans
+///   the one refusal that does spend: it must move that token's attempt count by exactly
+///   one and leave every other thing the same comparison covers — the other records, their
+///   own attempt counts, the generator and the instant timeline — where it found them.
+mod a_refusal_records_only_the_attempt_it_spends {
     use serde_json::{json, Value};
     use service_com_amazonaws_notificationscontacts_notificationscontacts::state::{
-        self, MAX_EMAIL_CONTACTS,
+        self, MAX_ACTIVATION_ATTEMPTS, MAX_EMAIL_CONTACTS, STATUS_ACTIVE, STATUS_INACTIVE,
     };
 
+    use crate::activation_code_bounds::{status_of, token_attempts, wrong_codes};
     use crate::email_contacts::{
         activate, as_millis, create, create_ok, delete, emulator, error_code, get, get_ok,
-        send_code, unknown_arn, Emulator,
+        issued_code, send_code, unknown_arn, Emulator,
     };
 
     use super::{store_debug, MONOTONIC_LEAD_MILLIS, REFUSALS};
@@ -644,6 +663,177 @@ mod every_refusal_records_nothing {
                  which is {} ms ahead",
                 created - clock
             );
+        }
+    }
+
+    /// Put the attempt count of the token `arn` holds back to `attempts`.
+    ///
+    /// The one change the rule lets a refusal make, undone — so what the comparison that
+    /// follows asks is whether the refusal made any OTHER change. The same door
+    /// `activation_code_bounds.rs` ages a token through, rather than a second one.
+    fn restore_token_attempts(em: &Emulator, arn: &str, attempts: u32) {
+        let store = state::service_state(&*em.engine)
+            .expect("the emulator's own engine must expose this service's store");
+        let mut store = store.lock();
+        let token = store
+            .contact_mut(arn)
+            .and_then(|contact| contact.activation_token.as_mut())
+            .unwrap_or_else(|| panic!("{arn} must hold an activation token to restore"));
+        token.attempts = attempts;
+    }
+
+    /// A contact holding an OUTSTANDING token with `already_spent` of the attempts that
+    /// token admits taken, ACTIVE when `active`, plus the code the token holds.
+    ///
+    /// Every attempt is spent the way the service spends one — a well-formed code compared
+    /// against the token — so the fixture is a state a caller really reaches. The call that
+    /// ACTIVATES a contact is one of those attempts too, which is why an active row starts
+    /// at one rather than at none.
+    async fn contact_with_spent_attempts(
+        em: &Emulator,
+        label: &str,
+        active: bool,
+        already_spent: u32,
+    ) -> (String, String) {
+        let arn = create_ok(em, label, &format!("{label}@example.com")).await;
+        let (status, body) = send_code(em, &arn).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: the send must mint an activation token, got {status} / {body:?}"
+        );
+        let code = issued_code(em, &arn).expect("the send must persist a code");
+
+        if active {
+            let (status, body) = activate(em, &arn, &code).await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: the issued code must activate the contact, got {status} / \
+                 {body:?}"
+            );
+        }
+
+        let taken = token_attempts(em, &arn)
+            .unwrap_or_else(|| panic!("case {label:?}: the contact must hold a token to spend"));
+        for (index, wrong) in wrong_codes(&code, already_spent.saturating_sub(taken) as usize)
+            .iter()
+            .enumerate()
+        {
+            let (status, body) = activate(em, &arn, wrong).await;
+            assert_eq!(
+                status, 400,
+                "case {label:?}: fixture attempt {} is inside the budget, so it must be the \
+                 modelled 400, got {status} / {body:?}",
+                index + 1
+            );
+        }
+        assert_eq!(
+            token_attempts(em, &arn),
+            Some(already_spent),
+            "case {label:?}: the fixture must hold a token with {already_spent} of its \
+             attempts spent"
+        );
+
+        (arn, code)
+    }
+
+    /// The carve-out: the ONE refusal of this service that spends something must spend
+    /// exactly that one thing.
+    ///
+    /// A well-formed code compared against an outstanding token takes one of that token's
+    /// documented attempts and only then answers the modelled 400, so the comparison here is
+    /// the whole store with that one spend undone: everything else the rendering covers —
+    /// the other records, their own attempt counts, the generator the ids and codes are
+    /// drawn from, and the instant timeline — must read exactly as the refusal found it.
+    #[tokio::test]
+    async fn a_refused_activation_against_an_outstanding_token_spends_only_that_attempt() {
+        // Rows span what the carve-out generalises over: how much of the documented budget
+        // is already spent when the refused code arrives (from none of it through to its
+        // last admitted attempt, the whole range in which a token is still outstanding) and
+        // whether the contact that holds the token is already active — a status the spend
+        // does not turn on.
+        for active in [false, true] {
+            // Activating a contact spends one of its attempts, so an active row's budget is
+            // one in already.
+            let least_spent = u32::from(active);
+            for already_spent in least_spent..MAX_ACTIVATION_ATTEMPTS {
+                let case = format!(
+                    "{already_spent} of {MAX_ACTIVATION_ATTEMPTS} attempts spent, on an \
+                     {} contact",
+                    if active { STATUS_ACTIVE } else { STATUS_INACTIVE }
+                );
+                let em = emulator();
+
+                // A bystander holding an outstanding token of its own, so the comparison
+                // below covers a second record and a second attempt count the refusal has
+                // no business touching.
+                let (bystander, _) =
+                    contact_with_spent_attempts(&em, "bystander", false, 1).await;
+                let (arn, code) =
+                    contact_with_spent_attempts(&em, "subject", active, already_spent).await;
+
+                // Which well-formed code is submitted makes no difference: anything that is
+                // not the token's own code is compared against it and refused.
+                let wrong = wrong_codes(&code, 1).remove(0);
+                let before = store_debug(&em);
+                let (status, body) = activate(&em, &arn, &wrong).await;
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: the token is outstanding, so a disagreeing code must be \
+                     the modelled 400, got {status} / {body:?}"
+                );
+                assert_eq!(
+                    error_code(&body),
+                    "ValidationException",
+                    "case {case:?}: expected ValidationException, got {body:?}"
+                );
+
+                assert_eq!(
+                    token_attempts(&em, &arn),
+                    Some(already_spent + 1),
+                    "case {case:?}: a call compared against an outstanding token spends one \
+                     of its attempts, so the count must read {}",
+                    already_spent + 1
+                );
+                assert_eq!(
+                    token_attempts(&em, &bystander),
+                    Some(1),
+                    "case {case:?}: the refusal addressed another contact's token, so this \
+                     one's attempt count must be as it was"
+                );
+
+                // The one spend undone, the whole store must read exactly as it did before
+                // the refusal — the instant timeline it is stamped from included.
+                restore_token_attempts(&em, &arn, already_spent);
+                assert_eq!(
+                    before,
+                    store_debug(&em),
+                    "case {case:?}: a refused activation persists nothing but the attempt it \
+                     spends, so the store with that spend undone must read exactly as it did \
+                     before the refusal"
+                );
+
+                let expected_status = if active { STATUS_ACTIVE } else { STATUS_INACTIVE };
+                assert_eq!(
+                    status_of(&em, &arn).await,
+                    expected_status,
+                    "case {case:?}: a refused activation must leave the contact \
+                     {expected_status}"
+                );
+
+                // So the timeline that refusal left alone is still the clock's: the instant
+                // the next create RECORDS is not past a clock reading taken after it.
+                let probe = create_ok(&em, "probe", "probe@example.com").await;
+                let clock = state::now_epoch_millis();
+                let created = as_millis(&get_ok(&em, &probe).await, "creationTime");
+                assert!(
+                    created <= clock + MONOTONIC_LEAD_MILLIS,
+                    "case {case:?}: the recorded creationTime must still be stamped on the \
+                     clock after the refused activation, within the \
+                     {MONOTONIC_LEAD_MILLIS}ms lead a burst of recorded writes may carry; got \
+                     {created} against the clock reading {clock}, which is {} ms ahead",
+                    created - clock
+                );
+            }
         }
     }
 }
