@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetOperations
-//! Reports the whole operation log of the account, a page at a time, oldest
-//! first.
+//! Reports the whole operation log of the account, a page at a time, most
+//! recent first.
 //!
 //! This is the ONLY handler file for this operation; the page it answers is
 //! taken out of the store by

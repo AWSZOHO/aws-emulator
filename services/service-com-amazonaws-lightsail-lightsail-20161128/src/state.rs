@@ -2581,9 +2581,16 @@ impl ComAmazonawsLightsailLightsail20161128State {
         self.operations.iter().find(|entry| entry.id == id)
     }
 
-    /// One page of the log entries recorded against `resource_name`, oldest
-    /// first, together with the id of the first entry of the page after it —
-    /// present only while entries remain.
+    /// One page of the log entries recorded against `resource_name`, MOST
+    /// RECENT first, together with the id of the first entry of the page after
+    /// it — present only while entries remain.
+    ///
+    /// An operation history is read back newest first: the entry a caller is
+    /// looking for is the one the call it just made wrote, so the walk starts at
+    /// the latest entry and goes back in time. The log is appended to in the
+    /// order the calls ran, so that order is the append order REVERSED, and the
+    /// entries one call wrote keep the order that call wrote them in relative to
+    /// the rest of the history.
     ///
     /// The log is append-only, so an entry outlives the resource it was
     /// recorded against: a `DeleteInstance` entry is still reported under the
@@ -2610,6 +2617,9 @@ impl ComAmazonawsLightsailLightsail20161128State {
         let reported: Vec<&StoredOperation> = self
             .operations
             .iter()
+            // Newest first: the walk goes back in time from the latest entry
+            // this resource's slice of the log holds.
+            .rev()
             .filter(|entry| entry.resource_name == resource_name)
             .collect();
         let (page, next_page_token) =
@@ -2630,8 +2640,8 @@ impl ComAmazonawsLightsailLightsail20161128State {
     }
 
     /// One page of the WHOLE log — every entry recorded against every resource
-    /// of this account — oldest first, together with the id of the first entry
-    /// of the page after it, present only while entries remain.
+    /// of this account — MOST RECENT first, together with the id of the first
+    /// entry of the page after it, present only while entries remain.
     ///
     /// This is [`Self::operations_for_resource_page`] without the name filter,
     /// and it pages exactly the same way (the one [`catalog_page`] walk, a token
@@ -2639,15 +2649,17 @@ impl ComAmazonawsLightsailLightsail20161128State {
     /// entry of the log) at the size `GetOperations` publishes,
     /// [`OPERATIONS_PAGE_SIZE`].
     ///
-    /// The log is append-only, so insertion order IS oldest first and an entry
-    /// outlives the resource it was recorded against. The walk is bounded by
-    /// [`MAX_OPERATION_HISTORY`], and the modelled view is built only for the
-    /// entries the page carries.
+    /// The log is append-only, so the append order REVERSED is newest first and
+    /// an entry outlives the resource it was recorded against. The walk is
+    /// bounded by [`MAX_OPERATION_HISTORY`], and the modelled view is built only
+    /// for the entries the page carries.
     pub fn operations_page(
         &self,
         page_token: Option<&str>,
     ) -> Option<(Vec<Operation>, Option<String>)> {
-        let reported: Vec<&StoredOperation> = self.operations.iter().collect();
+        // Newest first, exactly as the per-resource history is read back: the
+        // account's audit trail opens with the last thing that happened.
+        let reported: Vec<&StoredOperation> = self.operations.iter().rev().collect();
         let (page, next_page_token) =
             catalog_page(&reported, OPERATIONS_PAGE_SIZE, page_token, |entry| {
                 // An entry's token is its own `id`, a member it already holds,

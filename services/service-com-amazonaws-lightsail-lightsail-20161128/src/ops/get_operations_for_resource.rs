@@ -2,7 +2,7 @@
 
 //! @op GetOperationsForResource
 //! Reports the operation log entries recorded against one resource, a page at a
-//! time, oldest first.
+//! time, most recent first.
 //!
 //! This is the ONLY handler file for this operation; the page it answers is taken
 //! out of the store by [`crate::state::ComAmazonawsLightsailLightsail20161128State::operations_for_resource_page`],

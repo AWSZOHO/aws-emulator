@@ -22,9 +22,9 @@
 //! no member for a container image. The entry carries the modelled
 //! `OperationType` member named for the call that wrote it, and it is `Started`
 //! while the clock still owes the call's work its terminal status and `Succeeded`
-//! at once when the work is finished as the call returns. The log is append-only,
-//! so entries are reported oldest first, an entry outlives the resource it names,
-//! and a REFUSED call appends nothing.
+//! at once when the work is finished as the call returns. The log is append-only
+//! and read back the other way round, so entries are reported most recent first,
+//! an entry outlives the resource it names, and a REFUSED call appends nothing.
 //!
 //! The sibling `operations_log` and `operations_for_resource` suites pin the two
 //! readers themselves; this one pins what the container-service writers put in
@@ -285,8 +285,8 @@ impl Emulator {
         digest
     }
 
-    /// Every entry `GetOperationsForResource` reports for `name`, oldest first,
-    /// walking every page.
+    /// Every entry `GetOperationsForResource` reports for `name`, most recent
+    /// first, walking every page.
     async fn log_for_resource(&self, case: &str, name: &str) -> Vec<Value> {
         self.walk(
             case,
@@ -297,8 +297,8 @@ impl Emulator {
         .await
     }
 
-    /// Every entry `GetOperations` reports for the whole account, oldest first,
-    /// walking every page.
+    /// Every entry `GetOperations` reports for the whole account, most recent
+    /// first, walking every page.
     async fn account_log(&self, case: &str) -> Vec<Value> {
         self.walk(case, "GetOperations", json!({}), OPERATIONS_PAGE_SIZE)
             .await
@@ -720,10 +720,10 @@ async fn wait_until_settled(emulator: &Emulator, case: &str, name: &str) -> Vec<
 /// RULE: every mutating container-service call appends exactly ONE entry to the
 /// account's operation log, naming the modelled `ContainerService` resource type,
 /// the service's own name and the modelled `OperationType` member of the call
-/// that wrote it — so `GetOperationsForResource` reports them oldest first, an
-/// entry outlives the service it names, and the entry is `Succeeded` at once when
-/// the call's work is finished as it returns and settles from `Started` when the
-/// clock still owes it.
+/// that wrote it — so `GetOperationsForResource` reports them most recent first,
+/// an entry outlives the service it names, and the entry is `Succeeded` at once
+/// when the call's work is finished as it returns and settles from `Started`
+/// when the clock still owes it.
 #[tokio::test]
 async fn every_mutating_container_service_call_appends_its_log_entry() {
     for row in ROWS {
@@ -752,7 +752,10 @@ async fn every_mutating_container_service_call_appends_its_log_entry() {
                 expected.len(),
                 "case {case}: expected {step:?} to append exactly one entry, got {entries:?}"
             );
-            let last = entries.last().expect("the log holds the entry just written");
+            // The history leads with the entry the call just wrote.
+            let last = entries
+                .first()
+                .expect("the log holds the entry just written");
             let appended = &expected[expected.len() - 1];
             if appended.spans == 0 {
                 assert_eq!(
@@ -769,17 +772,19 @@ async fn every_mutating_container_service_call_appends_its_log_entry() {
             );
         }
 
-        // The log read back names this service, in the order the calls were made
-        // — including the entries of the calls that acted on an IMAGE of it, and
+        // The log read back names this service, the most recent call first —
+        // including the entries of the calls that acted on an IMAGE of it, and
         // the delete's own entry, which outlives the record it names.
         let settled = wait_until_settled(&emulator, case, row.service).await;
         assert_eq!(
             operation_types(&settled),
             expected
                 .iter()
+                .rev()
                 .map(|want| want.operation_type.to_string())
                 .collect::<Vec<String>>(),
-            "case {case}: expected one entry per mutating call, in call order, got {settled:?}"
+            "case {case}: expected one entry per mutating call, the most recent first, got \
+             {settled:?}"
         );
 
         let entry_ids = ids(&settled);
@@ -788,8 +793,8 @@ async fn every_mutating_container_service_call_appends_its_log_entry() {
             entry_ids.len(),
             "case {case}: every entry is its own operation, got {entry_ids:?}"
         );
-        let mut previous = 0.0_f64;
-        for (entry, want) in settled.iter().zip(&expected) {
+        let mut previous = f64::MAX;
+        for (entry, want) in settled.iter().zip(expected.iter().rev()) {
             assert_eq!(
                 entry["resourceType"].as_str(),
                 Some(CONTAINER_SERVICE),
@@ -815,12 +820,13 @@ async fn every_mutating_container_service_call_appends_its_log_entry() {
                 "case {case}: expected every entry to have settled, got {entry:?}"
             );
 
-            // The log is append-only, so it is reported oldest first.
+            // The log is append-only and read back the other way round, so it
+            // is reported most recent first.
             let created = created_at(case, entry);
             assert!(
-                created > 0.0 && created >= previous,
-                "case {case}: expected the log oldest first, got {created} after {previous} on \
-                 {entry:?}"
+                created > 0.0 && created <= previous,
+                "case {case}: expected the log most recent first, got {created} after {previous} \
+                 on {entry:?}"
             );
             previous = created;
 
@@ -842,9 +848,9 @@ async fn every_mutating_container_service_call_appends_its_log_entry() {
 
 /// RULE: the account-wide read of the log is the union of its per-resource reads
 /// — so every entry the container-service calls appended is reported by
-/// `GetOperations` as well, in the one append order, beside the entries of
-/// another account resource's calls, and each is reported by its own id through
-/// `GetOperation`.
+/// `GetOperations` as well, in the one order the whole history is read back
+/// (most recent first), beside the entries of another account resource's calls,
+/// and each is reported by its own id through `GetOperation`.
 #[tokio::test]
 async fn the_account_log_reports_every_container_service_entry() {
     let case = "every row's calls on one account";
@@ -861,11 +867,17 @@ async fn the_account_log_reports_every_container_service_entry() {
             200,
         )
         .await;
-    let mut want: Vec<String> = ids(&emulator.log_for_resource(case, "ops-log-static-ip").await);
+    // Each per-resource read is itself most recent first, so the order the calls
+    // were MADE in is each resource's entries reversed, block by block, in the
+    // order the resources were driven.
+    let mut recorded: Vec<String> = ids(&emulator.log_for_resource(case, "ops-log-static-ip").await)
+        .into_iter()
+        .rev()
+        .collect();
     assert_eq!(
-        want.len(),
+        recorded.len(),
         1,
-        "case {case}: expected the static IP's own entry, got {want:?}"
+        "case {case}: expected the static IP's own entry, got {recorded:?}"
     );
 
     for row in ROWS {
@@ -878,17 +890,22 @@ async fn the_account_log_reports_every_container_service_entry() {
         for step in row.steps {
             drive(&emulator, row, &mut state, *step).await;
         }
-        want.extend(ids(
-            &emulator.log_for_resource(row.case, row.service).await,
-        ));
+        recorded.extend(
+            ids(&emulator.log_for_resource(row.case, row.service).await)
+                .into_iter()
+                .rev(),
+        );
     }
+
+    // The whole history, the most recent call first.
+    let want: Vec<String> = recorded.into_iter().rev().collect();
 
     let account = emulator.account_log(case).await;
     assert_eq!(
         ids(&account),
         want,
-        "case {case}: expected the account log to be the union of the per-resource logs, in \
-         append order, got {account:?}"
+        "case {case}: expected the account log to be the union of the per-resource logs, the most \
+         recent call first, got {account:?}"
     );
 
     for entry in &account {

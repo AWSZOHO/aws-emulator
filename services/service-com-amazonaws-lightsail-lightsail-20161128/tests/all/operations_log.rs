@@ -11,7 +11,7 @@
 //!
 //! The rule under test: `GetOperations` reports exactly the operation-log
 //! entries the store holds — every one the account's mutating calls recorded,
-//! and nothing else — oldest first, in pages of
+//! and nothing else — MOST RECENT first, in pages of
 //! `crate::state::OPERATIONS_PAGE_SIZE` with a `nextPageToken` naming the first
 //! entry of the page after it and none once no entries remain, whatever kind of
 //! resource each entry names and however many entries there are. The log is
@@ -34,7 +34,7 @@ use service_com_amazonaws_lightsail_lightsail_20161128::state::OPERATIONS_PAGE_S
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
 // The same readers the per-resource read of this log is checked with, so both
 // suites take a mutating answer apart exactly the same way.
-use crate::operations_for_resource::{answered_entries, ids, operation_types};
+use crate::operations_for_resource::{answered_entries, ids, newest_first, operation_types};
 
 /// The operation under test.
 const OPERATION: &str = "GetOperations";
@@ -468,8 +468,8 @@ async fn wait_until_settled(emulator: &Emulator, case: &str) -> Vec<Value> {
 }
 
 /// RULE: the read reports exactly the entries the account's calls recorded —
-/// every one of them, nothing else, oldest first, paged — and it is the union of
-/// the per-resource reads of the same log.
+/// every one of them, nothing else, most recent first, paged — and it is the
+/// union of the per-resource reads of the same log.
 #[tokio::test]
 async fn the_log_reports_every_entry_the_account_recorded() {
     for row in ROWS {
@@ -482,15 +482,15 @@ async fn the_log_reports_every_entry_the_account_recorded() {
         let (reported, page_sizes) = walk(&emulator, case).await;
         assert_eq!(
             ids(&reported),
-            ids(&built.answered),
-            "case {case}: expected exactly the entries the mutating calls answered, in the order \
-             they were made, got {} entries",
+            ids(&newest_first(&built.answered)),
+            "case {case}: expected exactly the entries the mutating calls answered, the most \
+             recent first, got {} entries",
             reported.len()
         );
         assert_eq!(
             operation_types(&reported),
-            built.types,
-            "case {case}: expected one entry per call, oldest first"
+            built.types.iter().rev().cloned().collect::<Vec<String>>(),
+            "case {case}: expected one entry per call, most recent first"
         );
         assert_eq!(
             page_sizes,
@@ -499,14 +499,14 @@ async fn the_log_reports_every_entry_the_account_recorded() {
             built.answered.len(),
             expected_page_sizes(built.answered.len())
         );
-        // `createdAt` never decreases along the reported order: oldest first.
+        // `createdAt` never increases along the reported order: newest first.
         let created_at: Vec<f64> = reported
             .iter()
             .map(|entry| entry["createdAt"].as_f64().unwrap_or_default())
             .collect();
         assert!(
-            created_at.windows(2).all(|pair| pair[0] <= pair[1]),
-            "case {case}: expected the entries oldest first, got {created_at:?}"
+            created_at.windows(2).all(|pair| pair[0] >= pair[1]),
+            "case {case}: expected the entries most recent first, got {created_at:?}"
         );
         // Every id is distinct: no entry is reported twice by a paged walk.
         let distinct: BTreeSet<String> = ids(&reported).into_iter().collect();
@@ -600,7 +600,7 @@ async fn reading_the_log_does_not_change_what_a_later_caller_sees() {
     let settled = wait_until_settled(&emulator, case).await;
     assert_eq!(
         ids(&settled),
-        ids(&built.answered),
+        ids(&newest_first(&built.answered)),
         "case {case}: expected the settled log to hold exactly the entries the calls answered"
     );
 
@@ -632,7 +632,8 @@ async fn reading_the_log_does_not_change_what_a_later_caller_sees() {
 }
 
 /// RULE: a page starts at the entry its token names, so the token of any entry
-/// answers that entry and the ones recorded after it.
+/// answers that entry and every one the read reports after it — the entries
+/// recorded BEFORE it, since the log is read back most recent first.
 #[tokio::test]
 async fn a_page_starts_at_the_entry_its_token_names() {
     let emulator = Emulator::new();
@@ -650,7 +651,7 @@ async fn a_page_starts_at_the_entry_its_token_names() {
         extra_static_ips: 0,
     };
     let built = build(&emulator, &row).await;
-    let recorded = ids(&built.answered);
+    let recorded = ids(&newest_first(&built.answered));
 
     // Rows differ along the POSITION the token names: the first entry, each
     // middle one, and the last.
@@ -662,8 +663,8 @@ async fn a_page_starts_at_the_entry_its_token_names() {
         assert_eq!(
             ids(page),
             recorded[position..].to_vec(),
-            "case position {position}: expected the entry its token names and every later one, \
-             got {page:?}"
+            "case position {position}: expected the entry its token names and every one reported \
+             after it, got {page:?}"
         );
         assert!(
             body["nextPageToken"].is_null(),
@@ -692,7 +693,7 @@ async fn a_page_token_naming_no_entry_is_refused() {
     // cursor from elsewhere, a UUID-shaped id nothing minted, an index where an
     // id belongs, blank-but-not-empty, and a real id with one character changed.
     let mutated = {
-        let first = ids(&built.answered)
+        let first = ids(&newest_first(&built.answered))
             .first()
             .expect("the row recorded an entry")
             .clone();
@@ -724,7 +725,7 @@ async fn a_page_token_naming_no_entry_is_refused() {
     let (reported, _) = walk(&emulator, "after the refusals").await;
     assert_eq!(
         ids(&reported),
-        ids(&built.answered),
+        ids(&newest_first(&built.answered)),
         "case after the refusals: expected the log untouched, got {reported:?}"
     );
 

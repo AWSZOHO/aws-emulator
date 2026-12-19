@@ -653,7 +653,7 @@ async fn a_key_pairs_create_and_delete_are_both_reported_by_its_own_log() {
         );
 
         // The log is append-only: both entries are still reported for a name the
-        // account no longer holds a key pair under, oldest first.
+        // account no longer holds a key pair under, the most recent first.
         let logged = emulator
             .ok_at(
                 None,
@@ -672,11 +672,11 @@ async fn a_key_pairs_create_and_delete_are_both_reported_by_its_own_log() {
             .collect();
         assert_eq!(
             types,
-            vec![Some("CreateKeyPair"), Some("DeleteKeyPair")],
-            "case {case}: expected both entries of {name} oldest first, got {entries:?}"
+            vec![Some("DeleteKeyPair"), Some("CreateKeyPair")],
+            "case {case}: expected both entries of {name}, the most recent first, got {entries:?}"
         );
         assert_eq!(
-            entries[1]["id"].as_str(),
+            entries[0]["id"].as_str(),
             deleted["id"].as_str(),
             "case {case}: expected the log to hold the entry the delete reported, got \
              {entries:?}"

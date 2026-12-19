@@ -11,7 +11,7 @@
 //!
 //! The rule under test: `GetOperationsForResource` reports exactly the
 //! operation-log entries the store holds whose `resourceName` is the name the
-//! request carries — oldest first, in pages of
+//! request carries — MOST RECENT first, in pages of
 //! `crate::state::OPERATIONS_FOR_RESOURCE_PAGE_SIZE` with a `nextPageToken` naming the first
 //! entry of the page after it and none once no entries remain — whatever kind of
 //! resource the name belongs to and however many entries it has. The log is
@@ -207,6 +207,18 @@ pub(crate) fn operation_types(entries: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// The entries of `answered` in the order an operation history reports them:
+/// MOST RECENT first, so the entries the mutating calls answered — in the order
+/// those calls were made — are read back reversed.
+///
+/// `pub(crate)` so the suite for the ACCOUNT-wide read of the same log
+/// (`operations_log.rs`) orders a mutating answer exactly as this one does.
+pub(crate) fn newest_first(entries: &[Value]) -> Vec<Value> {
+    let mut reversed = entries.to_vec();
+    reversed.reverse();
+    reversed
+}
+
 /// Build `row`'s resource, answering the log entries the calls that built it
 /// reported, in the order they were made.
 async fn setup(emulator: &Emulator, row: &Row) -> Vec<Value> {
@@ -263,8 +275,8 @@ async fn setup(emulator: &Emulator, row: &Row) -> Vec<Value> {
     }
 }
 
-/// The `operationType` sequence `row`'s calls must have left in the log, oldest
-/// first.
+/// The `operationType` sequence `row`'s calls must have left in the log, as the
+/// history reports it: most recent first.
 fn expected_operation_types(row: &Row) -> Vec<String> {
     let types: Vec<&str> = match row.setup {
         Setup::Nothing => Vec::new(),
@@ -283,7 +295,9 @@ fn expected_operation_types(row: &Row) -> Vec<String> {
             types
         }
     };
-    types.into_iter().map(str::to_string).collect()
+    // The calls are listed in the order they were made, and the history is read
+    // back the other way round.
+    types.into_iter().rev().map(str::to_string).collect()
 }
 
 /// The page sizes a walk over `count` entries must report: full pages while
@@ -449,7 +463,7 @@ async fn wait_until_settled(emulator: &Emulator, case: &str, name: &str) -> Vec<
 }
 
 /// RULE: the read reports exactly the log entries recorded against the name it
-/// is asked about — every one of them, nobody else's, oldest first, paged.
+/// is asked about — every one of them, nobody else's, most recent first, paged.
 #[tokio::test]
 async fn each_resource_reports_exactly_the_entries_recorded_against_it() {
     let emulator = Emulator::new();
@@ -469,14 +483,14 @@ async fn each_resource_reports_exactly_the_entries_recorded_against_it() {
 
         assert_eq!(
             ids(&reported),
-            ids(answered),
-            "case {case}: expected exactly the entries the mutating calls answered, in the order \
-             they were made, got {reported:?}"
+            ids(&newest_first(answered)),
+            "case {case}: expected exactly the entries the mutating calls answered, the most \
+             recent first, got {reported:?}"
         );
         assert_eq!(
             operation_types(&reported),
             expected_operation_types(row),
-            "case {case}: expected the log to hold one entry per call, oldest first, got \
+            "case {case}: expected the log to hold one entry per call, most recent first, got \
              {reported:?}"
         );
         assert_eq!(
@@ -486,14 +500,14 @@ async fn each_resource_reports_exactly_the_entries_recorded_against_it() {
             answered.len(),
             expected_page_sizes(answered.len())
         );
-        // `createdAt` never decreases along the reported order: oldest first.
+        // `createdAt` never increases along the reported order: newest first.
         let created_at: Vec<f64> = reported
             .iter()
             .map(|entry| entry["createdAt"].as_f64().unwrap_or_default())
             .collect();
         assert!(
-            created_at.windows(2).all(|pair| pair[0] <= pair[1]),
-            "case {case}: expected the entries oldest first, got {created_at:?}"
+            created_at.windows(2).all(|pair| pair[0] >= pair[1]),
+            "case {case}: expected the entries most recent first, got {created_at:?}"
         );
         for entry in &reported {
             assert_entry(&emulator, case, entry, row.name, row.resource_type).await;
@@ -576,18 +590,18 @@ async fn a_deleted_resource_still_reports_the_entries_that_name_it() {
     let (reported, page_sizes) = walk(&emulator, case, name).await;
     assert_eq!(
         ids(&reported),
-        ids(&expected),
+        ids(&newest_first(&expected)),
         "case {case}: expected every entry recorded against the deleted name, got {reported:?}"
     );
     assert_eq!(
         operation_types(&reported),
         vec![
-            "CreateInstance".to_string(),
-            "OpenInstancePublicPorts".to_string(),
             "DeleteInstance".to_string(),
+            "OpenInstancePublicPorts".to_string(),
+            "CreateInstance".to_string(),
         ],
-        "case {case}: expected the create, the firewall change and the delete, oldest first, got \
-         {reported:?}"
+        "case {case}: expected the delete, the firewall change and the create, most recent first, \
+         got {reported:?}"
     );
     assert_eq!(
         page_sizes,
@@ -660,7 +674,7 @@ async fn reading_the_log_does_not_change_what_a_later_caller_sees() {
     let settled = wait_until_settled(&emulator, case, name).await;
     assert_eq!(
         ids(&settled),
-        ids(&answered),
+        ids(&newest_first(&answered)),
         "case {case}: expected the settled log to hold exactly the entries the calls answered"
     );
 
@@ -752,13 +766,13 @@ async fn a_page_token_naming_no_entry_of_the_resource_is_refused() {
     let (reported, _) = walk(&emulator, "after the refusals", name).await;
     assert_eq!(
         ids(&reported),
-        ids(&answered),
+        ids(&newest_first(&answered)),
         "case after the refusals: expected the log untouched, got {reported:?}"
     );
     let (stranger_entries, _) = walk(&emulator, "after the refusals", other).await;
     assert_eq!(
         ids(&stranger_entries),
-        ids(&strangers),
+        ids(&newest_first(&strangers)),
         "case after the refusals: expected the other resource's log untouched, got \
          {stranger_entries:?}"
     );

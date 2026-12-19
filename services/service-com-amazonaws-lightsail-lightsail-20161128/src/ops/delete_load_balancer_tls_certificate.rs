@@ -240,21 +240,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             balancer.certificates.remove(held);
 
             // `operations` is a list because a Lightsail call can act on several
-            // resources at once; this one removes exactly one certificate, so it
-            // answers exactly one entry, logged against the certificate it
-            // deleted and located where the load balancer that held it is. The
-            // certificate is gone as this call returns, so the work the entry
-            // describes is already done and the entry is terminal.
-            let operation = store.start_operation(
+            // resources at once, and this one acts on two: the certificate it
+            // deletes and the load balancer that held it. One entry is recorded
+            // per affected resource, both located where the load balancer is.
+            // Neither details a counterpart: a delete acts ON the one resource
+            // each entry already names, so each entry details nothing
+            // (`OPERATION_DETAILS_NONE`), as every other delete's entry does.
+            //
+            // Both entries are non-terminal: the certificate stops being
+            // reported by this load balancer from here, but tearing a
+            // certificate down carries on after the call returns, so the clock
+            // is what owes each entry its terminal status.
+            let settles_at_ms = Some(now.saturating_add(crate::state::STATE_TRANSITION_MILLIS));
+            let certificate_entry = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_DELETE_LOAD_BALANCER_TLS_CERTIFICATE,
-                crate::state::RESOURCE_TYPE_LOAD_BALANCER_TLS_CERTIFICATE,
-                &certificate_name,
-                &location,
-                None,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_LOAD_BALANCER_TLS_CERTIFICATE,
+                    resource_name: &certificate_name,
+                    location: &location,
+                },
+                crate::state::OPERATION_DETAILS_NONE,
+                settles_at_ms,
+            );
+            let load_balancer_entry = store.start_detailed_operation(
+                now,
+                crate::state::OPERATION_TYPE_DELETE_LOAD_BALANCER_TLS_CERTIFICATE,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_LOAD_BALANCER,
+                    resource_name: &load_balancer_name,
+                    location: &location,
+                },
+                crate::state::OPERATION_DETAILS_NONE,
+                settles_at_ms,
             );
             Ok(DeleteLoadBalancerTlsCertificateOutput {
-                operations: Some(vec![operation.view()]),
+                operations: Some(vec![certificate_entry.view(), load_balancer_entry.view()]),
             })
         })
         .ok_or_else(unavailable)?

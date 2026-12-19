@@ -230,8 +230,8 @@ fn tested_operation(body: &Value, alarm_name: &str, region: &str, case: &str) ->
     id.to_string()
 }
 
-/// Every operation-log entry `GetOperationsForResource` reports for `name`,
-/// walking every page.
+/// Every operation-log entry `GetOperationsForResource` reports for `name` —
+/// most recent first — walking every page.
 async fn log_entries(emulator: &Emulator, name: &str, case: &str) -> Vec<Value> {
     let mut entries: Vec<Value> = Vec::new();
     let mut token: Option<String> = None;
@@ -330,7 +330,8 @@ async fn testing_an_alarm_puts_it_into_the_state_the_request_names() {
             );
         }
 
-        // The log holds the put and one entry per test, and nothing else.
+        // The log holds the put and one entry per test, and nothing else — the
+        // most recent first.
         let entries = log_entries(&emulator, row.alarm_name, case).await;
         let logged: Vec<&str> = entries
             .iter()
@@ -338,9 +339,11 @@ async fn testing_an_alarm_puts_it_into_the_state_the_request_names() {
             .collect();
         let mut want = vec!["PutAlarm"];
         want.extend(row.tested.iter().map(|_| TEST_ALARM));
+        want.reverse();
         assert_eq!(
             logged, want,
-            "case {case}: expected the put and one entry per test, got {entries:?}"
+            "case {case}: expected the put and one entry per test, the most recent first, got \
+             {entries:?}"
         );
     }
 }

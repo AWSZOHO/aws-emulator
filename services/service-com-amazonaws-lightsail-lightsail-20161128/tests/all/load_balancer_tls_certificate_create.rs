@@ -143,57 +143,93 @@ fn request(load_balancer: &str, certificate: &str, domain: &str, alternatives: &
     Value::Object(body)
 }
 
-/// Check the one operation-log entry a successful call answers.
-fn assert_create_operation(case: &str, body: &Value, region: &str, certificate: &str) {
+/// Check the PAIR of operation-log entries a successful call answers: the call
+/// acts on two resources — the certificate it creates and the load balancer that
+/// holds it — so it answers one entry per resource, each naming its own resource
+/// and detailing the counterpart.
+///
+/// The two do not carry the same status: the load balancer holds the certificate
+/// as the call returns, so its entry is terminal, while the certificate itself is
+/// still pending validation, so the certificate's entry is not.
+fn assert_create_operation(
+    case: &str,
+    body: &Value,
+    region: &str,
+    load_balancer: &str,
+    certificate: &str,
+) {
     let operations = body["operations"]
         .as_array()
         .unwrap_or_else(|| panic!("case {case}: expected an operations array, got {body:?}"));
+    // (resourceType, resourceName, operationDetails, status, isTerminal)
+    let expected = [
+        (
+            CERTIFICATE_RESOURCE_TYPE,
+            certificate,
+            load_balancer,
+            "Started",
+            false,
+        ),
+        (
+            LOAD_BALANCER_RESOURCE_TYPE,
+            load_balancer,
+            certificate,
+            "Succeeded",
+            true,
+        ),
+    ];
     assert_eq!(
         operations.len(),
-        1,
-        "case {case}: one certificate was added, so one operation is answered, \
-         got {operations:?}"
+        expected.len(),
+        "case {case}: one certificate was added to one load balancer, so one operation is \
+         answered per affected resource, got {operations:?}"
     );
-    let operation = &operations[0];
-    assert_eq!(
-        operation["operationType"].as_str(),
-        Some(OPERATION),
-        "case {case}: expected the {OPERATION} operation type, got {operation:?}"
-    );
-    assert_eq!(
-        operation["resourceType"].as_str(),
-        Some(CERTIFICATE_RESOURCE_TYPE),
-        "case {case}: expected the certificate resource type, got {operation:?}"
-    );
-    assert_eq!(
-        operation["resourceName"].as_str(),
-        Some(certificate),
-        "case {case}: expected the created certificate's name, got {operation:?}"
-    );
-    assert_eq!(
-        operation["status"].as_str(),
-        Some("Succeeded"),
-        "case {case}: the certificate is on the record, so the operation succeeded, \
-         got {operation:?}"
-    );
-    assert_eq!(
-        operation["isTerminal"].as_bool(),
-        Some(true),
-        "case {case}: the certificate is on the record, so the operation is terminal, \
-         got {operation:?}"
-    );
-    assert_eq!(
-        operation["location"]["regionName"].as_str(),
-        Some(region),
-        "case {case}: expected the Region the load balancer lives in, got {operation:?}"
-    );
-    let id = operation["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("case {case}: expected an operation id, got {operation:?}"));
-    assert!(
-        is_uuid_shaped(id),
-        "case {case}: expected a UUID-shaped operation id, got {id:?}"
-    );
+    for (operation, (resource_type, resource_name, details, status, is_terminal)) in
+        operations.iter().zip(expected)
+    {
+        assert_eq!(
+            operation["operationType"].as_str(),
+            Some(OPERATION),
+            "case {case}: expected the {OPERATION} operation type, got {operation:?}"
+        );
+        assert_eq!(
+            operation["resourceType"].as_str(),
+            Some(resource_type),
+            "case {case}: expected the {resource_type} resource type, got {operation:?}"
+        );
+        assert_eq!(
+            operation["resourceName"].as_str(),
+            Some(resource_name),
+            "case {case}: expected the entry to name {resource_name}, got {operation:?}"
+        );
+        assert_eq!(
+            operation["operationDetails"].as_str(),
+            Some(details),
+            "case {case}: expected the entry to detail {details}, got {operation:?}"
+        );
+        assert_eq!(
+            operation["status"].as_str(),
+            Some(status),
+            "case {case}: expected the {status} status, got {operation:?}"
+        );
+        assert_eq!(
+            operation["isTerminal"].as_bool(),
+            Some(is_terminal),
+            "case {case}: expected isTerminal {is_terminal}, got {operation:?}"
+        );
+        assert_eq!(
+            operation["location"]["regionName"].as_str(),
+            Some(region),
+            "case {case}: expected the Region the load balancer lives in, got {operation:?}"
+        );
+        let id = operation["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case}: expected an operation id, got {operation:?}"));
+        assert!(
+            is_uuid_shaped(id),
+            "case {case}: expected a UUID-shaped operation id, got {id:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -364,7 +400,13 @@ async fn create_load_balancer_tls_certificate_adds_an_unattached_certificate() {
                     ),
                 )
                 .await;
-            assert_create_operation(&case, &answered, row.region, certificate.name);
+            assert_create_operation(
+                &case,
+                &answered,
+                row.region,
+                row.load_balancer,
+                certificate.name,
+            );
 
             expected.push((certificate.name.to_string(), false));
             let after = read(&emulator, row.region, row.load_balancer).await;

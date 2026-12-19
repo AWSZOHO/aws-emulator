@@ -335,56 +335,72 @@ async fn delete_load_balancer_tls_certificate_removes_the_named_certificate() {
             .ok(row.region, "DeleteLoadBalancerTlsCertificate", row.delete())
             .await;
 
-        // One certificate removed, so one operation-log entry — terminal,
-        // because the certificate is gone as the call returns.
+        // One certificate removed from one load balancer, so one operation-log
+        // entry per affected resource. Tearing the certificate down carries on
+        // after the call returns, so neither entry is terminal yet, and a delete
+        // acts ON the one resource each entry names, so neither details a
+        // counterpart.
         let operations = deleted["operations"]
             .as_array()
             .unwrap_or_else(|| panic!("case {case}: expected an operations array, got {deleted:?}"));
+        let expected = [
+            (CERTIFICATE_RESOURCE_TYPE, row.certificate),
+            (LOAD_BALANCER_RESOURCE_TYPE, row.load_balancer),
+        ];
         assert_eq!(
             operations.len(),
-            1,
-            "case {case}: one certificate was removed, so one operation is answered, \
-             got {operations:?}"
+            expected.len(),
+            "case {case}: one certificate was removed from one load balancer, so one operation \
+             is answered per affected resource, got {operations:?}"
         );
-        let operation = &operations[0];
-        assert_eq!(
-            operation["operationType"].as_str(),
-            Some("DeleteLoadBalancerTlsCertificate"),
-            "case {case}: expected the DeleteLoadBalancerTlsCertificate operation type, \
-             got {operation:?}"
-        );
-        assert_eq!(
-            operation["resourceType"].as_str(),
-            Some(CERTIFICATE_RESOURCE_TYPE),
-            "case {case}: expected the certificate resource type, got {operation:?}"
-        );
-        assert_eq!(
-            operation["resourceName"].as_str(),
-            Some(row.certificate),
-            "case {case}: expected the deleted certificate's name, got {operation:?}"
-        );
-        assert_eq!(
-            operation["status"].as_str(),
-            Some("Succeeded"),
-            "case {case}: the deletion is done, so the operation succeeded, got {operation:?}"
-        );
-        assert_eq!(
-            operation["isTerminal"].as_bool(),
-            Some(true),
-            "case {case}: the deletion is done, so the operation is terminal, got {operation:?}"
-        );
-        assert_eq!(
-            operation["location"]["regionName"].as_str(),
-            Some(row.region),
-            "case {case}: expected the Region the load balancer lives in, got {operation:?}"
-        );
-        let operation_id = operation["id"]
-            .as_str()
-            .unwrap_or_else(|| panic!("case {case}: expected an operation id, got {operation:?}"));
-        assert!(
-            is_uuid_shaped(operation_id),
-            "case {case}: expected a UUID-shaped operation id, got {operation_id:?}"
-        );
+        for (operation, (resource_type, resource_name)) in operations.iter().zip(expected) {
+            assert_eq!(
+                operation["operationType"].as_str(),
+                Some("DeleteLoadBalancerTlsCertificate"),
+                "case {case}: expected the DeleteLoadBalancerTlsCertificate operation type, \
+                 got {operation:?}"
+            );
+            assert_eq!(
+                operation["resourceType"].as_str(),
+                Some(resource_type),
+                "case {case}: expected the {resource_type} resource type, got {operation:?}"
+            );
+            assert_eq!(
+                operation["resourceName"].as_str(),
+                Some(resource_name),
+                "case {case}: expected the entry to name {resource_name}, got {operation:?}"
+            );
+            assert_eq!(
+                operation["operationDetails"].as_str(),
+                Some(""),
+                "case {case}: a delete acts on the resource its entry names, so it details \
+                 nothing, got {operation:?}"
+            );
+            assert_eq!(
+                operation["status"].as_str(),
+                Some("Started"),
+                "case {case}: the teardown carries on after the call, so the operation is \
+                 started, got {operation:?}"
+            );
+            assert_eq!(
+                operation["isTerminal"].as_bool(),
+                Some(false),
+                "case {case}: the teardown carries on after the call, so the operation is not \
+                 terminal, got {operation:?}"
+            );
+            assert_eq!(
+                operation["location"]["regionName"].as_str(),
+                Some(row.region),
+                "case {case}: expected the Region the load balancer lives in, got {operation:?}"
+            );
+            let operation_id = operation["id"].as_str().unwrap_or_else(|| {
+                panic!("case {case}: expected an operation id, got {operation:?}")
+            });
+            assert!(
+                is_uuid_shaped(operation_id),
+                "case {case}: expected a UUID-shaped operation id, got {operation_id:?}"
+            );
+        }
 
         // The load balancer reports no certificate at all, and keeps serving the
         // plain HTTP listener it had.

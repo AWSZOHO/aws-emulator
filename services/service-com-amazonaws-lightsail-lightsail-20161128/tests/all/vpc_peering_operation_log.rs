@@ -146,8 +146,8 @@ async fn refused(emulator: &Emulator, case: &str, region: Option<&str>, operatio
     );
 }
 
-/// Every entry `GetOperationsForResource` reports for `name`, oldest first,
-/// walking every page.
+/// Every entry `GetOperationsForResource` reports for `name`, most recent
+/// first, walking every page.
 async fn log(emulator: &Emulator, case: &str, name: &str) -> Vec<Value> {
     let mut entries: Vec<Value> = Vec::new();
     let mut token: Option<String> = None;
@@ -244,23 +244,25 @@ fn assert_peering_entries(case: &str, entries: &[Value], served_region: &str) {
              every zone of it, got {entry:?}"
         );
     }
-    // The log is append-only, so it is reported oldest first.
+    // The log is append-only and read back the other way round, so it is
+    // reported most recent first.
     let times: Vec<f64> = entries
         .iter()
         .map(|entry| entry["createdAt"].as_f64().unwrap_or_default())
         .collect();
     assert!(
-        times.iter().all(|at| *at > 0.0) && times.windows(2).all(|pair| pair[0] <= pair[1]),
-        "case {case}: expected the log oldest first with a creation time on every entry, got \
+        times.iter().all(|at| *at > 0.0) && times.windows(2).all(|pair| pair[0] >= pair[1]),
+        "case {case}: expected the log most recent first with a creation time on every entry, got \
          {times:?}"
     );
 }
 
 /// RULE: a Lightsail VPC teardown persists the operation-log entry it answered
 /// against the VPC it tore down, APPENDED after the entry of the peering it
-/// removes — so the log read back by resource name reports both, in that order,
-/// and the teardown entry carries the same id the call answered and settles in
-/// the log as the clock completes the teardown.
+/// removes — so the log read back by resource name reports both, the teardown
+/// first because the history is read most recent first, and the teardown entry
+/// carries the same id the call answered and settles in the log as the clock
+/// completes the teardown.
 #[tokio::test]
 async fn a_teardown_appends_its_entry_to_the_vpc_s_log() {
     let emulator = Emulator::new();
@@ -286,14 +288,14 @@ async fn a_teardown_appends_its_entry_to_the_vpc_s_log() {
         let entries = log(&emulator, case, name).await;
         assert_eq!(
             ids(case, &entries),
-            vec![peering.clone(), teardown.clone()],
-            "case {case}: expected the teardown entry appended after the peering it removes, \
-             got {entries:?}"
+            vec![teardown.clone(), peering.clone()],
+            "case {case}: expected the teardown entry appended after the peering it removes, so \
+             the history leads with it, got {entries:?}"
         );
         assert_eq!(
             operation_types(case, &entries),
-            vec!["PeerVpc".to_string(), "UnpeerVpc".to_string()],
-            "case {case}: expected the peering then the teardown, got {entries:?}"
+            vec!["UnpeerVpc".to_string(), "PeerVpc".to_string()],
+            "case {case}: expected the teardown then the peering, got {entries:?}"
         );
         assert_peering_entries(case, &entries, row.served_region);
 
@@ -302,24 +304,24 @@ async fn a_teardown_appends_its_entry_to_the_vpc_s_log() {
         // not only in that one answer.
         wait_until(&emulator, case, row.region, false).await;
         let settled = log(&emulator, case, name).await;
-        let last = settled
-            .last()
+        let leading = settled
+            .first()
             .unwrap_or_else(|| panic!("case {case}: expected the teardown entry, got {settled:?}"));
         assert_eq!(
-            last["id"].as_str(),
+            leading["id"].as_str(),
             Some(teardown.as_str()),
-            "case {case}: expected the teardown still last in the append-only log, got \
-             {settled:?}"
+            "case {case}: expected the teardown still leading the history of the append-only log, \
+             got {settled:?}"
         );
         assert_eq!(
-            last["status"].as_str(),
+            leading["status"].as_str(),
             Some("Succeeded"),
-            "case {case}: expected the persisted teardown entry to settle, got {last:?}"
+            "case {case}: expected the persisted teardown entry to settle, got {leading:?}"
         );
         assert_eq!(
-            last["isTerminal"].as_bool(),
+            leading["isTerminal"].as_bool(),
             Some(true),
-            "case {case}: expected the settled teardown entry to be terminal, got {last:?}"
+            "case {case}: expected the settled teardown entry to be terminal, got {leading:?}"
         );
 
         // The same entry, read by id: one record, two readers.
@@ -329,9 +331,9 @@ async fn a_teardown_appends_its_entry_to_the_vpc_s_log() {
             .clone();
         for member in ["id", "resourceName", "resourceType", "operationType", "createdAt"] {
             assert_eq!(
-                by_id[member], last[member],
+                by_id[member], leading[member],
                 "case {case}: GetOperation and GetOperationsForResource must agree on \
-                 {member}, got {by_id:?} and {last:?}"
+                 {member}, got {by_id:?} and {leading:?}"
             );
         }
     }
@@ -374,7 +376,7 @@ async fn a_refused_call_appends_nothing() {
         refused(&emulator, case, row.region, "UnpeerVpc").await;
         assert_eq!(
             ids(case, &log(&emulator, case, name).await),
-            vec![peering.clone(), teardown.clone()],
+            vec![teardown.clone(), peering.clone()],
             "case {case}: a refused second teardown must append nothing"
         );
 
@@ -384,7 +386,7 @@ async fn a_refused_call_appends_nothing() {
         let entries = log(&emulator, case, name).await;
         assert_eq!(
             ids(case, &entries),
-            vec![peering, teardown],
+            vec![teardown, peering],
             "case {case}: expected the refusals to have left the log alone, got {entries:?}"
         );
         assert_peering_entries(case, &entries, row.served_region);
@@ -407,7 +409,9 @@ async fn a_teardown_leaves_every_other_region_s_log_alone() {
         wait_until(&emulator, case, region, true).await;
         let teardown = started(&emulator, case, region, "UnpeerVpc").await;
         wait_until(&emulator, case, region, false).await;
-        expected[index].1.extend([peering, teardown]);
+        // The history is read back most recent first, so the teardown leads the
+        // peering it removed.
+        expected[index].1.extend([teardown, peering]);
 
         // Every Region's log holds exactly what its own calls appended.
         for (row, want) in &expected {

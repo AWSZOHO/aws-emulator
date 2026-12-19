@@ -308,21 +308,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .push(certificate);
 
             // `operations` is a list because a Lightsail call can act on several
-            // resources at once; this one adds exactly one certificate, so it
-            // answers exactly one entry, logged against the certificate it
-            // created and located where the load balancer that holds it is. The
-            // certificate is on the record as this call returns, so the work the
-            // entry describes is already done and the entry is terminal.
-            let operation = store.start_operation(
+            // resources at once, and this one acts on two: the certificate it
+            // creates and the load balancer that holds it. One entry is recorded
+            // per affected resource, each located where the load balancer that
+            // holds the certificate is and detailing the counterpart it was
+            // created with — the certificate's own entry names the load
+            // balancer, the load balancer's entry names the certificate.
+            //
+            // The two entries do not carry the same status, because the work
+            // each records is not the same work: the load balancer HOLDS the
+            // certificate as this call returns, so its entry is terminal, while
+            // the certificate itself is still being validated before the
+            // authority issues it (the record is stored `PENDING_VALIDATION`
+            // above), so the certificate's own entry stays non-terminal until
+            // the clock owes the issuance.
+            let certificate_entry = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_CREATE_LOAD_BALANCER_TLS_CERTIFICATE,
-                crate::state::RESOURCE_TYPE_LOAD_BALANCER_TLS_CERTIFICATE,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_LOAD_BALANCER_TLS_CERTIFICATE,
+                    resource_name: &certificate_name,
+                    location: &location,
+                },
+                &load_balancer_name,
+                Some(due.at_ms),
+            );
+            let load_balancer_entry = store.start_detailed_operation(
+                now,
+                crate::state::OPERATION_TYPE_CREATE_LOAD_BALANCER_TLS_CERTIFICATE,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_LOAD_BALANCER,
+                    resource_name: &load_balancer_name,
+                    location: &location,
+                },
                 &certificate_name,
-                &location,
                 None,
             );
             Ok(CreateLoadBalancerTlsCertificateOutput {
-                operations: Some(vec![operation.view()]),
+                operations: Some(vec![certificate_entry.view(), load_balancer_entry.view()]),
             })
         })
         .ok_or_else(unavailable)?
