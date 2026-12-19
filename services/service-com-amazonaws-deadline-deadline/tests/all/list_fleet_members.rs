@@ -17,10 +17,10 @@
 //!   `ResourceNotFoundException` naming the level that is missing, and a fleet with no
 //!   members lists none.
 //!
-//! The memberships themselves are ARRANGED in the store the handlers read, because the
-//! operation that writes one (`AssociateMemberToFleet`, with
-//! `DisassociateMemberFromFleet`) is still a scaffold under its own issue; the behaviour
-//! under test is always driven through a request, over the same harness
+//! The memberships themselves are ARRANGED in the store the handlers read, so this suite
+//! states the reporting rule on its own; what the operation that WRITES one stores is stated
+//! in `fleet_members`, and `DisassociateMemberFromFleet` is still a scaffold under its own
+//! issue. The behaviour under test is always driven through a request, over the same harness
 //! (`farm_queue_job::Emulator`) and the same router the other suites use.
 
 use serde_json::{json, Value};

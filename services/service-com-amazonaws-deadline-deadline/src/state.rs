@@ -529,6 +529,10 @@ pub const MAX_FLEETS_PER_FARM: usize = 500;
 /// per-parent bounds here.
 pub const MAX_WORKERS_PER_FLEET: usize = 500;
 
+/// How many memberships one fleet holds at once. See [`MAX_FARMS`] for why each level of
+/// this store carries a bound of its own.
+pub const MAX_MEMBERS_PER_FLEET: usize = 500;
+
 /// How many budgets one farm holds at once. See [`MAX_FARMS`].
 pub const MAX_BUDGETS_PER_FARM: usize = 500;
 

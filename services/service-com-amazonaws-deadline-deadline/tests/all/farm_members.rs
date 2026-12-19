@@ -39,33 +39,33 @@ use crate::farm_queue_job::{absent_id, error_code, string_at, Emulator, DEFAULT_
 
 /// The two values of the modelled `DeadlinePrincipalType`, from
 /// `smithy_query(query="shape", shape="DeadlinePrincipalType")`: `GROUP`, `USER`.
-const PRINCIPAL_TYPE_USER: &str = "USER";
-const PRINCIPAL_TYPE_GROUP: &str = "GROUP";
+pub(crate) const PRINCIPAL_TYPE_USER: &str = "USER";
+pub(crate) const PRINCIPAL_TYPE_GROUP: &str = "GROUP";
 
 /// The sentence AWS Deadline Cloud refuses a membership whose principal it cannot resolve
 /// with, as the response recorded from the service shows it: wholly fixed text, naming
 /// neither the principal nor the store, because the service does not say which of the two it
 /// failed on.
-const PRINCIPAL_NOT_FOUND_MESSAGE: &str = "Principal ID or Identity Store ID not found.";
+pub(crate) const PRINCIPAL_NOT_FOUND_MESSAGE: &str = "Principal ID or Identity Store ID not found.";
 
 /// The identity store this emulator advertises, named by the service that owns it rather
 /// than transcribed here.
-const STORE: &str = ::service_com_amazonaws_identitystore_awsidentitystore::state::SEED_IDENTITY_STORE_ID;
+pub(crate) const STORE: &str = ::service_com_amazonaws_identitystore_awsidentitystore::state::SEED_IDENTITY_STORE_ID;
 
 /// A SECOND identity store, in the `^d-[0-9a-f]{10}$` form both this service's
 /// `IdentityStoreId` and the identity store's own admit: the identity store registers a
 /// record for it on the first create addressed to it.
-const OTHER_STORE: &str = "d-0123456789";
+pub(crate) const OTHER_STORE: &str = "d-0123456789";
 
 /// An identity store id in the same form that nothing is ever created in, so this emulator
 /// holds no record of it.
-const UNUSED_STORE: &str = "d-00000000ff";
+pub(crate) const UNUSED_STORE: &str = "d-00000000ff";
 
 /// An identity store id in the OTHER form this service's `IdentityStoreId` admits
 /// (`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, from
 /// `smithy_query(query="operation", operation="AssociateMemberToFarm")`), naming no store
 /// this emulator holds a record of.
-const UUID_STORE: &str = "12345678-1234-1234-1234-123456789012";
+pub(crate) const UUID_STORE: &str = "12345678-1234-1234-1234-123456789012";
 
 /// Collection path of a farm's members, from
 /// `smithy_query(query="operation", operation="ListFarmMembers")`:
@@ -83,7 +83,7 @@ fn member_path(farm_id: &str, principal_id: &str) -> String {
 
 /// A well-formed `IdentityCenterPrincipalId` (`^([0-9a-f]{10}-|)[A-Fa-f0-9]{8}-…$`) that
 /// names no identity the identity store ever minted, distinct per `n`.
-fn unheld_principal_id(n: u32) -> String {
+pub(crate) fn unheld_principal_id(n: u32) -> String {
     format!("{n:08x}-dead-4bee-8fad-{n:012x}")
 }
 
@@ -112,7 +112,12 @@ async fn identity_store_call(emulator: &Emulator, operation: &str, body: Value) 
 }
 
 /// An Identity Center USER of `store`, through the identity store's own `CreateUser`.
-async fn create_user(emulator: &Emulator, case: &str, store: &str, user_name: &str) -> String {
+pub(crate) async fn create_user(
+    emulator: &Emulator,
+    case: &str,
+    store: &str,
+    user_name: &str,
+) -> String {
     let (status, body) = identity_store_call(
         emulator,
         "CreateUser",
@@ -127,7 +132,12 @@ async fn create_user(emulator: &Emulator, case: &str, store: &str, user_name: &s
 }
 
 /// An Identity Center GROUP of `store`, through the identity store's own `CreateGroup`.
-async fn create_group(emulator: &Emulator, case: &str, store: &str, display_name: &str) -> String {
+pub(crate) async fn create_group(
+    emulator: &Emulator,
+    case: &str,
+    store: &str,
+    display_name: &str,
+) -> String {
     let (status, body) = identity_store_call(
         emulator,
         "CreateGroup",
@@ -143,7 +153,7 @@ async fn create_group(emulator: &Emulator, case: &str, store: &str, display_name
 
 /// An identity of `principal_type` in `store`, named after `case`, through the identity
 /// store's own create for that kind.
-async fn create_principal(
+pub(crate) async fn create_principal(
     emulator: &Emulator,
     case: &str,
     store: &str,

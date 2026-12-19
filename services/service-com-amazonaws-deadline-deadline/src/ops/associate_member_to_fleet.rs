@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateMemberToFleet
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateMemberToFleet`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AssociateMemberToFleet::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Assigns the membership level the request names to the Identity Center principal it
+//! names, on the fleet in its path.
 //!
 //! ## Shape of an operation
 //!
@@ -160,18 +153,105 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateMemberToFleet` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateMemberToFleetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                AssociateMemberToFleetErrorModeled::InternalServerErrorException(
+                    crate::state::state_unavailable(),
+                )
+                .into(),
+            );
+        };
+
+        // A membership hangs off its fleet and a fleet off its farm, so both levels of the
+        // PATH are resolved first and the 404 names the level that is missing: a farm or a
+        // fleet this emulator does not hold is refused whatever the body carries, and
+        // nothing is stored.
+        let missing_farm = || {
+            AssociateMemberToFleetError::from(
+                AssociateMemberToFleetErrorModeled::ResourceNotFoundException(
+                    crate::state::not_found(crate::state::RESOURCE_TYPE_FARM, &input.farm_id),
+                ),
+            )
+        };
+        let missing_fleet = || {
+            AssociateMemberToFleetError::from(
+                AssociateMemberToFleetErrorModeled::ResourceNotFoundException(
+                    crate::state::not_found(crate::state::RESOURCE_TYPE_FLEET, &input.fleet_id),
+                ),
+            )
+        };
+        {
+            let store = state.lock();
+            if store.farm(&input.farm_id).is_none() {
+                return Err(missing_farm());
+            }
+            if store.fleet(&input.farm_id, &input.fleet_id).is_none() {
+                return Err(missing_fleet());
+            }
+        }
+
+        // The member is an IAM Identity Center user or group, which belongs to the service
+        // that owns identity stores rather than to this one, so the principal is RESOLVED
+        // there before any membership is written: a principal this emulator's Identity
+        // Center does not hold earns the modelled 404 naming it, and the fleet keeps the
+        // members it had. Resolved with NO state guard held — it takes the identity store's
+        // own lock (`crate::state::resolve_member_principal`).
+        if let Err(absent) = crate::state::resolve_member_principal(
+            &*self.engine,
+            &input.identity_store_id,
+            &input.principal_id,
+            &input.principal_type,
+        ) {
+            return Err(
+                AssociateMemberToFleetErrorModeled::ResourceNotFoundException(absent).into(),
+            );
+        }
+
+        let mut store = state.lock();
+        if store.farm(&input.farm_id).is_none() {
+            return Err(missing_farm());
+        }
+        let Some(fleet) = store.fleet_mut(&input.farm_id, &input.fleet_id) else {
+            return Err(missing_fleet());
+        };
+
+        // A fleet holds at most this many memberships: each one is a caller-driven insert
+        // that only a disassociation releases.
+        if !fleet.members.contains_key(&input.principal_id)
+            && fleet.members.len() >= crate::state::MAX_MEMBERS_PER_FLEET
+        {
+            return Err(
+                AssociateMemberToFleetErrorModeled::ServiceQuotaExceededException(
+                    crate::state::quota_exceeded(
+                        crate::state::RESOURCE_TYPE_MEMBER,
+                        "You exceeded the number of fleet members this emulator stores for \
+                         one fleet. Disassociate a member and try again.",
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        // The principal is the identity of the membership and this call is `@idempotent`:
+        // assigning a level to a principal that already holds one re-assigns THAT
+        // membership rather than adding a second record for the same principal.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateMemberToFleet"))
+        // `identityCenterRegion` is held by no modelled member of `FleetMember`
+        // (`smithy_query(query="shape", shape="FleetMember")`), so no read reports it and
+        // the stored record carries exactly what one does report.
+        fleet.members.insert(
+            input.principal_id.clone(),
+            FleetMember {
+                farm_id: input.farm_id,
+                fleet_id: input.fleet_id,
+                principal_id: input.principal_id,
+                principal_type: input.principal_type,
+                identity_store_id: input.identity_store_id,
+                membership_level: input.membership_level,
+            },
+        );
+
+        Ok(AssociateMemberToFleetOutput {})
     }
 }
