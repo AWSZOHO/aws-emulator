@@ -187,16 +187,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The actor/session the event must belong to. Omit it to skip this check. If it
         // doesn't match the stored event, the call fails with ResourceNotFoundException,
         // as if the event did not exist."
-        let found = space.events.get(&input.event_id).filter(|event| {
-            input
-                .actor_id
-                .as_deref()
-                .is_none_or(|actor| actor == event.actor_id)
-                && input
-                    .session_id
-                    .as_deref()
-                    .is_none_or(|session| session == event.session_id)
-        });
+        let found = space.event_in_scope(
+            &input.event_id,
+            input.actor_id.as_deref(),
+            input.session_id.as_deref(),
+        );
 
         let Some(event) = found else {
             return Err(GetEventErrorModeled::ResourceNotFoundException(

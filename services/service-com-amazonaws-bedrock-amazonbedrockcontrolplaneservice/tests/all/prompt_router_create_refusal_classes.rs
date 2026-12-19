@@ -59,14 +59,28 @@ const READABLE_QUALITY: f64 = 5.0;
 /// One the service does not: a value inside that range which is not such a multiple.
 const UNREADABLE_QUALITY: f64 = 2.5;
 
-/// Which fault a row expects the refusal to report.
+/// The sentence a create carrying no target model is refused in: the member documents "At
+/// least one model must be specified"
+/// (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="models")`).
+const EMPTY_MODELS_MESSAGE: &str = "At least one model must be specified in models";
+
+/// The sentence a `responseQualityDifference` the service cannot read is refused in, naming
+/// the step the accepted values are multiples of.
+fn quality_step_message() -> String {
+    format!(
+        "Response quality difference must be a value multiple of {}",
+        service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::RESPONSE_QUALITY_DIFFERENCE_STEP
+    )
+}
+
+/// The fault a row carries, of the ones this operation refuses a well-formed create for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Expected {
-    /// The request carries a value the service cannot read, so the refusal states that
-    /// value's own requirement and never the already-exists sentence.
-    Validation,
-    /// Every value is readable and the name is one another live router holds, so the refusal
-    /// states the already-exists sentence naming the name the request asked for.
+enum Fault {
+    /// The `routingCriteria.responseQualityDifference` is not one the service reads.
+    QualityStep,
+    /// The create carries no target model at all.
+    EmptyModels,
+    /// Every value is readable and the name is one another live router holds.
     TakenName,
 }
 
@@ -83,7 +97,9 @@ struct Row {
     /// declares no `@length`, and the member documents "At least one model must be
     /// specified".
     carries_a_model: bool,
-    expected: Expected,
+    /// The fault the refusal must report, which for a create carrying two is the one
+    /// settled first.
+    reported: Fault,
 }
 
 /// A create body carrying only the required members.
@@ -150,35 +166,35 @@ async fn each_refused_create_states_the_sentence_its_fault_belongs_to() {
             held_name: false,
             quality_difference: UNREADABLE_QUALITY,
             carries_a_model: true,
-            expected: Expected::Validation,
+            reported: Fault::QualityStep,
         },
         Row {
             case: "no target model at all",
             held_name: false,
             quality_difference: READABLE_QUALITY,
             carries_a_model: false,
-            expected: Expected::Validation,
+            reported: Fault::EmptyModels,
         },
         Row {
             case: "a name another live router holds",
             held_name: true,
             quality_difference: READABLE_QUALITY,
             carries_a_model: true,
-            expected: Expected::TakenName,
+            reported: Fault::TakenName,
         },
         Row {
             case: "a held name beside a value the step does not admit",
             held_name: true,
             quality_difference: UNREADABLE_QUALITY,
             carries_a_model: true,
-            expected: Expected::Validation,
+            reported: Fault::QualityStep,
         },
         Row {
             case: "a held name beside an empty model list",
             held_name: true,
             quality_difference: READABLE_QUALITY,
             carries_a_model: false,
-            expected: Expected::Validation,
+            reported: Fault::EmptyModels,
         },
     ];
 
@@ -226,26 +242,22 @@ async fn each_refused_create_states_the_sentence_its_fault_belongs_to() {
 
         // What tells the two faults apart is the SENTENCE: only a create whose values are all
         // readable reports the taken name, so a create carrying a value fault as well states
-        // that value's requirement instead.
+        // that value's own requirement instead.
+        let expected_message = match row.reported {
+            Fault::QualityStep => quality_step_message(),
+            Fault::EmptyModels => EMPTY_MODELS_MESSAGE.to_string(),
+            Fault::TakenName => already_exists(&name),
+        };
         let stated = reply
             .body
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let taken = already_exists(&name);
-        match row.expected {
-            Expected::TakenName => assert_eq!(
-                stated, taken,
-                "case {case:?}: expected the message {taken:?}, got {:?}",
-                reply.body
-            ),
-            Expected::Validation => assert_ne!(
-                stated, taken,
-                "case {case:?}: the value fault is settled first, so the refusal must not \
-                 report the taken name, got {:?}",
-                reply.body
-            ),
-        }
+        assert_eq!(
+            stated, expected_message,
+            "case {case:?}: expected the message {expected_message:?}, got {:?}",
+            reply.body
+        );
 
         // Whichever fault it reported, the refusal wrote nothing: the router holding the name
         // reports exactly what it was created with, member for member.

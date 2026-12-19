@@ -43,8 +43,9 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// The `resourceType` a refusal about a space carries.
 pub const SPACE_RESOURCE_TYPE: &str = "space";
 
-/// The `resourceType` a refusal about an event carries.
-pub const EVENT_RESOURCE_TYPE: &str = "event";
+/// The `resourceType` a refusal about an event carries: the service's own capitalised
+/// type name, the same convention its memory refusals follow.
+pub const EVENT_RESOURCE_TYPE: &str = "Event";
 
 /// How long a space stays in a transient status before the move the clock owes is
 /// materialised: `CREATING` -> `ACTIVE`, and `DELETING` -> gone.
@@ -207,6 +208,19 @@ impl StoredEvent {
         (self.event_timestamp_millis, self.seq)
     }
 
+    /// Whether this record satisfies the optional actor and session an event-by-id
+    /// request may scope itself to.
+    ///
+    /// Both members are worded the same way wherever they appear: "The actor/session
+    /// that the event must belong to. Omit it to skip this check. If it doesn't match
+    /// the stored event, the call fails with ResourceNotFoundException, as if the event
+    /// did not exist." So an absent member checks nothing and a present one must equal
+    /// what the record holds.
+    pub fn in_scope(&self, actor_id: Option<&str>, session_id: Option<&str>) -> bool {
+        actor_id.is_none_or(|actor| actor == self.actor_id)
+            && session_id.is_none_or(|session| session == self.session_id)
+    }
+
     /// The metadata as the wire map. Present but empty for an event that carries none:
     /// the member's own doc says it "May be empty".
     pub fn metadata_map(&self) -> Option<HashMap<String, String>> {
@@ -332,6 +346,22 @@ impl Space {
     pub fn mint_event_id(&mut self) -> (String, u64) {
         self.next_event_seq += 1;
         (format!("ev-{:012x}", self.next_event_seq), self.next_event_seq)
+    }
+
+    /// The event this space holds under `event_id`, but only when it satisfies the
+    /// optional actor and session the request scoped itself to
+    /// ([`StoredEvent::in_scope`]). `None` is the one refusal every event-by-id
+    /// operation of this service models for both cases: no such event, and an event
+    /// outside the scope asked for.
+    pub fn event_in_scope(
+        &self,
+        event_id: &str,
+        actor_id: Option<&str>,
+        session_id: Option<&str>,
+    ) -> Option<&StoredEvent> {
+        self.events
+            .get(event_id)
+            .filter(|event| event.in_scope(actor_id, session_id))
     }
 
     /// The `CreateSpaceOutput` this record renders.
@@ -546,9 +576,12 @@ pub fn space_not_found(space_id: &str) -> ResourceNotFoundException {
 /// The refusal for an `eventId` a space holds no record for — also the answer when a
 /// supplied `actorId` or `sessionId` does not match the stored event, which the
 /// members' own docs word as "as if the event did not exist".
+///
+/// One sentence for the whole class: the fixed text `Event not found: spaceId=`, then
+/// `, eventId=`, with both ids taken from the request.
 pub fn event_not_found(space_id: &str, event_id: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: format!("Event {event_id} doesn't exist in space {space_id}."),
+        message: format!("Event not found: spaceId={space_id}, eventId={event_id}"),
         resource_id: Some(event_id.to_string()),
         resource_type: Some(EVENT_RESOURCE_TYPE.to_string()),
     }

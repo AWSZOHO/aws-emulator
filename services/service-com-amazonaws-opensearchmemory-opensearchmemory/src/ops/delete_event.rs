@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteEvent
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteEvent`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteEvent::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes one stored event from its space and answers the id of the record it removed.
+//! The event stops being served by every read of the space — `GetEvent`, `ListEvents`
+//! and `SearchEvents` all answer from the same map — while the memories derived from it
+//! stay, because "a memory can combine content from several events".
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +162,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteEvent` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteEventErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteEvent"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DeleteEventErrorModeled::InternalServerException(
+                crate::state::store_unreachable("DeleteEvent"),
+            )
+            .into());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        store.settle_due(now);
+
+        // A space that has not finished provisioning holds no events, and after a
+        // `DeleteSpace` "you can't retrieve its events" — so a space that serves none is
+        // reported as if the space were not there, the only refusal this operation
+        // models for a space it cannot reach.
+        let Some(space) = store
+            .spaces
+            .get_mut(&input.space_id)
+            .filter(|space| space.serves_events())
+        else {
+            return Err(DeleteEventErrorModeled::ResourceNotFoundException(
+                crate::state::space_not_found(&input.space_id),
+            )
+            .into());
+        };
+
+        // "Deleting an event that doesn't exist returns ResourceNotFoundException", and
+        // an `actorId`/`sessionId` that does not match the stored event fails the same
+        // way, "as if the event did not exist" — so the scope is checked BEFORE anything
+        // is removed, and a refused call leaves the record exactly where it was.
+        if space
+            .event_in_scope(
+                &input.event_id,
+                input.actor_id.as_deref(),
+                input.session_id.as_deref(),
+            )
+            .is_none()
+        {
+            return Err(DeleteEventErrorModeled::ResourceNotFoundException(
+                crate::state::event_not_found(&input.space_id, &input.event_id),
+            )
+            .into());
+        }
+
+        // "Deletion can't be undone": the record leaves the store, so every read of the
+        // space stops serving it. The space's memories are left alone — `DeleteMemory`
+        // is what removes those — and so is `metadata_keys`, which counts every key the
+        // space has EVER used.
+        let Some(removed) = space.events.remove(&input.event_id) else {
+            return Err(DeleteEventErrorModeled::InternalServerException(
+                crate::state::store_unreachable("DeleteEvent"),
+            )
+            .into());
+        };
+
+        // "The ID of the deleted event", read off the record that was removed.
+        Ok(DeleteEventOutput {
+            event_id: removed.event_id,
+        })
     }
 }
