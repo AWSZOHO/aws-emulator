@@ -52,6 +52,11 @@ const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
 /// The error code DMS answers a set of parameters that cannot hold together with.
 const INVALID_PARAMETER_COMBINATION: &str = "InvalidParameterCombinationException";
 
+/// What DMS answers an import that supplied neither form of the certificate material: fixed
+/// text with no variable part.
+const MATERIAL_REQUIRED: &str =
+    "Please provide a value for either for CertificatePem or for CertificateWallet.";
+
 /// How often a case looks again at a condition it is waiting for.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
@@ -626,7 +631,7 @@ async fn a_certificate_an_endpoint_uses_is_deletable_only_once_that_endpoint_is_
         (
             400,
             "ResourceNotFoundFault".to_string(),
-            format!("Certificate {certificate_arn} not found.")
+            format!("Certificate for {certificate_arn} not found.")
         ),
         "case {case:?}: expected the second delete to be refused, got {status} {response}"
     );
@@ -714,8 +719,39 @@ async fn a_request_dms_cannot_accept_imports_nothing() {
         (
             "no material at all",
             json!({ "CertificateIdentifier": "cert-no-material" }),
-            INVALID_PARAMETER_COMBINATION,
-            "Either CertificatePem or CertificateWallet must be provided.".to_string(),
+            INVALID_PARAMETER_VALUE,
+            MATERIAL_REQUIRED.to_string(),
+        ),
+        (
+            "an empty CertificatePem",
+            json!({ "CertificateIdentifier": "cert-empty-pem", "CertificatePem": "" }),
+            INVALID_PARAMETER_VALUE,
+            MATERIAL_REQUIRED.to_string(),
+        ),
+        (
+            "a CertificatePem of whitespace alone",
+            json!({ "CertificateIdentifier": "cert-blank-pem", "CertificatePem": " \n\t " }),
+            INVALID_PARAMETER_VALUE,
+            MATERIAL_REQUIRED.to_string(),
+        ),
+        (
+            "an empty CertificateWallet",
+            json!({
+                "CertificateIdentifier": "cert-empty-wallet",
+                "CertificateWallet": aws_smithy_types::base64::encode(b""),
+            }),
+            INVALID_PARAMETER_VALUE,
+            MATERIAL_REQUIRED.to_string(),
+        ),
+        (
+            "both members supplied empty",
+            json!({
+                "CertificateIdentifier": "cert-empty-both",
+                "CertificatePem": "",
+                "CertificateWallet": aws_smithy_types::base64::encode(b""),
+            }),
+            INVALID_PARAMETER_VALUE,
+            MATERIAL_REQUIRED.to_string(),
         ),
         (
             "both forms of the material",
@@ -781,5 +817,134 @@ async fn a_request_dms_cannot_accept_imports_nothing() {
         existing_arn,
         "case \"an identifier another certificate already holds\": expected the conflict to \
          report the existing certificate's ARN, got {response}"
+    );
+}
+
+#[tokio::test]
+async fn a_member_that_carries_nothing_supplies_no_material_so_the_other_form_imports() {
+    let emulator = Emulator::new();
+    let now = SystemTime::now();
+    let minted = mint(ROWS[0], now);
+    let wallet = aws_smithy_types::base64::encode(b"a wallet this emulator stores verbatim");
+
+    // A member holding nothing supplies no material, so each row below supplies exactly ONE
+    // form of it even though both members are present: the import serves rather than being
+    // refused as supplying two, and the certificate reports only the form that carried
+    // something.
+    let rows: Vec<(&str, Value, bool)> = vec![
+        (
+            "a PEM beside an empty wallet",
+            json!({
+                "CertificateIdentifier": "cert-pem-empty-wallet",
+                "CertificatePem": minted.pem,
+                "CertificateWallet": aws_smithy_types::base64::encode(b""),
+            }),
+            true,
+        ),
+        (
+            "a wallet beside an empty PEM",
+            json!({
+                "CertificateIdentifier": "cert-wallet-empty-pem",
+                "CertificatePem": "",
+                "CertificateWallet": wallet,
+            }),
+            false,
+        ),
+        (
+            "a wallet beside a PEM of whitespace alone",
+            json!({
+                "CertificateIdentifier": "cert-wallet-blank-pem",
+                "CertificatePem": "  \n ",
+                "CertificateWallet": wallet,
+            }),
+            false,
+        ),
+    ];
+
+    for (case, body, from_pem) in rows {
+        let certificate = import(&emulator, case, &body).await;
+        assert_eq!(
+            certificate.get("CertificatePem").and_then(Value::as_str),
+            from_pem.then_some(minted.pem.as_str()),
+            "case {case:?}: expected the PEM to be reported only where one was supplied, got \
+             {certificate}"
+        );
+        assert_eq!(
+            certificate.get("CertificateWallet").and_then(Value::as_str),
+            (!from_pem).then_some(wallet.as_str()),
+            "case {case:?}: expected the wallet to be reported only where one was supplied, \
+             got {certificate}"
+        );
+        // The three members that are facts of an X.509 body are read off the material, so
+        // they are reported for the PEM row and absent for a wallet, which carries no
+        // certificate body.
+        assert_eq!(
+            certificate.get("SigningAlgorithm").and_then(Value::as_str),
+            from_pem.then_some(ROWS[0].key.signing_algorithm()),
+            "case {case:?}: expected the signing algorithm of the material supplied, got \
+             {certificate}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_delete_of_a_certificate_the_account_does_not_hold_names_it_in_the_refusal() {
+    let emulator = Emulator::new();
+    let now = SystemTime::now();
+    let minted = mint(ROWS[0], now);
+
+    // One certificate the account does hold, so every refusal below is about the ARN the
+    // request named rather than about an empty account.
+    let held_certificate = import(
+        &emulator,
+        "the certificate the account holds",
+        &json!({
+            "CertificateIdentifier": "cert-held",
+            "CertificatePem": minted.pem,
+        }),
+    )
+    .await;
+    let held_arn = text(&held_certificate, "/CertificateArn");
+
+    // The ARNs span what the refusal generalises over: a well-formed cert ARN of this
+    // account, one of another account, one of another Region, one whose resource id differs
+    // only in case from the certificate the account does hold, and a value that is no ARN at
+    // all. Each names no certificate of the account, so each is refused the same way, with
+    // the ARN the request carried.
+    let held_id = held_arn
+        .rsplit(':')
+        .next()
+        .expect("a cert ARN ends in its resource id")
+        .to_string();
+    let arns = vec![
+        format!("arn:aws:dms:{REGION}:{ACCOUNT}:cert:N4UJDZQ2XW7K6RV5A3BHMC9FGT"),
+        format!("arn:aws:dms:{REGION}:000000000001:cert:{held_id}"),
+        format!("arn:aws:dms:eu-central-1:{ACCOUNT}:cert:{held_id}"),
+        format!("arn:aws:dms:{REGION}:{ACCOUNT}:cert:{}", held_id.to_lowercase()),
+        "not-an-arn".to_string(),
+    ];
+
+    for arn in arns {
+        let (status, response) = emulator
+            .call("DeleteCertificate", &json!({ "CertificateArn": arn }))
+            .await;
+        assert_eq!(
+            (status, error_code(&response), text(&response, "/message")),
+            (
+                400,
+                "ResourceNotFoundFault".to_string(),
+                format!("Certificate for {arn} not found.")
+            ),
+            "case {arn:?}: expected the delete to be refused as not found, got {status} \
+             {response}"
+        );
+    }
+
+    // Nothing the refusals named left the account.
+    assert_eq!(
+        held(&emulator, "the certificate the account holds").await,
+        vec![held_certificate],
+        "case \"the certificate the account holds\": expected the refused deletes to have \
+         removed nothing"
     );
 }

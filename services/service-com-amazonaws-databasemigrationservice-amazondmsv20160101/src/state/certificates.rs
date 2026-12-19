@@ -67,8 +67,11 @@ pub fn certificate_identifier_in_use_message(identifier: &str) -> String {
 
 /// What DMS answers a `DeleteCertificate` whose `CertificateArn` names no certificate the
 /// account holds, naming the ARN as the caller sent it.
+///
+/// Fixed text — "Certificate for " and " not found." — around one variable part, the
+/// `CertificateArn` the request carried.
 pub fn certificate_not_found_message(arn: &str) -> String {
-    format!("Certificate {arn} not found.")
+    format!("Certificate for {arn} not found.")
 }
 
 /// What DMS answers a `DeleteCertificate` for a certificate an endpoint still names.
@@ -82,14 +85,30 @@ pub fn certificate_in_use_message(arn: &str) -> String {
     format!("Certificate {arn} is in use.")
 }
 
-/// What DMS answers an `ImportCertificate` that carries neither form of the material.
+/// What DMS answers an `ImportCertificate` that supplies neither form of the material.
 ///
 /// The operation uploads a certificate, and the two members that can carry one are
 /// `CertificatePem` ("the contents of a .pem file, which contains an X.509 certificate")
 /// and `CertificateWallet` ("the location of an imported Oracle Wallet certificate for use
-/// with SSL"), so a request naming neither asks DMS to import nothing.
+/// with SSL"), so a request supplying neither asks DMS to import nothing. The sentence is
+/// fixed text with no variable part: neither member is quoted back.
 pub const CERTIFICATE_MATERIAL_REQUIRED_MESSAGE: &str =
-    "Either CertificatePem or CertificateWallet must be provided.";
+    "Please provide a value for either for CertificatePem or for CertificateWallet.";
+
+/// The `CertificatePem` a request SUPPLIED, which is the member only as far as it carries
+/// certificate text: a member holding nothing but whitespace supplies no value, the way this
+/// service words every requirement over a parameter ("must be provided and must not be
+/// blank"), so it is read as absent — by the precondition over the two forms of the
+/// material, and by the record a successful import persists.
+pub fn supplied_certificate_pem(pem: Option<String>) -> Option<String> {
+    pem.filter(|pem| !pem.trim().is_empty())
+}
+
+/// The `CertificateWallet` a request SUPPLIED: the member only as far as it carries wallet
+/// bytes, for the same reason [`supplied_certificate_pem`] reads a blank PEM as absent.
+pub fn supplied_certificate_wallet(wallet: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    wallet.filter(|wallet| !wallet.is_empty())
+}
 
 /// What DMS answers an `ImportCertificate` that carries BOTH forms of the material: one
 /// certificate is imported from one encoding of it, and the two members encode different

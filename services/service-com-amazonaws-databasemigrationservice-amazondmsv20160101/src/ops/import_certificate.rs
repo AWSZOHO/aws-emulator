@@ -145,13 +145,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The operation uploads ONE certificate, and the two members that can carry one
-        // encode it differently: a PEM body or an Oracle Wallet. A request carrying neither
-        // asks DMS to import nothing, and one carrying both asks it to import two
-        // certificates under one identifier.
-        let material_forms = usize::from(input.certificate_pem.is_some())
-            + usize::from(input.certificate_wallet.is_some());
+        // encode it differently: a PEM body or an Oracle Wallet. A member holding nothing
+        // supplies no material, so each is read only as far as it carries any
+        // (`crate::state::supplied_certificate_pem`), and the request supplies as many forms
+        // of the material as the members that carry one. A request supplying neither asks
+        // DMS to import nothing, and one supplying both asks it to import two certificates
+        // under one identifier.
+        let supplied_pem = crate::state::supplied_certificate_pem(input.certificate_pem);
+        let supplied_wallet = crate::state::supplied_certificate_wallet(input.certificate_wallet);
+        let material_forms =
+            usize::from(supplied_pem.is_some()) + usize::from(supplied_wallet.is_some());
+        // Which form was supplied is read BEFORE anything decodes it: a request that supplied
+        // no material at all is a parameter the caller left out, not a certificate DMS could
+        // not read.
         if material_forms == 0 {
-            return Err(crate::scaffolded::Scaffolded::invalid_parameter_combination(
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
                 crate::state::CERTIFICATE_MATERIAL_REQUIRED_MESSAGE,
             ));
         }
@@ -167,7 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this operation models as not valid. A wallet is a key store rather than a single
         // X.509 certificate, so it answers for none of those members and the certificate
         // reports them as absent.
-        let material = match &input.certificate_pem {
+        let material = match &supplied_pem {
             Some(pem) => crate::state::certificate_material(pem).ok_or_else(invalid_certificate)?,
             None => crate::state::CertificateMaterial::default(),
         };
@@ -227,9 +235,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let record = crate::state::CertificateRecord {
             arn: arn.clone(),
             identifier: input.certificate_identifier,
-            // The material the client brought is the material DMS serves back.
-            pem: input.certificate_pem,
-            wallet: input.certificate_wallet,
+            // The material the client brought is the material DMS serves back — the member
+            // that SUPPLIED it, so a blank one is not stored as material the account holds.
+            pem: supplied_pem,
+            wallet: supplied_wallet,
             // "The owner of the certificate": the account this emulator mints every ARN
             // under, which is the account the import was made in.
             owner: emulator_server::emulator_account_id().to_string(),

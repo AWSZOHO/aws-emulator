@@ -116,7 +116,8 @@ pub use assessment_runs::{
 };
 pub use certificates::{
     certificate_identifier_in_use_message, certificate_in_use_message, certificate_material,
-    certificate_not_found_message, certificate_page_size, CertificateMaterial, CertificateRecord,
+    certificate_not_found_message, certificate_page_size, supplied_certificate_pem,
+    supplied_certificate_wallet, CertificateMaterial, CertificateRecord,
     CERTIFICATE_FILTERS, CERTIFICATE_MATERIAL_AMBIGUOUS_MESSAGE,
     CERTIFICATE_MATERIAL_REQUIRED_MESSAGE, CERTIFICATE_RESOURCE_TYPE,
     DEFAULT_CERTIFICATE_MAX_RECORDS, INVALID_CERTIFICATE_PEM_MESSAGE, MAX_CERTIFICATES,
