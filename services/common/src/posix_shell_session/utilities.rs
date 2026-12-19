@@ -222,6 +222,102 @@ impl ShellSession {
         self.config.statuses.success
     }
 
+    /// `trap`: state WHAT this program does when a condition arises, and write the actions it
+    /// has set.
+    ///
+    /// "trap [action condition…]" — "the shell shall … execute the specified action" on each
+    /// condition the operands name. What this session can really reach is the program's own END
+    /// ([`ShellSession::run_exit_trap`], the `EXIT` condition, which POSIX also spells `0`); the
+    /// other conditions are SIGNALS, and nothing in this process sends one to a program it
+    /// performs, so an action set on one is RECORDED — a program that reads its own traps back
+    /// is answered with it — and never run. Nothing is invented for a signal nobody sent.
+    ///
+    /// Three forms, as the utility defines them:
+    ///
+    /// * `trap` and `trap -p [condition…]` write the actions set, each in the form a shell
+    ///   writes one in (`trap -- 'action' CONDITION`), which is a form the shell reads back;
+    /// * `trap action condition…` sets that action on each condition, and `trap - condition…`
+    ///   puts each back to its default, which is to do nothing here;
+    /// * `trap -l` writes the signal names this shell knows.
+    ///
+    /// A word that names no condition at all is the utility's own usage failure, reported the
+    /// way a shell reports one (`trap: NAME: bad trap`), and nothing is set for that invocation.
+    pub(super) fn run_trap(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
+        let first = arguments.first().map(String::as_str);
+        if first.is_none() || first == Some(TRAP_REPORT_OPTION) {
+            return self.wrote_traps(&arguments[usize::from(first.is_some())..], redirections);
+        }
+        if first == Some(TRAP_LIST_OPTION) {
+            let named: String = SIGNAL_CONDITIONS
+                .iter()
+                .map(|signal| format!("{signal}\n"))
+                .collect();
+            let wrote = self.write_stdout(&named, redirections);
+            return self.answered_write(wrote);
+        }
+        let action = arguments.first().cloned().unwrap_or_default();
+        let conditions = &arguments[1..];
+        if conditions.is_empty() {
+            let _ = self.write_stderr(
+                &format!("{SHELL_NAME}: {TRAP_COMMAND}: usage: {TRAP_COMMAND} [-lp] [[action] condition ...]\n"),
+                redirections,
+            );
+            return self.config.statuses.failure;
+        }
+        // Every condition is read BEFORE anything is set, so an invocation naming one this shell
+        // does not know sets none of them — which is what a shell that refuses the usage does.
+        let mut named: Vec<String> = Vec::with_capacity(conditions.len());
+        for condition in conditions {
+            let Some(condition) = trap_condition(condition) else {
+                let _ = self.write_stderr(
+                    &format!("{SHELL_NAME}: {TRAP_COMMAND}: {condition}: bad trap\n"),
+                    redirections,
+                );
+                return self.config.statuses.failure;
+            };
+            named.push(condition);
+        }
+        for condition in named {
+            // "If action is `-`, the shell shall reset each condition to its default value":
+            // the program does nothing on it from now on.
+            if action == TRAP_DEFAULT_ACTION {
+                self.traps.remove(&condition);
+                continue;
+            }
+            self.traps.insert(condition, action.clone());
+        }
+        self.config.statuses.success
+    }
+
+    /// Write the actions this program has set, for the conditions `named` — or for every one of
+    /// them where the invocation named none ([`ShellSession::run_trap`]).
+    fn wrote_traps(&mut self, named: &[String], redirections: &Redirections) -> i32 {
+        let asked: Vec<String> = named.iter().filter_map(|word| trap_condition(word)).collect();
+        let written: String = self
+            .traps
+            .iter()
+            .filter(|(condition, _action)| {
+                named.is_empty() || asked.iter().any(|asked| asked == *condition)
+            })
+            .map(|(condition, action)| format!("{TRAP_COMMAND} -- '{action}' {condition}\n"))
+            .collect();
+        if written.is_empty() {
+            return self.config.statuses.success;
+        }
+        let wrote = self.write_stdout(&written, redirections);
+        self.answered_write(wrote)
+    }
+
+    /// The status a built-in that WROTE something answers: its own success, and the failure of
+    /// one whose write did not happen.
+    fn answered_write(&self, wrote: bool) -> i32 {
+        if wrote {
+            self.config.statuses.success
+        } else {
+            self.config.statuses.failure
+        }
+    }
+
     /// Hold `operands` as this session's positional parameters, keeping the name the program
     /// was invoked under (`$0`), which is not one of them.    ///
     /// The one place those parameters are replaced, so `set` and `shift` leave a program

@@ -245,6 +245,43 @@ pub struct Sending<'a> {
     pub serving: Option<&'a super::aws_api::AwsAccess>,
 }
 
+/// The media type a JSON document is answered under, which is what the runtime API serves its
+/// own documents as.
+const JSON_MEDIA_TYPE: &str = "application/json";
+
+/// Hold a registered extension's poll for the environment's next lifecycle event until that
+/// environment has one for it, and answer the event as the interface serves one.
+///
+/// The wait is the CALLER's own span — what the run has left of its deadline — and it is taken
+/// WITHOUT holding an asynchronous worker
+/// ([`::service_common::posix_shell_session::answered_off_the_runtime`], the one place this
+/// workspace takes such a wait off one): the poll of an extension is made on the thread its own
+/// program runs on, and an extension waiting for work never holds the worker this invocation is
+/// served on. A poll nothing answered inside that span is a request that ran out of time, which
+/// is what such a poll is inside an AWS sandbox.
+async fn awaited_event(sending: &Sending<'_>, identifier: &str) -> Result<Answered, Refusal> {
+    let Some(events) = sending
+        .sandbox
+        .and_then(super::runtime_api::Sandbox::events)
+        .cloned()
+    else {
+        ::tokio::time::sleep(sending.within).await;
+        return Err(Refusal::TimedOut);
+    };
+    let within = sending.within;
+    let awaited = ::service_common::posix_shell_session::answered_off_the_runtime(move || {
+        events.awaited_event(identifier, within)
+    });
+    match awaited {
+        Some(event) => Ok(Answered {
+            status: 200,
+            headers: vec![("Content-Type".to_string(), JSON_MEDIA_TYPE.to_string())],
+            body: event.into_bytes(),
+        }),
+        None => Err(Refusal::TimedOut),
+    }
+}
+
 /// The header a client states the TRANSFER FRAMING of the body it wrote in.
 const TRANSFER_ENCODING_HEADER: &str = "transfer-encoding";
 
@@ -320,6 +357,14 @@ pub async fn sent(sending: &Sending<'_>) -> Result<Answered, Refusal> {
         sandbox: sending.sandbox,
     }) {
         super::runtime_api::Reached::Answered(answered) => return Ok(answered),
+        // A LONG POLL for the next lifecycle event of the execution environment: it is answered
+        // when that environment has an event for the extension that polled, so the request is
+        // held until one arrives — and no longer than what the caller gave it, which is what the
+        // run has left of its own deadline. A poll nothing answered inside that span is reported
+        // as one that ran out of time, exactly as it is inside an AWS sandbox.
+        super::runtime_api::Reached::AwaitingEvent(identifier) => {
+            return awaited_event(sending, &identifier).await
+        }
         // A request that interface never answers is a request that does not complete: it is
         // held for as long as the caller gave it — which is what the run has left of its own
         // deadline — and then reported as one that ran out of time, exactly as the long poll
@@ -342,9 +387,11 @@ pub async fn sent(sending: &Sending<'_>) -> Result<Answered, Refusal> {
         sandbox: sending.sandbox,
     }) {
         super::runtime_api::Reached::Answered(answered) => return Ok(answered),
-        // That interface answers every request it reaches, so neither of these is a request
-        // it holds: a path it publishes nothing at is answered as that.
-        super::runtime_api::Reached::NeverAnswered
+        // That interface answers every request it reaches, so none of these is a request it
+        // holds: a path it publishes nothing at is answered as that, and it publishes no
+        // lifecycle event of the environment for a caller to wait on.
+        super::runtime_api::Reached::AwaitingEvent(_)
+        | super::runtime_api::Reached::NeverAnswered
         | super::runtime_api::Reached::Elsewhere => {}
     }
     // The EXTENSION SURFACE of the environment is answered by the host for the same reason: the
@@ -370,8 +417,10 @@ pub async fn sent(sending: &Sending<'_>) -> Result<Answered, Refusal> {
         .await
         {
             super::runtime_api::Reached::Answered(answered) => return Ok(answered),
-            // Every request that interface serves is answered; it holds none.
-            super::runtime_api::Reached::NeverAnswered
+            // Every request that interface serves is answered; it holds none and it publishes
+            // no lifecycle event of the environment for a caller to wait on.
+            super::runtime_api::Reached::AwaitingEvent(_)
+            | super::runtime_api::Reached::NeverAnswered
             | super::runtime_api::Reached::Elsewhere => {}
         }
     }

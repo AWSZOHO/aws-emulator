@@ -123,7 +123,20 @@ const LANGUAGE_INSTALLATION: &str = "/var/lang/bin";
 /// of a Lambda runtime is in it, and nothing here reports one.
 #[must_use]
 pub(super) fn interpreter_names(environment: &BTreeMap<String, String>) -> Option<Vec<String>> {
-    let (major, minor) = runtime_of(environment).and_then(named_by)?;
+    runtime_of(environment).and_then(interpreter_names_of)
+}
+
+/// The same names, read off the `Runtime` identifier itself rather than off a composed
+/// environment: what a caller that holds the function's own configuration — and not yet the
+/// environment its invocation will run with — reaches this interpreter by
+/// ([`super::external_extensions`], which reads the engine of an extension program before the
+/// environment is composed).
+///
+/// `None` for an identifier that names no release of this language, whose environment has no
+/// interpreter of this installation at all.
+#[must_use]
+pub(super) fn interpreter_names_of(runtime: &str) -> Option<Vec<String>> {
+    let (major, minor) = named_by(runtime)?;
     Some(vec![
         format!("python{major}"),
         format!("python{major}.{minor}"),

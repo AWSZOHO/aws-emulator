@@ -18,8 +18,36 @@
 //! ([`super::super::instance_metadata`]).
 
 use ::std::sync::{Arc, Mutex, PoisonError};
+use ::std::time::Duration;
 
 use super::super::instance_metadata::MetadataSession;
+
+/// The LIFECYCLE EVENTS of one execution environment, as the Extensions API of that
+/// environment's sandbox is answered from them.
+///
+/// An extension takes event after event from the environment it runs in, and WHICH events an
+/// environment has is the platform's own state: the invocations it is serving and the shutdown
+/// it is going through. That state belongs to the component that RUNS the extensions
+/// (`super::super::external_extensions`), so the sandbox is handed this seam into it rather
+/// than holding the events itself — and a sandbox given none has no event to answer a poll
+/// with, which is an environment running no extension.
+pub trait ExtensionEvents: ::std::fmt::Debug + Send + Sync {
+    /// Record that the extension called `name` registered in this environment, and that
+    /// `identifier` is what its later requests name it by.
+    fn registered(&self, name: &str, identifier: &str);
+
+    /// Record that the extension `identifier` is WAITING for its next event, which is what an
+    /// extension that has finished the event before it does.
+    fn awaiting(&self, identifier: &str);
+
+    /// The next event the extension `identifier` is owed, TAKEN without waiting — and `None`
+    /// when the environment has none for it yet, so the caller waits and asks again.
+    fn taken_event(&self, identifier: &str) -> Option<String>;
+
+    /// The same, WAITING up to `within` for one: the form a caller that is not holding an
+    /// asynchronous worker takes a long poll in.
+    fn awaited_event(&self, identifier: &str, within: Duration) -> Option<String>;
+}
 
 /// The facts of the function whose execution environment this sandbox is, read off the
 /// invocation itself: the first four are what the register call reports, and the two beside
@@ -117,6 +145,10 @@ pub struct Sandbox {
     /// inside ONE environment, so a token minted through one of them is a token of the
     /// environment.
     metadata: Arc<MetadataSession>,
+    /// The LIFECYCLE EVENTS of this environment, for one that RUNS extensions
+    /// ([`ExtensionEvents`]) — `None` for an environment running none, whose event pump has no
+    /// event to answer a poll with.
+    events: Option<Arc<dyn ExtensionEvents>>,
 }
 
 impl Sandbox {
@@ -128,7 +160,24 @@ impl Sandbox {
             facts: Arc::new(facts),
             registered: Arc::new(Mutex::new(Vec::new())),
             metadata: Arc::new(MetadataSession::new()),
+            events: None,
         }
+    }
+
+    /// The same sandbox, taking the LIFECYCLE EVENTS of its environment from `events`: the
+    /// component that runs this environment's extensions
+    /// (`super::super::external_extensions`), which is what the event pump of the Extensions
+    /// API is answered from.
+    #[must_use]
+    pub fn with_events(mut self, events: Arc<dyn ExtensionEvents>) -> Self {
+        self.events = Some(events);
+        self
+    }
+
+    /// The lifecycle events of this environment, for one that runs extensions.
+    #[must_use]
+    pub fn events(&self) -> Option<&Arc<dyn ExtensionEvents>> {
+        self.events.as_ref()
     }
 
     /// The same sandbox, reading its metadata service from `metadata` — the session of the
@@ -176,6 +225,12 @@ impl Sandbox {
                 events,
                 telemetry: None,
             });
+        // The component that RUNS this environment's extensions is told which extension the
+        // identifier belongs to, because what it hands each of them is read against the
+        // registration ([`ExtensionEvents`]).
+        if let Some(pump) = self.events.as_ref() {
+            pump.registered(name, &identifier);
+        }
         identifier
     }
 

@@ -133,6 +133,11 @@ mod bootstrap;
 mod exec_wrapper;
 pub use exec_wrapper::EXEC_WRAPPER_VARIABLE;
 
+/// The EXTERNAL EXTENSIONS of an execution environment: the programs the function's layers ship
+/// under `extensions/`, started by the initialization of the environment and driven through the
+/// Extensions API while the invocation runs.
+mod external_extensions;
+
 /// The AWS SDK call seam a running handler reaches the rest of this emulator through.
 pub mod aws_api;
 pub use aws_api::{AwsAccess, BundledSdk};
@@ -1244,6 +1249,23 @@ pub async fn run_invocation(
     // invocations the environment that minted it goes on to serve, which is what a handler that
     // mints one outside its own body relies on ([`instance_metadata::session_of`]).
     .in_environment(Arc::clone(&metadata_session));
+    // The EXTERNAL EXTENSIONS this execution environment RUNS: the programs the function's
+    // layers ship under `extensions/` ([`external_extensions`]). They are read BEFORE the sandbox
+    // is composed, because the LIFECYCLE EVENTS of the environment are what the Extensions API
+    // of that sandbox answers an extension's poll from.
+    let extensions = external_extensions::Extensions::of(
+        invocation.layer_zips.clone(),
+        invocation.runtime.as_deref(),
+    )
+    .await;
+    let sandbox = match extensions.as_ref() {
+        Some(running) => sandbox.with_events(running.events()),
+        None => sandbox,
+    };
+    // The extensions of this environment register in that same sandbox, so they are handed a
+    // seam into it of their own: the registrations an extension makes are the environment's,
+    // read back by the platform below.
+    let extension_sandbox = sandbox.clone();
     invocation.aws = invocation.aws.take().map(|aws| aws.in_sandbox(sandbox));
 
     // A host already holding as many runs past their budget as it keeps threads for starts
@@ -1432,13 +1454,55 @@ pub async fn run_invocation(
             let log_stream = log_stream_name(&reported.executed_version, &request_id, started);
             let invoked =
                 runtime_not_started(&failure, &reported, &request_id, started, &log_stream);
-            report_invocation(&invoked, &reported, started, &log_stream).await;
+            report_invocation(&invoked, &reported, started, &log_stream, None).await;
             return Ok(invoked);
         }
         Some(exec_wrapper::Started::Unperformable(why)) => {
             return Err(Unrunnable::Internal(why));
         }
     };
+    // The EXTERNAL EXTENSIONS this execution environment runs are started as part of its
+    // INITIALIZATION, before the handler is reached: each is a program the function's layers
+    // ship under `extensions/`, performed on a thread of its own for as long as this invocation
+    // lasts ([`external_extensions`]). The initialization is over once each of them has
+    // registered with the environment, and the invocation's own `INVOKE` event is then
+    // published to them — so an extension does its work beside the handler, as it does in a
+    // real sandbox, and a function whose layers ship none runs none at all.
+    if let Some(running) = extensions.as_ref() {
+        running.start(
+            &extension_sandbox,
+            &external_extensions::Context {
+                environment: environment.clone(),
+                // The tree a program of the environment's own shell runs over: the deployment's
+                // own text files at the directories the environment mounts them at, which is the
+                // tree the program that starts the runtime runs over too ([`exec_wrapper`]).
+                files: exec_wrapper::deployment_files(
+                    invocation.zip_bytes.as_deref(),
+                    &invocation.layer_zips,
+                ),
+                // And the MODULES of those same mounts, as the environment's own interpreter
+                // resolves them, for a program of that interpreter ([`mounted_modules`]).
+                modules: mounted_modules(
+                    Engine::Python,
+                    invocation.zip_bytes.as_deref(),
+                    &invocation.layer_zips,
+                )
+                .unwrap_or_default(),
+                architecture: invocation.architecture.clone(),
+                request_id: request_id.clone(),
+                invoked_function_arn: invocation.invoked_function_arn.clone(),
+                budget,
+                aws: invocation.aws.clone(),
+            },
+        );
+        running.initialized().await;
+        running.invoked(
+            &request_id,
+            &invocation.invoked_function_arn,
+            epoch_millis(started + budget.wall_clock),
+            invocation.trace.as_ref().map(|trace| trace.header.as_str()),
+        );
+    }
     let spawned = ::std::thread::Builder::new()
         .name("lambda-invocation".to_string())
         .stack_size(RUN_STACK_BYTES)
@@ -1581,10 +1645,31 @@ pub async fn run_invocation(
         started,
         &log_stream,
     );
+    // The POST-RUNTIME phase of this invocation: the span the execution environment spends
+    // running EXTENSION code after the handler has answered ([`external_extensions`]). It is
+    // measured for an environment that really runs an extension and is `None` for every other
+    // invocation, which has no such phase at all.
+    let post_runtime_extensions = match extensions.as_ref() {
+        Some(running) => running.post_invoke(invoked.duration).await,
+        None => None,
+    };
+    // The environment is then taken down, which is where its extensions are handed the
+    // `SHUTDOWN` event. That is not part of answering this invocation — the handler's response
+    // is in hand — so it happens beside it rather than before it.
+    if let Some(running) = extensions {
+        ::tokio::spawn(async move { running.shut_down().await });
+    }
     // What the invocation is metered by, traced as and logged to, once it has run
     // ([`report_invocation`]) — the same reporting an invocation that never reached a runtime
     // gets, because each of them is an invocation this service answered.
-    report_invocation(&invoked, &reported, started, &log_stream).await;
+    report_invocation(
+        &invoked,
+        &reported,
+        started,
+        &log_stream,
+        post_runtime_extensions,
+    )
+    .await;
     Ok(invoked)
 }
 
@@ -1596,12 +1681,15 @@ pub async fn run_invocation(
 /// same way: a run of the handler, and an invocation whose execution environment never started
 /// a runtime to run one ([`exec_wrapper`]).
 ///
-/// `log_stream` is the stream the environment that served it writes to ([`log_stream_of`]).
+/// `log_stream` is the stream the environment that served it writes to ([`log_stream_of`]), and
+/// `post_runtime_extensions` the span this invocation's own POST-RUNTIME phase took, for an
+/// environment running an extension ([`external_extensions`]).
 async fn report_invocation(
     invoked: &Invoked,
     invocation: &Invocation,
     started: SystemTime,
     log_stream: &str,
+    post_runtime_extensions: Option<Duration>,
 ) {
     // What the invocation itself is metered by, once it has run: the time this run took and
     // the failure it came to, on the series Lambda publishes about its own invocations
@@ -1609,7 +1697,22 @@ async fn report_invocation(
     // is told — and for a run that HAPPENED alone: a request that ran nothing measured no
     // duration and came to no function error.
     if let Some(metrics) = invocation.metrics.as_ref() {
-        metrics.publish_outcome(invoked.duration, invoked.function_error.is_some());
+        // The time this invocation took, which is the handler's own run AND the POST-RUNTIME
+        // phase of the environment that served it: an environment running an extension spends
+        // that phase on this invocation, so the invocation lasted that much longer — which is
+        // what the series reports for a function with an extension. An invocation with no such
+        // phase is metered on its run alone.
+        let spent = invoked
+            .duration
+            .saturating_add(post_runtime_extensions.unwrap_or_default());
+        metrics.publish_outcome(spent, invoked.function_error.is_some());
+        // And, for an invocation served in an environment that really runs an external
+        // extension, how long that environment spent running extension code AFTER the handler
+        // returned: the one quantity an environment with an extension has that an environment
+        // without one has none of.
+        if let Some(span) = post_runtime_extensions {
+            metrics.publish_post_runtime_extensions(span);
+        }
     }
     // What X-Ray records for this invocation, where the invocation is one it records: the
     // two segments a Lambda invocation produces ([`trace_context`]), submitted through the

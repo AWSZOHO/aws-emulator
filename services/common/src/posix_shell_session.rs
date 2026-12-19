@@ -534,6 +534,16 @@ pub struct ShellSession {
     /// Where every WAIT of this program is reported, for an environment that asked to be told
     /// ([`Self::reporting_waits`]); `None` for one that takes what the whole run left at once.
     waits: Option<::std::sync::Arc<dyn ProgramWaits>>,
+    /// The ACTIONS this program asked to be performed on each CONDITION, by the condition's own
+    /// name ([`Self::run_trap`]): "trap [action condition…]" — "the shell shall … execute the
+    /// specified action" when that condition arises.
+    ///
+    /// The one condition a session of this process ever REACHES is the program's own end
+    /// (`EXIT`), whose action is performed where the program ends ([`Self::run_to_its_end`]);
+    /// the others are signals, and nothing in this process sends one to a program it performs,
+    /// so their actions are recorded — which is what `trap` with no operands reports — and never
+    /// run. Empty for a program that set none.
+    traps: BTreeMap<String, String>,
 }
 
 /// What the environment a session runs in is TOLD when the program WAITS.
@@ -782,6 +792,7 @@ impl ShellSession {
             function_depth: 0,
             local_frames: Vec::new(),
             waits: None,
+            traps: BTreeMap::new(),
             config,
         };
         for (name, value) in variables {
@@ -1292,6 +1303,44 @@ impl ShellSession {
         // same instant, and the words of the line before it are not.
         self.expansion_left = self.config.bounds.line_expansion_bytes;
         self.run_program(line)
+    }
+
+    /// Perform the WHOLE program `program` and then the action it asked for on its own END, for
+    /// a caller that hands this session a program in ONE piece — a script a deployment ships,
+    /// which is over when its last command is.
+    ///
+    /// It is the entry such a caller uses instead of [`Self::run`], because the EXIT condition
+    /// belongs to the program and not to a line of one: a caller that drives a STANDING session
+    /// line by line — a machine's console, a build's command list — is still performing one
+    /// program, so the action it set stays set and nothing of it runs at the end of each line.
+    pub fn run_to_its_end(&mut self, program: &str) -> i32 {
+        let status = self.run(program);
+        self.run_exit_trap(status)
+    }
+
+    /// Perform the action this program asked to be performed when it ENDS, for a program that
+    /// asked for one: "when the shell exits … the action shall be executed" (POSIX, `trap`,
+    /// the `EXIT` condition), which is how a program that keeps a temporary file cleans it up.
+    ///
+    /// It is TAKEN before it is performed, so a program whose own exit action ends the program
+    /// again performs it once, and the status the program ended with is the one the shell keeps
+    /// — the action's own status replaces it only where the action itself exits, exactly as a
+    /// shell reports one.
+    fn run_exit_trap(&mut self, status: i32) -> i32 {
+        let Some(action) = self.traps.remove(EXIT_CONDITION) else {
+            return status;
+        };
+        // The program has ended, so the end is no longer in flight while its action runs: an
+        // action that itself exits sets that end again.
+        let ended = self.exit_status.take();
+        let ran = self.run_program(&action);
+        match self.exit_status {
+            Some(_) => ran,
+            None => {
+                self.exit_status = ended;
+                status
+            }
+        }
     }
 
     /// [`Self::run`] without resetting the line's expansion budget: what a command
@@ -3245,6 +3294,7 @@ impl ShellSession {
             SET_COMMAND => self.run_set(arguments, redirections),
             SHIFT_COMMAND => self.run_shift(arguments),
             LOCAL_COMMAND => self.run_local(arguments),
+            TRAP_COMMAND => self.run_trap(arguments, redirections),
             BREAK_COMMAND | CONTINUE_COMMAND => self.run_loop_control(name, arguments),
             RETURN_COMMAND => self.run_return(arguments, redirections),
             SEQUENCE_COMMAND => self.run_sequence(arguments, redirections),
@@ -3911,6 +3961,11 @@ mod tests;
 /// stays inside this project's own length limit.
 #[cfg(test)]
 mod writable_directories_tests;
+
+/// The tests of the one rule about what a program does when a CONDITION arises
+/// ([`ShellSession::run_trap`]) — their own file, for the reason the ones above have theirs.
+#[cfg(test)]
+mod trap_tests;
 
 /// The UTILITIES this session performs itself ([`BUILT_IN_COMMANDS`], [`VOLUME_COMMANDS`] and
 /// the text filters), each over this session's own streams and its own tree — moved out of

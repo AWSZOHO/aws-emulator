@@ -12,16 +12,16 @@
 //! identifier this sandbox minted nothing for is from an extension that is not registered
 //! here, and is refused as one.
 //!
-//! The event pump, `GET /2020-01-01/extension/event/next`, is reached here but never ANSWERED.
-//! It is a LONG POLL for the next lifecycle event of the execution environment, and AWS
-//! dispatches the invoke event of one invocation to the extensions registered BEFORE that
-//! invocation began. This emulator runs no extension process — an extension is a program in
-//! the deployment's own `/opt/extensions`, and nothing here starts one — so every registration
-//! made in this sandbox is made from inside the invocation already in flight, after its event
-//! was dispatched, and the next event of the environment is one no registration here outlives.
-//! So that poll is reported as the request it is: one that reaches the interface and is never
-//! answered ([`super::Reached::NeverAnswered`]), rather than one answered with an event nothing
-//! dispatched.
+//! The event pump, `GET /2020-01-01/extension/event/next`, is a LONG POLL for the next
+//! lifecycle event of the execution environment, and AWS dispatches the invoke event of one
+//! invocation to the extensions registered before that invocation began. An environment that
+//! RUNS extensions holds those events ([`super::ExtensionEvents`], the component that started
+//! the programs under `/opt/extensions`), so a poll made in it is answered when that environment
+//! has an event for the extension that polled, and reported as a request the caller WAITS on
+//! ([`super::Reached::AwaitingEvent`]). An environment running none has no event of any kind, so
+//! a poll made in it is reported as the request it is: one that reaches the interface and is
+//! never answered ([`super::Reached::NeverAnswered`]), rather than one answered with an event
+//! nothing dispatched.
 
 use ::serde_json::{json, Value};
 
@@ -136,12 +136,21 @@ fn events_asked_for(body: &[u8]) -> Result<Vec<String>, String> {
     Ok(events)
 }
 
-/// The answer to a poll for the environment's next lifecycle event: none, ever (see the module
-/// docs). The registration itself is still read, so an extension that is not registered here
-/// is refused as one rather than left waiting.
+/// The answer to a poll for the environment's next lifecycle event.
+///
+/// An environment that RUNS extensions has events of its own — the invocations it is serving and
+/// the shutdown it is going through — and the component that runs them is what holds them
+/// ([`super::ExtensionEvents`]): the poll of a registered extension is a LONG POLL answered when
+/// that environment has an event for it, so it is reported as a request the caller WAITS on.
+///
+/// An environment running none has no event to answer with, and an extension that is not
+/// registered here is refused as one rather than left waiting.
 fn next_event(request: &Requested<'_>) -> Reached {
     match registered_caller(request) {
-        Ok(_caller) => Reached::NeverAnswered,
+        Ok(caller) => match caller.sandbox.events() {
+            Some(_events) => Reached::AwaitingEvent(caller.identifier.to_string()),
+            None => Reached::NeverAnswered,
+        },
         Err(refusal) => Reached::Answered(refusal),
     }
 }

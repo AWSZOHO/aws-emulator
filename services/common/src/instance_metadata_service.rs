@@ -623,6 +623,15 @@ pub struct Invocation {
     /// ([`Self::silent`]) turns off with everything else it says. The other client spells the
     /// same request `-i`/`-D`.
     pub server_response: bool,
+    /// The BODY the request carries, as the option that carries one stated it: "-d, --data
+    /// <data> — Sends the specified data in a POST request". A request carrying several of them
+    /// carries them joined by `&`, which is what that client does with repeated data options —
+    /// "multiple -d options [are] merged … with a separating &-symbol".
+    ///
+    /// `None` for a request that carries none. It is what a server reads the request's own
+    /// document out of, so an interface answered from the body a command line stated — a
+    /// registration naming the events it wants — reads it here.
+    pub data: Option<String>,
 }
 
 impl Invocation {
@@ -949,6 +958,84 @@ fn applied_flag(invocation: &mut Invocation, flag: &str) {
     }
 }
 
+/// Whether the SHORT option `letter` names carries a VALUE: one of the options this reading
+/// takes a value for, in its one-letter spelling.
+///
+/// Read off the lists above rather than written again, so an option that becomes valued is
+/// valued in every spelling of it at once.
+fn carries_a_value(letter: char) -> bool {
+    let spelled = format!("-{letter}");
+    [
+        VALUED_OPTIONS,
+        DUMP_HEADER_OPTIONS,
+        BODY_OPTIONS,
+        UPLOAD_OPTIONS,
+        IGNORED_VALUED_OPTIONS,
+    ]
+    .iter()
+    .any(|options| options.contains(&spelled.as_str()))
+}
+
+/// `arguments` with each CLUSTER of this client's short options written as ONE word separated
+/// into the options it states, so the reading above sees one option per word.
+///
+/// "The short options are the ones that are prefixed with a single dash … the value can be
+/// provided either as a separate argument or attached to the option itself" (the curl manual's
+/// command line section), and several valueless short options may be written as one word
+/// (`-fsS`). So `-XPOST` states `-X POST`, `-sSo/tmp/body` states `-s -S -o /tmp/body`, and
+/// `-LD /tmp/headers` states `-L -D` with the file as the next word — one letter carrying a
+/// value ends the cluster, the rest of the word being that value.
+///
+/// A word carrying a letter this reading does not read is left AS WRITTEN, so the reading above
+/// answers for it as it answers for any other option this client does not have: nothing is
+/// performed for an invocation it cannot read. Every word after the first `--`, the address
+/// itself, a long option and a one-letter word are left alone, being no such cluster.
+fn expanded_short_options(arguments: &[String]) -> Vec<String> {
+    let mut expanded: Vec<String> = Vec::with_capacity(arguments.len());
+    let mut operands_only = false;
+    for argument in arguments {
+        let is_cluster = !operands_only
+            && argument.len() > 2
+            && argument.starts_with('-')
+            && !argument.starts_with("--");
+        if argument == OPERAND_TERMINATOR {
+            operands_only = true;
+        }
+        match is_cluster.then(|| short_option_words(&argument[1..])).flatten() {
+            Some(words) => expanded.extend(words),
+            None => expanded.push(argument.clone()),
+        }
+    }
+    expanded
+}
+
+/// The options ONE such cluster states — its letters past the leading `-` — each as the word
+/// the reading above takes it in, and `None` for a cluster carrying a letter this client has no
+/// option for.
+fn short_option_words(cluster: &str) -> Option<Vec<String>> {
+    let mut words: Vec<String> = Vec::new();
+    for (at, letter) in cluster.char_indices() {
+        let spelled = format!("-{letter}");
+        if is_flag(&spelled) {
+            words.push(spelled);
+            continue;
+        }
+        if !carries_a_value(letter) {
+            return None;
+        }
+        words.push(spelled);
+        // The rest of the word is that option's VALUE where there is one, which ends the
+        // cluster; where there is none the value is the word after it, which the reading above
+        // takes.
+        let value = &cluster[at + letter.len_utf8()..];
+        if !value.is_empty() {
+            words.push(value.to_string());
+        }
+        return Some(words);
+    }
+    Some(words)
+}
+
 impl Invocation {
     /// `arguments` as one invocation, or `None` for a form this client does not perform: an
     /// option it does not read, or more than one address.
@@ -961,6 +1048,11 @@ impl Invocation {
     /// it had been read.
     #[must_use]
     pub fn read(arguments: &[String]) -> Option<Self> {
+        // The short options this client takes written as ONE word, separated first
+        // ([`expanded_short_options`]), so the reading below sees one option per word whichever
+        // spelling the command line used.
+        let arguments = expanded_short_options(arguments);
+        let arguments = arguments.as_slice();
         let mut invocation = Self {
             method: String::new(),
             ..Self::default()
@@ -1009,9 +1101,18 @@ impl Invocation {
             if BODY_OPTIONS.contains(&option.as_str())
                 || UPLOAD_OPTIONS.contains(&option.as_str())
             {
-                // The body itself is not kept; what it decides is the method.
-                if value.is_none() {
-                    arguments.next()?;
+                // What the body decides is the method, and the body itself is the document the
+                // request carries ([`Self::data`]): a data option states it, while an UPLOAD
+                // names a file of the guest's own tree, which is the caller's to read.
+                let stated = match value {
+                    Some(value) => value,
+                    None => arguments.next()?.clone(),
+                };
+                if BODY_OPTIONS.contains(&option.as_str()) {
+                    invocation.data = Some(match invocation.data.take() {
+                        Some(held) => format!("{held}&{stated}"),
+                        None => stated,
+                    });
                 }
                 carried = Some(if UPLOAD_OPTIONS.contains(&option.as_str()) {
                     UPLOAD_METHOD
@@ -1033,19 +1134,6 @@ impl Invocation {
                     "-w" | "--write-out" => invocation.write_out = Some(value),
                     "-D" | "--dump-header" => invocation.dump_header = Some(value),
                     _ => invocation.output = Some(value),
-                }
-                continue;
-            }
-            // Several valueless flags written as one word, as `-fsS` is.
-            if !argument.starts_with("--")
-                && argument.len() > 2
-                && argument
-                    .chars()
-                    .skip(1)
-                    .all(|flag| is_flag(&format!("-{flag}")))
-            {
-                for flag in argument.chars().skip(1) {
-                    applied_flag(&mut invocation, &format!("-{flag}"));
                 }
                 continue;
             }
@@ -1426,6 +1514,132 @@ mod tests {
         let mut words: Vec<String> = asked.iter().map(|word| (*word).to_string()).collect();
         words.push(address());
         words
+    }
+
+    /// RULE: a SHORT option's value is read in both spellings the client takes it in — as the
+    /// next word and attached to the option itself — and several short options written as one
+    /// word state each of the options their letters name, the one that carries a value taking
+    /// the rest of the word or the word after it. A cluster carrying a letter this client has no
+    /// option for performs nothing, like every other command line it cannot read.
+    ///
+    /// The rows span what the rule generalises over: the option whose value is attached, a
+    /// cluster of valueless flags, a cluster ending in a valued option whose value is attached
+    /// and one whose value is the next word, the data a request carries, and a letter that is no
+    /// option of this client.
+    #[test]
+    fn a_short_option_carries_its_value_attached_or_as_the_next_word() {
+        // (case, the option words a command line carried, the method, where the document goes,
+        //  where the headers go, the body it carries)
+        type Row<'a> = (
+            &'a str,
+            &'a [&'a str],
+            Option<&'a str>,
+            Option<&'a str>,
+            Option<&'a str>,
+            Option<&'a str>,
+        );
+        let rows: &[Row<'_>] = &[
+            (
+                "a method attached to its own option",
+                &["-XPOST"],
+                Some("POST"),
+                None,
+                None,
+                None,
+            ),
+            (
+                "the same as the next word",
+                &["-X", "POST"],
+                Some("POST"),
+                None,
+                None,
+                None,
+            ),
+            (
+                "valueless flags written as one word",
+                &["-sS"],
+                Some("GET"),
+                None,
+                None,
+                None,
+            ),
+            (
+                "a cluster ending in the option that names the header file",
+                &["-sSLD", "/tmp/headers"],
+                Some("GET"),
+                None,
+                Some("/tmp/headers"),
+                None,
+            ),
+            (
+                "a cluster whose last option carries its value attached",
+                &["-so/tmp/body"],
+                Some("GET"),
+                Some("/tmp/body"),
+                None,
+                None,
+            ),
+            (
+                "the body a registration carries",
+                &["-XPOST", "-d", r#"{"events":["INVOKE"]}"#],
+                Some("POST"),
+                None,
+                None,
+                Some(r#"{"events":["INVOKE"]}"#),
+            ),
+            (
+                "the same body attached to its option",
+                &[r#"-d{"events":[]}"#],
+                Some("POST"),
+                None,
+                None,
+                Some(r#"{"events":[]}"#),
+            ),
+            (
+                "two data options, which this client merges",
+                &["-d", "one=1", "-d", "two=2"],
+                Some("POST"),
+                None,
+                None,
+                Some("one=1&two=2"),
+            ),
+            ("a letter that is no option of this client", &["-sZ"], None, None, None, None),
+        ];
+        for (case, asked, method, output, dumped, data) in rows {
+            let read = Invocation::read(&words(asked));
+            let Some(read) = read else {
+                assert!(
+                    method.is_none(),
+                    "case {case:?}: expected the invocation read, got none"
+                );
+                continue;
+            };
+            assert_eq!(
+                Some(read.method.as_str()),
+                *method,
+                "case {case:?}: expected the method {method:?}, got {read:?}"
+            );
+            assert_eq!(
+                read.output.as_deref(),
+                *output,
+                "case {case:?}: expected the document written at {output:?}, got {read:?}"
+            );
+            assert_eq!(
+                read.dump_header.as_deref(),
+                *dumped,
+                "case {case:?}: expected the headers written at {dumped:?}, got {read:?}"
+            );
+            assert_eq!(
+                read.data.as_deref(),
+                *data,
+                "case {case:?}: expected the body {data:?}, got {read:?}"
+            );
+            assert_eq!(
+                read.url,
+                address(),
+                "case {case:?}: expected the address the command line named, got {read:?}"
+            );
+        }
     }
 
     /// RULE: the options that ask for the response's own HEADERS are read, in both spellings

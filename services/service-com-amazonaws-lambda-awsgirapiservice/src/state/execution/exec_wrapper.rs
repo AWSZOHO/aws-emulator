@@ -377,7 +377,9 @@ impl EnvironmentPrograms for ManagedRuntime {
 /// performed ([`super::guest_child_process`]).
 fn performed(mut session: ShellSession, program: &str) -> Option<i32> {
     let run = move || {
-        let status = session.run(program);
+        // The wrapper is handed over in ONE piece, so the action it asked for on its own end is
+        // performed when it ends ([`ShellSession::run_to_its_end`]).
+        let status = session.run_to_its_end(program);
         session.exit_status().unwrap_or(status)
     };
     let contained = move || ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(run)).ok();
@@ -429,7 +431,7 @@ fn wrapper_volume_limits() -> VolumeLimits {
 /// ships is a script, so the whole of what it and its siblings can be read out of fits inside
 /// that tree. An archive this emulator holds no readable bytes for contributes nothing, exactly
 /// as a mount of it holds nothing.
-fn deployment_files(
+pub(super) fn deployment_files(
     zip_bytes: Option<&[u8]>,
     layer_zips: &[Arc<Vec<u8>>],
 ) -> BTreeMap<String, String> {
@@ -462,7 +464,7 @@ fn deployment_files(
 ///
 /// The entries are seeded FIRST and the roots sealed after, because seeding is the
 /// environment's own and not a program's write.
-fn deployment_volume(files: &BTreeMap<String, String>) -> ShellVolume {
+pub(super) fn deployment_volume(files: &BTreeMap<String, String>) -> ShellVolume {
     let mut volume = ShellVolume::new(wrapper_volume_limits());
     volume.add_discarding_device(NULL_DEVICE);
     for directory in [TASK_ROOT, LAYER_ROOT, EPHEMERAL_ROOT] {

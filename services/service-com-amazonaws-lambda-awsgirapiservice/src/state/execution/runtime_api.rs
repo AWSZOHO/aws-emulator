@@ -45,7 +45,7 @@ pub mod extensions;
 pub mod sandbox;
 pub mod telemetry;
 
-pub use sandbox::{FunctionFacts, Sandbox};
+pub use sandbox::{ExtensionEvents, FunctionFacts, Sandbox};
 
 /// The address `AWS_LAMBDA_RUNTIME_API` names, which is the one the interface is addressed
 /// at: the loopback interface and the port a managed runtime's environment publishes.
@@ -103,6 +103,11 @@ pub struct Requested<'a> {
 pub enum Reached {
     /// The interface answered it, with this answer.
     Answered(Answered),
+    /// A LONG POLL for the next lifecycle event of the execution environment, from the
+    /// extension `identifier` names: the interface answers it when the environment has an event
+    /// for that extension, so the caller WAITS for one ([`extensions`]) rather than being
+    /// answered now.
+    AwaitingEvent(String),
     /// The request reached the interface and is never answered: a long poll for an event the
     /// caller is owed none of (see [`extensions`]). It is not an answer withheld — there is
     /// no answer to give — so it is reported as a request that does not complete.
@@ -224,11 +229,11 @@ mod tests {
     }
 
     /// The status the interface answered, or `None` where the URL addresses something else
-    /// and `Some(0)` for a request it never answers.
+    /// and `Some(0)` for a request it never answers — a poll the caller waits on among them.
     fn status(reached: Reached) -> Option<u16> {
         match reached {
             Reached::Answered(answer) => Some(answer.status),
-            Reached::NeverAnswered => Some(0),
+            Reached::AwaitingEvent(_) | Reached::NeverAnswered => Some(0),
             Reached::Elsewhere => None,
         }
     }

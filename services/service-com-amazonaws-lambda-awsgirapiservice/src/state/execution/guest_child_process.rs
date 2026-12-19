@@ -165,10 +165,11 @@ fn is_system_program(name: &str) -> bool {
 }
 
 /// The commands of those catalogs a shell performs as BUILT-INS, which no sandbox has a
-/// program for: ending the shell, changing its own variables or options, leaving a loop, and
-/// reading a file's commands into the shell itself.
-const SHELL_ONLY_COMMANDS: &[&str] =
-    &["exit", "export", "unset", "set", "break", "continue", ":", ".", "source"];
+/// program for: ending the shell, changing its own variables or options, stating what it does
+/// when a condition arises, leaving a loop, and reading a file's commands into the shell itself.
+const SHELL_ONLY_COMMANDS: &[&str] = &[
+    "exit", "export", "unset", "set", "trap", "break", "continue", ":", ".", "source",
+];
 
 /// The programs a managed runtime's sandbox really has installed and this emulator has no
 /// engine for: a handler naming one of them has named something the environment HAS, so it is

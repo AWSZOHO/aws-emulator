@@ -242,6 +242,23 @@ pub const INVOCATIONS_METRIC: &str = "Invocations";
 /// publishes no datapoint.
 pub const DURATION_METRIC: &str = "Duration";
 
+/// How long the runtime of one invocation's execution environment spent running EXTENSION code
+/// after the handler returned: the series a client reads to learn what the extensions of a
+/// function cost an invocation.
+///
+/// The name is the one Lambda's own series carries in [`METRIC_NAMESPACE`]:
+/// `PostRuntimeExtensionsDuration`, "the cumulative amount of time that the runtime spends
+/// running code for extensions after the function code has completed", measured in
+/// [`MILLISECONDS_UNIT`].
+///
+/// It is the one quantity an environment that RUNS AN EXTENSION has and an environment without
+/// one has none of, so the series' very PRESENCE is what tells the two apart: one observation
+/// is published per invocation served in an environment running a registered external extension
+/// — carrying the span that invocation's own post-runtime phase took — and NONE at all for an
+/// invocation of a function that runs no extension, which spends no such span and so has no
+/// datapoint to read.
+pub const POST_RUNTIME_EXTENSIONS_DURATION_METRIC: &str = "PostRuntimeExtensionsDuration";
+
 /// How many invocations came to a FUNCTION ERROR: the series a client builds an error-rate
 /// alarm on.
 ///
@@ -728,6 +745,18 @@ impl InvocationMetrics {
         self.publisher.publish_throttle(&self.target);
     }
 
+    /// Publish how long the execution environment that served this invocation spent running
+    /// EXTENSION code after the handler returned
+    /// ([`POST_RUNTIME_EXTENSIONS_DURATION_METRIC`]).
+    ///
+    /// Published only for an invocation that really had such a phase — one served in an
+    /// environment running a registered external extension — because the series' presence is
+    /// what tells an environment with an extension from one without.
+    pub fn publish_post_runtime_extensions(&self, span: ::std::time::Duration) {
+        self.publisher
+            .publish_post_runtime_extensions(&self.target, span.as_secs_f64() * 1000.0);
+    }
+
     /// Publish what the PROVISIONED CONCURRENCY of the qualifier this invocation addressed was
     /// serving when it was admitted
     /// ([`FunctionMetrics::publish_provisioned_concurrency`]).
@@ -847,6 +876,23 @@ impl FunctionMetrics {
     /// asking for an alias's are asking for two different series.
     pub fn publish_duration(&self, target: &InvokedTarget, millis: f64) {
         self.publish_each(DURATION_METRIC, target, millis, MILLISECONDS_UNIT);
+    }
+
+    /// Publish how long the environment that served ONE invocation of `target` spent running
+    /// extension code after the handler returned: a single observation of
+    /// [`POST_RUNTIME_EXTENSIONS_DURATION_METRIC`] in [`MILLISECONDS_UNIT`].
+    ///
+    /// Published on each of the dimension sets the invocation belongs to, for the reason
+    /// [`Self::publish_duration`] is: the span belongs to the invocation, and a reader asking
+    /// for the function's post-runtime spans and one asking for an alias's are asking for two
+    /// different series.
+    pub fn publish_post_runtime_extensions(&self, target: &InvokedTarget, millis: f64) {
+        self.publish_each(
+            POST_RUNTIME_EXTENSIONS_DURATION_METRIC,
+            target,
+            millis,
+            MILLISECONDS_UNIT,
+        );
     }
 
     /// Publish WHAT one invocation of `target` came to: a single observation of

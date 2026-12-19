@@ -756,7 +756,7 @@ mod tests {
     fn status(reached: Reached) -> Option<u16> {
         match reached {
             Reached::Answered(answer) => Some(answer.status),
-            Reached::NeverAnswered | Reached::Elsewhere => None,
+            Reached::AwaitingEvent(_) | Reached::NeverAnswered | Reached::Elsewhere => None,
         }
     }
 
@@ -1152,7 +1152,7 @@ mod tests {
                     answer.status,
                     String::from_utf8_lossy(&answer.body).to_string(),
                 )),
-                Reached::NeverAnswered | Reached::Elsewhere => None,
+                Reached::AwaitingEvent(_) | Reached::NeverAnswered | Reached::Elsewhere => None,
             };
             match (expected, &answer) {
                 (Some((status, body)), Some((answered_status, answered_body))) => {

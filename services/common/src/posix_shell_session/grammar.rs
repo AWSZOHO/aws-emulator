@@ -42,7 +42,82 @@ pub const BUILT_IN_COMMANDS: &[&str] = &[
     REPEAT_COMMAND,
     COMMAND_COMMAND,
     LOCAL_COMMAND,
+    TRAP_COMMAND,
 ];
+
+/// The built-in that states WHAT the program does when a condition arises: "trap [action
+/// condition…]" — "the shell shall … execute the specified action" on each named condition, and
+/// `trap` with no operands writes the actions the program has set.
+///
+/// It is how a program that keeps a temporary file, a lock or a child process cleans up: nearly
+/// every long-running script a deployment ships opens with one, and a shell that has no such
+/// command answers it as a command that could not be run — which, under `set -e`, ends the
+/// program on its first line. What one does here is [`ShellSession::run_trap`].
+pub(super) const TRAP_COMMAND: &str = "trap";
+
+/// The condition a program's END is: "EXIT … when the shell exits", spelled `0` as well, and the
+/// one condition a session of this process ever reaches ([`ShellSession::run_exit_trap`]).
+pub(super) const EXIT_CONDITION: &str = "EXIT";
+
+/// See [`EXIT_CONDITION`]: the number that names the same condition.
+pub(super) const EXIT_CONDITION_NUMBER: &str = "0";
+
+/// The SIGNALS a condition may otherwise name, as POSIX and the shells spell them — with or
+/// without the `SIG` prefix, which both accept.
+///
+/// Nothing in this process sends a signal to a program it performs, so an action set on one of
+/// them is recorded and never run; the list is what tells a condition this shell KNOWS from one
+/// that is no condition at all, which is a usage failure of the utility.
+pub(super) const SIGNAL_CONDITIONS: &[&str] = &[
+    "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2",
+    "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG",
+    "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "POLL", "PWR", "SYS",
+];
+
+/// The option of [`TRAP_COMMAND`] that asks it to WRITE the actions set rather than set one:
+/// "-p … write the current trap actions".
+pub(super) const TRAP_REPORT_OPTION: &str = "-p";
+
+/// The option that asks it to write the SIGNAL NAMES this shell knows: "-l … write the signal
+/// names".
+pub(super) const TRAP_LIST_OPTION: &str = "-l";
+
+/// The action that puts a condition back to its DEFAULT: "if action is `-`, the shell shall
+/// reset each condition to its default value".
+pub(super) const TRAP_DEFAULT_ACTION: &str = "-";
+
+/// The prefix a condition's own name may carry: both spellings name one signal, and both shells
+/// and POSIX accept either.
+const SIGNAL_PREFIX: &str = "SIG";
+
+/// The highest number a condition may be written as, which is above every signal a system
+/// defines: a number past it names no condition at all.
+const HIGHEST_CONDITION_NUMBER: u16 = 64;
+
+/// The CONDITION `named` names, as the key the actions are held under
+/// ([`ShellSession::run_trap`]) — and `None` for a word that names no condition, which is the
+/// utility's own usage failure.
+///
+/// A condition is named by its own name, with or without the `SIG` prefix and in either case
+/// ("the condition can be … a signal name"), or by its NUMBER — of which `0` is the program's
+/// own end, the same condition `EXIT` names.
+pub(super) fn trap_condition(named: &str) -> Option<String> {
+    let named = named.trim();
+    if named == EXIT_CONDITION_NUMBER {
+        return Some(EXIT_CONDITION.to_string());
+    }
+    if let Ok(number) = named.parse::<u16>() {
+        return (number <= HIGHEST_CONDITION_NUMBER).then(|| number.to_string());
+    }
+    let spelled = named.to_ascii_uppercase();
+    let spelled = spelled.strip_prefix(SIGNAL_PREFIX).unwrap_or(&spelled);
+    if spelled == EXIT_CONDITION {
+        return Some(EXIT_CONDITION.to_string());
+    }
+    SIGNAL_CONDITIONS
+        .contains(&spelled)
+        .then(|| spelled.to_string())
+}
 
 /// The built-in that declares a variable the FUNCTION being performed owns: `local [name[=value]
 /// …]` — "create a local variable called name, and assign it value" (bash, `local`), which the
