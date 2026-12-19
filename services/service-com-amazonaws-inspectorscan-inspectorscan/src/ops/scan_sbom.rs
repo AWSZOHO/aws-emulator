@@ -2170,9 +2170,14 @@ fn cyclonedx_vulnerability(finding: &Finding, bom_ref: &str) -> Value {
     let rating_source = json!({ "name": advisory.source });
     let mut source = Map::new();
     source.insert("name".to_string(), json!(advisory.source));
-    if let Some(page) = &advisory.source_url {
-        source.insert("url".to_string(), Value::String(page.clone()));
-    }
+    insert_reported(
+        &mut source,
+        "url",
+        advisory
+            .source_url
+            .as_ref()
+            .map(|page| Value::String(page.clone())),
+    );
     let source = Value::Object(source);
 
     // The operation's documentation states the output "reports NVD and CVSS
@@ -2654,17 +2659,68 @@ fn reported_finding_ids(findings: &[Finding], output_format: OutputFormat) -> Ve
         .collect()
 }
 
+/// Write one member of a report object, and only where there is a value to
+/// write there.
+///
+/// A report states what the scan KNOWS about a match, so a member the matched
+/// record (or the submitted component) holds no value at is LEFT OUT of the
+/// object rather than written as the JSON literal `null`, which states the
+/// member is there and valued at nothing. This is the rule every report form of
+/// this handler expresses "no such value" by — a rating whose vector the
+/// advisory does not carry is not in `ratings`, a fix that has not shipped is
+/// not among the `properties` ([`cyclonedx_vulnerability`]), and a component
+/// with no coordinate names none in its `messages[]` entry — so the forms, all
+/// projections of one record, can never disagree about it.
+///
+/// An object that exists only to carry such a value carries nothing when the
+/// value is absent, so it is written through this same rule rather than as an
+/// empty wrapper.
+fn insert_reported(object: &mut Map<String, Value>, name: &str, value: Option<Value>) {
+    if let Some(value) = value {
+        object.insert(name.to_string(), value);
+    }
+}
+
 /// The `vulnerablePackages[]` entry for one matched component.
+///
+/// The version the fix shipped in and the component's `purl` are reported only
+/// where they are held: an advisory with no shipped fix and a component the
+/// submitted document gave no coordinate for each carry no such member
+/// ([`insert_reported`]).
 fn inspector_vulnerable_package(finding: &Finding) -> Value {
     let component = &finding.component;
-    json!({
-        "name": component.package_name,
-        "version": component.version,
-        "packageManager": inspector_package_manager(&component.package_type),
-        "fixedInVersion": finding.advisory.fixed_in_version,
-        "purl": component.purl,
-        "bomRef": component.bom_ref,
-    })
+    let mut entry = Map::new();
+    entry.insert(
+        "name".to_string(),
+        Value::String(component.package_name.clone()),
+    );
+    entry.insert(
+        "version".to_string(),
+        Value::String(component.version.clone()),
+    );
+    entry.insert(
+        "packageManager".to_string(),
+        Value::String(inspector_package_manager(&component.package_type).to_string()),
+    );
+    insert_reported(
+        &mut entry,
+        "fixedInVersion",
+        finding
+            .advisory
+            .fixed_in_version
+            .as_ref()
+            .map(|fixed| Value::String(fixed.clone())),
+    );
+    insert_reported(
+        &mut entry,
+        "purl",
+        component.purl.as_ref().map(|purl| Value::String(purl.clone())),
+    );
+    entry.insert(
+        "bomRef".to_string(),
+        Value::String(component.bom_ref.clone()),
+    );
+    Value::Object(entry)
 }
 
 /// The vendor advisories published for one matched advisory — the `INSPECTOR_ALT`
@@ -2725,6 +2781,10 @@ fn inspector_alt_vulnerability(matches: &[&Finding]) -> Option<Value> {
 /// neither `sourceUrl` nor `referenceUrls`, so the only address any report form
 /// publishes is the publisher's page the CycloneDX node names on its own
 /// `source` (see [`cyclonedx_vulnerability`]).
+///
+/// Every member the matched record holds no value at is reported the way the
+/// CycloneDX node reports one — by not being there at all
+/// ([`insert_reported`]) — so the two forms say "no such value" the same way.
 fn inspector_finding(finding: &Finding) -> Value {
     let advisory = &finding.advisory;
     let component = &finding.component;
@@ -2756,28 +2816,61 @@ fn inspector_finding(finding: &Finding) -> Value {
         .into_iter()
         .collect();
 
-    json!({
-        "id": advisory.cve_id,
-        "title": format!("{} - {}", advisory.cve_id, component.package_name),
-        // The report spells a severity the way it spells the per-severity
-        // counts beside it, so a reader keying on one can read the other.
-        "severity": SeverityBucket::of(&advisory.inspector_severity).as_str(),
-        "description": advisory.description,
-        "source": advisory.source,
-        "cwes": advisory.cwes.iter().map(|cwe| format!("CWE-{cwe}")).collect::<Vec<String>>(),
-        "vendorCreatedAt": advisory.published,
-        "vendorUpdatedAt": advisory.modified,
-        "inspectorScore": advisory.inspector_score,
-        // The exploit-probability estimate, reported beside the severity scores
-        // for the same reason the CycloneDX form reports it beside its CVSS
-        // ratings: it is a different quantity on a different scale. Absent for
-        // an advisory the scoring system has published no estimate for.
-        "epss": advisory.epss_score.map(|probability| json!({ "score": probability })),
-        "inspectorScoreDetails": { "adjustedCvss": adjusted },
-        "cvss": base,
-        "vulnerablePackages": [ inspector_vulnerable_package(finding) ],
-        "remediation": { "recommendation": { "text": remediation } },
-    })
+    let mut node = Map::new();
+    node.insert("id".to_string(), json!(advisory.cve_id));
+    node.insert(
+        "title".to_string(),
+        json!(format!("{} - {}", advisory.cve_id, component.package_name)),
+    );
+    // The report spells a severity the way it spells the per-severity counts
+    // beside it, so a reader keying on one can read the other.
+    node.insert(
+        "severity".to_string(),
+        json!(SeverityBucket::of(&advisory.inspector_severity).as_str()),
+    );
+    node.insert("description".to_string(), json!(advisory.description));
+    node.insert("source".to_string(), json!(advisory.source));
+    node.insert(
+        "cwes".to_string(),
+        json!(advisory
+            .cwes
+            .iter()
+            .map(|cwe| format!("CWE-{cwe}"))
+            .collect::<Vec<String>>()),
+    );
+    node.insert("vendorCreatedAt".to_string(), json!(advisory.published));
+    node.insert("vendorUpdatedAt".to_string(), json!(advisory.modified));
+    node.insert("inspectorScore".to_string(), json!(advisory.inspector_score));
+    // The exploit-probability estimate, reported beside the severity scores
+    // for the same reason the CycloneDX form reports it beside its CVSS
+    // ratings: it is a different quantity on a different scale. Absent for
+    // an advisory the scoring system has published no estimate for.
+    insert_reported(
+        &mut node,
+        "epss",
+        advisory
+            .epss_score
+            .map(|probability| json!({ "score": probability })),
+    );
+    // The adjusted score and the remediation text are each the only thing the
+    // object around them carries, so an advisory holding neither reports
+    // neither the value nor the wrapper that would be empty without it.
+    insert_reported(
+        &mut node,
+        "inspectorScoreDetails",
+        adjusted.map(|adjusted| json!({ "adjustedCvss": adjusted })),
+    );
+    node.insert("cvss".to_string(), Value::Array(base));
+    node.insert(
+        "vulnerablePackages".to_string(),
+        Value::Array(vec![inspector_vulnerable_package(finding)]),
+    );
+    insert_reported(
+        &mut node,
+        "remediation",
+        remediation.map(|text| json!({ "recommendation": { "text": text } })),
+    );
+    Value::Object(node)
 }
 
 /// The Inspector-native report — the `INSPECTOR` and `INSPECTOR_ALT` forms.
@@ -3059,9 +3152,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .map(|(component, reason)| {
                 let mut message = Map::new();
-                if let Some(purl) = &component.purl {
-                    message.insert("purl".to_string(), Value::String(purl.clone()));
-                }
+                insert_reported(
+                    &mut message,
+                    "purl",
+                    component
+                        .purl
+                        .as_ref()
+                        .map(|purl| Value::String(purl.clone())),
+                );
                 message.insert(
                     "info_message".to_string(),
                     Value::String(reason.info_message().to_string()),
