@@ -38,7 +38,9 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_efs_magnolioapiservice_v20150201::state;
 
-use crate::harness::{policy_document as policy, settle, Emulator, Reply};
+use crate::harness::{
+    assert_reported_in_both_layouts, policy_document as policy, settle, Emulator, Reply,
+};
 
 /// The sentence the policy-lockout safety check refuses a request with, as AWS words it:
 /// fixed text that names the member bypassing the check and interpolates nothing from the
@@ -112,23 +114,6 @@ fn settled(document: &Value, attached_to: &str) -> Value {
             .collect(),
     );
     settled
-}
-
-/// The pairing the two file-system-policy operations report ONE stored document under: the
-/// write reports it MINIFIED and the read reports it indented, so the write's text is the
-/// read's with the whitespace between its JSON tokens dropped — and no submitted text can be
-/// byte-identical to both.
-fn assert_reported_in_both_layouts(case: &str, written: &str, read: &str) {
-    let minified = service_common::json_document::minified(read);
-    assert_eq!(
-        written, minified,
-        "case {case:?}: expected the write to report the stored document minified \
-         ({minified:?}), got {written:?}"
-    );
-    assert!(
-        read.contains('\n'),
-        "case {case:?}: expected the read to report that document indented, got {read:?}"
-    );
 }
 
 /// The whole `PolicyNotFound` refusal: the modelled status and error shape, its

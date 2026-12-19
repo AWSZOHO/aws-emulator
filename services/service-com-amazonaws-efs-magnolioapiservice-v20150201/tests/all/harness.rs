@@ -547,6 +547,27 @@ pub fn policy_document(statement: Value) -> Value {
     json!({ "Version": "2012-10-17", "Statement": [statement] })
 }
 
+/// The pairing the two file-system-policy operations report ONE stored document under: the
+/// write reports it MINIFIED and the read reports it indented, so the write's text is the
+/// read's with the whitespace between its JSON tokens dropped — and no submitted text can be
+/// byte-identical to both.
+///
+/// It lives here because both file-system-policy suites assert it — the one that pins the two
+/// layouts against the recorded responses and the one that sweeps the spellings a submitted
+/// document may be written in — so neither can come to state the pairing differently.
+pub fn assert_reported_in_both_layouts(case: &str, written: &str, read: &str) {
+    let minified = service_common::json_document::minified(read);
+    assert_eq!(
+        written, minified,
+        "case {case:?}: expected the write to report the stored document minified \
+         ({minified:?}), got {written:?}"
+    );
+    assert!(
+        read.contains('\n'),
+        "case {case:?}: expected the read to report that document indented, got {read:?}"
+    );
+}
+
 /// Wait past the clock-owed `creating` -> `available` transition. The handlers never
 /// sleep for it — they store the due instant — so only a test that wants the settled
 /// state waits here.

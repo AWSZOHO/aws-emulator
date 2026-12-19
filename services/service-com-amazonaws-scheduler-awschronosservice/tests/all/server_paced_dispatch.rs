@@ -277,12 +277,21 @@ async fn one_occurrence_is_invoked_inside_the_window_that_opens_at_it() {
     // reached, whichever window its schedule asks for.
     while SystemTime::now() < nominal {
         for (index, row) in WINDOW_ROWS.iter().enumerate() {
+            let began = SystemTime::now();
             let held = bodies(&emulator, &targets[index].0).await;
-            assert!(
-                held.is_empty(),
-                "case {}: expected nothing before the occurrence at {nominal:?}, got {held:?}",
-                row.case
-            );
+            // A read that both BEGAN and ENDED before the instant the expression named has
+            // nothing to report: a delivery before that instant would itself be the defect.
+            // The occurrence can fall between the loop's own clock reading and this read,
+            // and a delivery AT the occurrence is inside every row's window, so a read the
+            // occurrence overtook is left to the window's upper end below.
+            if SystemTime::now() < nominal && began < nominal {
+                assert!(
+                    held.is_empty(),
+                    "case {}: expected nothing before the occurrence at {nominal:?}, got \
+                     {held:?}",
+                    row.case
+                );
+            }
         }
         tokio::time::sleep(POLL_INTERVAL).await;
     }
