@@ -49,6 +49,11 @@ aws-sdk-iam = { version = "1", default-features = false }
 # anything, an AMI being EC2's resource. Only the generated client is needed — the emulator
 # supplies the transport.
 aws-sdk-ec2 = { version = "1", default-features = false }
+# The AWS SDK for Amazon SNS, driven over the same in-process callback: a configuration's
+# `snsTopicArn` is resolved against the service that owns topics before anything is written,
+# the model's own "Image Builder validates the topic when you create or update the
+# configuration". Only the generated client is needed — the emulator supplies the transport.
+aws-sdk-sns = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -72,6 +77,10 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # is one the account's own image catalog really holds — and an id nothing holds resolves to
 # nothing.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# Amazon SNS, mounted beside imagebuilder on one engine so the topic a configuration's
+# `snsTopicArn` names is one a `CreateTopic` really created — and an ARN nothing created
+# resolves to nothing.
+service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 
 [lints]
 workspace = true

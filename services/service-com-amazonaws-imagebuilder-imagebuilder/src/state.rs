@@ -113,6 +113,10 @@ pub use imported_component::*;
 mod instance_profile;
 pub use instance_profile::*;
 
+/// Whether the Amazon SNS topic a configuration names is one Amazon SNS holds.
+mod sns_topic;
+pub use sns_topic::*;
+
 /// Which identifiers name the base image a recipe builds from, and whether the image one
 /// names exists.
 mod parent_image;

@@ -25,6 +25,11 @@
 //! * `instanceProfileName` "must exist in your account", so it is RESOLVED against IAM
 //!   ([`crate::state::instance_profile_named`]) and a name that account holds no profile
 //!   under is refused as that parameter's value, with nothing written;
+//! * `snsTopicArn` is validated the same way, for the reason its own documentation gives —
+//!   "Image Builder validates the topic when you create or update the configuration" — so it
+//!   is RESOLVED against Amazon SNS ([`crate::state::sns_topic_named`]) and an ARN no topic
+//!   exists under is refused as that parameter's value, leaving the stored configuration
+//!   reporting the topic it already had;
 //! * `clientToken` is an idempotency token: a retry carrying it answers with the ORIGINAL
 //!   response, and the same token carrying different settings is
 //!   `IdempotentParameterMismatchException`. Its receipts are the update's own, so a token
@@ -359,6 +364,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
+        }
+
+        // `snsTopicArn` names a resource of Amazon SNS, and the member's own documentation
+        // says when it is resolved: "Image Builder validates the topic when you create or
+        // update the configuration". The model constrains only the SHAPE of the ARN, so
+        // whether a topic exists under it is resolved against Amazon SNS itself, BEFORE
+        // anything is written — a refused update leaves the stored configuration reporting the
+        // topic it already had. A lookup NOTHING answered establishes nothing and refuses
+        // nothing (see [`crate::state::sns_topic_named`]).
+        if let Some(topic_arn) = input.sns_topic_arn.as_deref() {
+            if crate::state::sns_topic_named(ctx, topic_arn).await
+                == crate::state::SnsTopicLookup::Absent
+            {
+                return Err(
+                    UpdateInfrastructureConfigurationErrorModeled::InvalidParameterValueException(
+                        InvalidParameterValueException {
+                            message: Some(crate::state::missing_sns_topic_message(
+                                crate::state::SNS_TOPIC_ARN_MEMBER,
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
         }
 
         let fingerprint = crate::state::infrastructure_configuration_update_fingerprint(&input);
