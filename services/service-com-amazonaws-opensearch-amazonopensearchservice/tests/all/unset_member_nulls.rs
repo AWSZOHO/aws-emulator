@@ -391,8 +391,9 @@ async fn every_association_record_answer_writes_the_unset_error_state_as_a_null(
 async fn every_version_history_entry_writes_a_commit_message_it_has_none_of_as_a_null() {
     let emulator = Emulator::new();
 
-    // Rows: every version of every package the SERVICE publishes — nothing uploads one,
-    // so no version of one carries a message.
+    // Rows: every version of every package the SERVICE publishes — a revision the catalog
+    // publishes a release note for carries it, and every other one writes the member as a
+    // null rather than omitting it.
     let listing = whole_listing(&emulator, "the whole package listing").await;
     let published = service_published(&listing);
     assert!(
@@ -408,8 +409,26 @@ async fn every_version_history_entry_writes_a_commit_message_it_has_none_of_as_a
             !entries.is_empty(),
             "case {case}: expected a version history, got {entries:?}"
         );
+        // The notes the catalog states for that build, newest revision first, which is
+        // the order the history reports them in.
+        let stated: Vec<Option<&'static str>> = PUBLISHED_PACKAGES
+            .iter()
+            .flat_map(|row| row.builds)
+            .filter(|build| build.package_id == id)
+            .flat_map(|build| build.versions.iter().rev())
+            .map(|version| version.commit_message)
+            .collect();
         for (index, version) in entries.iter().enumerate() {
-            assert_written_as_a_null(version, "CommitMessage", &format!("{case}, entry {index}"));
+            let case = format!("{case}, entry {index}");
+            match stated.get(index).copied().flatten() {
+                None => assert_written_as_a_null(version, "CommitMessage", &case),
+                Some(note) => assert_eq!(
+                    written(version, "CommitMessage", &case),
+                    &json!(note),
+                    "case {case}: expected the note the catalog states for that revision, got \
+                     {version:?}"
+                ),
+            }
         }
     }
 

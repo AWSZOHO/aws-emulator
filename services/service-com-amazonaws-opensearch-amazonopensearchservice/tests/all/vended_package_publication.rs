@@ -34,7 +34,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    bare_engine_release, package_version_label, published_package_id, published_packages,
+    package_version_label, published_package_id, published_packages,
     upgrade_rank, PublishedPackage, FIRST_PACKAGE_VERSION, PACKAGE_STATUS_AVAILABLE,
     PACKAGE_TYPE_ZIP_PLUGIN, PUBLISHED_PACKAGES, REQUIREMENT_LEVEL_REQUIRED,
     SUPPORTED_ENGINE_VERSIONS,
@@ -295,19 +295,6 @@ async fn every_entry_carries_the_vendor_s_published_content() {
             Some(row.class_name),
             "case {case}: expected the plugin's published entry-point class, got {properties:?}"
         );
-        assert_eq!(
-            properties["Version"].as_str(),
-            Some(
-                format!(
-                    "{}.0.{}",
-                    bare_engine_release(&engine_version),
-                    row.build
-                )
-                .as_str()
-            ),
-            "case {case}: expected the release the plugin is built for and the vendor's build of \
-             it, got {properties:?}"
-        );
 
         // The licence the plugin cannot run without: the vendor's own path, and a licence
         // is REQUIRED exactly where there is a path to read it from.
@@ -330,23 +317,56 @@ async fn every_entry_carries_the_vendor_s_published_content() {
              {configuration:?}"
         );
 
-        // Every VERSION of the package reports the same published content, because the
-        // history is what a client picks a version to associate by.
+        // Every VERSION of the package reports the plugin of the revision it IS, and the
+        // properties the package reports as available are the newest revision's, because
+        // that is the version an association would put on a domain.
         let id = string_member(package, "PackageID", &case);
         let build = row.build_for(&engine_version).unwrap_or_else(|| {
             panic!("case {case}: expected the catalog to state a build for {engine_version}")
         });
+        let newest = build
+            .versions
+            .last()
+            .unwrap_or_else(|| panic!("case {case}: a build publishes its newest revision"));
+        assert_eq!(
+            properties["Version"].as_str(),
+            Some(newest.plugin_version),
+            "case {case}: expected the plugin version the newest published revision states, got \
+             {properties:?}"
+        );
+        assert_eq!(
+            properties["UncompressedSizeInBytes"].as_i64(),
+            Some(newest.uncompressed_size_in_bytes),
+            "case {case}: expected the unpacked size the newest published revision states, got \
+             {properties:?}"
+        );
         let versions = version_entries(&history(&emulator, &id, "").await, &case);
         assert_eq!(
             versions.len(),
             usize::try_from(build.revisions()).unwrap_or_default(),
             "case {case}: expected one entry per revision the vendor shipped, got {versions:?}"
         );
-        for entry in &versions {
+        // The history is reported newest revision first, so it is walked against the
+        // catalog's revisions the other way round.
+        for (position, (entry, published)) in
+            versions.iter().zip(build.versions.iter().rev()).enumerate()
+        {
             assert_eq!(
-                entry["PluginProperties"],
-                *properties,
-                "case {case}: expected the version to carry the plugin's published properties, \
+                entry["PluginProperties"]["Version"].as_str(),
+                Some(published.plugin_version),
+                "case {case}: entry {position} expected that revision's own plugin version, got \
+                 {entry:?}"
+            );
+            assert_eq!(
+                entry["PluginProperties"]["UncompressedSizeInBytes"].as_i64(),
+                Some(published.uncompressed_size_in_bytes),
+                "case {case}: entry {position} expected that revision's own unpacked size, got \
+                 {entry:?}"
+            );
+            assert_eq!(
+                entry["PluginProperties"]["ClassName"].as_str(),
+                Some(row.class_name),
+                "case {case}: entry {position} expected the plugin's published entry-point class, \
                  got {entry:?}"
             );
             assert_eq!(

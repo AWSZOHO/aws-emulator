@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    bare_engine_release, catalog_publishes_published_releases, package_version_label,
+    catalog_publishes_published_releases, package_version_label,
     published_package_id, published_packages, DOMAIN_PACKAGE_STATUS_ACTIVE,
     PACKAGE_STATUS_AVAILABLE, PACKAGE_TYPE_ZIP_PLUGIN, PUBLISHED_PACKAGES,
     REQUIREMENT_LEVEL_REQUIRED,
@@ -242,18 +242,23 @@ async fn the_listing_reports_the_published_plugin_catalog() {
             Some(name.as_str()),
             "case {case}: expected the plugin named for the package, got {properties:?}"
         );
-        // "The version of the plugin": a plugin is built against ONE engine release, so
-        // its version states that release as the engine itself versions it — the bare
-        // release at its first patch — followed by the vendor's build of it.
+        // "The version of the plugin": the plugin the AVAILABLE version of this package
+        // carries, which is the newest revision the catalog publishes of this build —
+        // the one an association would put on a domain — read off the catalog's own row
+        // rather than restated here.
         let row = PUBLISHED_PACKAGES
             .iter()
             .find(|row| row.name == name)
             .unwrap_or_else(|| panic!("case {case}: expected the catalog's row for {name}"));
+        let newest = row
+            .build_for(&engine_version)
+            .and_then(|build| build.versions.last())
+            .unwrap_or_else(|| panic!("case {case}: expected the catalog's build for {name}"));
         assert_eq!(
             properties["Version"].as_str(),
-            Some(format!("{}.0.{}", bare_engine_release(&engine_version), row.build).as_str()),
-            "case {case}: expected the plugin built for the release the package names, stated as \
-             that release and the vendor's build of it, got {properties:?}"
+            Some(newest.plugin_version),
+            "case {case}: expected the plugin version the newest published revision states, got \
+             {properties:?}"
         );
         assert!(
             properties["ClassName"]
@@ -261,11 +266,11 @@ async fn the_listing_reports_the_published_plugin_catalog() {
                 .is_some_and(|class| class.contains('.')),
             "case {case}: expected the plugin's entry-point class, got {properties:?}"
         );
-        assert!(
-            properties["UncompressedSizeInBytes"]
-                .as_i64()
-                .is_some_and(|size| size > 0),
-            "case {case}: expected the unpacked size of the plugin, got {properties:?}"
+        assert_eq!(
+            properties["UncompressedSizeInBytes"].as_i64(),
+            Some(newest.uncompressed_size_in_bytes),
+            "case {case}: expected the unpacked size the newest published revision states, got \
+             {properties:?}"
         );
 
         // The configuration: a license path is reported exactly where a license is
@@ -498,7 +503,7 @@ async fn a_version_history_is_reported_newest_first_and_pages() {
             "case {case}: expected the history newest version first, got {pair:?}"
         );
     }
-    for entry in &whole {
+    for (position, (entry, version)) in whole.iter().zip(most.versions.iter().rev()).enumerate() {
         // Each entry carries the plugin and the configuration of the version it is,
         // which is what a client pins a version by.
         assert_eq!(
@@ -506,17 +511,35 @@ async fn a_version_history_is_reported_newest_first_and_pages() {
             Some(most.package_name.as_str()),
             "case {case}: expected the plugin properties of that version, got {entry:?}"
         );
+        let plugin = version
+            .plugin_properties
+            .as_ref()
+            .unwrap_or_else(|| panic!("case {case}: entry {position} has a published plugin"));
+        assert_eq!(
+            entry["PluginProperties"]["Version"].as_str(),
+            plugin.version.as_deref(),
+            "case {case}: entry {position} expected that version's own plugin version, got \
+             {entry:?}"
+        );
+        assert_eq!(
+            entry["PluginProperties"]["UncompressedSizeInBytes"].as_i64(),
+            plugin.uncompressed_size_in_bytes,
+            "case {case}: entry {position} expected that version's own unpacked size, got \
+             {entry:?}"
+        );
         assert!(
             entry["PackageConfiguration"]["ConfigurationRequirement"]
                 .as_str()
                 .is_some(),
             "case {case}: expected the configuration of that version, got {entry:?}"
         );
-        // "A message associated with the package version when it was uploaded":
-        // nothing uploads a package the service publishes.
-        assert!(
-            entry["CommitMessage"].is_null(),
-            "case {case}: expected no commit message on a published version, got {entry:?}"
+        // "A message associated with the package version": the note the vendor published
+        // that revision with, and nothing for a revision it published none for.
+        assert_eq!(
+            entry["CommitMessage"].as_str(),
+            version.commit_message.as_deref(),
+            "case {case}: entry {position} expected the note that revision was published with, \
+             got {entry:?}"
         );
     }
 

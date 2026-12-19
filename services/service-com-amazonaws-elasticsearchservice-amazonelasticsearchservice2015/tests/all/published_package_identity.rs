@@ -164,14 +164,16 @@ async fn a_published_package_carries_the_id_and_instants_the_catalog_states() {
 
     for (name, build) in builds {
         let case = format!("{name} for {}", build.engine_version);
-        let first = *build
-            .published_at
+        let first = build
+            .versions
             .first()
-            .unwrap_or_else(|| panic!("case {case:?}: a build publishes its first version"));
-        let last = *build
-            .published_at
+            .unwrap_or_else(|| panic!("case {case:?}: a build publishes its first version"))
+            .published_at;
+        let last = build
+            .versions
             .last()
-            .unwrap_or_else(|| panic!("case {case:?}: a build publishes its newest version"));
+            .unwrap_or_else(|| panic!("case {case:?}: a build publishes its newest version"))
+            .published_at;
 
         for region in [REGION, OTHER_REGION] {
             let case = format!("{case} in {region}");
@@ -198,7 +200,7 @@ async fn a_published_package_carries_the_id_and_instants_the_catalog_states() {
             );
             assert_eq!(
                 entry.pointer("/AvailablePackageVersion"),
-                Some(&json!(format!("v{}", build.published_at.len()))),
+                Some(&json!(format!("v{}", build.versions.len()))),
                 "case {case:?}: the newest published version must be the available one, got \
                  {entry}"
             );
@@ -230,19 +232,19 @@ async fn a_published_package_carries_the_id_and_instants_the_catalog_states() {
                 .clone();
             assert_eq!(
                 versions.len(),
-                build.published_at.len(),
+                build.versions.len(),
                 "case {case:?}: the history must hold one entry per published version, got \
                  {versions:?}"
             );
             // Newest first, so the published instants are walked the other way
             // round than the catalog states them.
-            for (position, (entry, millis)) in versions
+            for (position, (entry, published)) in versions
                 .iter()
-                .zip(build.published_at.iter().rev())
+                .zip(build.versions.iter().rev())
                 .enumerate()
             {
                 let case = format!("{case}, history entry {position}");
-                let label = format!("v{}", build.published_at.len() - position);
+                let label = format!("v{}", build.versions.len() - position);
                 assert_eq!(
                     entry.pointer("/PackageVersion"),
                     Some(&json!(label)),
@@ -250,15 +252,20 @@ async fn a_published_package_carries_the_id_and_instants_the_catalog_states() {
                 );
                 assert_eq!(
                     instant(entry, "CreatedAt", &case),
-                    published_instant(*millis),
+                    published_instant(published.published_at),
                     "case {case:?}: the entry must carry the instant that version was published \
                      at, got {entry}"
                 );
-                // "A message associated with the package version when it was
-                // uploaded": nothing uploads a package the service publishes.
-                assert!(
-                    entry.pointer("/CommitMessage").is_none_or(Value::is_null),
-                    "case {case:?}: a published version carries no commit message, got {entry}"
+                // "A message associated with the package version": the note the vendor
+                // published that revision with, and a null for a revision the catalog
+                // publishes no note for.
+                assert_eq!(
+                    entry
+                        .pointer("/CommitMessage")
+                        .and_then(Value::as_str),
+                    published.commit_message,
+                    "case {case:?}: expected the note the catalog states for that revision, got \
+                     {entry}"
                 );
             }
         }
