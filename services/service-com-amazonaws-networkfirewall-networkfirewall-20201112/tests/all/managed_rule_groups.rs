@@ -234,6 +234,169 @@ async fn the_managed_listing_pages_exactly() {
     );
 }
 
+/// Every `RuleGroupType` member
+/// (`smithy_query(query="shape",shape="RuleGroupType")`), with the ARN resource
+/// type a published rule group of that type is addressed under — `None` for a
+/// type Amazon Web Services publishes no rule group as.
+const PUBLISHED_ARN_TYPES: [(&str, Option<&str>); 5] = [
+    ("STATELESS", None),
+    ("STATEFUL", Some("stateful-rulegroup")),
+    ("STATEFUL_DOMAIN", None),
+    ("FIREWALL", None),
+    ("IPS", Some("ips-rulegroup")),
+];
+
+/// One published rule group per type the catalog publishes, named to check a row
+/// the issue this rule came from did not cite. Taken from the catalog in
+/// `src/state/managed_rule_groups.rs`.
+///
+/// (`Type`, the ARN resource type, the published name)
+const A_ROW_PER_PUBLISHED_TYPE: [(&str, &str, &str); 2] = [
+    (
+        "STATEFUL",
+        "stateful-rulegroup",
+        "ThreatSignaturesScannersStrictOrder",
+    ),
+    ("IPS", "ips-rulegroup", "MalwareDomains"),
+];
+
+/// RULE: `Type` — "indicates whether the rule group is stateless or stateful"
+/// (`ListRuleGroups$Type`) — narrows the managed listing to the published rule
+/// groups of that `RuleGroupType`, and a published rule group's type is what
+/// fixes the resource type of the ARN it is reported under, so a type nothing is
+/// published as reports nothing and the types partition the catalog.
+///
+/// Rows are every member of the modelled enumeration, including the types this
+/// emulator publishes no rule group as.
+#[tokio::test]
+async fn the_type_filter_selects_the_published_rule_groups_of_that_type() {
+    let harness = Harness::new();
+    // An account rule group of a published type exists beside the catalog, so a
+    // narrowed managed listing proves it reports the published collection only.
+    harness.shared_rule_group("own-stateful", "STATEFUL", 10).await;
+
+    let every = list_every_page(&harness, &json!({ "Scope": "MANAGED" }), "unbounded").await;
+    let mut by_type: Vec<(String, String)> = Vec::new();
+
+    for (rule_group_type, arn_type) in PUBLISHED_ARN_TYPES {
+        let request = json!({ "Scope": "MANAGED", "Type": rule_group_type });
+        let label = format!("Type={rule_group_type}");
+        let listing = list_every_page(&harness, &request, &label).await;
+        match arn_type {
+            None => assert!(
+                listing.entries.is_empty(),
+                "case {label}: nothing is published as that type, got {:?}",
+                listing.entries
+            ),
+            Some(arn_type) => {
+                assert!(
+                    !listing.entries.is_empty(),
+                    "case {label}: expected the published rule groups of that type, got none"
+                );
+                for (name, arn) in &listing.entries {
+                    let expected = published_arn(arn_type, name);
+                    assert_eq!(
+                        arn, &expected,
+                        "case {label}: expected {name} to be reported as {expected}, got {arn}"
+                    );
+                    assert!(
+                        every.entries.contains(&(name.clone(), arn.clone())),
+                        "case {label}: {name} is not in the whole managed listing, got {:?}",
+                        every.entries
+                    );
+                }
+            }
+        }
+        by_type.extend(listing.entries);
+    }
+
+    by_type.sort();
+    let mut all = every.entries.clone();
+    all.sort();
+    assert_eq!(
+        by_type, all,
+        "case every type: expected the types to cover the catalog exactly once, got {by_type:?}"
+    );
+
+    // A named row of each published type is reported under that type, and under
+    // no other one.
+    for (rule_group_type, arn_type, name) in A_ROW_PER_PUBLISHED_TYPE {
+        let expected = (name.to_string(), published_arn(arn_type, name));
+        for (wanted, _) in PUBLISHED_ARN_TYPES {
+            let request = json!({ "Scope": "MANAGED", "Type": wanted });
+            let label = format!("{name} under Type={wanted}");
+            let listing = list_every_page(&harness, &request, &label).await;
+            let reported = listing.entries.contains(&expected);
+            assert_eq!(
+                reported,
+                wanted == rule_group_type,
+                "case {label}: expected reported={} for {expected:?}, got {:?}",
+                wanted == rule_group_type,
+                listing.entries
+            );
+        }
+    }
+}
+
+/// RULE: a NARROWED managed listing pages like any other — a page resumed from
+/// the token the previous one handed back carries the entries after that cursor,
+/// and a token comes back exactly while entries remain
+/// (`ListRuleGroups$NextToken`: "if the number of objects that are still
+/// available for retrieval exceeds the maximum you requested, Network Firewall
+/// returns a NextToken value in the response").
+///
+/// Rows span the members a managed listing is narrowed by, each walked at
+/// several page sizes, so a listing that pages exactly when unnarrowed cannot
+/// hide a narrowed one that runs out early.
+#[tokio::test]
+async fn a_narrowed_managed_listing_pages_through_every_entry() {
+    let harness = Harness::new();
+    let cases: [Value; 6] = [
+        json!({}),
+        json!({ "Type": "STATEFUL" }),
+        json!({ "Type": "IPS" }),
+        json!({ "ManagedType": "AWS_MANAGED_DOMAIN_LISTS" }),
+        json!({ "ManagedType": "AWS_MANAGED_DOMAIN_LISTS", "Type": "IPS" }),
+        json!({ "SubscriptionStatus": "SUBSCRIBED", "Type": "STATEFUL" }),
+    ];
+
+    for members in cases {
+        let mut request = json!({ "Scope": "MANAGED" });
+        for (member, value) in members.as_object().expect("a row sets JSON members") {
+            request[member] = value.clone();
+        }
+        let label = format!("{members}");
+        let whole = list_every_page(&harness, &request, &label).await;
+        assert!(
+            !whole.entries.is_empty(),
+            "case {label}: expected the narrowed collection to hold entries, got none"
+        );
+
+        for page_size in [1usize, 7] {
+            let mut paged_request = request.clone();
+            paged_request["MaxResults"] = json!(page_size);
+            let label = format!("{members} MaxResults={page_size}");
+            let paged = list_every_page(&harness, &paged_request, &label).await;
+            assert_eq!(
+                paged.entries, whole.entries,
+                "case {label}: expected the pages to carry the whole narrowed collection in one \
+                 order, got {:?}",
+                paged.entries
+            );
+            // Exactly the pages the page size needs: one more would mean a token
+            // was handed out with nothing left to resume, one fewer that the
+            // listing reported itself exhausted while entries remained.
+            let expected_pages = whole.entries.len().div_ceil(page_size).max(1);
+            assert_eq!(
+                paged.pages, expected_pages,
+                "case {label}: expected {expected_pages} page(s) for {} entries, took {}",
+                whole.entries.len(),
+                paged.pages
+            );
+        }
+    }
+}
+
 /// RULE: a firewall policy may reference a published stateful rule group whose
 /// rules run under the rule order the policy is evaluated under; the policy is
 /// created and reserves that rule group's capacity.

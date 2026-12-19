@@ -2940,14 +2940,13 @@ impl ReferencedRuleGroup<'_> {
     /// `FirewallPolicy$StatefulRuleGroupReferences` is for.
     ///
     /// Every `RuleGroupType` other than `STATELESS` is a stateful rule group,
-    /// which is the same split the account store's keys are built on; every
-    /// published rule group holds stateful rules
-    /// ([`managed_rule_groups::PUBLISHED_RULE_GROUP_TYPE`]).
+    /// which is the same split the account store's keys are built on and the one
+    /// a published rule group's own type is read by
+    /// ([`managed_rule_groups::ManagedRuleGroup::is_stateful`]).
     pub fn is_stateful(&self) -> bool {
         match self {
             Self::Account(record) => record.rule_group_type != RULE_GROUP_STATELESS,
-            Self::Published(_) => managed_rule_groups::PUBLISHED_RULE_GROUP_TYPE
-                != RULE_GROUP_STATELESS,
+            Self::Published(entry) => entry.is_stateful(),
         }
     }
 

@@ -25,10 +25,20 @@
 //! a reference to it valid or not in a given firewall policy: a published rule
 //! group is offered in a `DEFAULT_ACTION_ORDER` and a `STRICT_ORDER` form, named
 //! by the suffix of its name, and the engine-form rule groups
-//! ([`ARN_TYPE_IPS_RULE_GROUP`]) carry their rules in neither order's form and so
+//! ([`super::RULE_GROUP_IPS`]) carry their rules in neither order's form and so
 //! run under both.
+//!
+//! Each row also carries its own `RuleGroupType`, which is what
+//! `ListRuleGroups$Type` — "indicates whether the rule group is stateless or
+//! stateful" — narrows the listing by, and which fixes the resource type of its
+//! ARN ([`arn_type_of`]): the classic forms of a protection are `STATEFUL` rule
+//! groups published under `stateful-rulegroup`, its engine form an `IPS` rule
+//! group published under `ips-rulegroup`.
 
-use super::{DEFAULT_RULE_ORDER, RULE_GROUP_STATEFUL, RuleGroupFilter, STRICT_RULE_ORDER};
+use super::{
+    DEFAULT_RULE_ORDER, RULE_GROUP_IPS, RULE_GROUP_STATEFUL, RULE_GROUP_STATELESS, RuleGroupFilter,
+    STRICT_RULE_ORDER,
+};
 use crate::ops::types::RuleGroupMetadata;
 
 /// The account field the ARN of a rule group Amazon Web Services publishes
@@ -40,10 +50,25 @@ pub const MANAGED_ACCOUNT: &str = "aws-managed";
 /// Web Services publishes them itself.
 pub const MANAGED_VENDOR_NAME: &str = "AWS";
 
-/// The ARN resource type the IPS-engine form of a published rule group carries,
-/// beside the [`super::ARN_TYPE_STATEFUL_RULE_GROUP`] form of the same
-/// protection.
+/// The ARN resource type an `IPS` rule group carries, beside the
+/// [`super::ARN_TYPE_STATEFUL_RULE_GROUP`] a `STATEFUL` one carries.
 pub const ARN_TYPE_IPS_RULE_GROUP: &str = "ips-rulegroup";
+
+/// The ARN resource type a rule group of `rule_group_type` is addressed under.
+///
+/// `DescribeRuleGroup$Type` is "required for requests that do not include the
+/// `RuleGroupARN`", so the ARN carries what the name alone does not: the engine
+/// a rule group's rules run in. An `IPS` rule group is addressed under
+/// [`ARN_TYPE_IPS_RULE_GROUP`]; every other type a published rule group is
+/// offered in holds stateful rules and is addressed as the account's own
+/// stateful rule groups are ([`super::rule_group_arn_type`]).
+pub fn arn_type_of(rule_group_type: &str) -> &'static str {
+    if rule_group_type == RULE_GROUP_IPS {
+        ARN_TYPE_IPS_RULE_GROUP
+    } else {
+        super::rule_group_arn_type(rule_group_type)
+    }
+}
 
 /// `ResourceManagedType` members
 /// (`smithy_query(query="shape",shape="ResourceManagedType")`): "the general
@@ -74,15 +99,18 @@ pub const MANAGED_SUBSCRIPTION_STATUS: &str = "SUBSCRIBED";
 /// See [`MANAGED_SUBSCRIPTION_STATUS`].
 pub const UNSUBSCRIBED_STATUS: &str = "NOT_SUBSCRIBED";
 
-/// The `RuleGroupType` a published rule group is listed as.
-///
-/// Every row of this catalog holds stateful rules — the published protections
-/// are domain lists and Suricata signature sets, both of them stateful — so the
-/// `Type` of a published rule group is `STATEFUL` whichever ARN resource type it
-/// is published under. INFERRED, not stated by the model: `RuleGroupType` names
-/// the engine a rule group's rules run in, and the managed listing reports the
-/// IPS-engine form of a protection beside its stateful form.
-pub const PUBLISHED_RULE_GROUP_TYPE: &str = RULE_GROUP_STATEFUL;
+/// The `RuleGroupType` the classic forms of a published protection are offered
+/// in: they hold stateful rules, so a firewall policy references them through
+/// its `StatefulRuleGroupReferences`.
+pub const PUBLISHED_STATEFUL_TYPE: &str = RULE_GROUP_STATEFUL;
+
+/// The `RuleGroupType` the engine form of a published protection is offered in:
+/// its rules are the ones a Next Generation policy's IPS section evaluates.
+/// INFERRED, not stated by the model: `RuleGroupType` names the engine a rule
+/// group's rules run in, and the managed listing reports the engine form of a
+/// protection beside its classic forms, under the ARN resource type that engine
+/// addresses ([`arn_type_of`]).
+pub const PUBLISHED_IPS_TYPE: &str = RULE_GROUP_IPS;
 
 /// The capacity a published rule group reserves in a firewall policy that
 /// references it, which is what the policy's `ConsumedStatefulRuleCapacity`
@@ -102,9 +130,9 @@ pub const MANAGED_RULE_GROUP_CAPACITY: i32 = 1_000;
 pub struct ManagedRuleGroup {
     /// `RuleGroupMetadata$Name`: "the descriptive name of the rule group".
     pub name: &'static str,
-    /// The ARN resource type it is published under, which is part of its ARN and
-    /// so part of what identifies it.
-    pub arn_type: &'static str,
+    /// The `RuleGroupType` it is published as, which `ListRuleGroups$Type`
+    /// narrows the listing by and which fixes the resource type of its ARN.
+    pub rule_group_type: &'static str,
     /// Which [`MANAGED_TYPE_THREAT_SIGNATURES`]-style category it belongs to.
     pub managed_type: &'static str,
     /// The `RuleOrder` its rules are written for, or `None` for a form that runs
@@ -113,9 +141,21 @@ pub struct ManagedRuleGroup {
 }
 
 impl ManagedRuleGroup {
+    /// The ARN resource type it is published under, which is part of its ARN and
+    /// so part of what identifies it.
+    pub fn arn_type(&self) -> &'static str {
+        arn_type_of(self.rule_group_type)
+    }
+
+    /// Whether it holds stateful rules, the kind a firewall policy's
+    /// `StatefulRuleGroupReferences` is for.
+    pub fn is_stateful(&self) -> bool {
+        self.rule_group_type != RULE_GROUP_STATELESS
+    }
+
     /// The resource part of its ARN, `<type>/<name>`.
     pub fn resource_path(&self) -> String {
-        format!("{}/{}", self.arn_type, self.name)
+        format!("{}/{}", self.arn_type(), self.name)
     }
 
     /// Its ARN in `region`:
@@ -167,29 +207,29 @@ impl ManagedRuleGroup {
             && filter
                 .rule_group_type
                 .as_ref()
-                .is_none_or(|wanted| wanted == PUBLISHED_RULE_GROUP_TYPE)
+                .is_none_or(|wanted| wanted == self.rule_group_type)
     }
 }
 
 /// One published rule group, as a catalog row.
 const fn published_group(
     name: &'static str,
-    arn_type: &'static str,
+    rule_group_type: &'static str,
     managed_type: &'static str,
     rule_order: Option<&'static str>,
 ) -> ManagedRuleGroup {
     ManagedRuleGroup {
         name,
-        arn_type,
+        rule_group_type,
         managed_type,
         rule_order,
     }
 }
 
-/// The ARN resource type the stateful form of a published rule group carries.
-const STATEFUL: &str = super::ARN_TYPE_STATEFUL_RULE_GROUP;
-/// See [`STATEFUL`].
-const IPS: &str = ARN_TYPE_IPS_RULE_GROUP;
+/// The `RuleGroupType` the classic forms of a protection are published as.
+const STATEFUL: &str = PUBLISHED_STATEFUL_TYPE;
+/// See [`STATEFUL`]: the type its engine form is published as.
+const IPS: &str = PUBLISHED_IPS_TYPE;
 /// The rule order the `…ActionOrder` form of a published rule group is written
 /// for.
 const ACTION: Option<&'static str> = Some(DEFAULT_RULE_ORDER);
@@ -205,9 +245,8 @@ const EITHER: Option<&'static str> = None;
 /// publishes — its "Domain list rule groups", "Threat signature rule groups" and
 /// "Active threat defense rule group" tables — each in the forms it publishes
 /// them in: the domain lists and the signature sets in an `…ActionOrder` and a
-/// `…StrictOrder` form under the `stateful-rulegroup` resource type, and the
-/// domain lists and the active threat defense protection in their engine form
-/// under `ips-rulegroup`.
+/// `…StrictOrder` form as `STATEFUL` rule groups, and the domain lists and the
+/// active threat defense protection in their engine form as `IPS` rule groups.
 pub const CATALOG: [ManagedRuleGroup; 45] = [
     // Domain lists.
     published_group("AbusedLegitMalwareDomains", IPS, MANAGED_TYPE_DOMAIN_LISTS, EITHER),
@@ -275,7 +314,7 @@ pub fn published(arn: &str) -> Option<&'static ManagedRuleGroup> {
     let name = ::service_common::arn::resource_id_of_type(arn, resource_type)?;
     CATALOG
         .iter()
-        .find(|entry| entry.arn_type == resource_type && entry.name == name)
+        .find(|entry| entry.arn_type() == resource_type && entry.name == name)
 }
 
 /// The published rule groups `filter` selects, as the `(cursor key, metadata)`
