@@ -37,6 +37,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use super::resource_set;
 use super::subscription_identity::client_token_parameters_differ;
 use super::SubscriptionRecord;
 use crate::ops::types::ConflictException;
@@ -61,7 +62,7 @@ pub enum RequestedMember {
     /// The member names "the resources" a change is made over, and a change covers each
     /// named resource once however the list was ordered or repeated, so the same resources
     /// named another way are the same request — the rule a `CreateSubscription` replay is
-    /// weighed by too ([`super::subscription_identity`]).
+    /// weighed by too, stated once for both ([`super::resource_set`]).
     ///
     /// A list this form normalises is one the rules about the member have already admitted:
     /// an operation that refuses a list naming one resource more than once states that rule
@@ -111,11 +112,10 @@ impl MutationRequest {
     /// This request, with a `resourceArns`-shaped `member` as the SET of resources it names
     /// ([`RequestedMember::ResourceSet`]).
     pub fn with_resource_set(mut self, member: &'static str, resources: &[String]) -> Self {
-        let mut named: Vec<String> = resources.to_vec();
-        named.sort_unstable();
-        named.dedup();
-        self.members
-            .push((member, RequestedMember::ResourceSet(named)));
+        self.members.push((
+            member,
+            RequestedMember::ResourceSet(resource_set::owned(resources)),
+        ));
         self
     }
 }

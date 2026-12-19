@@ -34,6 +34,7 @@
 //! would refuse the first request once the subscription had moved on, and admit a request
 //! that was never made under that token.
 
+use super::resource_set;
 use super::{ApprovalMode, SubscriptionRecord};
 use crate::ops::types::ConflictException;
 
@@ -62,13 +63,15 @@ impl SubscriptionIdentity<'_> {
     /// are — `resourceArns` names "the resources to include in the subscription", and a
     /// subscription covers each named resource once however the list was ordered or
     /// repeated — so the same resources named in another order are the same request, while
-    /// one more or one fewer resource is a different one.
+    /// one more or one fewer resource is a different one. That comparison is the service's
+    /// one statement of the rule ([`super::resource_set`]), the same one a changing call's
+    /// token is weighed by.
     pub fn matches(&self, minted: &MintedRequest) -> bool {
         self.plan_family == minted.plan_family
             && self.plan_tier == minted.plan_tier
             && self.usage_level == minted.usage_level.as_deref()
             && self.approval_mode == minted.approval_mode
-            && same_resources(self.resource_arns, &minted.resource_arns)
+            && resource_set::names_the_same(self.resource_arns, &minted.resource_arns)
     }
 
     /// These identifying members, owned, so the store can keep the request a `clientToken`
@@ -78,10 +81,7 @@ impl SubscriptionIdentity<'_> {
             plan_family: self.plan_family.to_string(),
             plan_tier: self.plan_tier.to_string(),
             usage_level: self.usage_level.map(str::to_string),
-            resource_arns: distinct(self.resource_arns)
-                .into_iter()
-                .map(str::to_string)
-                .collect(),
+            resource_arns: resource_set::owned(self.resource_arns),
             approval_mode: self.approval_mode,
         }
     }
@@ -132,19 +132,6 @@ pub enum TokenReplay<'store> {
     /// The token stands for a different request, so answering with the stored subscription
     /// would hand the caller a subscription it did not ask for: the modelled conflict.
     OtherRequest(ConflictException),
-}
-
-/// Whether two resource lists name the same resources, ignoring order and repetition.
-fn same_resources(left: &[String], right: &[String]) -> bool {
-    distinct(left) == distinct(right)
-}
-
-/// The resources `resources` names, each once, in a stable order.
-fn distinct(resources: &[String]) -> Vec<&str> {
-    let mut names: Vec<&str> = resources.iter().map(String::as_str).collect();
-    names.sort_unstable();
-    names.dedup();
-    names
 }
 
 /// How this service refuses a `clientToken` replayed with different parameters: the

@@ -34,6 +34,10 @@ pub mod resource_arn_syntax;
 /// looked up.
 pub mod requested_resources;
 
+/// How a `resourceArns` member is COMPARED — as the set of resources it names — stated
+/// once for every member of this service that is one.
+pub mod resource_set;
+
 /// Which plans this service offers, and how it refuses a request for one it does not.
 pub mod plan_catalog;
 
