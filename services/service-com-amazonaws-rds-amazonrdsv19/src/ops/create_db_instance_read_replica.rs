@@ -481,6 +481,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(CreateDBInstanceReadReplicaError::invalid_parameter_value)?;
         }
 
+        // `PerformanceInsightsRetentionPeriod` names how long Performance Insights keeps the
+        // replica's data and is STORED on the replica, so it is held to the values the member
+        // publishes — "7", "month * 31, where month is a number of months from 1-23" and
+        // "731" — before anything is stored, the one set every door that takes the member
+        // shares ([`crate::state::check_performance_insights_retention_period`]): "If you
+        // specify a retention period that isn't valid, such as 94, Amazon RDS returns an
+        // error."
+        if let Some(period) = input.performance_insights_retention_period {
+            crate::state::check_performance_insights_retention_period(period)
+                .map_err(CreateDBInstanceReadReplicaError::invalid_parameter_value)?;
+        }
+
         // No store means this service was mounted on an engine it has no state in, so it
         // cannot serve the operation at all. Unreachable with the engine the router builds;
         // 501 is the honest answer, never a fabricated replica.
