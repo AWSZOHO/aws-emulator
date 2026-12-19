@@ -16,15 +16,13 @@
 //! counted no more often than the finding it explains, and the aggregated saving is the
 //! rightsizing saving plus the idle one.
 
-use std::time::Duration;
-
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::ops::types::RECOMMENDATION_SOURCE_TYPE_VALUES;
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
-    reports_rightsizing_recommendations, ANALYSIS_DELAY,
+    reports_rightsizing_recommendations, summarised_by_idle_findings_only,
 };
 
-use crate::harness::{call, emulator, error_code, opt_in};
+use crate::harness::{call, emulator, emulator_with_engine, error_code, make_analysis_due, opt_in};
 
 /// The account every caller of this emulator is (`engine::emulator_account_id`), and so
 /// the account whose findings a summary reports.
@@ -60,7 +58,9 @@ fn caller_account() -> String {
 /// `LambdaFunctionRecommendationFinding`, `ECSServiceRecommendationFinding`,
 /// `RDSInstanceFinding`, `RDSStorageFinding`, `LicenseFinding` — all camel case), and every
 /// other one at the `Finding` vocabulary as the instance surface spells it, in upper snake
-/// case.
+/// case. An EMPTY list is a resource type the service only ever reports an IDLE recommendation
+/// for: nothing of one is classified by how the configuration it runs is sized, so a summary of
+/// the group counts no finding at all and carries its `IdleFinding` counts instead.
 const FINDINGS_BY_RESOURCE_TYPE: &[(&str, &[&str])] = &[
     (
         "Ec2Instance",
@@ -86,13 +86,13 @@ const FINDINGS_BY_RESOURCE_TYPE: &[(&str, &[&str])] = &[
         &["Optimized", "Overprovisioned", "Underprovisioned"],
     ),
     ("AuroraDBClusterStorage", &["Optimized", "NotOptimized"]),
-    ("NatGateway", &["NOT_OPTIMIZED", "OPTIMIZED"]),
-    ("DynamoDBTable", &["NOT_OPTIMIZED", "OPTIMIZED"]),
-    ("ElastiCacheCluster", &["NOT_OPTIMIZED", "OPTIMIZED"]),
-    ("MemoryDBCluster", &["NOT_OPTIMIZED", "OPTIMIZED"]),
-    ("DocumentDBCluster", &["NOT_OPTIMIZED", "OPTIMIZED"]),
-    ("WorkSpaces", &["NOT_OPTIMIZED", "OPTIMIZED"]),
-    ("SageMakerEndpoint", &["NOT_OPTIMIZED", "OPTIMIZED"]),
+    ("NatGateway", &[]),
+    ("DynamoDBTable", &[]),
+    ("ElastiCacheCluster", &[]),
+    ("MemoryDBCluster", &[]),
+    ("DocumentDBCluster", &[]),
+    ("WorkSpaces", &[]),
+    ("SageMakerEndpoint", &[]),
 ];
 
 /// The `RecommendationSourceType` values the IDLE analysis covers, and so the groups whose
@@ -142,12 +142,12 @@ const INFERRED_WORKLOAD_TYPES: &[&str] = &[
 
 /// An emulator whose account is opted in and whose analysis is due: a summary covers the
 /// account's analysed resources, and the service holds that analysis only once the analysis
-/// the enrollment started is due ([`ANALYSIS_DELAY`]); the extra margin covers scheduler
-/// jitter.
+/// the enrollment started is due. The due instant is derived from the stored enrollment
+/// record, so it is moved rather than waited for.
 async fn analysed_emulator() -> smithy_server_runtime::MultiServiceRouter {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     opt_in(&router).await;
-    tokio::time::sleep(ANALYSIS_DELAY + Duration::from_millis(100)).await;
+    make_analysis_due(&engine);
     router
 }
 
@@ -183,7 +183,7 @@ fn number(value: &Value, case: &str) -> f64 {
 /// every summary reported is the caller's own account's.
 #[tokio::test]
 async fn summaries_need_the_account_to_be_opted_in_and_report_the_caller_account() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
 
     let (status, body) = call(&router, "GetRecommendationSummaries", json!({})).await;
     assert_eq!(
@@ -203,7 +203,7 @@ async fn summaries_need_the_account_to_be_opted_in_and_report_the_caller_account
     // summarised.
     for phase in ["just opted in", "the analysis is due"] {
         if phase == "the analysis is due" {
-            tokio::time::sleep(ANALYSIS_DELAY + Duration::from_millis(100)).await;
+            make_analysis_due(&engine);
         }
         let body = get_summaries(&router, json!({})).await;
         let summaries = summaries_of(&body);
@@ -284,6 +284,53 @@ async fn every_summary_is_its_resource_type_s_resources_counted_and_costed() {
             .unwrap_or_else(|| {
                 panic!("case {case:?}: unknown resource type in {summary}");
             });
+
+        // A group whose only analysis is the idle one is summarised by those idle counts alone:
+        // it is classified by no finding, so it carries neither finding counts nor any of the
+        // members describing an analysis of a running configuration.
+        if expected_findings.is_empty() {
+            assert!(
+                summarised_by_idle_findings_only(&resource_type),
+                "case {case:?}: the table says this group counts no finding, so the crate must \
+                 summarise it by its idle findings alone"
+            );
+            let idle_counts = summary["idleSummaries"].as_array().cloned().unwrap_or_else(|| {
+                panic!("case {case:?}: expected a count at each IdleFinding, got {summary}")
+            });
+            let names: Vec<&str> = idle_counts
+                .iter()
+                .map(|entry| entry["name"].as_str().unwrap_or_default())
+                .collect();
+            assert_eq!(
+                names, *IDLE_FINDINGS,
+                "case {case:?}: expected a count at each IdleFinding {IDLE_FINDINGS:?}, got \
+                 {names:?}"
+            );
+            for entry in &idle_counts {
+                let finding = entry["name"].as_str().unwrap_or_default().to_string();
+                let count = number(&entry["value"], &format!("{case}/{finding}"));
+                assert!(
+                    count >= 0.0 && count.fract() == 0.0,
+                    "case {case:?}/{finding:?}: an idle count is a whole number of resources, \
+                     got {count}"
+                );
+            }
+            for member in [
+                "summaries",
+                "savingsOpportunity",
+                "idleSavingsOpportunity",
+                "aggregatedSavingsOpportunity",
+                "currentPerformanceRiskRatings",
+                "inferredWorkloadSavings",
+            ] {
+                assert!(
+                    summary[member].is_null(),
+                    "case {case:?}: a group the service only ever finds idle reports no \
+                     {member}, got {summary}"
+                );
+            }
+            continue;
+        }
 
         let finding_summaries = summary["summaries"]
             .as_array()
@@ -577,15 +624,13 @@ async fn account_ids_selects_one_account_and_refuses_more_than_one() {
     }
 }
 
-/// The summaries THEMSELVES are the paged sequence: the model pages this operation over its
-/// response list (`@paginated` with `items: recommendationSummaries`, `pageSize: maxResults`),
-/// so `maxResults` is "the maximum number of recommendation summaries to return with a single
-/// request" and a `nextToken` is handed out exactly while the sequence continues past the page.
-/// Whatever size is asked for, walking the pages reports the account's whole summary set once,
-/// in the one order, and the last page carries no token. A token this service never issued, and
-/// one another operation issued, name no page of this result set and are refused.
+/// The ACCOUNTS summarised are the paged sequence, never the resource types one account's
+/// roll-up is made of: a recommendation summary is a count roll-up per resource type FOR AN
+/// ACCOUNT, so `maxResults` bounds the accounts walked and one account's answer carries every
+/// group of it with no `nextToken`. A token this service never issued, and one another
+/// operation issued, name no page of this result set and are refused.
 #[tokio::test]
-async fn the_summary_set_is_paged_by_the_size_asked_for() {
+async fn one_accounts_roll_up_is_answered_whole_whatever_size_is_asked_for() {
     let router = analysed_emulator().await;
 
     let unpaged = summaries_of(&get_summaries(&router, json!({})).await);
@@ -609,55 +654,21 @@ async fn the_summary_set_is_paged_by_the_size_asked_for() {
     ];
     for page_size in page_sizes {
         let case = format!("maxResults={page_size:?}");
-        // What bounds the page: the size the request names, or — for a request naming none,
-        // and for the range's lower bound `0`, which the service documents no meaning for —
-        // the service's own default, which holds this whole set in one page.
-        let bound = page_size
-            .filter(|size| *size > 0)
-            .map_or(unpaged.len(), |size| size as usize);
-        let expected_pages = unpaged.len().div_ceil(bound);
-
-        let mut walked: Vec<Value> = Vec::new();
-        let mut token: Option<String> = None;
-        let mut pages = 0usize;
-        // Every page carries at least one summary, so the walk takes at most one step per
-        // summary; the extra step would catch a walk that never ends.
-        for step in 0..=unpaged.len() {
-            let mut request = json!({});
-            if let Some(size) = page_size {
-                request["maxResults"] = json!(size);
-            }
-            if let Some(token) = &token {
-                request["nextToken"] = json!(token);
-            }
-            let body = get_summaries(&router, request).await;
-            let page = summaries_of(&body);
-            assert!(
-                !page.is_empty() && page.len() <= bound,
-                "case {case:?}: page {step} must carry between 1 and {bound} summaries, got {}",
-                page.len()
-            );
-            walked.extend(page);
-            pages += 1;
-            token = body["nextToken"].as_str().map(str::to_string);
-            if token.is_none() {
-                break;
-            }
+        let mut request = json!({});
+        if let Some(size) = page_size {
+            request["maxResults"] = json!(size);
         }
+        let body = get_summaries(&router, request).await;
+        assert_eq!(
+            summaries_of(&body),
+            unpaged,
+            "case {case:?}: the size asked for bounds the accounts walked, so one account's \
+             answer carries its whole roll-up, in the one order"
+        );
         assert!(
-            token.is_none(),
-            "case {case:?}: the last page of the walk carries no nextToken, got {token:?}"
-        );
-        assert_eq!(
-            pages, expected_pages,
-            "case {case:?}: a set of {} summaries read {bound} at a time takes \
-             {expected_pages} pages, took {pages}",
-            unpaged.len()
-        );
-        assert_eq!(
-            walked, unpaged,
-            "case {case:?}: walking the pages must report the whole summary set once, in the \
-             one order"
+            body["nextToken"].is_null(),
+            "case {case:?}: the one account summarised is the whole sequence, so no token is \
+             handed out, got {body}"
         );
     }
 
@@ -682,25 +693,40 @@ async fn the_summary_set_is_paged_by_the_size_asked_for() {
         );
     }
 
-    // A token carries the operation it was minted for, so another reader's walk cannot be
-    // resumed with this one's token and this one cannot be resumed with another's.
+    // A token carries the operation it was minted for, so this reader cannot be resumed with
+    // another reader's token: the idle walk hands one out while its own sequence continues.
     let minted = get_summaries(&router, json!({"maxResults": 1})).await["nextToken"]
         .as_str()
-        .map(str::to_string)
-        .unwrap_or_else(|| panic!("a page smaller than the summary set must hand out a token"));
-    for operation in ["GetIdleRecommendations", "GetEC2InstanceRecommendations"] {
-        let (status, body) = call(&router, operation, json!({"nextToken": minted.clone()})).await;
-        assert_eq!(
-            status, 400,
-            "case {operation:?}: a summaries token names no page of another walk, got \
-             {status}: {body}"
-        );
-        assert_eq!(
-            error_code(&body),
-            "InvalidParameterValueException",
-            "case {operation:?}: expected InvalidParameterValueException, got {body}"
-        );
-    }
+        .map(str::to_string);
+    assert!(
+        minted.is_none(),
+        "one account's roll-up is one answer, so this reader mints no token, got {minted:?}"
+    );
+    let (status, idle) = call(&router, "GetIdleRecommendations", json!({"maxResults": 1})).await;
+    assert_eq!(
+        status, 200,
+        "the idle recommendations must be served for this row to prove anything, got \
+         {status}: {idle}"
+    );
+    let other = idle["nextToken"].as_str().unwrap_or_else(|| {
+        panic!("a one-item page of the idle walk must hand out a token, got {idle}")
+    });
+    let (status, body) = call(
+        &router,
+        "GetRecommendationSummaries",
+        json!({"nextToken": other}),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case \"another reader's token\": a token minted for another walk names no page \
+         here, got {status}: {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "InvalidParameterValueException",
+        "case \"another reader's token\": expected InvalidParameterValueException, got {body}"
+    );
 }
 
 /// An `accountIds` value that is not an account id names no account to summarise, so it is

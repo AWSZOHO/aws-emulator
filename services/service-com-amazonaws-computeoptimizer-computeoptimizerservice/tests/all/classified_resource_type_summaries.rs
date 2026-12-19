@@ -13,21 +13,23 @@
 //! recommendations would make and the performance risk the current configurations run. A
 //! resource type the service only CLASSIFIES — a database's storage, which carries a
 //! `storageFinding` and no recommendation options, costs or risk of its own — is therefore
-//! summarised by its finding counts alone, rather than by those blocks reported at zero.
+//! summarised by its finding counts alone, rather than by those blocks reported at zero; and a
+//! resource type the service only ever finds IDLE — one it reads whether anything is using at
+//! all and never how the configuration it runs is sized — is summarised by its idle finding
+//! counts alone, with no finding counts and none of those blocks.
 //!
 //! The rule generalises over the resource type, so the table below is every resource type a
 //! summary can name, each with the findings it is counted at; it is crossed with the states
 //! the account's analysis can be in (not due yet, due) and with the page sizes the summaries
 //! are read in, because neither changes what a row carries.
 
-use std::time::Duration;
-
 use serde_json::{json, Value};
-use service_com_amazonaws_computeoptimizer_computeoptimizerservice::ops::types::RECOMMENDATION_SOURCE_TYPE_VALUES;
-use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::ANALYSIS_DELAY;
+use service_com_amazonaws_computeoptimizer_computeoptimizerservice::ops::types::{
+    IDLE_FINDING_VALUES, RECOMMENDATION_SOURCE_TYPE_VALUES,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{call, emulator, opt_in};
+use crate::harness::{call, emulator_with_engine, make_analysis_due, opt_in};
 
 /// One row of the rule: a `RecommendationSourceType`, the findings a summary of it counts at,
 /// and whether the service's analysis of that type reaches a recommended CONFIGURATION (and so
@@ -44,6 +46,10 @@ use crate::harness::{call, emulator, opt_in};
 /// data it holds rather than being sized for it, so its configuration reads `Optimized` or
 /// `NotOptimized`
 /// (`smithy_query(query="shape",shape="RDSStorageFinding,RDSInstanceFinding,Finding")`).
+///
+/// An EMPTY finding list is a resource type the service only ever finds idle: it reads whether
+/// anything is using one of those resources and never how the configuration it runs is sized,
+/// so a summary of it counts no finding at all and reports the `IdleFinding` counts instead.
 const SUMMARISED_RESOURCE_TYPES: &[(&str, &[&str], bool)] = &[
     (
         "Ec2Instance",
@@ -85,13 +91,17 @@ const SUMMARISED_RESOURCE_TYPES: &[(&str, &[&str], bool)] = &[
         &["Optimized", "NotOptimized"],
         false,
     ),
-    ("NatGateway", &["NOT_OPTIMIZED", "OPTIMIZED"], true),
-    ("DynamoDBTable", &["NOT_OPTIMIZED", "OPTIMIZED"], true),
-    ("ElastiCacheCluster", &["NOT_OPTIMIZED", "OPTIMIZED"], true),
-    ("MemoryDBCluster", &["NOT_OPTIMIZED", "OPTIMIZED"], true),
-    ("DocumentDBCluster", &["NOT_OPTIMIZED", "OPTIMIZED"], true),
-    ("WorkSpaces", &["NOT_OPTIMIZED", "OPTIMIZED"], true),
-    ("SageMakerEndpoint", &["NOT_OPTIMIZED", "OPTIMIZED"], true),
+    // The resource kinds Compute Optimizer only ever reports an IDLE recommendation for — a
+    // gateway, a provisioned table, the three kinds of in-memory or document cluster, a virtual
+    // desktop and an inference endpoint: nothing of one is classified by how its configuration
+    // is sized, so a summary of the group counts no finding and carries its idle counts alone.
+    ("NatGateway", &[], false),
+    ("DynamoDBTable", &[], false),
+    ("ElastiCacheCluster", &[], false),
+    ("MemoryDBCluster", &[], false),
+    ("DocumentDBCluster", &[], false),
+    ("WorkSpaces", &[], false),
+    ("SageMakerEndpoint", &[], false),
 ];
 
 /// The blocks of a summary that describe a recommended configuration: what adopting the
@@ -155,6 +165,46 @@ fn assert_rows(case: &str, summaries: &[Value]) {
     for (resource_type, findings, rightsizes) in SUMMARISED_RESOURCE_TYPES {
         let row = format!("{case}/{resource_type}");
         let summary = summary_of(&row, summaries, resource_type);
+
+        if findings.is_empty() {
+            // A group the service only ever finds idle: its idle counts alone, at every
+            // `IdleFinding` the model declares, and none of the members describing an analysis
+            // of a running configuration.
+            let idle = summary["idleSummaries"].as_array().cloned().unwrap_or_else(|| {
+                panic!("case {row:?}: expected a count at each IdleFinding, got {summary}")
+            });
+            let reported: Vec<&str> = idle
+                .iter()
+                .map(|entry| entry["name"].as_str().unwrap_or_default())
+                .collect();
+            assert_eq!(
+                reported,
+                IDLE_FINDING_VALUES.to_vec(),
+                "case {row:?}: expected a count at each IdleFinding {IDLE_FINDING_VALUES:?}, got \
+                 {reported:?}"
+            );
+            for block in [
+                "summaries",
+                "savingsOpportunity",
+                "idleSavingsOpportunity",
+                "aggregatedSavingsOpportunity",
+                "currentPerformanceRiskRatings",
+                "inferredWorkloadSavings",
+            ] {
+                assert!(
+                    summary[block].is_null(),
+                    "case {row:?}: a group the service only ever finds idle reports no {block}, \
+                     got {summary}"
+                );
+            }
+            assert_eq!(
+                summary["accountId"].as_str(),
+                Some(crate::harness::ACCOUNT),
+                "case {row:?}: a summary reports the account whose resources it covers, got \
+                 {summary}"
+            );
+            continue;
+        }
 
         let counts = summary["summaries"]
             .as_array()
@@ -232,7 +282,7 @@ async fn the_rule_covers_every_resource_type_a_summary_can_name() {
          {tabled:?}"
     );
 
-    let router = emulator();
+    let (router, _engine) = emulator_with_engine();
     opt_in(&router).await;
     let summaries = all_summaries(&router, "the vocabulary", None).await;
     let mut summarised: Vec<&str> = summaries
@@ -255,7 +305,7 @@ async fn the_rule_covers_every_resource_type_a_summary_can_name() {
 /// — whatever the account holds, and however the summaries are paged.
 #[tokio::test]
 async fn each_summary_carries_what_its_resource_type_s_analysis_produces() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     opt_in(&router).await;
 
     // Row: the analysis the enrollment started is not due yet, so every count is zero.
@@ -263,8 +313,10 @@ async fn each_summary_carries_what_its_resource_type_s_analysis_produces() {
     assert_rows("nothing analysed yet", &fresh);
 
     // Row: the analysis is due, so the counts are the seeded analysis — and what each row
-    // carries is unchanged, because the analysis decides the COUNTS and not the shape.
-    tokio::time::sleep(ANALYSIS_DELAY + Duration::from_millis(100)).await;
+    // carries is unchanged, because the analysis decides the COUNTS and not the shape. The due
+    // instant is derived from the stored enrollment record, so it is moved rather than waited
+    // for.
+    make_analysis_due(&engine);
     let analysed = all_summaries(&router, "the analysis is due", None).await;
     assert_rows("the analysis is due", &analysed);
 
@@ -286,7 +338,7 @@ async fn each_summary_carries_what_its_resource_type_s_analysis_produces() {
 /// configuration or not.
 #[tokio::test]
 async fn each_storage_group_is_counted_at_its_own_classifications() {
-    let router = emulator();
+    let (router, _engine) = emulator_with_engine();
     opt_in(&router).await;
     let summaries = all_summaries(&router, "storage vocabularies", None).await;
 

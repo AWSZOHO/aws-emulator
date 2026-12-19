@@ -11,10 +11,12 @@
 //! service tracks for the account — the rightsizing findings catalog AND the idle resource
 //! analysis `GetIdleRecommendations` reports — so each summary of a resource type the idle
 //! analysis covers carries a count of the account's resources of that type at each
-//! `IdleFinding` (`idleSummaries`), zero where none was found idle, what dropping the idle
-//! ones would save (`idleSavingsOpportunity`), and an `aggregatedSavingsOpportunity` that is
-//! the rightsizing opportunity plus the idle one; a resource type the idle analysis does not
-//! cover carries neither idle member.
+//! `IdleFinding` (`idleSummaries`), zero where none was found idle; a resource type the idle
+//! analysis does not cover carries no idle counts at all. Where the service ALSO rightsizes
+//! the resource type, the summary states what dropping the idle resources would save
+//! (`idleSavingsOpportunity`) and an `aggregatedSavingsOpportunity` that is the rightsizing
+//! opportunity plus the idle one; a resource type whose only analysis is the idle one is
+//! summarised by those idle counts alone.
 //!
 //! Each assertion is made over a TABLE of idle records recorded into the analysis — differing
 //! in resource type, in `IdleFinding`, in how many resources share a group, in cost (including
@@ -24,12 +26,12 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::ops::types::IDLE_FINDING_VALUES;
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
-    reports_rightsizing_recommendations, service_state, IdleResourceAnalysis, ANALYSIS_DELAY,
+    reports_rightsizing_recommendations, service_state, summarised_by_idle_findings_only,
+    IdleResourceAnalysis,
 };
 
 use crate::harness::{
@@ -189,9 +191,10 @@ async fn analysed_emulator_with_recorded_idle_resources() -> smithy_server_runti
     let (router, engine) = emulator_with_engine();
     opt_in(&router).await;
     record(&engine, &recorded());
-    // The service owes the analysis its enrollment started one `ANALYSIS_DELAY` after the
-    // enrollment is written; the extra margin covers scheduler jitter.
-    tokio::time::sleep(ANALYSIS_DELAY + Duration::from_millis(100)).await;
+    // The service owes the analysis its enrollment started one analysis delay after the
+    // enrollment is written; the due instant is derived from the stored record, so it is moved
+    // rather than waited for.
+    make_analysis_due(&engine);
     router
 }
 
@@ -377,7 +380,8 @@ async fn idle_members_count_and_cost_the_account_s_idle_resources_of_that_type()
             .to_string();
         match expected.get(&case) {
             // A resource type the service found resources of idle: every `IdleFinding` is
-            // reported with its count, and the saving is what dropping them saves.
+            // reported with its count, and — where the service also rightsizes the resource
+            // type — the saving is what dropping them saves.
             Some(group) => {
                 let reported = summary["idleSummaries"].as_array().cloned().unwrap_or_else(|| {
                     panic!("case {case:?}: idleSummaries must report the resources found idle, got {summary}")
@@ -402,6 +406,19 @@ async fn idle_members_count_and_cost_the_account_s_idle_resources_of_that_type()
                     );
                 }
 
+                let idle_only = summarised_by_idle_findings_only(&case);
+                if idle_only {
+                    // A group whose only analysis is the idle one is summarised by those
+                    // counts alone: there is no analysis of a running configuration to price
+                    // beside them, so no saving is stated at all.
+                    assert!(
+                        summary["idleSavingsOpportunity"].is_null()
+                            && summary["aggregatedSavingsOpportunity"].is_null(),
+                        "case {case:?}: a group the service only ever finds idle is summarised \
+                         by its idle counts alone, got {summary}"
+                    );
+                    continue;
+                }
                 let idle = saving_of(summary, "idleSavingsOpportunity", &case);
                 assert!(
                     (idle - group.savings).abs() < 0.01,
@@ -449,8 +466,7 @@ async fn idle_members_count_and_cost_the_account_s_idle_resources_of_that_type()
                          neither idle member is reported, got {summary}"
                     );
                     continue;
-                }
-                let reported = summary["idleSummaries"]
+                }                let reported = summary["idleSummaries"]
                     .as_array()
                     .cloned()
                     .unwrap_or_else(|| {
@@ -477,12 +493,22 @@ async fn idle_members_count_and_cost_the_account_s_idle_resources_of_that_type()
                          so its count is zero, got {summary}"
                     );
                 }
-                assert_eq!(
-                    saving_of(summary, "idleSavingsOpportunity", &case),
-                    0.0,
-                    "case {case:?}: no resource of this type was found idle, so dropping them \
-                     saves nothing, got {summary}"
-                );
+                if summarised_by_idle_findings_only(&case) {
+                    // A group whose only analysis is the idle one states no saving at all, so
+                    // there is none to be zero.
+                    assert!(
+                        summary["idleSavingsOpportunity"].is_null(),
+                        "case {case:?}: a group the service only ever finds idle is summarised \
+                         by its idle counts alone, got {summary}"
+                    );
+                } else {
+                    assert_eq!(
+                        saving_of(summary, "idleSavingsOpportunity", &case),
+                        0.0,
+                        "case {case:?}: no resource of this type was found idle, so dropping \
+                         them saves nothing, got {summary}"
+                    );
+                }
             }
         }
     }
@@ -578,17 +604,19 @@ async fn the_aggregated_saving_is_the_rightsizing_saving_plus_the_idle_one() {
 async fn recording_one_more_idle_resource_changes_exactly_its_own_group() {
     let (router, engine) = emulator_with_engine();
     opt_in(&router).await;
-    tokio::time::sleep(ANALYSIS_DELAY + Duration::from_millis(100)).await;
+    make_analysis_due(&engine);
 
     let before = all_summaries(&router).await;
 
-    // One more idle MemoryDB cluster of the caller's account: its group gains one `Unused`
-    // resource and its cost in savings.
+    // One more idle Amazon EC2 instance of the caller's account: its group gains one `Idle`
+    // resource and its cost in savings. The group is one the service also RIGHTSIZES, so what
+    // the recorded resource costs shows up in the idle saving and in the aggregate over both
+    // kinds of recommendation.
     let added = Recorded {
-        arn_service: "memorydb",
-        arn_resource: "cluster/leaderboard-staging",
-        idle_resource_type: "MemoryDBCluster",
-        finding: "Unused",
+        arn_service: "ec2",
+        arn_resource: "instance/i-0c1b2c3d4e5f80777",
+        idle_resource_type: "EC2Instance",
+        finding: "Idle",
         monthly_cost: 25.5,
         account_id: own_account(),
     };
@@ -623,14 +651,14 @@ async fn recording_one_more_idle_resource_changes_exactly_its_own_group() {
                 .cloned()
                 .unwrap_or_default()
                 .iter()
-                .find(|entry| entry["name"] == json!("Unused"))
+                .find(|entry| entry["name"] == json!("Idle"))
                 .map(|entry| number(&entry["value"], &case))
                 .unwrap_or(0.0)
         };
         assert_eq!(
             count_of(is),
             count_of(was) + 1.0,
-            "case {case:?}: the group gained one Unused resource, got {is} after {was}"
+            "case {case:?}: the group gained one Idle resource, got {is} after {was}"
         );
         let idle_before = saving_of(was, "idleSavingsOpportunity", &case);
         let idle_after = saving_of(is, "idleSavingsOpportunity", &case);
@@ -649,17 +677,17 @@ async fn recording_one_more_idle_resource_changes_exactly_its_own_group() {
     }
 }
 
-/// A resource type the service holds ONLY idle resources of is summarised with the idle
-/// members, a rightsizing finding vocabulary whose counts are all zero (the service analyses
-/// no resource of that type for rightsizing), and a rightsizing opportunity of nothing — so
-/// its aggregated saving is the idle one.
+/// A resource type whose ONLY analysis is the idle one is summarised by its idle finding
+/// counts alone: the service classifies nothing of it by how the configuration it runs is
+/// sized, so the summary carries no finding counts and none of the members describing such an
+/// analysis — no savings opportunity of any of the three kinds and no performance risk
+/// ratings. The rows are every such resource type, each a different
+/// `IdleRecommendationResourceType` of the idle analysis.
 #[tokio::test]
-async fn a_resource_type_only_found_idle_is_summarised_with_no_rightsizing_counts() {
+async fn a_resource_type_only_found_idle_is_summarised_by_its_idle_counts_alone() {
     let router = analysed_emulator_with_recorded_idle_resources().await;
 
     let summaries = all_summaries(&router).await;
-    // Rows: the resource types this service holds no rightsizing analysis of, each a
-    // different `IdleRecommendationResourceType` of the idle analysis.
     for idle_type in [
         "NatGateway",
         "DynamoDBTable",
@@ -670,52 +698,41 @@ async fn a_resource_type_only_found_idle_is_summarised_with_no_rightsizing_count
         "SageMakerEndpoint",
     ] {
         let case = summary_group_of(idle_type);
+        assert!(
+            summarised_by_idle_findings_only(case),
+            "case {case:?}: this suite's rows are the groups the service only ever finds idle"
+        );
         let summary = summaries
             .iter()
             .find(|summary| summary["recommendationResourceType"] == json!(case))
             .unwrap_or_else(|| {
                 panic!("case {case:?}: a resource type found idle must be summarised, got {summaries:?}")
             });
-        for entry in summary["summaries"]
+        let idle = summary["idleSummaries"]
             .as_array()
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_else(|| panic!("case {case:?}: expected the idle counts, got {summary}"));
+        let names: Vec<&str> = idle
             .iter()
-        {
-            let finding = entry["name"].as_str().unwrap_or_default().to_string();
-            assert_eq!(
-                number(&entry["value"], &format!("{case}/{finding}")),
-                0.0,
-                "case {case:?}/{finding:?}: the service analyses no resource of this type for \
-                 rightsizing, so its finding counts are zero, got {summary}"
-            );
-        }
-        assert!(
-            !summary["idleSummaries"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-                .is_empty(),
-            "case {case:?}: a resource type found idle reports its idle counts, got {summary}"
-        );
+            .map(|entry| entry["name"].as_str().unwrap_or_default())
+            .collect();
         assert_eq!(
-            saving_of(summary, "savingsOpportunity", case),
-            0.0,
-            "case {case:?}: the service holds no rightsizing recommendation for this resource \
-             type, so there is nothing to save by rightsizing it, got {summary}"
+            names, *IDLE_FINDING_VALUES,
+            "case {case:?}: expected a count at each IdleFinding {IDLE_FINDING_VALUES:?}, got \
+             {names:?}"
         );
-        assert_eq!(
-            saving_of(summary, "aggregatedSavingsOpportunity", case),
-            saving_of(summary, "idleSavingsOpportunity", case),
-            "case {case:?}: with no rightsizing saving the aggregated saving is the idle one, \
-             got {summary}"
-        );
-        for rating in ["high", "medium", "low", "veryLow"] {
-            assert_eq!(
-                number(&summary["currentPerformanceRiskRatings"][rating], case),
-                0.0,
-                "case {case:?}/{rating}: the risk ratings count analysed resources, of which \
-                 this resource type has none, got {summary}"
+        for member in [
+            "summaries",
+            "savingsOpportunity",
+            "idleSavingsOpportunity",
+            "aggregatedSavingsOpportunity",
+            "currentPerformanceRiskRatings",
+            "inferredWorkloadSavings",
+        ] {
+            assert!(
+                summary[member].is_null(),
+                "case {case:?}: the service makes no analysis of a running configuration of \
+                 this resource type, so its summary reports no {member}, got {summary}"
             );
         }
     }

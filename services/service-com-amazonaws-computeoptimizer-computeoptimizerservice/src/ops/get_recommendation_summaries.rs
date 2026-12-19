@@ -16,25 +16,37 @@
 //! vocabulary and not the part of it the analysis holds a row of: a resource type nothing of
 //! which has been analysed is summarised with counts of zero.
 //!
+//! WHICH counts a group's summary carries is the analysis the service makes OF that group: a
+//! group whose only analysis is the idle one (`crate::state::IDLE_ONLY_SOURCE_TYPES`) is
+//! summarised by its idle finding counts alone, with no finding counts, no savings
+//! opportunity and no performance risk ratings — those describe an analysis of a running
+//! configuration the service never makes for it, so they are absent rather than zero.
+//!
 //! ## How this answer is paged
 //!
-//! THE SUMMARIES THEMSELVES ARE THE PAGED SEQUENCE. The model pages this operation over its
+//! IT IS NOT: this operation has no page cursor of its own. The model pages it over its
 //! response list (`@paginated` with `items: recommendationSummaries`, `pageSize: maxResults`,
-//! `inputToken`/`outputToken`: `nextToken`), so `maxResults` is "the maximum number of
-//! recommendation summaries to return with a single request" and `nextToken` is "the token to
-//! advance to the next page of recommendation summaries". One answer therefore carries at most
-//! that many summaries of the selected sequence — one row per `RecommendationSourceType` the
-//! service reports on (`crate::state::TRACKED_SOURCE_TYPES`), whatever the account holds of it
-//! — and hands out a `nextToken` only when the sequence continues past the page, resuming at
-//! exactly the row the page stopped before ([`crate::state::offset_page`], the one paging tail
-//! every offset-paged reader of this service ends with). The last page carries none: it is
-//! "null when there are no more pages of recommendation summaries to return".
+//! `inputToken`/`outputToken`: `nextToken`), but a recommendation summary is a count roll-up
+//! per resource type FOR AN ACCOUNT — it names both the `accountId` and the
+//! `recommendationResourceType` it covers — so the resource types are the GROUPS of one
+//! account's answer, and the recorded answers carry every group of the account (one row per
+//! `RecommendationSourceType` the service reports on, `crate::state::TRACKED_SOURCE_TYPES`) in
+//! one response, for a request whose `maxResults` is smaller than that vocabulary.
+//!
+//! This service summarises ONE account per request — the caller's own, or the single member
+//! account `accountIds` may name — so its answer is that account's whole roll-up: no
+//! `nextToken` is handed out, which is "null when there are no more pages of recommendation
+//! summaries to return", and `maxResults` names no page of it (the member's modelled 0..1000
+//! range is enforced by the request boundary before the handler runs). A `nextToken` a request
+//! carries is therefore a value this service never issued, so it is refused rather than
+//! answered with a page of some other result set — worded as the whole crate words that
+//! refusal ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]).
 //!
 //! A `nextToken` carries the operation and the selection it was minted for
-//! ([`crate::state::resume_offset`]), so a token this service never issued, or one minted for
-//! another selection, is refused rather than answered with a page of a different result set —
-//! worded as the whole crate words that refusal
-//! ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]).
+//! ([`crate::state::resume_offset`]), so a token this service never issued, one minted for
+//! another selection, or one naming a position this sequence does not reach is refused rather
+//! than answered with a page of a different result set — worded as the whole crate words that
+//! refusal ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]).
 //!
 //! Every number is computed from the stored rows, so a count, a saving and a percentage
 //! can never disagree with each other or with the per-resource findings those same rows
@@ -234,41 +246,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(invalid_parameter)?;
 
         // Compute Optimizer is regional, so what a request selects is the account's resources
-        // OF THE REGION it was signed for; the page token below is minted for exactly that
-        // selection.
+        // OF THE REGION it was signed for.
         let region = crate::state::request_region(ctx);
 
-        // The page token carries this operation's name and the selection it was taken with, so
-        // resuming a walk with a different selection, or with a token another operation issued,
-        // is refused rather than answered with a page of a different result set — worded as the
-        // whole crate words that refusal ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]), so no
-        // two readers of this service refuse the same token differently.
-        let selection_fingerprint =
-            crate::state::fingerprint(&(Self::NAME, &account_id, &region));
-        let Some(offset) =
-            crate::state::resume_offset(input.next_token.as_deref(), &selection_fingerprint)
-        else {
+        // WHAT this answer carries, and so what a `nextToken` could name. A recommendation
+        // summary is a count roll-up per resource type FOR AN ACCOUNT — `RecommendationSummary`
+        // names both the `accountId` and the `recommendationResourceType` it covers — so the
+        // resource types are the GROUPS of one account's answer rather than a sequence of their
+        // own, and the recorded answers carry EVERY group of the account in one response, for a
+        // request whose `maxResults` is smaller than that vocabulary. This service summarises
+        // ONE account per request ("Only one account ID can be specified per request",
+        // [`crate::state::requested_account_id`]), so its answer is that account's whole
+        // roll-up: it has no page cursor of its own, hands out no `nextToken` — "this value is
+        // null when there are no more pages of recommendation summaries to return" — and
+        // `maxResults` names no page of it, its modelled 0..1000 range being enforced by the
+        // request boundary before this handler runs.
+        //
+        // A `nextToken` is therefore a value this service never issued, and no reader of this
+        // service answers such a value with a page of some other result set: it is refused,
+        // worded as the whole crate words that refusal
+        // ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]), so no two readers of this service
+        // refuse the same token differently.
+        if input.next_token.is_some() {
             return Err(invalid_parameter(
                 crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
             ));
-        };
-
-        // "The maximum number of recommendation summaries to return with a single request": the
-        // model pages this operation over its response list (`items: recommendationSummaries`,
-        // `pageSize: maxResults`), so the size asked for bounds how many SUMMARIES one answer
-        // carries, and "to retrieve the remaining results" the caller makes "another request
-        // with the returned nextToken value". `maxResults` is modelled 0..1000 (the request
-        // boundary refuses anything outside that); whatever it asks for, the page is capped at
-        // `MAX_PAGE_SIZE` so no number a request carries can size the response or the
-        // allocation that builds it, and a request naming no size — or the range's lower bound
-        // `0`, which the service documents no meaning for — gets `DEFAULT_PAGE_SIZE` plus a
-        // `nextToken` to walk the rest, the same rule this service's other 0..1000-paged
-        // readers follow ([`crate::state::page_size`]).
-        let page_size = crate::state::page_size(
-            input.max_results,
-            crate::state::DEFAULT_PAGE_SIZE,
-            crate::state::MAX_PAGE_SIZE,
-        );
+        }
 
         // What this service itself holds for the account, COPIED OUT of its store under its
         // own lock: the enrollment gate below, the look-back periods in force, the preference
@@ -508,9 +511,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // every count at zero, which is what tells a caller the type is tracked and has
         // nothing to optimize — an absent entry would say the type is not reported at all.
         // Every group the store holds is in that vocabulary, because a record names its
-        // resource type with one of its values. This is the SELECTED SEQUENCE the answer pages
-        // over, in the vocabulary's reported order, so one row keeps its place in the walk
-        // whatever size a request asks for.
+        // resource type with one of its values. The groups are the ACCOUNT's answer rather than
+        // a sequence of their own, so every one of them is reported, whatever size the request
+        // asked for.
         for resource_type in crate::state::TRACKED_SOURCE_TYPES.iter().copied() {
             let resources = analysed
                 .get(resource_type)
@@ -528,27 +531,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // One page of the selected sequence. A next token is handed out only when the sequence
-        // continues past this page, and it resumes exactly where this page stopped; the last
-        // page carries none, because "this value is null when there are no more pages of
-        // recommendation summaries to return". A position the selected sequence does not reach
-        // names no boundary of THIS result set, so it is refused rather than answered with an
-        // empty final page a caller would read as "no more summaries" — the rule every paged
-        // reader of this service applies to a token its selection no longer places.
-        let Some((page, next_token)) = crate::state::offset_page(
-            recommendation_summaries,
-            offset,
-            page_size,
-            selection_fingerprint,
-        ) else {
-            return Err(invalid_parameter(
-                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-            ));
-        };
-
         Ok(GetRecommendationSummariesOutput {
-            next_token,
-            recommendation_summaries: Some(page),
+            // The account's roll-up is this answer whole, so there is no further page to
+            // advance to: "this value is null when there are no more pages of recommendation
+            // summaries to return".
+            next_token: None,
+            recommendation_summaries: Some(recommendation_summaries),
         })
     }
 }
@@ -598,6 +586,21 @@ fn summarise(
         .map(|analysis| analysis.savings().1)
         .sum();
     let idle_savings = idle_monthly_cost;
+
+    // A group whose only analysis is the idle one
+    // ([`crate::state::summarised_by_idle_findings_only`]) is summarised by those idle counts
+    // alone: every other member of a summary describes an analysis of a running configuration
+    // — the finding counts, the three savings opportunities and the performance risk ratings —
+    // and the service makes no such analysis of the group, so it reports none of them rather
+    // than reporting them at zero.
+    if crate::state::summarised_by_idle_findings_only(resource_type) {
+        return RecommendationSummary {
+            idle_summaries: Some(idle_summaries(idle_resources)),
+            recommendation_resource_type: Some(resource_type.to_string()),
+            account_id: Some(account_id.to_string()),
+            ..RecommendationSummary::default()
+        };
+    }
 
     // Whether the service RIGHTSIZES this group or only CLASSIFIES it
     // ([`crate::state::reports_rightsizing_recommendations`]): the blocks beside the finding

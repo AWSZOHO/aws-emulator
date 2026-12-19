@@ -43,10 +43,11 @@
 //! Nothing here asserts a page size the recorded calls happened to use; what is asserted is
 //! that no reader answers a page size differently from the others.
 //!
-//! `GetRecommendationSummaries` is one of those rows: its page is the summaries themselves
-//! (`@paginated` over `recommendationSummaries` with `pageSize: maxResults`), so the sequence
-//! it walks is the `RecommendationSourceType` vocabulary the service reports on and its cursor
-//! is an offset into it, resolved by the same rules as every other row's.
+//! `GetRecommendationSummaries` is NOT one of those rows: the resource types a summary answer
+//! reports are the GROUPS of one account's roll-up rather than a sequence a page size walks, so
+//! this service's one-account answer carries all of them and mints no cursor at all
+//! (`tests/all/summary_roll_up_shape.rs` pins that). It refuses a token it cannot resume with
+//! the same one sentence as the rows below, which `tests/all/summary_block_sets.rs` pins for it.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -186,14 +187,6 @@ fn readers() -> Vec<PagedReader> {
             request: json!({"resourceType": "Ec2Instance"}),
             items: "recommendationPreferencesDetails",
             identity: &["scope", "value"],
-            default_page: DEFAULT_PAGE_SIZE,
-            cap: MAX_PAGE_SIZE,
-        },
-        PagedReader {
-            operation: "GetRecommendationSummaries",
-            request: json!({}),
-            items: "recommendationSummaries",
-            identity: &["recommendationResourceType"],
             default_page: DEFAULT_PAGE_SIZE,
             cap: MAX_PAGE_SIZE,
         },
@@ -800,7 +793,6 @@ fn selection_spellings() -> Vec<SelectionSpellings> {
             member: "scope",
             forms: vec![Value::Null, json!({})],
         },
-        list_member("GetRecommendationSummaries", "accountIds"),
     ]
 }
 
@@ -1310,9 +1302,8 @@ async fn every_spelling_of_one_requested_architecture_set_resumes_the_same_walk(
 
 /// The readers whose selection the request's REGION scopes. Compute Optimizer is regional, so
 /// each of these answers for the endpoint the request was signed for: the export jobs created
-/// at it, the resources whose ARNs it reports and matches a requested ARN against, or the
-/// resources it counts a roll-up of (`GetRecommendationSummaries`). A reader absent from this
-/// list reports records no Region scopes — the organization's member accounts
+/// at it, or the resources whose ARNs it reports and matches a requested ARN against. A reader
+/// absent from this list reports records no Region scopes — the organization's member accounts
 /// (`GetEnrollmentStatusesForOrganization`) and the account's preference records
 /// (`GetRecommendationPreferences`) — so its sequence, and so its page boundaries, are the
 /// same at every endpoint.
@@ -1326,7 +1317,6 @@ const REGION_SCOPED_READERS: &[&str] = &[
     "GetLambdaFunctionRecommendations",
     "GetLicenseRecommendations",
     "GetRDSDatabaseRecommendations",
-    "GetRecommendationSummaries",
 ];
 
 /// Regional endpoints other than the one the fixture's own calls address: a Region that reports

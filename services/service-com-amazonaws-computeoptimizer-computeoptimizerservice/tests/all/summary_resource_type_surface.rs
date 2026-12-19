@@ -22,16 +22,15 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::ops::types::RECOMMENDATION_SOURCE_TYPE_VALUES;
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
-    service_state, IdleResourceAnalysis, ANALYSIS_DELAY,
+    service_state, IdleResourceAnalysis,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{call, emulator_with_engine, opt_in};
+use crate::harness::{call, emulator_with_engine, make_analysis_due, opt_in};
 
 /// The account every caller of this emulator is (`engine::emulator_account_id`), and so the
 /// account a summary covers.
@@ -67,6 +66,11 @@ fn caller_account() -> String {
 /// reach, which is why a DB instance's storage carries the three provisioning
 /// classifications while an Aurora cluster's storage — which the service does not size —
 /// carries only the `Optimized`/`NotOptimized` pair.
+///
+/// An EMPTY finding list is a resource type the service only ever reports an IDLE
+/// recommendation for: nothing of one is classified by how the configuration it runs is sized,
+/// so a summary of the group counts no finding at all and carries its `IdleFinding` counts
+/// instead.
 const FINDINGS_BY_RESOURCE_TYPE: &[(&str, &[&str])] = &[
     (
         "Ec2Instance",
@@ -92,13 +96,13 @@ const FINDINGS_BY_RESOURCE_TYPE: &[(&str, &[&str])] = &[
         &["Optimized", "Overprovisioned", "Underprovisioned"],
     ),
     ("AuroraDBClusterStorage", &["Optimized", "NotOptimized"]),
-    ("NatGateway", &["NOT_OPTIMIZED", "OPTIMIZED"]),
-    ("DynamoDBTable", &["NOT_OPTIMIZED", "OPTIMIZED"]),
-    ("ElastiCacheCluster", &["NOT_OPTIMIZED", "OPTIMIZED"]),
-    ("MemoryDBCluster", &["NOT_OPTIMIZED", "OPTIMIZED"]),
-    ("DocumentDBCluster", &["NOT_OPTIMIZED", "OPTIMIZED"]),
-    ("WorkSpaces", &["NOT_OPTIMIZED", "OPTIMIZED"]),
-    ("SageMakerEndpoint", &["NOT_OPTIMIZED", "OPTIMIZED"]),
+    ("NatGateway", &[]),
+    ("DynamoDBTable", &[]),
+    ("ElastiCacheCluster", &[]),
+    ("MemoryDBCluster", &[]),
+    ("DocumentDBCluster", &[]),
+    ("WorkSpaces", &[]),
+    ("SageMakerEndpoint", &[]),
 ];
 
 /// One idle Amazon DynamoDB table to record into the analysis: a resource of a type the
@@ -269,6 +273,20 @@ fn assert_rolls_up_every_resource_type(case: &str, summaries: &[Value]) {
             .unwrap_or_else(|| {
                 panic!("case {row:?}: unknown resource type in {summary}");
             });
+        if findings.is_empty() {
+            // A group the service only ever finds idle counts no finding at all: its summary is
+            // the idle counts, asserted over every row by the callers below.
+            assert!(
+                summary["summaries"].is_null(),
+                "case {row:?}: a group the service only ever finds idle counts no finding, got \
+                 {summary}"
+            );
+            assert!(
+                summary["idleSummaries"].is_array(),
+                "case {row:?}: expected the idle finding counts, got {summary}"
+            );
+            continue;
+        }
         let counts = summary["summaries"].as_array().cloned().unwrap_or_else(|| {
             panic!("case {row:?}: expected a count at each of {findings:?}, got {summary}")
         });
@@ -332,8 +350,10 @@ async fn an_enrolled_account_is_summarised_per_resource_type_the_service_reports
     }
 
     // Row: the analysis the enrollment started is due, so the counts are the seeded analysis
-    // — and the surface is unchanged, including the resource types it holds nothing of.
-    tokio::time::sleep(ANALYSIS_DELAY + Duration::from_millis(100)).await;
+    // — and the surface is unchanged, including the resource types it holds nothing of. The due
+    // instant is derived from the stored enrollment record, so it is moved rather than waited
+    // for.
+    make_analysis_due(&engine);
     let analysed = all_summaries(&router, "the analysis is due", None).await;
     assert_rolls_up_every_resource_type("the analysis is due", &analysed);
     assert_eq!(

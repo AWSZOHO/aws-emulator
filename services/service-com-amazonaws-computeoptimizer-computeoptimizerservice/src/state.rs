@@ -2176,8 +2176,8 @@ pub const SOURCE_TYPE_LICENSE: &str = "License";
 /// The `RecommendationSourceType` values this service holds resources of ONLY as idle
 /// resources (`crate::ops::types::RECOMMENDATION_SOURCE_TYPE_VALUES`): a resource kind
 /// Compute Optimizer reports an idle recommendation for and no rightsizing analysis, so a
-/// summary of one counts what was found idle beside a rightsizing classification every one
-/// of whose counts is zero ([`findings_reported_for`]).
+/// summary of one counts what was found idle and nothing else
+/// ([`IDLE_ONLY_SOURCE_TYPES`]).
 pub const SOURCE_TYPE_NAT_GATEWAY: &str = "NatGateway";
 /// See [`SOURCE_TYPE_NAT_GATEWAY`].
 pub const SOURCE_TYPE_DYNAMODB_TABLE: &str = "DynamoDBTable";
@@ -2191,6 +2191,32 @@ pub const SOURCE_TYPE_DOCUMENTDB_CLUSTER: &str = "DocumentDBCluster";
 pub const SOURCE_TYPE_WORKSPACES: &str = "WorkSpaces";
 /// See [`SOURCE_TYPE_NAT_GATEWAY`].
 pub const SOURCE_TYPE_SAGEMAKER_ENDPOINT: &str = "SageMakerEndpoint";
+
+/// The `RecommendationSourceType` values whose ONLY analysis is the idle one
+/// ([`SOURCE_TYPE_NAT_GATEWAY`] and the groups beside it): a gateway, a provisioned table,
+/// the three kinds of in-memory or document cluster, a virtual desktop and an inference
+/// endpoint — resource kinds this service reads whether anything is USING one of and never a
+/// classification of the configuration one runs.
+///
+/// A summary of such a group is its idle finding counts ALONE. Every other member of a
+/// `RecommendationSummary` describes an analysis of a running configuration: the finding
+/// counts at the group's own finding vocabulary (`Summary$name`, [`findings_reported_for`]),
+/// what adopting the recommendations would save (`savingsOpportunity`,
+/// `idleSavingsOpportunity` and the `aggregatedSavingsOpportunity` over both) and the risk
+/// the current configurations run (`currentPerformanceRiskRatings`). A group the service
+/// makes no such analysis of carries none of them rather than carrying them at zero — a zero
+/// there would claim the service classified, priced and rated resources it never analyses,
+/// which a caller cannot tell from a group that really was analysed and found perfect.
+/// [`summarised_by_idle_findings_only`] is the one predicate a reader asks.
+pub const IDLE_ONLY_SOURCE_TYPES: &[&str] = &[
+    SOURCE_TYPE_NAT_GATEWAY,
+    SOURCE_TYPE_DYNAMODB_TABLE,
+    SOURCE_TYPE_ELASTICACHE_CLUSTER,
+    SOURCE_TYPE_MEMORYDB_CLUSTER,
+    SOURCE_TYPE_DOCUMENTDB_CLUSTER,
+    SOURCE_TYPE_WORKSPACES,
+    SOURCE_TYPE_SAGEMAKER_ENDPOINT,
+];
 
 /// The two `RecommendationSourceType` values naming a database's STORAGE rather than the
 /// database itself (`crate::ops::types::RECOMMENDATION_SOURCE_TYPE_VALUES`): groups this
@@ -2292,8 +2318,10 @@ pub const TRACKED_SOURCE_TYPES: &[&str] = &[
 /// catalog rows that carry that finding
 /// ([`ObservedLicensedInstance::to_analysed_resource`]).
 ///
-/// An empty slice for a `RecommendationSourceType` this service does not track
-/// ([`TRACKED_SOURCE_TYPES`]) and for any other string — so a caller reports no counts for one
+/// An empty slice for a group whose only analysis is the idle one
+/// ([`IDLE_ONLY_SOURCE_TYPES`]) — nothing of it is classified, so there is no finding to
+/// count at — for a `RecommendationSourceType` this service does not track
+/// ([`TRACKED_SOURCE_TYPES`]) and for any other string, so a caller reports no counts for one
 /// rather than an invented vocabulary.
 pub fn findings_reported_for(resource_type: &str) -> &'static [(&'static str, &'static str)] {
     match resource_type {
@@ -2303,19 +2331,11 @@ pub fn findings_reported_for(resource_type: &str) -> &'static [(&'static str, &'
             (FINDING_OVERPROVISIONED, SUMMARY_FINDING_OVERPROVISIONED),
             (FINDING_OPTIMIZED, SUMMARY_FINDING_OPTIMIZED),
         ],
-        // The `Finding` vocabulary again, for every group the service classifies by whether
-        // the configuration it runs is the one its workload asks for and gives no finding
-        // enum of its own — an Auto Scaling group's capacity, a NAT gateway, a table, the
-        // three kinds of cluster, a desktop and an inference endpoint — counted in the
-        // instance surface's upper-snake spelling.
-        SOURCE_TYPE_AUTO_SCALING_GROUP
-        | SOURCE_TYPE_NAT_GATEWAY
-        | SOURCE_TYPE_DYNAMODB_TABLE
-        | SOURCE_TYPE_ELASTICACHE_CLUSTER
-        | SOURCE_TYPE_MEMORYDB_CLUSTER
-        | SOURCE_TYPE_DOCUMENTDB_CLUSTER
-        | SOURCE_TYPE_WORKSPACES
-        | SOURCE_TYPE_SAGEMAKER_ENDPOINT => &[
+        // The `Finding` vocabulary again, for a group the service classifies by whether the
+        // capacity it runs is the one its workload asks for and that gives no finding enum of
+        // its own — an Auto Scaling group — counted in the instance surface's upper-snake
+        // spelling.
+        SOURCE_TYPE_AUTO_SCALING_GROUP => &[
             (FINDING_NOT_OPTIMIZED, SUMMARY_FINDING_NOT_OPTIMIZED),
             (FINDING_OPTIMIZED, SUMMARY_FINDING_OPTIMIZED),
         ],
@@ -2388,12 +2408,25 @@ pub fn findings_reported_for(resource_type: &str) -> &'static [(&'static str, &'
 /// the finding counts alone rather than those blocks reported at zero — a zero there would
 /// claim the service priced and rated a recommendation it never makes for the group.
 ///
-/// `false` for a `RecommendationSourceType` this service does not track
-/// ([`TRACKED_SOURCE_TYPES`]) and for any other string, by the same rule: no analysis, so
-/// nothing recommended.
+/// `false` for a group whose only analysis is the idle one ([`IDLE_ONLY_SOURCE_TYPES`]), for a
+/// `RecommendationSourceType` this service does not track ([`TRACKED_SOURCE_TYPES`]) and for
+/// any other string, by the same rule: no analysis, so nothing recommended.
 pub fn reports_rightsizing_recommendations(source_type: &str) -> bool {
     TRACKED_SOURCE_TYPES.contains(&source_type)
         && !CLASSIFIED_ONLY_SOURCE_TYPES.contains(&source_type)
+        && !IDLE_ONLY_SOURCE_TYPES.contains(&source_type)
+}
+
+/// Whether a summary of `source_type` is its IDLE finding counts alone — whether the only
+/// analysis this service makes of the group is the idle one ([`IDLE_ONLY_SOURCE_TYPES`]).
+///
+/// A group like that is summarised with `RecommendationSummary$idleSummaries` and the two
+/// members naming what the summary is about (`accountId`, `recommendationResourceType`), and
+/// with none of the members describing an analysis of a running configuration: no finding
+/// counts, no savings opportunity of any of the three kinds and no performance risk ratings.
+/// See [`IDLE_ONLY_SOURCE_TYPES`] for why those are absent rather than zero.
+pub fn summarised_by_idle_findings_only(source_type: &str) -> bool {
+    IDLE_ONLY_SOURCE_TYPES.contains(&source_type)
 }
 
 /// The `FindingReasonCode` values a summary reports a count at, beside the finding they
@@ -4293,12 +4326,13 @@ pub const METRIC_REASON_MEMORY_OVERPROVISIONED: &str = "MemoryOverprovisioned";
 /// See [`METRIC_REASON_MEMORY_OVERPROVISIONED`].
 pub const METRIC_REASON_MEMORY_UNDERPROVISIONED: &str = "MemoryUnderprovisioned";
 
-// `GetRecommendationSummaries` has no page cursor of its own: it summarises exactly one
-// account ("Only one account ID can be specified per request") and that account's roll-up is
-// the whole resource-type vocabulary ([`TRACKED_SOURCE_TYPES`]) in one answer, so it hands out
-// no `nextToken` and no value a request carries in that member names a page of it. A token it
-// is handed is refused with [`INVALID_NEXT_TOKEN_MESSAGE`], the wording every reader of this
-// service refuses an unresumable token with.
+// `GetRecommendationSummaries` has no page cursor of its own: a summary is a count roll-up per
+// resource type FOR AN ACCOUNT, so the resource types ([`TRACKED_SOURCE_TYPES`]) are the groups of
+// one account's answer rather than a sequence a page size walks, and it summarises exactly one
+// account ("Only one account ID can be specified per request"). Its answer is that account's whole
+// roll-up: it hands out no `nextToken` and no value a request carries in that member names a page
+// of it. A token it is handed is refused with [`INVALID_NEXT_TOKEN_MESSAGE`], the wording every
+// reader of this service refuses an unresumable token with.
 
 impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// Whether a `PutRecommendationPreferences` for `key` may be stored: an update to a

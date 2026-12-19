@@ -8,18 +8,17 @@
 //!
 //! Two rules are under test.
 //!
-//! * THE SUMMARIES THEMSELVES ARE THE PAGED SEQUENCE. The summary set is the resource-type
-//!   vocabulary — one row per `RecommendationSourceType` the service reports on, whatever the
-//!   account holds of it — and the model pages this operation over that very list (`@paginated`
-//!   with `items: recommendationSummaries`, `pageSize: maxResults`), so `maxResults` is "The
-//!   maximum number of recommendation summaries to return with a single request" and "to
-//!   retrieve the remaining results" a client makes "another request with the returned nextToken
-//!   value". So a page carries at most the size asked for, a walk at any size reports the same
-//!   rows in the same order, and a `nextToken` comes with a page exactly while summaries remain:
-//!   it is "null when there are no more pages of recommendation summaries to return". The
-//!   rule generalises over the size asked for, so the rows below are the forms `maxResults`
-//!   can take: absent, every size at the bottom of the modelled range (`@range min 0 max
-//!   1000`), a stride across the rest of it and its upper bound. A value no walk of this
+//! * THE ACCOUNTS SUMMARISED ARE THE PAGED SEQUENCE, never the resource types one account's
+//!   roll-up is made of. A recommendation summary is a count roll-up per resource type FOR AN
+//!   ACCOUNT, so the resource-type vocabulary is the set of GROUPS an account's answer carries
+//!   — one row per `RecommendationSourceType` the service reports on, whatever the account
+//!   holds of it — and the model's `pageSize: maxResults` bounds the accounts walked rather
+//!   than those groups. This service summarises ONE account per request ("Only one account ID
+//!   can be specified per request"), so one answer carries that account's whole roll-up and no
+//!   `nextToken`: it is "null when there are no more pages of recommendation summaries to
+//!   return". The rule generalises over the size asked for, so the rows below are the forms
+//!   `maxResults` can take: absent, every size at the bottom of the modelled range (`@range min
+//!   0 max 1000`), a stride across the rest of it and its upper bound. A value no walk of this
 //!   service minted names no page of the sequence, so a request carrying one is refused.
 //! * A summary row counts the account's resources at the finding vocabulary of THAT resource
 //!   type's own recommendations, which is not narrowed to the values the model's `Finding`
@@ -111,12 +110,12 @@ async fn walk(
     }
 }
 
-/// `maxResults` sizes the PAGE, and walking the `nextToken` reports one account's whole
-/// roll-up: whatever size a request asks for, the walk reports every group of the account
-/// summarised, in the reported order, over pages of at most that size — the same rows, in the
-/// same order, a request that asks for no size reads.
+/// `maxResults` does not slice ONE account's roll-up: whatever size a request asks for, the
+/// answer carries every group of the account summarised, in the reported order, in a single
+/// page with no `nextToken` — the same rows, in the same order, a request that asks for no size
+/// reads.
 #[tokio::test]
-async fn max_results_sizes_the_page_and_a_walk_reports_the_whole_roll_up() {
+async fn max_results_does_not_slice_one_accounts_roll_up() {
     let router = emulator();
     opt_in(&router).await;
 
@@ -126,17 +125,16 @@ async fn max_results_sizes_the_page_and_a_walk_reports_the_whole_roll_up() {
         TRACKED_SOURCE_TYPES.to_vec(),
         "expected one summary per resource type the service reports on, got {whole:?}"
     );
-    // A request naming no size gets the service's own default page, which holds this whole set
-    // in one answer.
+    // A request naming no size gets the account's whole roll-up in one answer.
     assert_eq!(
         unsized_pages,
         vec![whole.len()],
-        "case \"no maxResults\": expected one default-sized answer carrying the whole set"
+        "case \"no maxResults\": expected one answer carrying the whole set"
     );
 
-    // Rows: the forms `maxResults` can take. `0` is the modelled range's lower bound, which the
-    // service documents no meaning for, so it reads as "no size asked for"; `1000` is its upper
-    // bound, which holds the whole set in one page.
+    // Rows: the forms `maxResults` can take. `0` is the modelled range's lower bound and `1000`
+    // its upper one; neither, and nothing between them, may drop a group out of the one
+    // account's answer.
     let set = TRACKED_SOURCE_TYPES.len() as i64;
     let rows: [Option<i64>; 8] = [
         None,
@@ -151,45 +149,39 @@ async fn max_results_sizes_the_page_and_a_walk_reports_the_whole_roll_up() {
     for max_results in rows {
         let case = format!("maxResults={max_results:?}");
         let (walked, pages) = walk(&router, &case, max_results).await;
-        // How the size asked for splits the set: pages of that size, the last holding what is
-        // left; a size that asks for none, and one past the set, hold it in one page.
-        let per_page = max_results
-            .filter(|asked| *asked > 0)
-            .map_or(whole.len(), |asked| asked as usize)
-            .min(whole.len());
-        let expected_pages: Vec<usize> = whole.chunks(per_page).map(<[Value]>::len).collect();
         assert_eq!(
-            pages, expected_pages,
-            "case {case:?}: expected the set of {} to be reported over pages \
-             {expected_pages:?}, got {pages:?}",
+            pages,
+            vec![whole.len()],
+            "case {case:?}: expected the account's {} groups in one answer, got pages {pages:?}",
             whole.len()
         );
         assert_eq!(
             walked, whole,
-            "case {case:?}: the size asked for changes neither which summaries a walk reports \
+            "case {case:?}: the size asked for changes neither which summaries an answer reports \
              nor in what order"
         );
     }
 }
 
-/// A size smaller than the vocabulary is answered with exactly that many summaries and a
-/// `nextToken` to advance past them, and asking for the same page again reads the same answer —
-/// so paging the roll-up changes nothing a later caller sees.
+/// A size smaller than the vocabulary still reads the whole roll-up of the one account
+/// summarised, and hands out no token to advance past it — the resource types are that
+/// account's groups, not a sequence a page size walks — and asking again reads the same answer,
+/// so reading the roll-up changes nothing a later caller sees.
 #[tokio::test]
-async fn a_size_smaller_than_the_vocabulary_pages_the_roll_up() {
+async fn a_size_smaller_than_the_vocabulary_still_reads_the_whole_roll_up() {
     let router = emulator();
     opt_in(&router).await;
 
     let first = summary_set(&router, "a page of one", json!({"maxResults": 1})).await;
     assert_eq!(
         summary_resource_types("a page of one", &first),
-        TRACKED_SOURCE_TYPES[..1].to_vec(),
-        "case \"a page of one\": expected the first summary of the roll-up alone, got {first}"
+        TRACKED_SOURCE_TYPES.to_vec(),
+        "case \"a page of one\": expected the whole roll-up of the account, got {first}"
     );
     assert!(
-        first["nextToken"].as_str().is_some(),
-        "case \"a page of one\": the sequence continues past this page, so a token advances to \
-         the next, got {first}"
+        first["nextToken"].is_null(),
+        "case \"a page of one\": the account's roll-up is complete, so no token advances past \
+         it, got {first}"
     );
 
     let again = summary_set(&router, "the first page again", json!({"maxResults": 1})).await;
@@ -199,11 +191,11 @@ async fn a_size_smaller_than_the_vocabulary_pages_the_roll_up() {
     );
 }
 
-/// The last page of a walk hands out no token — "This value is null when there are no more
-/// pages of recommendation summaries to return" — and every page before it does, whichever
-/// size the walk uses to reach it.
+/// No answer of a single-account walk hands out a token — "This value is null when there are no
+/// more pages of recommendation summaries to return" — whichever size the request asks for, and
+/// every one of them reports every group of the account exactly once.
 #[tokio::test]
-async fn a_token_is_handed_out_exactly_while_summaries_remain() {
+async fn a_single_account_walk_hands_out_no_token() {
     let router = emulator();
     opt_in(&router).await;
 
@@ -212,44 +204,27 @@ async fn a_token_is_handed_out_exactly_while_summaries_remain() {
     let set = TRACKED_SOURCE_TYPES.len() as i64;
     for max_results in [3, 4, set - 1, set, set + 1] {
         let case = format!("maxResults={max_results}");
-        let mut next_token: Option<String> = None;
-        let mut reported = 0usize;
-        loop {
-            let mut request = json!({"maxResults": max_results});
-            if let Some(token) = &next_token {
-                request["nextToken"] = json!(token);
-            }
-            let body = summary_set(&router, &case, request).await;
-            reported += body["recommendationSummaries"]
-                .as_array()
-                .map(Vec::len)
-                .unwrap_or_default();
-            next_token = body["nextToken"].as_str().map(ToString::to_string);
-            let remaining = TRACKED_SOURCE_TYPES.len().saturating_sub(reported);
-            assert_eq!(
-                next_token.is_some(),
-                remaining > 0,
-                "case {case:?}: a token is handed out exactly while summaries remain \
-                 ({remaining} left after {reported}), got {body}"
-            );
-            if next_token.is_none() {
-                break;
-            }
-        }
+        let body = summary_set(&router, &case, json!({"maxResults": max_results})).await;
+        assert!(
+            body["nextToken"].is_null(),
+            "case {case:?}: one account's roll-up is one answer, so no token is handed out, got \
+             {body}"
+        );
         assert_eq!(
-            reported,
-            TRACKED_SOURCE_TYPES.len(),
-            "case {case:?}: a walk reports every summary exactly once, got {reported}"
+            summary_types(&case, &body["recommendationSummaries"].as_array().cloned()
+                .unwrap_or_else(|| panic!("case {case:?}: expected a list, got {body}"))),
+            TRACKED_SOURCE_TYPES.to_vec(),
+            "case {case:?}: an answer reports every group of the account exactly once, got {body}"
         );
     }
 }
 
-/// Every size the modelled range admits sizes the page BY THAT SIZE: the range is
+/// Every size the modelled range admits reads the SAME answer: the range is
 /// `MaxResults @range min 0 max 1000`, so the rows are every size at the bottom of it, a stride
-/// across the rest and its upper bound — each answered with the leading summaries of the one
-/// order the roll-up is reported in, and with a token exactly while the sequence continues.
+/// across the rest and its upper bound — each answered with the one account's whole roll-up, in
+/// the one order it is reported in, and with no token.
 #[tokio::test]
-async fn every_size_the_modelled_range_admits_pages_the_roll_up_by_that_size() {
+async fn every_size_the_modelled_range_admits_reads_the_whole_roll_up() {
     let router = emulator();
     opt_in(&router).await;
 
@@ -264,7 +239,7 @@ async fn every_size_the_modelled_range_admits_pages_the_roll_up_by_that_size() {
         .cloned()
         .unwrap_or_else(|| panic!("recommendationSummaries must be a list, got {whole}"));
 
-    // Rows: 0..=20 (the sizes around and below the vocabulary, where a page bound shows up
+    // Rows: 0..=20 (the sizes around and below the vocabulary, where a page bound would show up
     // first), then a stride of 37 to the top of the range, and the bound itself.
     let sizes = (0..=20)
         .chain((21..MAX_PAGE_SIZE as i64).step_by(37))
@@ -272,26 +247,17 @@ async fn every_size_the_modelled_range_admits_pages_the_roll_up_by_that_size() {
     for size in sizes {
         let case = format!("maxResults={size}");
         let answer = summary_set(&router, &case, json!({"maxResults": size})).await;
-        // `0` asks for no size, so it reads the default page, which holds the whole set; any
-        // other size bounds the page, and a size past the set holds it whole.
-        let bound = if size == 0 {
-            rows.len()
-        } else {
-            (size as usize).min(rows.len())
-        };
         let page = answer["recommendationSummaries"]
             .as_array()
             .cloned()
             .unwrap_or_else(|| panic!("case {case:?}: expected a list of summaries, got {answer}"));
         assert_eq!(
-            page,
-            rows[..bound].to_vec(),
-            "case {case:?}: expected the leading {bound} summaries of the roll-up"
+            page, rows,
+            "case {case:?}: expected the account's whole roll-up, as every other size reports it"
         );
-        assert_eq!(
-            answer["nextToken"].as_str().is_some(),
-            bound < rows.len(),
-            "case {case:?}: a token comes with a page exactly while summaries remain, got \
+        assert!(
+            answer["nextToken"].is_null(),
+            "case {case:?}: one account's roll-up is one answer, so no token is handed out, got \
              {answer}"
         );
     }
