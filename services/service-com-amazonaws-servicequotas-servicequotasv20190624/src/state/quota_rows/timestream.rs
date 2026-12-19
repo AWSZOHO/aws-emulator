@@ -74,7 +74,14 @@ fn timestream_request_rate(code: &str, api_name: &str, per_second: f64) -> Quota
 /// `ResumeBatchLoadTask` rate is the quota published under `L-9F20DF3A` (ONE request per
 /// second, a row of the rate class), the `DescribeTable` rate the quota published under
 /// `L-89E3B36D` (5 requests per second) and the `DeleteScheduledQuery` rate the quota
-/// published under `L-FA296006` (ONE request per second).
+/// published under `L-FA296006` (ONE request per second). It states three further bindings
+/// again: the `UpdateScheduledQuery` rate is the quota published under `L-8BF444C0` (ONE
+/// request per second), the `DescribeAccountSettings` rate the quota published under
+/// `L-A83B13DB` (a row of the rate class, in `Unit` `None` over the one-second window) and the
+/// MAXIMUM ALLOWED `MaxQueryTCU` of the account the quota published under `L-FEB34FC6` (1000,
+/// a counted plane of the account's ON-DEMAND query capacity, metered by the `AWS/Usage`
+/// RESOURCE count of the service's `QueryTCU` series under the `OnDemand` class over the
+/// window those counts are published over, with the sentence it words that plane with).
 ///
 /// A ROW'S MEASUREMENT BLOCK FOLLOWS ITS CLASS, which those bindings are the source for: a
 /// RATE row carries the one-second window and the `CallCount` of the API it throttles,
@@ -97,7 +104,11 @@ fn timestream_request_rate(code: &str, api_name: &str, per_second: f64) -> Quota
 /// listing publishes the batch-load, scheduled-query, account-settings and measure-count
 /// quotas under, and
 /// no source available here states AWS's code for them, so they are left to the
-/// default-quota-set gap rather than served under another quota's code.
+/// default-quota-set gap rather than served under another quota's code. The account's BATCH
+/// LOAD TASKS, the `ListTagsForResource` rate and the MEMORY STORE RETENTION, which this
+/// catalog used to key on `L-FEB34FC6`, `L-8BF444C0` and `L-A83B13DB`, are left with no code
+/// of their own the same way — the three bindings above take those codes to the quotas AWS
+/// publishes under them, and vacate none — and are therefore published under no row.
 ///
 /// THE CODES NO SOURCE BINDS. `L-279D7B08`
 /// is a code this catalog publishes whose own quota no source available here names, so it
@@ -210,7 +221,12 @@ pub(in crate::state) fn timestream_quotas() -> Vec<QuotaRow> {
         // that API's `AWS/Usage` call count. The `Query` rate this code had carried is left with
         // no code of its own and is therefore published under no row (see the header).
         rate("L-89E3B36D", "DescribeTable", 5.0),
-        rate("L-8BF444C0", "ListTagsForResource", 10.0),
+        // The `UpdateScheduledQuery` rate, which the recorded listing publishes under THIS
+        // code at ONE request per second: a row of the rate class, so it carries the one-second
+        // window and that API's `AWS/Usage` call count. The `ListTagsForResource` rate this
+        // code had carried is left with no code of its own and is therefore published under no
+        // row (see the header).
+        rate("L-8BF444C0", "UpdateScheduledQuery", 1.0),
         rate("L-8DFD99E7", "UpdateAccountSettings", 1.0),
         // The `UpdateTable` rate, which the recorded listing publishes under this code: a
         // row of the rate class, so it carries the one-second window and that API's
@@ -224,13 +240,15 @@ pub(in crate::state) fn timestream_quotas() -> Vec<QuotaRow> {
         // code had carried are left with no code of their own and are therefore published under
         // no row (see the header).
         rate("L-9F20DF3A", "ResumeBatchLoadTask", 1.0),
-        quota("Memory store retention", 8766.0)
-            .code("L-A83B13DB")
-            .unit("Hours")
-            .fixed()
-            .describe(
-                "The maximum time, in hours, that a table retains data in its memory store.",
-            ),
+        // The `DescribeAccountSettings` rate, which the recorded listing publishes under THIS
+        // code: a row of the rate class, so it is published in `Unit` `None` over the
+        // one-second window and metered by that API's `AWS/Usage` call count. Its published
+        // figure is not among the data available here, so the row carries the figure this
+        // service publishes its ACCOUNT-SETTINGS APIs at — the one request per second its
+        // recorded `UpdateAccountSettings` row is published at — rather than one chosen here.
+        // The memory store retention this code had carried is left with no code of its own and
+        // is therefore published under no row (see the header).
+        rate("L-A83B13DB", "DescribeAccountSettings", 1.0),
         rate("L-AE604CE2", "ListTables", 5.0),
         // The ACTIVE MAGNETIC STORE PARTITIONS of one database, which the recorded listing
         // publishes under this code as a bare count, with the sentence that states how long
@@ -289,13 +307,27 @@ pub(in crate::state) fn timestream_quotas() -> Vec<QuotaRow> {
         )
         .fixed()
         .describe("The maximum number of databases you can create per AWS account."),
-        quota("Batch load tasks per account", 100.0)
+        // The MAXIMUM ALLOWED `MaxQueryTCU` of the account, which the recorded listing
+        // publishes under this code at 1000: a counted plane of the account's ON-DEMAND query
+        // capacity rather than a rate, so it is metered by the `AWS/Usage` RESOURCE count of
+        // the service's query-capacity series — under the `OnDemand` class that series is
+        // published for, naming the metric also carrying the window those counts are published
+        // over — with the sentence it words that plane with, which states the allowance of the
+        // ACCOUNT rather than of a Region. The account's batch load tasks this code had carried
+        // are left with no code of their own and are therefore published under no row (see the
+        // header).
+        quota("Max allowed MaxQueryTCU", 1000.0)
             .code("L-FEB34FC6")
             .fixed()
-            .describe(
-                "The maximum number of batch load tasks in this account in the current \
-                 Region.",
-            ),
+            .metric(usage_metric(
+                TIMESTREAM_USAGE_SERVICE,
+                &[
+                    ("Class", "OnDemand"),
+                    ("Resource", "QueryTCU"),
+                    ("Type", "Resource"),
+                ],
+            ))
+            .describe("The maximum allowed MaxQueryTCU in your account"),
     ]
 }
 

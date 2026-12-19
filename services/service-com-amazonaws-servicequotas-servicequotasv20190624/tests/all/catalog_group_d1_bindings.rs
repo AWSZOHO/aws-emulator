@@ -80,9 +80,13 @@ fn rows() -> Vec<PublishedRow> {
             )
             .period(1, "SECOND")
             .metered(call_count(SNS_USAGE, "AddPermission")),
-        // The sentence this plane is published with is not among the data available here, so
-        // the row carries one of its own class and nothing about its text is pinned.
-        published_row("sns", "L-B96EDA7D", "Filter Policies per Topic", 200.0),
+        // The sentence this plane is published with words it as the filter policies ONE TOPIC
+        // assigns to its subscriptions, which the recording states.
+        published_row("sns", "L-B96EDA7D", "Filter Policies per Topic", 200.0).describe(
+            "The maximum number of Amazon SNS filter policies that an Amazon SNS topic can \
+             assign to Amazon SNS subscriptions (one subscription can have a maximum of one \
+             filter policy).",
+        ),
         // timestream — three rows of that service's own wording of the rate class, at the one
         // and the five requests per second the recording states for them.
         published_row("timestream", "L-9F20DF3A", "ResumeBatchLoadTask request rate", 1.0)
@@ -190,9 +194,17 @@ const SCOPED_ROWS: &[(&str, &str, &str)] = &[
 /// on answering a row — a code AWS publishes a quota under that resolved nothing would make a
 /// quota that exists in AWS look nonexistent.
 const MOVED_ONTO: &[(&str, &str, &str)] = &[
-    ("sns", "L-01EACE54", "GetTopicAttributes Transactions per Second"),
+    (
+        "sns",
+        "L-01EACE54",
+        "GetDataProtectionPolicy Transactions per Second",
+    ),
     ("sns", "L-CC5551AD", "Message Attributes per Message"),
-    ("workspaces", "L-07C6D3A5", "Images"),
+    (
+        "workspaces",
+        "L-34278094",
+        "Rate of RebuildWorkspaces requests",
+    ),
 ];
 
 /// The quota NAMES these catalogs publish under NO code: the planes the bindings above
@@ -203,10 +215,16 @@ const UNPUBLISHED: &[(&str, &str)] = &[
     ("timestream", "Measure values per record"),
     ("timestream", "Query request rate"),
     ("timestream", "DescribeEndpoints request rate"),
+    ("timestream", "Batch load tasks per account"),
+    ("timestream", "Memory store retention"),
     ("wafv2", "IP set references per web ACL"),
     ("wafv2", "Web ACLs per CloudFront distribution"),
     ("wafv2", "Body inspection size for CloudFront distributions"),
+    ("wafv2", "Request sampling window"),
+    ("wafv2", "Labels per rule"),
     ("workspaces", "Rate of DeleteTags requests"),
+    ("workspaces", "Images"),
+    ("workspaces", "Tags per resource"),
 ];
 
 /// RULE: a quota one of these services publishes answers its OWN code, carrying that quota's

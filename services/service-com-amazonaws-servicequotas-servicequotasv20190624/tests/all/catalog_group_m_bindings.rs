@@ -517,11 +517,15 @@ const DISPLACED: &[(&str, &str, &str)] = &[
 /// on answering a row — a code AWS publishes a quota under that resolved nothing would make a
 /// quota that exists in AWS look nonexistent.
 const MOVED_ONTO: &[(&str, &str, &str)] = &[
-    ("sns", "L-9A72FF33", "ListSMSSandboxPhoneNumbers Transactions per Second"),
-    ("sns", "L-01EACE54", "GetTopicAttributes Transactions per Second"),
+    ("sns", "L-9A72FF33", "GetSMSAttributes Transactions per Second"),
+    (
+        "sns",
+        "L-01EACE54",
+        "GetDataProtectionPolicy Transactions per Second",
+    ),
     ("sns", "L-A30AD1BE", "FIFO Topics per Account"),
     ("timestream", "L-8FD9593E", "UpdateTable request rate"),
-    ("workspaces", "L-34D55C89", "Rate of RebuildWorkspaces requests"),
+    ("workspaces", "L-34278094", "Rate of RebuildWorkspaces requests"),
 ];
 
 /// The quota NAMES these catalogs publish under NO code: the planes a sourced binding above

@@ -37,7 +37,13 @@ use super::*;
 /// `L-925915DC` (`Graphics.g6.2xlarge WorkSpaces`, 0) and under `L-465DA8AF` (the
 /// GeneralPurpose 4xlarge streaming instances of the account's WorkSpaces), and under
 /// `L-254B485B` (`GraphicsPro WorkSpaces`, 0) and `L-9C1F7EB2` (`Graphics.g7.8xlarge
-/// WorkSpaces`, whose count is published under the series that spelling gives), every one of them
+/// WorkSpaces`, whose count is published under the series that spelling gives), and under
+/// `L-07C6D3A5` (the General Purpose POWER streaming instances of the account's WorkSpaces
+/// Pools, 10), under `L-5782CB4D` (the RULES of ONE IP ACCESS CONTROL GROUP, 10, with the
+/// sentence that words that plane as a per-group count of this account in the current
+/// Region) and under `L-34D55C89` (`Graphics.g6f.4xlarge WorkSpaces`, a RESOURCE plane of a
+/// hardware family rather than a request rate, so it is published over the window those
+/// counts are published over), every one of them
 /// metered by that
 /// plane's resource count and described by that plane's own sentence — except the
 /// per-directory plane, which is counted on one directory rather than on the account and
@@ -72,17 +78,22 @@ use super::*;
 /// no source available here names: the recording fixes its limit (0) and its adjustability
 /// and nothing else, so the row keeps that limit and carries the plane the `L-9A67B5CB`
 /// binding displaced — the `DeleteIpGroup` rate — for the members no source states, as the
-/// module header says such a row does. `L-07C6D3A5` is another: it carries the account's
-/// IMAGES, the plane the `L-254B485B` binding displaced. Neither row is a claim that AWS
+/// module header says such a row does. `L-34278094` is another: the recording reports a row
+/// that carries BOTH a window and a usage metric under it, so of the planes the bindings above
+/// displaced the code carries the RATE — the `RebuildWorkspaces` rate the `L-34D55C89` binding
+/// displaced — rather than one of the displaced counted planes, at this code's own recorded
+/// adjustability. Neither row is a claim that AWS
 /// publishes that quota under that code.
 ///
 /// WHAT IS STILL UNBOUND. The recorded listing shows that the quota published under each of
 /// this catalog's REMAINING codes is not the row served under it here, but states neither
 /// the quota nor any of its members, so no pairing for them can be sourced. Each of those
-/// codes therefore keeps the row it carries until a source binds it — `L-34D55C89` the
-/// `RebuildWorkspaces` rate the `L-F61D0B79` binding displaced — since minting a pairing
+/// codes therefore keeps the row it carries until a source binds it, since minting a pairing
 /// here would publish one quota's metadata under another quota's code, which is the fault
-/// this rule exists to prevent.
+/// this rule exists to prevent. The account's WorkSpaces IMAGES and the TAGS of one resource,
+/// which this catalog used to key on `L-07C6D3A5` and `L-5782CB4D`, are left with no code of
+/// their own — the bindings above take those codes to the quotas AWS publishes under them,
+/// and vacate one, which the displaced RATE takes — and are therefore published under no row.
 pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
     let rate = |code: &str, api: &str, per_second: f64| {
         request_rate(code, WORKSPACES_USAGE_SERVICE, api, per_second)
@@ -109,16 +120,21 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
             "Graphics WorkSpaces",
         )
         .fixed(),
-        // A code whose own published quota no source available here states, carrying the plane
-        // the `L-254B485B` binding displaced — the account's WorkSpaces IMAGES — at this code's
-        // own recorded adjustability (see the header). That is not a claim that AWS publishes
-        // that plane under this code.
-        quota("Images", 5.0)
-            .code("L-07C6D3A5")
-            .describe(
-                "The maximum number of WorkSpaces images in this account in the current \
-                 Region.",
-            ),
+        // The General Purpose POWER streaming instances of the account's WorkSpaces Pools,
+        // which the recorded listing publishes under this code at 10: a counted plane of the
+        // account, so it is metered by that plane's own resource count over the window those
+        // counts are published over, like its sourced sibling planes, and the sentence the
+        // service describes it with names the instances as ones that CAN BE USED FOR its pools.
+        // The account's WorkSpaces IMAGES this code had carried are left with no code of their
+        // own and are therefore published under no row (see the header).
+        resource_count_plane(
+            "L-07C6D3A5",
+            "General Purpose Power streaming instances for WorkSpaces Pools",
+            10.0,
+            WORKSPACES_USAGE_SERVICE,
+            "GeneralPurposePowerStreamingInstancesForWorkSpacesPool",
+            "General Purpose Power streaming instances that can be used for WorkSpaces Pools",
+        ),
         resource_count_plane(
             "L-0B7D5CA2",
             "Graphics.g4dn WorkSpaces",
@@ -194,13 +210,24 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
             "Graphics.gr6.8xlarge",
             "GraphicsGr68xlargeWorkSpace",
         ),
-        quota("Rules per IP access control group", 10.0)
-            .code("L-34278094")
-            .describe("The maximum number of rules in one IP access control group."),
-        // The `RebuildWorkspaces` rate, the plane the `L-F61D0B79` binding displaced,
-        // published under the code that binding vacated, at this code's own recorded
-        // adjustability (see the header).
-        rate("L-34D55C89", "RebuildWorkspaces", 5.0),
+        // A code whose own published quota no source available here states. The recorded
+        // listing reports a row that carries both a window and a usage metric under it, so of
+        // the planes the bindings of this catalog displaced the code carries the RATE — the
+        // `RebuildWorkspaces` rate the `L-34D55C89` binding displaced — at this code's own
+        // recorded adjustability (see the header). The rules of one IP access control group
+        // this code had carried are published under `L-5782CB4D` below, the code the recorded
+        // listing binds them to.
+        rate("L-34278094", "RebuildWorkspaces", 5.0),
+        // The `Graphics.g6f.4xlarge` bundle plane, which the recorded listing publishes under
+        // this code like the other bundle rows: a counted plane of the account, metered by that
+        // plane's own resource count over the window those counts are published over, never as
+        // a per-second call count of an API. The `RebuildWorkspaces` rate this code had carried
+        // is published under `L-34278094` above, the code this binding vacated.
+        graphics_bundle(
+            "L-34D55C89",
+            "Graphics.g6f.4xlarge",
+            "GraphicsG6f4xlargeWorkSpace",
+        ),
         quota("Connection aliases per account", 20.0)
             .code("L-3AC69A9E")
             .describe(
@@ -225,10 +252,19 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
             "GeneralPurpose4xlargeStreamingInstancesForWorkSpace",
             "GeneralPurpose 4xlarge streaming instances that can be used for WorkSpaces",
         ),
-        quota("Tags per resource", 50.0)
+        // The RULES of ONE IP ACCESS CONTROL GROUP, which the recorded listing publishes under
+        // this code at 10: a plane counted on one access control group rather than on the
+        // account, so it is metered by no account-level `AWS/Usage` series and carries no
+        // window, with the sentence that words it as a per-group count of this account in the
+        // current Region. The tags of one resource this code had carried are left with no code
+        // of their own and are therefore published under no row (see the header).
+        quota("Rules per IP access control group", 10.0)
             .code("L-5782CB4D")
             .fixed()
-            .describe("The maximum number of tags on one WorkSpaces resource."),
+            .describe(
+                "The maximum number of rules per IP access control group in this account in \
+                 the current Region.",
+            ),
         // The Graphics.g7.2xlarge bundle plane, published like the other bundle rows:
         // the series its count is published under follows the one the recorded
         // `Graphics.g6.4xlarge` and `Graphics.g6.16xlarge` rows carry.

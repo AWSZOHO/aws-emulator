@@ -338,16 +338,22 @@ const ROWS: &[Row] = &[
         },
         resource_plane: None,
     },
+    // The `DescribeAccountSettings` rate, which the recording binds to this code: a row of
+    // this service's rate class, in `Unit` `None` over the one-second window and metered by
+    // that API's call count.
     Row {
         service_code: "timestream",
         quota_code: "L-A83B13DB",
-        quota_name: "Memory store retention",
-        value: 8766.0,
-        unit: "Hours",
+        quota_name: "DescribeAccountSettings request rate",
+        value: 1.0,
+        unit: "None",
         adjustable: false,
-        description: "The maximum time, in hours, that a table retains data in its memory store.",
-        period: None,
-        metric: Metric::None,
+        description: "Maximum number of DescribeAccountSettings requests per second.",
+        period: Some((1, "SECOND")),
+        metric: Metric::Calls {
+            usage_service: "Timestream",
+            api: "DescribeAccountSettings",
+        },
         resource_plane: None,
     },
     // The rule plane of ONE security group: metered by the count CloudWatch publishes for

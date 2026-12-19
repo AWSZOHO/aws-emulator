@@ -177,7 +177,9 @@ const BOUND: &[Bound] = &[
         value: 200.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of filter policies on one topic.",
+        description: "The maximum number of Amazon SNS filter policies that an Amazon SNS topic \
+                      can assign to Amazon SNS subscriptions (one subscription can have a \
+                      maximum of one filter policy).",
         period: None,
         metric: None,
     },

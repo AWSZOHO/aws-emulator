@@ -294,7 +294,7 @@ const UNPUBLISHED: &[(&str, &str)] = &[
 /// on answering a row — a code AWS publishes a quota under that resolved nothing would make a
 /// quota that exists in AWS look nonexistent.
 const MOVED_ONTO: &[(&str, &str, &str)] = &[
-    ("sns", "L-C1E19420", "GetSMSAttributes Transactions per Second"),
+    ("sns", "L-9A72FF33", "GetSMSAttributes Transactions per Second"),
     (
         "sns",
         "L-7E62C088",
@@ -303,7 +303,7 @@ const MOVED_ONTO: &[(&str, &str, &str)] = &[
     (
         "sns",
         "L-9D5EC8F7",
-        "CreateSMSSandboxPhoneNumber Transactions per Second",
+        "ListPhoneNumbersOptedOut Transactions per Second",
     ),
 ];
 

@@ -59,7 +59,8 @@ struct Vacated {
 /// SOURCE: the recorded `ListAWSDefaultServiceQuotas` responses of `elasticloadbalancing` and
 /// of `workspaces` carry a row for each code below while naming no quota for it, and state
 /// the quota published under `L-0BB7B635` (the reserved capacity of one Application Load
-/// Balancer) and `L-254B485B` (the account's GraphicsPro WorkSpaces); each row below is the
+/// Balancer) and `L-34D55C89` (the account's `Graphics.g6f.4xlarge` WorkSpaces); each row below
+/// is the
 /// plane one of those bindings displaced, at the limit and with the sentence this catalog has
 /// carried it under. So the row is not a claim that AWS publishes that plane under that code
 /// — what is asserted here is that the code keeps resolving, and that the plane it carries is
@@ -79,18 +80,21 @@ const VACATED: &[Vacated] = &[
         took_by_quota_name: "Reserved Application Load Balancer Capacity Units (LCU) per \
                              Application Load Balancer",
     },
-    // A COUNTED account-wide plane of another service, the other direction of the same
-    // fault: the plane the sourced `L-254B485B` binding displaced.
+    // A per-API RATE row of another service, the other direction of the same fault: the plane
+    // the sourced `L-34D55C89` binding displaced. The recording reports a row carrying BOTH a
+    // window and a usage metric under this code, which is why the plane it carries is the
+    // displaced RATE rather than one of the displaced counted planes.
     Vacated {
         service_code: "workspaces",
-        quota_code: "L-07C6D3A5",
-        quota_name: "Images",
+        quota_code: "L-34278094",
+        quota_name: "Rate of RebuildWorkspaces requests",
         value: 5.0,
         description: Some(
-            "The maximum number of WorkSpaces images in this account in the current Region.",
+            "The maximum number of RebuildWorkspaces requests you can make per second in this \
+             account in the current Region.",
         ),
-        took_by: "L-254B485B",
-        took_by_quota_name: "GraphicsPro WorkSpaces",
+        took_by: "L-34D55C89",
+        took_by_quota_name: "Graphics.g6f.4xlarge WorkSpaces",
     },
 ];
 
