@@ -1777,11 +1777,13 @@ pub use resource_conflict::{
 mod experiment;
 
 pub use experiment::{
-    decode_experiment_page_token, encode_experiment_page_token, experiment_arn, experiment_details,
-    log_group_lookup_denied_message, mint_experiment_id, results_log_group_lookup_is_withheld,
-    StoredExperiment, DEFAULT_EXPERIMENT_PAGE_SIZE, EXPERIMENT_ARN_RESOURCE_TYPE,
-    EXPERIMENT_ID_PREFIX, EXPERIMENT_ID_SUFFIX_LENGTH, EXPERIMENT_QUOTA, EXPERIMENT_RESOURCE_TYPE,
-    EXPERIMENT_RUNS_AT_CREATION, RESULTS_LOG_GROUP_LOOKUP_ACTION,
+    decode_experiment_page_token, encode_experiment_page_token, experiment_arn,
+    experiment_config_rejection, experiment_details, log_group_lookup_denied_message,
+    mint_experiment_id, results_log_group_lookup_is_withheld, StoredExperiment,
+    DEFAULT_EXPERIMENT_PAGE_SIZE, EXPERIMENT_ARN_RESOURCE_TYPE, EXPERIMENT_ID_PREFIX,
+    EXPERIMENT_ID_SUFFIX_LENGTH, EXPERIMENT_QUOTA, EXPERIMENT_RESOURCE_TYPE,
+    EXPERIMENT_RUNS_AT_CREATION, RESULTS_LOG_GROUP_INVALID, RESULTS_LOG_GROUP_LOOKUP_ACTION,
+    RESULTS_LOG_GROUP_PREFIX,
 };
 
 /// The lookup table record, the reading that turns CSV content into the table it describes,

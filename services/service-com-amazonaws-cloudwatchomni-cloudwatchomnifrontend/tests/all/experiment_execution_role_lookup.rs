@@ -383,7 +383,9 @@ async fn a_create_is_refused_when_the_execution_role_may_not_look_the_log_group_
         },
         Row {
             case: "the lookup on the group itself",
-            results_log_group: "experiment.results-2",
+            // Inside the namespace the service writes results under, like every other row:
+            // what this row is about is the ARN naming the policy grants the lookup on.
+            results_log_group: "/aws/cloudwatch/experiments/results.2",
             statements: |group| {
                 json!([statement(
                     "Allow",

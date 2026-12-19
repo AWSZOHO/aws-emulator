@@ -148,6 +148,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let execution_role_arn = dataset.execution_role_arn.clone();
         let results_log_group = dataset.results_log_group.clone();
 
+        // WHERE the runs write their results, before anything else is decided: the results
+        // log group is one this service's execution role writes and CREATES records in, so it
+        // has to sit in the log-group namespace this service owns — a group outside it is a
+        // parameter specified incorrectly, whatever the role may do and whatever target or
+        // name the request asked for ([`crate::state::experiment_config_rejection`]).
+        if let Some(reason) = crate::state::experiment_config_rejection(&input.experiment_config) {
+            audit(ctx, &results_log_group, "refused_results_log_group_outside_namespace");
+            return Err(CreateExperimentErrorModeled::ValidationException(
+                ValidationException {
+                    message: reason,
+                    error_code: None,
+                },
+            )
+            .into());
+        }
+
         // "Retrying with the same token returns the original" — the `@idempotencyToken` a
         // create carries makes a retry answer the experiment that token already created
         // rather than minting a second one. A token whose experiment has since been deleted

@@ -62,6 +62,26 @@ const LOGS_ARN_NAMESPACE: &str = "logs";
 /// `targetRunCount` count nothing.
 pub const EXPERIMENT_RUNS_AT_CREATION: i32 = 0;
 
+/// The log-group namespace this service's execution role writes and CREATES run results
+/// under.
+///
+/// Recorded behavior: a create whose `experimentConfig.dataset.resultsLogGroup` sits outside
+/// this namespace is refused, and the refusal states the namespace. It is a property of the
+/// SERVICE rather than of one request, so it lives here beside the record every operation
+/// that carries a dataset configuration reaches.
+pub const RESULTS_LOG_GROUP_PREFIX: &str = "/aws/cloudwatch/experiments/";
+
+/// The whole text a refusal of a results log group outside [`RESULTS_LOG_GROUP_PREFIX`]
+/// carries.
+///
+/// Recorded behavior, verbatim: wholly FIXED text — the `RESULTS_LOG_GROUP_INVALID` error
+/// code, the member path that was wrong, and the namespace that member has to sit in. Neither
+/// the log group the request carried nor anything else of the request appears in it, so every
+/// such refusal reads the same way.
+pub const RESULTS_LOG_GROUP_INVALID: &str = "RESULTS_LOG_GROUP_INVALID: \
+     experimentConfig.dataset.resultsLogGroup must start with /aws/cloudwatch/experiments/, \
+     where the execution role writes and creates results log groups";
+
 /// One experiment as it is stored.
 ///
 /// The model declares one `ExperimentDetails` structure for what every read of an experiment
@@ -131,6 +151,23 @@ pub fn experiment_details(stored: &StoredExperiment) -> ExperimentDetails {
         created_at: stored.created_at,
         updated_at: stored.updated_at,
     }
+}
+
+/// Why `config` may not be persisted, or `None` when it may.
+///
+/// The one rule about a dataset configuration the model does not express: `resultsLogGroup`
+/// is "the name of a Standard-class log group in the caller's account for run results" that
+/// this service's execution role writes and CREATES, so it has to sit in the namespace this
+/// service owns ([`RESULTS_LOG_GROUP_PREFIX`]) — a group outside it is a parameter specified
+/// incorrectly, whatever the role may do. A pure reading of the configuration, reached by
+/// every operation that carries one, so a create and a later update cannot admit different
+/// log groups.
+pub fn experiment_config_rejection(config: &ExperimentConfig) -> Option<String> {
+    let ExperimentConfig::Dataset(dataset) = config;
+    (!dataset
+        .results_log_group
+        .starts_with(RESULTS_LOG_GROUP_PREFIX))
+    .then(|| RESULTS_LOG_GROUP_INVALID.to_string())
 }
 
 /// A fresh `experimentId`.
@@ -409,6 +446,47 @@ mod tests {
                      group {group}"
                 ),
                 "case {case:?}: got {message:?}"
+            );
+        }
+    }
+
+    /// The namespace the refusal advertises is the namespace a group is decided against, so
+    /// the sentence cannot drift from the rule.
+    #[test]
+    fn the_refusal_states_the_namespace_it_is_decided_by() {
+        assert!(
+            RESULTS_LOG_GROUP_INVALID.contains(RESULTS_LOG_GROUP_PREFIX),
+            "the refusal must state the namespace it is decided by, got \
+             {RESULTS_LOG_GROUP_INVALID:?}"
+        );
+    }
+
+    /// A dataset configuration is admitted exactly when its results log group sits inside the
+    /// service's own namespace. Rows span the depth a group may sit at inside it and the ways
+    /// one can sit outside it, including a near-miss of the namespace and the namespace in
+    /// another case.
+    #[test]
+    fn a_configuration_is_admitted_exactly_inside_the_service_namespace() {
+        for (log_group, admitted) in [
+            (format!("{RESULTS_LOG_GROUP_PREFIX}alpha"), true),
+            (format!("{RESULTS_LOG_GROUP_PREFIX}alpha/beta"), true),
+            (RESULTS_LOG_GROUP_PREFIX.to_string(), true),
+            ("/aws/cloudwatch/experiment/alpha".to_string(), false),
+            ("/AWS/CLOUDWATCH/EXPERIMENTS/alpha".to_string(), false),
+            ("/aws/lambda/alpha".to_string(), false),
+            ("alpha".to_string(), false),
+        ] {
+            let config = ExperimentConfig::Dataset(DatasetExperimentConfig {
+                execution_role_arn: "arn:aws:iam::000000000000:role/Runner".to_string(),
+                results_log_group: log_group.clone(),
+                trace_log_groups: None,
+                collect_trace_stats: None,
+            });
+            let rejection = experiment_config_rejection(&config);
+            assert_eq!(
+                rejection.is_none(),
+                admitted,
+                "case {log_group:?}: expected admitted {admitted}, got {rejection:?}"
             );
         }
     }
