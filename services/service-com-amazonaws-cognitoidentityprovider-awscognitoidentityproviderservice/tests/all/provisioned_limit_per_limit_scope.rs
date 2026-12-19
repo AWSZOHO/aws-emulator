@@ -13,8 +13,8 @@
 //! THAT limit: the rate the limit is enforced at, the Service Quotas ceiling
 //! the rate is measured against, and the rate the limit reports in force. A rate
 //! inside the range of the limit the request identifies is stored there, whatever
-//! the account has provisioned for its other limits — and a request repeating the
-//! rate THAT limit holds is refused for that limit alone, so
+//! the account has provisioned for its other limits — and a request for the
+//! rate THAT limit stands at is refused for that limit alone, so
 //! provisioning one limit neither blocks nor opens a write of another; and a
 //! refusal stores nothing anywhere.
 //!
@@ -43,9 +43,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
-    assert_refused_as_no_op, assert_stored, granted_increase, provision,
-    provisioned_at_its_included_rate, rate_in_force, read_back, rendered, router_and_engine,
-    unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
+    assert_refused_as_no_op, assert_stored, granted_increase, provision, rate_in_force, read_back,
+    rendered, router_and_engine, unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
 };
 use super::provisioned_limits::{above_ceiling_message, below_included_message};
 
@@ -116,19 +115,10 @@ async fn each_limit_answers_for_its_own_rate_on_an_account_holding_the_others() 
              got {observed}"
         );
 
-        // The write the read's own answer asks for. That rate is the floor of
-        // the account's range and the account holds none, so it is provisioned
-        // first — which leaves every limit of the account publishing what it
-        // published — and the write after it asks for the rate the account now
-        // holds, so it adjusts nothing and is refused for this limit alone,
-        // moving no other limit's rate, however many others already hold one.
-        provisioned_at_its_included_rate(&router, &case, category).await;
-        assert_account(
-            &router,
-            &format!("{case} (after the included rate was provisioned)"),
-            &provisioned,
-        )
-        .await;
+        // The write the read's own answer asks for. That rate is the one the
+        // limit already stands at, so the write adjusts nothing and is refused
+        // for this limit alone, moving no other limit's rate, however many
+        // others already hold one.
         assert_refused_as_no_op(&router, &case, category, observed, &reported).await;
         assert_account(
             &router,
@@ -182,7 +172,7 @@ async fn each_limit_answers_for_its_own_rate_on_an_account_holding_the_others() 
 async fn a_refusal_on_one_limit_leaves_every_limit_of_the_account_where_it_stood() {
     // One account holding every one of its limits, so each call below is
     // measured against a state every other limit also has a rate in. Each limit
-    // is first asked for the rate it already holds, which is refused as no
+    // is first asked for the rate it already stands at, which is refused as no
     // adjustment, and then for every other refusal this operation makes — a rate
     // past a limit's ceiling and a rate below the rate it includes — and each
     // call is followed by a read of the whole account.

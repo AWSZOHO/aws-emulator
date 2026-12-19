@@ -8,10 +8,10 @@
 //! a specific API category. The value must be between the default limit and your
 //! account-level maximum limit in Service Quotas" (this service's model), so a
 //! rate inside the account's range for the limit is an accepted write unless the
-//! account has ALREADY PROVISIONED it: an account holds no provisioned rate until
-//! an adjustment of its own provisions one, so the first write of the rate a read
-//! reports lands and every write after it is refused
-//! `InvalidParameterException`, in either state the rate came from, with the
+//! limit already STANDS at it: the rate a read reports as the limit's
+//! `ProvisionedLimitValue` is exactly that rate, so writing a read's own report
+//! back is refused `InvalidParameterException` from the first attempt, in either
+//! state the rate came from, with the
 //! limit left exactly where the read found it. The rate
 //! beside it MOVES the limit and is stored. The
 //! other refusals are the rates outside the range, among them a rate past
@@ -31,18 +31,17 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
-    assert_refused_as_no_op, assert_stored, granted_increase, provision,
-    provisioned_at_its_included_rate, rate_in_force, read_back, router_and_engine, unprovisioned,
-    GRANTED_INCREASE,
+    assert_refused_as_no_op, assert_stored, granted_increase, provision, rate_in_force, read_back,
+    router_and_engine, unprovisioned, GRANTED_INCREASE,
 };
 use super::provisioned_limits::above_ceiling_message;
 
 #[tokio::test]
-async fn the_rate_a_read_reports_is_refused_once_the_account_holds_it() {
+async fn the_rate_a_read_reports_is_refused_whichever_state_put_it_in_force() {
     // The apply configuration tooling, retries and reconciliation loops
     // perform: read the limit, then write back exactly the rate the read
-    // reported. Once the account HOLDS that rate — which its own first write of
-    // it is what brings about — the write adjusts nothing and is refused. The
+    // reported. The limit already STANDS at that rate, so the write adjusts
+    // nothing and is refused. The
     // rows vary the
     // limit and
     // the state the rate in force comes from, so the reported rate is the
@@ -91,13 +90,9 @@ async fn the_rate_a_read_reports_is_refused_once_the_account_holds_it() {
             }
 
             // The write the issue is about: the rate the read reported goes back
-            // in. Where no provisioning has happened yet, the limit is
-            // provisioned at the rate it includes first, leaving it publishing
-            // exactly what the read reported; either way the account then holds
-            // that rate, so writing it back adjusts nothing and is refused.
-            if !provisioned_first {
-                provisioned_at_its_included_rate(&router, &case, category).await;
-            }
+            // in, and is refused because the limit stands exactly there —
+            // whether an adjustment of this account put it there or the category
+            // merely includes it.
             assert_refused_as_no_op(&router, &case, category, observed, &reported).await;
 
             // The control: the rate beside it MOVES the limit, and comes back

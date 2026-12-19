@@ -8,20 +8,20 @@
 //! The rule under test: `UpdateProvisionedLimit` "sets the provisioned limit for
 //! a specific API category. The value must be between the default limit and your
 //! account-level maximum limit in Service Quotas" (this service's model), so what
-//! it serves is decided by the account's RANGE and nothing else: a limit the
-//! account has not adjusted stands at the rate its category includes because that
-//! is the rate Amazon Cognito enforces until the account provisions more —
-//! `LimitType.FreeLimitValue` is "the default (free) limit
-//! value … the rate included at no additional cost" (the same model) — so every
-//! rate inside the range, the included rate the read publishes among them, is a
-//! rate this operation stores: the first request for one PROVISIONS it, answers
-//! the whole limit at that rate and is published by the next read, and only a
-//! request repeating the rate the account then holds adjusts nothing and is
+//! it serves is decided by the account's RANGE and by where the limit already
+//! stands: a limit the account has not adjusted stands at the rate its category
+//! includes because that is the rate Amazon Cognito enforces until the account
+//! provisions more — `LimitType.FreeLimitValue` is "the default (free) limit
+//! value … the rate included at no additional cost" and
+//! `LimitType.ProvisionedLimitValue` "the rate that Amazon Cognito currently
+//! enforces for your account" (the same model) — so the FIRST request of an
+//! account moves the limit, and is stored and published by the next read,
+//! exactly when it asks for a rate inside the range the limit does NOT stand at,
+//! while a request for the rate the read just published adjusts nothing and is
 //! refused `InvalidParameterException`.
-//! After that first apply the limit stands at the rate the read published, so
-//! the quota refusal — a rate above the account's Service Quotas ceiling,
-//! `ServiceQuotaExceededException` — is reachable behind it and leaves the rate
-//! in force untouched.
+//! The quota refusal — a rate above the account's Service Quotas ceiling,
+//! `ServiceQuotaExceededException` — answers whatever the account has adjusted
+//! and leaves the rate in force untouched.
 //!
 //! What this suite adds to the ones beside it is the FIRST request of an
 //! account, on a limit nothing has written: the rows span what the rule
@@ -32,9 +32,7 @@
 //! own, where the included rate is the only rate it holds, and one a granted
 //! Service Quotas increase opened), and how far past the ceiling the refused
 //! rate reaches. Every expectation is the rule's, read off the service's
-//! catalogue of limits rather than any state of the emulator: the first in-range
-//! request of an account is stored for every limit, and a repeat of the rate it
-//! stored is refused.
+//! catalogue of limits rather than any state of the emulator.
 //!
 //! The harness — the router that holds the account's quota state, the two calls,
 //! the rendering of a limit and the granted Service Quotas increase — is the one
@@ -46,23 +44,22 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
-    assert_refused_as_no_op, assert_stored, granted_increase, provision, rate_in_force,
-    read_back, rendered, router_and_engine, unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
+    assert_refused_as_no_op, assert_stored, granted_increase, provision, rate_in_force, read_back,
+    rendered, router_and_engine, unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
 };
 use super::provisioned_limits::above_ceiling_message;
 
 #[tokio::test]
-async fn the_rate_a_read_publishes_is_provisioned_by_the_first_request_for_it() {
-    // The apply a client makes when it provisions a category for the first
-    // time: read the limit and ask for the rate the read published. That rate is
-    // the floor of the account's range and the account holds none, so the
-    // request PROVISIONS it and answers the whole limit at it; from then on the
-    // account holds it, so asking again adjusts nothing and is refused.
-    // One account per row, each freshly mounted, so the request really is this
-    // account's first for the limit.
+async fn the_rate_a_read_publishes_is_refused_by_the_first_request_for_it() {
+    // The apply a client makes when it reconciles a category for the first
+    // time: read the limit and ask for the rate the read published. The limit
+    // already stands exactly there, so that request adjusts nothing and is
+    // refused from the very first attempt, with the limit publishing what it
+    // published before. One account per row, each freshly mounted, so the
+    // request really is this account's first for the limit.
     for category in cognito_idp::state::API_CATEGORIES {
         let (router, _engine) = router_and_engine();
-        let case = format!("{} provisioned for the first time", category.name);
+        let case = format!("{} asked for its published rate first", category.name);
 
         let published = read_back(&router, &case, category.name).await;
         assert_eq!(
@@ -73,47 +70,41 @@ async fn the_rate_a_read_publishes_is_provisioned_by_the_first_request_for_it() 
         );
         let current = rate_in_force(&case, &published);
 
-        assert_stored(&router, &case, category, current).await;
-
-        // The rate is in force and the whole limit reads back at it.
-        let in_force = read_back(&router, &format!("{case} (after the apply)"), category.name).await;
-        assert_eq!(
-            in_force, published,
-            "case {case:?}: the limit must stand at the rate the read published, got {in_force}"
-        );
         assert_refused_as_no_op(
             &router,
-            &format!("{case} (the rate the account now holds, asked for again)"),
+            &format!("{case} (the published rate, asked for first)"),
             category,
             current,
             &published,
         )
         .await;
+
+        // The refusal stored nothing, so the whole limit still reads back where
+        // it stood.
+        let in_force = read_back(&router, &format!("{case} (after the refusal)"), category.name).await;
+        assert_eq!(
+            in_force, published,
+            "case {case:?}: the limit must stand at the rate the read published, got {in_force}"
+        );
     }
 }
 
 #[tokio::test]
-async fn the_quota_refusal_is_reachable_after_the_first_apply_and_leaves_the_rate_in_force() {
-    // What the apply above makes reachable: with the rate the read published
-    // applied, a rate above the account's Service Quotas ceiling is the quota
-    // refusal — and it stores nothing, so the rate in force is still the one
-    // the apply left. The rows differ along how far past the ceiling the
-    // request reaches, and the ceiling is the account's own (no increase
-    // granted), which is where a client reconciling a category starts.
+async fn the_quota_refusal_answers_an_account_that_has_adjusted_nothing_and_leaves_the_rate_in_force(
+) {
+    // A rate above the account's Service Quotas ceiling is the quota refusal on
+    // a limit nothing has adjusted just as it is on one an adjustment moved —
+    // and it stores nothing, so the rate in force is still the one the read
+    // reported. The rows differ along how far past the ceiling the request
+    // reaches, and the ceiling is the account's own (no increase granted),
+    // which is where a client reconciling a category starts.
     for category in cognito_idp::state::API_CATEGORIES {
         let (router, _engine) = router_and_engine();
-        let case = format!("{} after its first apply", category.name);
+        let case = format!("{} with nothing adjusted", category.name);
         let ceiling = category.free_rate;
 
         let published = read_back(&router, &case, category.name).await;
         let current = rate_in_force(&case, &published);
-        assert_stored(
-            &router,
-            &format!("{case} (the apply of the published rate)"),
-            category,
-            current,
-        )
-        .await;
 
         for (reach, requested) in [
             ("the first rate past the ceiling", ceiling + 1),
@@ -147,11 +138,13 @@ async fn the_quota_refusal_is_reachable_after_the_first_apply_and_leaves_the_rat
 }
 
 #[tokio::test]
-async fn the_first_rate_a_limit_is_provisioned_at_is_stored_wherever_in_the_range_it_sits() {
+async fn the_first_rate_a_limit_is_adjusted_to_is_stored_wherever_in_the_range_it_sits() {
     // The same rule over every position the first request can ask for: each
-    // position inside the account's range is stored by that first request,
-    // answered as the whole limit, read back, and refused when it is repeated —
-    // the floor of the range, the rate the limit includes, among them.
+    // position inside the account's range that the limit does NOT stand at is
+    // stored by that first request, answered as the whole limit, read back, and
+    // refused when it is repeated — while the floor of the range, the rate the
+    // limit includes and therefore already stands at, is refused by that first
+    // request itself.
     // The rows vary the width of the range as well — the account's own, where
     // the included rate is the only rate the range holds, and one a granted
     // Service Quotas increase opened.
@@ -184,9 +177,24 @@ async fn the_first_rate_a_limit_is_provisioned_at_is_stored_wherever_in_the_rang
                     );
                 }
                 let case = format!(
-                    "{} first provisioned at {requested} ({position}, ceiling {ceiling})",
+                    "{} first asked for {requested} ({position}, ceiling {ceiling})",
                     category.name
                 );
+
+                // The rate the limit stands at is the one the request has to
+                // differ from: on an account that has adjusted nothing that is
+                // the rate the category includes.
+                if requested == category.free_rate {
+                    assert_refused_as_no_op(
+                        &router,
+                        &format!("{case} (the rate the limit already stands at)"),
+                        category,
+                        requested,
+                        &unprovisioned(category),
+                    )
+                    .await;
+                    continue;
+                }
 
                 let stored = rendered(category, requested);
                 assert_stored(&router, &case, category, requested).await;
@@ -196,7 +204,7 @@ async fn the_first_rate_a_limit_is_provisioned_at_is_stored_wherever_in_the_rang
                     "case {case:?}: the read must render the provisioned limit, got {reported}"
                 );
 
-                // And now the account holds that rate, so asking for it again
+                // And now the limit stands at that rate, so asking for it again
                 // adjusts nothing.
                 assert_refused_as_no_op(
                     &router,

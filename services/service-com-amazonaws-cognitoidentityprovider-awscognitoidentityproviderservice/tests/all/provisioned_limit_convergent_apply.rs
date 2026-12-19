@@ -7,11 +7,11 @@
 //! The rule under test: `UpdateProvisionedLimit` "sets the provisioned limit for
 //! a specific API category. The value must be between the default limit and your
 //! account-level maximum limit in Service Quotas" (this service's model), so
-//! every rate inside the account's range for the identified limit is stored and
-//! answered as the limit's `ProvisionedLimitValue` the FIRST time it is asked
-//! for — an account holds no provisioned rate until an adjustment of its own
-//! provisions one — and a request repeating the rate the account then holds, the
-//! value a read of it publishes, adjusts nothing and is refused
+//! every rate inside the account's range for the identified limit that the
+//! limit does not already stand at is stored and
+//! answered as the limit's `ProvisionedLimitValue`, while a request for the rate
+//! the limit DOES stand at, the value a read of it publishes, adjusts nothing
+//! and is refused
 //! `InvalidParameterException`, leaving the limit where it stands; a rate
 //! above the account's Service Quotas ceiling is the quota refusal, which stores
 //! nothing.
@@ -75,11 +75,6 @@ async fn an_apply_of_the_rate_a_read_reported_lands_once_and_the_quota_refusal_i
             }
 
             let mut in_force = category.free_rate;
-            // What the ACCOUNT holds for the limit, which is what an apply is
-            // measured against: nothing at all until an adjustment of its own
-            // provisions a rate, so the first apply of any rate the range holds
-            // lands and the ones after it repeat the rate it stored.
-            let mut held: Option<i32> = None;
             for (position, target) in targets {
                 let case = format!(
                     "{} converging on {position} (ceiling {ceiling})",
@@ -99,16 +94,15 @@ async fn an_apply_of_the_rate_a_read_reported_lands_once_and_the_quota_refusal_i
                     "case {case:?}: the read must render the limit at that rate, got {baseline}"
                 );
 
-                // The apply itself, repeated: the FIRST apply of a rate the
-                // account's range holds is stored, and every apply after it
-                // repeats the rate the account now holds and is refused — so a
-                // second apply of the same configuration reports that there was
-                // nothing to do.
+                // The apply itself, repeated: an apply of a rate the limit does
+                // not stand at is stored, and every apply after it asks for the
+                // rate then in force and is refused — so a second apply of the
+                // same configuration reports that there was nothing to do.
                 let requested = target.unwrap_or(reported);
                 for apply in 1..=APPLIES {
                     let case = format!("{case} (apply {apply} of {APPLIES}, rate {requested})");
                     let (status, answered) = provision(&router, category.name, requested).await;
-                    if held == Some(requested) {
+                    if requested == in_force {
                         assert_eq!(
                             (
                                 status,
@@ -120,7 +114,7 @@ async fn an_apply_of_the_rate_a_read_reported_lands_once_and_the_quota_refusal_i
                                 "InvalidParameterException",
                                 SAME_AS_PROVISIONED_MESSAGE.to_string()
                             ),
-                            "case {case:?}: an apply of the rate the account holds adjusts \
+                            "case {case:?}: an apply of the rate the limit stands at adjusts \
                              nothing, got {status} with {answered}"
                         );
                     } else {
@@ -130,7 +124,7 @@ async fn an_apply_of_the_rate_a_read_reported_lands_once_and_the_quota_refusal_i
                             "case {case:?}: the first apply of a rate inside the account's range \
                              must answer the limit at that rate, got {status} with {answered}"
                         );
-                        held = Some(requested);
+                        in_force = requested;
                     }
                     let after = read_back(&router, &case, category.name).await;
                     assert_eq!(
@@ -139,7 +133,6 @@ async fn an_apply_of_the_rate_a_read_reported_lands_once_and_the_quota_refusal_i
                         "case {case:?}: the read must render the applied rate, got {after}"
                     );
                 }
-                in_force = requested;
 
                 // And now the rate the apply left in force is what the quota
                 // refusal has to leave alone. The rows differ along how far

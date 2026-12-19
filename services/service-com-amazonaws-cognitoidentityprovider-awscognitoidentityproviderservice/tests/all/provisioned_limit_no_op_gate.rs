@@ -7,20 +7,18 @@
 //! The rule under test: `UpdateProvisionedLimit` "sets the provisioned limit for
 //! a specific API category. The value must be between the default limit and your
 //! account-level maximum limit in Service Quotas" (this service's model), so a
-//! request is refused as a no-op exactly when it repeats the rate the ACCOUNT
-//! has provisioned for the limit: an account holds no provisioned rate until an
-//! adjustment of its own provisions one — a limit nothing has adjusted is merely
-//! ENFORCED at the rate its category includes — so the first request for any rate
-//! of the range is stored, the included rate among them, and every request that
-//! repeats the rate stored for it is refused with the limit left where it
-//! stands.
+//! request is refused as a no-op exactly when it asks for the rate the limit
+//! already STANDS at — the rate a read publishes as its `ProvisionedLimitValue`,
+//! which is the rate an adjustment stored, or the rate the category includes
+//! while nothing has adjusted it — and every other rate of the range is stored
+//! with the limit left reporting what it asked for.
 //!
 //! The suite asserts that as a MATRIX, so the whole range of the rule is pinned
 //! in one place: the rows are every state the limit can be in before the write
 //! (nothing provisioned, and each position of the range above its floor
 //! provisioned) crossed with every rate the write can ask for (each position of
 //! the range), over every API category this account holds — whose included rates
-//! differ. A cell whose requested rate is the rate the account provisioned is
+//! differ. A cell whose requested rate is the rate the limit stands at is
 //! refused and moves nothing; every other cell is stored, answers the limit at
 //! the rate it asked for and is read back.
 //!
@@ -33,8 +31,8 @@ use serde_json::Value;
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
 
 use super::provisioned_limit_reapply::{
-    assert_refused_as_no_op, assert_stored, granted_increase, provisioned_at_its_included_rate,
-    read_back, rendered, router_and_engine, unprovisioned, GRANTED_INCREASE,
+    assert_refused_as_no_op, assert_stored, granted_increase, read_back, rendered,
+    router_and_engine, unprovisioned, GRANTED_INCREASE,
 };
 
 /// What this account has put in force for a limit before the write runs.
@@ -68,13 +66,16 @@ impl Standing {
         }
     }
 
-    /// The rate the ACCOUNT holds for the limit in this state: the rate an
-    /// adjustment of this account stored, and nothing at all before one has — a
-    /// limit nothing has adjusted stands at the rate its category includes
-    /// because that is what Amazon Cognito enforces until the account provisions
-    /// more, which is not the same as the account holding that rate.
-    fn held(self) -> Option<i32> {
-        self.written()
+    /// The rate the limit STANDS at in this state: the rate an adjustment of
+    /// this account stored, and the rate its category includes before one has —
+    /// a limit nothing has adjusted is enforced at the included rate, because
+    /// that is what Amazon Cognito enforces until the account provisions more,
+    /// and that is the rate a read of it publishes.
+    fn held(self, category: &cognito_idp::state::ApiCategory) -> i32 {
+        match self {
+            Self::Unadjusted => category.free_rate,
+            Self::Provisioned(rate) => rate,
+        }
     }
 }
 
@@ -91,7 +92,7 @@ fn positions(default_rate: i32, ceiling: i32) -> Vec<(&'static str, i32)> {
 }
 
 #[tokio::test]
-async fn a_request_is_refused_exactly_when_it_repeats_the_rate_the_account_provisioned() {
+async fn a_request_is_refused_exactly_when_it_asks_for_the_rate_the_limit_stands_at() {
     for category in cognito_idp::state::API_CATEGORIES {
         // The account's range is opened by a granted Service Quotas increase —
         // the only thing that moves that ceiling — so that positions strictly
@@ -143,15 +144,13 @@ async fn a_request_is_refused_exactly_when_it_repeats_the_rate_the_account_provi
                      {standing_reports}, got {reported}"
                 );
 
-                // The rule itself: a request is refused exactly when it repeats
-                // the rate the ACCOUNT has provisioned for the limit; every
-                // other rate of the range is stored and answered as the limit at
-                // that rate, the rate a limit the account holds nothing for
-                // merely includes among them.
-                if standing.held() == Some(*requested) {
+                // The rule itself: a request is refused exactly when it asks
+                // for the rate the limit already STANDS at; every other rate of
+                // the range is stored and answered as the limit at that rate.
+                if standing.held(category) == *requested {
                     assert_refused_as_no_op(
                         &router,
-                        &format!("{case} (repeats the rate the account provisioned)"),
+                        &format!("{case} (asks for the rate the limit stands at)"),
                         category,
                         *requested,
                         &standing_reports,
@@ -185,10 +184,9 @@ async fn reading_the_limit_never_moves_the_rate_it_reports() {
         // A granted increase opens the range, so there is a rate above the one
         // in force for the row below.
         granted_increase(&engine, category, category.free_rate + GRANTED_INCREASE);
-        // The rows below are about the rate the limit stands at, so it is
-        // provisioned at the rate it includes first, which leaves it publishing
-        // exactly that rate, as the reads below assert.
-        provisioned_at_its_included_rate(&router, &case, category).await;
+        // The rows below are about the rate the limit stands at, which on an
+        // account that has adjusted nothing is the rate the category includes,
+        // as the reads below assert.
 
         let unadjusted = unprovisioned(category);
         for read in 1..=READS {
@@ -200,7 +198,7 @@ async fn reading_the_limit_never_moves_the_rate_it_reports() {
         }
 
         // The reads moved nothing, so a write of the included rate asks for the
-        // rate the account provisioned a moment ago and is refused, twice over.
+        // rate the limit still stands at and is refused, twice over.
         for attempt in ["the rate in force", "the rate in force repeated"] {
             assert_refused_as_no_op(
                 &router,

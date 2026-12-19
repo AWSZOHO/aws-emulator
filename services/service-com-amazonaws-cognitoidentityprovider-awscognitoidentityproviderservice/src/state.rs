@@ -4335,10 +4335,10 @@ impl LimitLookupFailure {
 /// Why a requested rate is not one this account can provision for a limit.
 ///
 /// Two of these are a rate OUTSIDE the account's range for the limit. The third
-/// is the rate the account has already PROVISIONED for the limit: an adjustment
-/// to the rate the account itself put in force adjusts nothing, so it is refused
-/// rather than stored again, which is what lets a caller tell a limit that
-/// already stands where it asked from one this call moved.
+/// is the rate the limit already STANDS at: an adjustment to the rate already
+/// in force adjusts nothing, so it is refused rather than stored, which is what
+/// lets a caller tell a limit that already stands where it asked from one this
+/// call moved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RateRefusal {
     /// The requested rate is below the rate the limit includes, which is the
@@ -4347,10 +4347,11 @@ pub enum RateRefusal {
     /// The requested rate is above the account's Service Quotas ceiling for
     /// this limit, so provisioning it would need a quota increase first.
     AboveQuotaCeiling { requested: i32, ceiling: i32 },
-    /// The requested rate is the rate an adjustment of this account has
-    /// provisioned for the limit
-    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::provisioned_api_rate`]),
-    /// so the request asks for no adjustment at all.
+    /// The requested rate is the rate the limit already STANDS at — the rate
+    /// Amazon Cognito enforces for this account, which is what a read of the
+    /// limit publishes as its `ProvisionedLimitValue`
+    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::enforced_api_rate`])
+    /// — so the request asks for no adjustment at all.
     SameAsProvisioned,
 }
 
@@ -4383,8 +4384,7 @@ impl RateRefusal {
             Self::AboveQuotaCeiling { requested, ceiling } => {
                 format!("Requested value {requested} exceeds Service Quota ceiling of {ceiling}")
             }
-            // A request that asks for the rate the account has already
-            // provisioned
+            // A request that asks for the rate the limit already stands at
             // names neither a rate nor a bound: the whole of what the caller
             // has to know is that the limit it asked for is the limit already
             // in force, so the sentence states that relation and nothing about
@@ -4394,9 +4394,9 @@ impl RateRefusal {
     }
 }
 
-/// The one sentence a request for the rate the account has already provisioned
-/// is refused with. It carries no category, no rate and no bound, so it is the
-/// same sentence for every limit and every rate.
+/// The one sentence a request for the rate a limit already stands at is refused
+/// with. It carries no category, no rate and no bound, so it is the same
+/// sentence for every limit and every rate.
 pub const SAME_AS_PROVISIONED_MESSAGE: &str =
     "Requested value is the same as the current provisioned limit";
 
@@ -4496,10 +4496,10 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     ///
     /// A read of this rate does not say WHO put it in force: the rate the
     /// account provisioned and the rate the category includes are reported the
-    /// same way, and nothing on the wire tells them apart — so a caller reading
-    /// a limit cannot tell whether the rate it publishes is one the account
-    /// provisioned ([`Self::provisioned_api_rate`], which is what
-    /// [`Self::set_api_category_limit`] decides a repeated rate on).
+    /// same way, and nothing on the wire tells them apart — and nothing has to,
+    /// because this rate is the one an adjustment is measured against
+    /// ([`Self::set_api_category_limit`]): a request for the rate a read
+    /// publishes adjusts nothing however the limit came to stand there.
     #[must_use]
     pub fn enforced_api_rate(&self, category: &ApiCategory) -> i32 {
         self.provisioned_api_rate(category)
@@ -4518,10 +4518,9 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// the same as the account holding that rate as provisioned.
     ///
     /// Nothing on the wire distinguishes the two, so this is state of the
-    /// account rather than of a response — and it is what an adjustment is
-    /// measured against: asking for the rate the account provisioned adjusts
-    /// nothing, while asking for a rate on a limit the account holds none for
-    /// PROVISIONS it, whichever rate inside the range it asks for.
+    /// account rather than of a response: what an adjustment is measured
+    /// against is the rate in force ([`Self::enforced_api_rate`]), which this
+    /// rate is while the account holds one.
     #[must_use]
     pub fn provisioned_api_rate(&self, category: &ApiCategory) -> Option<i32> {
         self.provisioned_api_rates.get(category.name).copied()
@@ -4573,17 +4572,19 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// ([`Self::api_category_quota_ceiling`]) — "the value must be between the
     /// default limit and your account-level maximum limit in Service Quotas"
     /// (`UpdateProvisionedLimit` in this service's model) — so a caller that asks
-    /// for any rate in that range provisions it, whichever rate the limit stood
-    /// at before. An account that has provisioned NOTHING holds no rate at all
-    /// ([`Self::provisioned_api_rate`]), so the first adjustment of a limit is
-    /// stored whichever rate of the range it asks for, the rate the category
-    /// includes — the rate a read of the limit publishes — among them.
+    /// for any rate in that range moves the limit to it, whichever rate the
+    /// limit stood at before.
     ///
-    /// Only the rate the account has itself PROVISIONED is refused
+    /// The rate the limit already STANDS at is refused
     /// ([`RateRefusal::SameAsProvisioned`]), because such a request asks for no
-    /// adjustment: the limit already stands exactly where the account put it.
-    /// That comparison is made BEFORE the range is examined, so it is the answer
-    /// whatever headroom the account's quota leaves.
+    /// adjustment: the limit is already where it asks for. What it stands at is
+    /// the rate Amazon Cognito ENFORCES for the account
+    /// ([`Self::enforced_api_rate`]) — the rate a read of the limit publishes as
+    /// its `ProvisionedLimitValue`, whether an adjustment put it there or the
+    /// limit still includes it — so a caller that sends a read's own report back
+    /// is told the limit already stands there, however the limit came to stand
+    /// there. That comparison is made BEFORE the range is examined, so it is the
+    /// answer whatever headroom the account's quota leaves.
     ///
     /// A rate OUTSIDE the range is refused on the bound it missed, and every
     /// refused call stores nothing, so the limit a later read reports is the one
@@ -4593,7 +4594,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         category: &ApiCategory,
         requested: i32,
     ) -> Result<LimitType, RateRefusal> {
-        if self.provisioned_api_rate(category) == Some(requested) {
+        if self.enforced_api_rate(category) == requested {
             return Err(RateRefusal::SameAsProvisioned);
         }
         if requested < category.free_rate {

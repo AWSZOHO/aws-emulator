@@ -10,10 +10,9 @@
 //! request whose `RequestedLimitValue` equals the rate `GetProvisionedLimit`
 //! publishes as the limit's `ProvisionedLimitValue` — "the rate that Amazon
 //! Cognito currently enforces for your account" (`LimitType` in the same model) —
-//! is stored the FIRST time, because an account holds no provisioned rate until
-//! an adjustment of its own provisions one, and is refused
-//! `InvalidParameterException` from then on, because it repeats the rate the
-//! account now holds; either way the limit keeps publishing exactly what it
+//! adjusts nothing and is refused `InvalidParameterException`, whether an
+//! adjustment of this account put that rate in force or the limit's category
+//! merely includes it; either way the limit keeps publishing exactly what it
 //! published before.
 //!
 //! What this suite adds to the ones beside it is that the answer FOLLOWS the
@@ -24,11 +23,11 @@
 //!
 //! The rows span what the rule generalises over: the limit (every API category
 //! this account holds, whose published rates differ), where the published rate
-//! came from (the account's first adjustment, at the rate the category includes,
-//! and each of three rates a later adjustment put in force), and how many times
-//! the published value is sent back. The control, which keeps the rule from being
-//! satisfied by refusing everything, is in every row: a rate the limit does not
-//! stand at is stored and read back.
+//! came from (the rate the category includes, on an account that has adjusted
+//! nothing, and each of three rates a later adjustment put in force), and how
+//! many times the published value is sent back. The control, which keeps the rule
+//! from being satisfied by refusing everything, is in every row: a rate the limit
+//! does not stand at is stored and read back.
 //!
 //! The harness — the router that holds the account's quota state, the two calls,
 //! the rendering of a limit and the granted Service Quotas increase — is the one
@@ -38,8 +37,8 @@
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
 
 use super::provisioned_limit_reapply::{
-    assert_refused_as_no_op, assert_stored, granted_increase, provisioned_at_its_included_rate,
-    rate_in_force, read_back, rendered, router_and_engine, unprovisioned, GRANTED_INCREASE,
+    assert_refused_as_no_op, assert_stored, granted_increase, rate_in_force, read_back, rendered,
+    router_and_engine, unprovisioned, GRANTED_INCREASE,
 };
 
 /// How many times the published value is sent back: more than once, so the
@@ -48,12 +47,11 @@ use super::provisioned_limit_reapply::{
 const ATTEMPTS: usize = 3;
 
 #[tokio::test]
-async fn the_published_rate_is_refused_once_the_account_has_provisioned_it() {
+async fn the_published_rate_is_refused_on_an_account_that_has_adjusted_nothing() {
     // The flow of a reconciler, a console apply or an IaC convergence loop that
     // has made no call of its own yet: read the limit, then ask for exactly the
-    // rate the read published. The account has provisioned nothing, so that
-    // request PROVISIONS the published rate — and from then on every request for
-    // that rate is refused, as often as it is sent, with the limit publishing
+    // rate the read published. The limit already stands there, so every request
+    // for that rate is refused, as often as it is sent, with the limit publishing
     // exactly what it published before. One account per row, each freshly
     // mounted.
     for category in cognito_idp::state::API_CATEGORIES {
@@ -68,16 +66,6 @@ async fn the_published_rate_is_refused_once_the_account_has_provisioned_it() {
              includes, got {published}"
         );
         let in_force = rate_in_force(&case, &published);
-
-        // The first request for the published rate is the adjustment that
-        // provisions it, and it leaves the limit publishing that same rate.
-        provisioned_at_its_included_rate(&router, &case, category).await;
-        let after = read_back(&router, &format!("{case} (after the apply)"), category.name).await;
-        assert_eq!(
-            after, published,
-            "case {case:?}: provisioning the published rate must leave the limit publishing it, \
-             got {after}"
-        );
 
         for attempt in 1..=ATTEMPTS {
             assert_refused_as_no_op(
@@ -107,15 +95,6 @@ async fn the_gate_follows_the_published_rate_as_adjustments_move_it() {
         // above the rate the category includes, so it is what gives these rows
         // a rate to move the limit to.
         let ceiling = granted_increase(&engine, category, category.free_rate + GRANTED_INCREASE);
-        // The rows below are all about the rate the limit stands at, so it is
-        // first provisioned at the rate it includes — which leaves it publishing
-        // exactly that rate.
-        provisioned_at_its_included_rate(
-            &router,
-            &format!("{} before the steps", category.name),
-            category,
-        )
-        .await;
 
         // Where each step moves the limit after sending the published rate back:
         // one step above the rate the category includes, the midpoint of the

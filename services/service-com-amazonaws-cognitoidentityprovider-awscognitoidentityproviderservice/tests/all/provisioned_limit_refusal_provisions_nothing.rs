@@ -9,23 +9,22 @@
 //! account-level maximum limit in Service Quotas" (this service's model), so a
 //! request that is REFUSED sets nothing — it provisions no rate for the limit,
 //! just as it stores none. What the no-adjustment refusal is decided against is
-//! the rate the ACCOUNT has PROVISIONED for the limit, so on a limit whose only
-//! earlier requests were refused the account still holds no rate: the first
-//! request for a rate inside the range — the rate a read publishes as
+//! the rate the limit STANDS at — what a read publishes as
 //! `ProvisionedLimitValue`, "the rate that Amazon Cognito currently enforces for
-//! your account" (`LimitType` in the same model), among them — is that limit's
-//! initial provisioning and is accepted with the whole limit at that rate. Only
-//! after it does repeating that rate adjust nothing, and the quota refusal — a
-//! rate above the account's Service Quotas ceiling,
-//! `ServiceQuotaExceededException` — is reachable behind it and leaves the rate
+//! your account" (`LimitType` in the same model) — so on a limit whose only
+//! earlier requests were refused that rate is still the one the read published:
+//! a request for it adjusts nothing, while a rate inside the range beside it is
+//! stored. The quota refusal — a rate above the account's Service Quotas
+//! ceiling, `ServiceQuotaExceededException` — leaves the rate
 //! in force untouched.
 //!
 //! What this suite adds to the ones beside it is the state a REFUSAL leaves: a
 //! read cannot tell a limit the account has provisioned at the rate its category
 //! includes from one the account has provisioned nothing on, because both
-//! publish that same rate, so the only way to observe that a refused request
-//! fabricated no provisioning is to ask for the published rate afterwards and
-//! see it accepted. Every row here puts one or two refused requests BEFORE the
+//! publish that same rate — and a request for the rate either one publishes is
+//! refused as no adjustment, so what a refusal has to leave behind is the limit
+//! exactly where it stood. Every row here puts one or two refused requests
+//! BEFORE the
 //! apply; the control row puts none, which is what keeps the rule from being
 //! satisfied by accepting everything.
 //!
@@ -113,9 +112,10 @@ async fn assert_each_refused(
 }
 
 /// The whole invariant for one freshly mounted account: the refused requests of
-/// `refused` provision nothing, so the rate the read publishes is still provisioned
-/// by the first request for it, asking for it again is refused as no adjustment,
-/// and the quota refusal behind it leaves the rate in force alone.
+/// `refused` provision nothing, so the limit still stands at the rate the read
+/// published, asking for that rate is refused as no adjustment, the quota
+/// refusal behind it leaves the rate in force alone, and a rate the account's
+/// headroom reaches is still stored.
 async fn assert_refusals_provision_nothing(
     router: &MultiServiceRouter,
     case: &str,
@@ -137,35 +137,19 @@ async fn assert_refusals_provision_nothing(
     assert_each_refused(router, case, category, refused, &published).await;
 
     // The apply a reconciler makes: ask for exactly the rate the read published.
-    // The refusals above provisioned nothing, so this is still the account's
-    // FIRST adjustment of the limit — it provisions that rate, leaving the limit
-    // publishing exactly what it published.
-    assert_stored(
-        router,
-        &format!("{case} (the apply of the published rate)"),
-        category,
-        current,
-    )
-    .await;
-    let after = read_back(router, &format!("{case} (after the apply)"), category.name).await;
-    assert_eq!(
-        after, published,
-        "case {case:?}: provisioning the published rate must leave the limit publishing it, got \
-         {after}"
-    );
-
-    // And the account now holds that rate, so asking for it again adjusts
-    // nothing and is refused.
+    // The refusals above provisioned nothing, so the limit still stands exactly
+    // there — and a request for the rate a limit stands at adjusts nothing, so it
+    // is refused with the limit publishing exactly what it published.
     assert_refused_as_no_op(
         router,
-        &format!("{case} (the rate the account now holds, asked for again)"),
+        &format!("{case} (the apply of the published rate)"),
         category,
         current,
         &published,
     )
     .await;
 
-    // What the accepted apply makes reachable: a rate past the account's
+    // What the refusals above leave reachable: a rate past the account's
     // ceiling is the quota refusal, and it leaves the rate in force alone.
     let (status, payload) = provision(router, category.name, FAR_PAST_ANY_CEILING).await;
     assert_eq!(
@@ -193,16 +177,29 @@ async fn assert_refusals_provision_nothing(
         "case {case:?}: the quota refusal must leave the rate in force at {current}, got \
          {unchanged}"
     );
+
+    // The control, which keeps the rule from being satisfied by refusing
+    // everything: where the account's quota leaves headroom above the rate in
+    // force, the rate one step above it is an adjustment and is stored.
+    if ceiling > current {
+        assert_stored(
+            router,
+            &format!("{case} (one step above the rate in force)"),
+            category,
+            current + 1,
+        )
+        .await;
+    }
 }
 
 #[tokio::test]
-async fn a_refused_request_provisions_nothing_so_the_published_rate_is_still_accepted() {
+async fn a_refused_request_provisions_nothing_so_the_limit_still_stands_where_it_stood() {
     // The account's own range, where no increase has been granted: the ceiling
     // is the rate the limit includes, so that rate is the only one the range
     // holds and every rate above or below it is refused. The rows differ along
     // which bound the refused requests miss, how far past it they reach, and how
     // many of them precede the apply; the first row has none, so the apply is
-    // asserted accepted with and without a refusal before it.
+    // asserted with and without a refusal before it.
     for category in cognito_idp::state::API_CATEGORIES {
         let included = category.free_rate;
         // With no increase recorded, the account's ceiling for the limit is the
@@ -237,7 +234,7 @@ async fn a_refused_request_provisions_nothing_so_the_published_rate_is_still_acc
 
         for (position, refused) in rows {
             // One account per row, so the apply really is this account's first
-            // accepted request for the limit.
+            // request for the limit.
             let (router, _engine) = router_and_engine();
             let case = format!("{} with {position} (ceiling {ceiling})", category.name);
             assert_refusals_provision_nothing(&router, &case, category, ceiling, &refused).await;
@@ -249,8 +246,8 @@ async fn a_refused_request_provisions_nothing_so_the_published_rate_is_still_acc
 async fn a_granted_increase_does_not_change_what_a_refused_request_leaves_behind() {
     // The same invariant on a range a granted Service Quotas increase opened,
     // where the refused rates sit past the RAISED ceiling and below the included
-    // rate: the apply of the published rate is still the account's first
-    // adjustment, so it is accepted whatever headroom the account has.
+    // rate: the apply of the published rate still adjusts nothing and the rate
+    // above it is still stored, whatever headroom the account has.
     for category in cognito_idp::state::API_CATEGORIES {
         let included = category.free_rate;
         let ceiling = included + GRANTED_INCREASE;

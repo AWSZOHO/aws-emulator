@@ -14,11 +14,10 @@
 //! shape), which is the rate the last accepted adjustment stored and otherwise
 //! the rate the limit includes at no additional cost, so the reported rate is
 //! never below the same answer's `FreeLimitValue` and a reader learns the rate in
-//! force from that member alone. An adjustment is accepted unless it repeats a
-//! rate the ACCOUNT has provisioned for the limit — and an account holds none
-//! until an adjustment of its own provisions one — so the first adjustment of a
-//! limit no adjustment has moved stores the rate it asks for even where that is
-//! the rate the limit includes. A REFUSED adjustment stores nothing, so it moves
+//! force from that member alone. An adjustment is accepted unless it asks for
+//! the rate the limit already STANDS at — whichever of the two put it there — so
+//! a request for the rate a read of the limit published adjusts nothing. A
+//! REFUSED adjustment stores nothing, so it moves
 //! no member of any limit, and a read moves none either.
 //!
 //! The sibling tables (`provisioned_limits.rs`, `provisioned_limit_enforced_rate.rs`)
@@ -246,14 +245,12 @@ async fn every_limit_answers_all_three_required_members_through_a_drawn_sequence
             ceilings.insert(category.name, ceiling);
         }
 
-        // The fold of the sequence so far: the rate this account HOLDS for a
-        // limit, or `None` while it holds none. It starts at none for every
-        // limit — an account has provisioned nothing until an adjustment of its
-        // own does, and a limit holding none stands at the rate its category
-        // includes because that is what Amazon Cognito enforces until the
-        // account provisions more.
-        let mut provisioned: BTreeMap<&str, Option<i32>> =
-            categories.iter().map(|c| (c.name, None)).collect();
+        // The fold of the sequence so far: the rate each limit STANDS at. It
+        // starts at the rate the limit's category includes for every limit,
+        // because that is what Amazon Cognito enforces until the account
+        // provisions more.
+        let mut in_force_rates: BTreeMap<&str, i32> =
+            categories.iter().map(|c| (c.name, c.free_rate)).collect();
 
         // The state every account starts in, before a single adjustment: each
         // limit is enforced at the rate it includes, reported as a whole limit.
@@ -271,16 +268,13 @@ async fn every_limit_answers_all_three_required_members_through_a_drawn_sequence
             let category = &categories[*limit_index];
             let ceiling = ceilings[category.name];
             let (position, requested) = rate_positions(category)[*position_index];
-            let held = provisioned[category.name];
 
             // What the rule says this adjustment is, decided before it is sent:
-            // a rate the ACCOUNT already holds for the limit — a rate an earlier
-            // step of this sequence provisioned — adjusts nothing, and
+            // a rate the limit already STANDS at adjusts nothing, and
             // otherwise the rate is placed against the bounds of the account's
-            // range, the rate a limit the account holds none for merely includes
-            // among the rates it stores.
-            let in_force = held.unwrap_or(category.free_rate);
-            let expectation = if held == Some(requested) {
+            // range.
+            let in_force = in_force_rates[category.name];
+            let expectation = if requested == in_force {
                 Expected::NoOp
             } else if requested < category.free_rate {
                 Expected::BelowIncluded
@@ -291,7 +285,7 @@ async fn every_limit_answers_all_three_required_members_through_a_drawn_sequence
             };
             let case = format!(
                 "{setup} step {step_index}: {} asked for {requested} ({position}, ceiling \
-                 {ceiling}, in force {in_force}, held {held:?}) — expected {expectation:?}",
+                 {ceiling}, in force {in_force}) — expected {expectation:?}",
                 category.name
             );
 
@@ -312,7 +306,7 @@ async fn every_limit_answers_all_three_required_members_through_a_drawn_sequence
                         category,
                         requested,
                     );
-                    provisioned.insert(category.name, Some(requested));
+                    in_force_rates.insert(category.name, requested);
                 }
                 Expected::NoOp => assert_eq!(
                     (
@@ -365,7 +359,7 @@ async fn every_limit_answers_all_three_required_members_through_a_drawn_sequence
             for other in categories {
                 let case = format!("{case} (reading {} back)", other.name);
                 let reported = read_back(&router, &case, other.name).await;
-                let in_force = provisioned[other.name].unwrap_or(other.free_rate);
+                let in_force = in_force_rates[other.name];
                 assert_reports(&case, &reported, other, in_force);
 
                 // The read is a pure report: reading again answers the same

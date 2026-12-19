@@ -7,14 +7,13 @@
 //! The rule under test: `UpdateProvisionedLimit` "sets the provisioned limit for
 //! a specific API category. The value must be between the default limit and your
 //! account-level maximum limit in Service Quotas" (this service's model), so a
-//! rate inside the account's range for the limit is stored
-//! and answered as the limit's `ProvisionedLimitValue`. An account holds no
-//! provisioned rate until an adjustment of its own provisions one, so the FIRST
-//! write of the rate a read reported lands — and from then on that rate is the
-//! one the account holds, which a further write of it adjusts nothing by and is
-//! refused `InvalidParameterException` with the one sentence that states the
-//! relation and no value, while the limit stays where it stands. A rate outside
-//! the range is refused on
+//! rate inside the account's range for the limit that MOVES the limit is stored
+//! and answered as the limit's `ProvisionedLimitValue`. The rate the limit
+//! already stands at — the rate a read publishes as that same member, whether an
+//! adjustment put it there or the category merely includes it — moves nothing,
+//! so a write of it is refused `InvalidParameterException` with the one sentence
+//! that states the relation and no value, while the limit stays where it stands.
+//! A rate outside the range is refused on
 //! the bound it missed: above the ceiling with `ServiceQuotaExceededException`,
 //! below the included rate with `InvalidParameterException`. Every refused
 //! request stores nothing, so the limit a later read reports is the one that was
@@ -195,25 +194,9 @@ pub async fn assert_stored(
     );
 }
 
-/// Bring the account to HOLDING `category`'s limit at the rate it INCLUDES,
-/// which is the rate a read of a limit no adjustment has moved publishes: the
-/// included rate is inside the account's range, so the request provisions it and
-/// the limit publishes exactly the rate it published before — the state a repeat
-/// of the rate a read reports is measured against.
-///
-/// Shared with every sibling suite that measures a repeat against the rate a
-/// read reports, so the step has one home in this test crate.
-pub async fn provisioned_at_its_included_rate(
-    router: &MultiServiceRouter,
-    case: &str,
-    category: &cognito_idp::state::ApiCategory,
-) {
-    assert_stored(router, case, category, category.free_rate).await;
-}
-
-/// Assert that asking `category` for `requested` — the rate the ACCOUNT has
-/// provisioned for the limit — is refused as a request that adjusts nothing, and
-/// leaves the limit reporting `expected`.
+/// Assert that asking `category` for `requested` — the rate the limit already
+/// STANDS at — is refused as a request that adjusts nothing, and leaves the
+/// limit reporting `expected`.
 pub async fn assert_refused_as_no_op(
     router: &MultiServiceRouter,
     case: &str,
@@ -233,7 +216,7 @@ pub async fn assert_refused_as_no_op(
             "InvalidParameterException",
             SAME_AS_PROVISIONED_MESSAGE.to_string()
         ),
-        "case {case:?}: asking for the rate the account has provisioned ({requested}) must \
+        "case {case:?}: asking for the rate the limit stands at ({requested}) must \
          be refused as no adjustment, got {status} with {payload}"
     );
     let reported = read_back(router, case, category.name).await;
@@ -244,16 +227,15 @@ pub async fn assert_refused_as_no_op(
 }
 
 #[tokio::test]
-async fn the_rate_the_account_provisioned_is_refused_once_its_first_write_has_landed() {
+async fn the_rate_a_read_reports_is_refused_from_the_first_write_of_it() {
     // The flow a client converging on a configuration runs: read the limit and
-    // send back the rate it reported. The account has provisioned nothing, so
-    // that FIRST write provisions the reported rate; from then on every write of
-    // it adjusts nothing and is refused, leaving the limit exactly where the
-    // read found it. The rows vary the
-    // width of the account's range — none, so the rate in force is both bounds
-    // at once, and one a granted increase opened — and run every API category
-    // this account holds through both, so the rule is asserted over limits with
-    // different included rates rather than over one.
+    // send back the rate it reported. That rate is the one the limit already
+    // stands at, so the write adjusts nothing and is refused from the very first
+    // attempt, leaving the limit exactly where the read found it. The rows vary
+    // the width of the account's range — none, so the rate in force is both
+    // bounds at once, and one a granted increase opened — and run every API
+    // category this account holds through both, so the rule is asserted over
+    // limits with different included rates rather than over one.
     for increase in [0, GRANTED_INCREASE] {
         for category in cognito_idp::state::API_CATEGORIES {
             let (router, engine) = router_and_engine();
@@ -279,20 +261,10 @@ async fn the_rate_the_account_provisioned_is_refused_once_its_first_write_has_la
                  includes, got {requested}"
             );
 
-            // The account has to HOLD the rate the read reported before a
-            // repeat of it can be measured: the first request for it provisions
-            // it, and the limit publishes exactly what the read above reported.
-            provisioned_at_its_included_rate(&router, &case, category).await;
-            let published = read_back(&router, &case, category.name).await;
-            assert_eq!(
-                published, baseline,
-                "case {case:?}: provisioning the rate the limit already includes must leave the \
-                 limit publishing what it published, got {published}"
-            );
-
-            // Writing that rate back is refused from the very first repeat: the
-            // account now holds exactly that rate, so the request adjusts
-            // nothing.
+            // Writing that rate back is refused from the very first attempt:
+            // the limit already stands exactly there, so the request adjusts
+            // nothing — and a refusal stores nothing, so the attempt after it is
+            // measured against the same limit.
             for attempt in 0..=REPEATS {
                 let case = format!("{case} (write {attempt} of the reported rate)");
                 assert_refused_as_no_op(&router, &case, category, requested, &baseline).await;

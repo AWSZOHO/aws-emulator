@@ -8,25 +8,25 @@
 //! The rule under test: `UpdateProvisionedLimit` "sets the provisioned limit for
 //! a specific API category. The value must be between the default limit and your
 //! account-level maximum limit in Service Quotas" (this service's model), and the
-//! rate a request is measured against is the rate the ACCOUNT has provisioned.
-//! An account has provisioned nothing until an adjustment of its own does — a
-//! limit nothing has adjusted is merely ENFORCED at the rate its category
+//! rate a request is measured against is the rate the limit STANDS at.
+//! A limit nothing has adjusted stands at the rate its category
 //! includes, which `LimitType` reports both as "the default (free) limit value …
 //! the rate included at no additional cost" and as "the rate that Amazon Cognito
 //! currently enforces for your account" (this service's model) — so the account's
-//! first request for the rate a read publishes asks for the floor of the range
-//! and is STORED, with the limit publishing exactly what it published before, and
-//! only the request after it repeats a rate the account holds and is refused.
-//! That holds for EVERY category: no limit of this service is one whose first
-//! request for the published rate is refused.
+//! first request for the rate a read publishes asks for where the limit already
+//! stands, adjusts nothing and is REFUSED, with the limit publishing exactly what
+//! it published before, while a rate of the range the limit does not stand at is
+//! stored.
+//! That holds for EVERY category: no limit of this service is one whose request
+//! for the published rate is served.
 //!
 //! What this suite adds to the ones beside it is that it drives the FIRST request
 //! of a fresh account for every API category this account holds, each from its
 //! own mounted emulator, with the catalogue of categories written out here rather
 //! than read off the service so the rows assert the rule instead of restating the
-//! code. The control, which keeps the rule from being satisfied by accepting
-//! everything, is the refusal of the repeat in every row, plus the sibling
-//! suites' bound refusals.
+//! code. The control, which keeps the rule from being satisfied by refusing
+//! everything, is the adjustment the second test stores for every category, plus
+//! the sibling suites' bound refusals.
 //!
 //! The harness — the router that holds the account's quota state, the two calls,
 //! the rendering of a limit and the granted increase — is the one
@@ -36,8 +36,8 @@
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
 
 use super::provisioned_limit_reapply::{
-    assert_refused_as_no_op, assert_stored, granted_increase, provision, rate_in_force, read_back,
-    rendered, router_and_engine, unprovisioned, GRANTED_INCREASE,
+    assert_refused_as_no_op, assert_stored, granted_increase, rate_in_force, read_back, rendered,
+    router_and_engine, unprovisioned, GRANTED_INCREASE,
 };
 
 /// The API categories this account holds a request-rate limit for, written out
@@ -67,7 +67,7 @@ fn category(name: &str) -> &'static cognito_idp::state::ApiCategory {
 }
 
 #[tokio::test]
-async fn the_first_request_for_the_published_rate_is_served_for_every_limit() {
+async fn the_first_request_for_the_published_rate_is_refused_for_every_limit() {
     for name in CATEGORIES {
         // One account per row, each freshly mounted, so the request really is
         // this account's first for the limit.
@@ -86,37 +86,31 @@ async fn the_first_request_for_the_published_rate_is_served_for_every_limit() {
         );
         let current = rate_in_force(&case, &published);
 
-        let (status, payload) = provision(&router, name, current).await;
-        assert_eq!(
-            (status, payload.get("Limit")),
-            (200, Some(&rendered(category, current))),
-            "case {case:?}: the floor of the account's range is a rate it may provision, so the \
-             request is served with the whole limit at it, got {status} with {payload}"
-        );
+        // The limit already stands at that rate, so the request adjusts nothing
+        // and is refused — in this row and in every row after it — leaving the
+        // limit standing exactly where the read found it, with every member it
+        // published before.
+        for attempt in ["asked for first", "asked for again"] {
+            assert_refused_as_no_op(
+                &router,
+                &format!("{case} ({attempt})"),
+                category,
+                current,
+                &published,
+            )
+            .await;
+        }
 
-        // The answer leaves the limit standing exactly where the read found it,
-        // with every member it published before.
         let after = read_back(&router, &format!("{case} (afterwards)"), name).await;
         assert_eq!(
             after, published,
             "case {case:?}: the limit must stand at {current}, got {after}"
         );
-
-        // And the account now holds that rate, so the request after it adjusts
-        // nothing and is refused in every row.
-        assert_refused_as_no_op(
-            &router,
-            &format!("{case} (asked for again)"),
-            category,
-            current,
-            &published,
-        )
-        .await;
     }
 }
 
 #[tokio::test]
-async fn every_limit_takes_an_adjustment_to_a_rate_the_account_does_not_hold() {
+async fn every_limit_takes_an_adjustment_to_a_rate_it_does_not_stand_at() {
     // The other half of the rule: a rate of the range the limit does NOT stand
     // at MOVES it, and is stored, read back and then refused when it is
     // repeated. A granted Service Quotas increase — the only thing that moves
