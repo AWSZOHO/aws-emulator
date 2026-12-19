@@ -86,6 +86,11 @@ const MISSING_TOKEN: &str = "Missing Authentication Token";
 /// harness fabricates is, since the emulator issued none of them.
 const INVALID_TOKEN: &str = "The security token included in the request is invalid.";
 
+/// The sentence an `AWS_IAM` method's caller is refused with when its credential SCOPE names
+/// a Region the endpoint it reached does not answer for — fixed text naming no Region at all,
+/// terminated with the space this endpoint terminates a credential-scope sentence with.
+const MISREGIONED_CREDENTIAL: &str = "Credential should be scoped to a valid region. ";
+
 /// The body the `MOCK` route open to everyone answers.
 const OPEN_BODY: &str = r#"{"served":"open"}"#;
 
@@ -352,10 +357,11 @@ async fn every_signed_invoke_of_a_deployed_stage_is_answered_by_the_stage() {
             answer: Answer::Gateway(403, INVALID_TOKEN),
         },
         Row {
-            // The emulator's own verifier does not tell a scope naming another REGION from a
-            // credential it holds no secret for — both reach this plane as one refusal — so
-            // this row asserts the sentence that refusal states rather than a
-            // region-specific one of AWS's.
+            // A credential SCOPE addresses an endpoint by its Region as much as by its
+            // signing name, and that element is read off the request rather than from the
+            // credential store — so a scope naming a Region this endpoint does not answer for
+            // is refused as a mis-scoped credential, before the secret behind the access key
+            // id is asked about at all.
             case: "the same, with a credential scope naming another Region",
             verb: "GET",
             path: "/beta/backend",
@@ -364,7 +370,7 @@ async fn every_signed_invoke_of_a_deployed_stage_is_answered_by_the_stage() {
                 session: false,
             },
             addressing: Addressing::OwnHost,
-            answer: Answer::Gateway(403, INVALID_TOKEN),
+            answer: Answer::Gateway(403, MISREGIONED_CREDENTIAL),
         },
         Row {
             case: "the same, reached as a presigned URL carrying its credential in the query",

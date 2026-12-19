@@ -147,6 +147,9 @@ pub(crate) async fn performed<Eng: Send + Sync + 'static>(
             // The stage that onward request reaches serves a request of its own, so what IT
             // records about it is that request's own too ([`super::recorded_segment`]).
             let mut onward_traced: Option<super::trace_context::Recording> = None;
+            // What the reached stage's own release asks for about compression belongs to that
+            // request, not to this simulation, which reports an uncompressed answer.
+            let mut onward_compression: Option<usize> = None;
             let reached = super::serve_resolved(
                 engine,
                 &onward,
@@ -156,9 +159,13 @@ pub(crate) async fn performed<Eng: Send + Sync + 'static>(
                 super::ServedRecords {
                     logs: &mut onward_recorded,
                     traced: &mut onward_traced,
+                    compression_threshold: &mut onward_compression,
                 },
                 // A simulated call arrived over no connection, so it was delivered through
                 // no interface VPC endpoint for the reached stage's policy to be decided on.
+                None,
+                // The onward request IS the request this hop sends: nothing of it was
+                // decoded on the way here.
                 None,
             )
             .await;

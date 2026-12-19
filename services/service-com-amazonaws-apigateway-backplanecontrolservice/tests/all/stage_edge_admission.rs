@@ -416,3 +416,259 @@ async fn a_response_past_the_minimum_compression_size_is_served_under_the_accept
         );
     }
 }
+
+/// `UpdateRestApi` replacing one api-level member, which is how a developer changes a setting
+/// on an api that already has a deployed stage.
+async fn replace_member(gateway: &Gateway, api: &str, path: &str, value: Option<&str>) {
+    let operation = match value {
+        Some(value) => json!({ "op": "replace", "path": path, "value": value }),
+        None => json!({ "op": "remove", "path": path }),
+    };
+    let answer = gateway
+        .call(
+            "PATCH",
+            &format!("/restapis/{api}"),
+            Some(json!({ "patchOperations": [operation] })),
+        )
+        .await;
+    assert_eq!(
+        answer.status, 200,
+        "case UpdateRestApi({path} = {value:?}): expected 200, got {} with {:?}",
+        answer.status, answer.body
+    );
+}
+
+#[tokio::test]
+async fn an_api_level_setting_reaches_a_deployed_stage_only_at_the_next_deployment() {
+    // "A Deployment resource is a snapshot of your REST API configuration" (`Deployment`), so
+    // every api-level member a stage serves by is the one the deployment it points at
+    // captured: a change to one is served only once the api is deployed again. The member
+    // this case drives is `minimumCompressionSize`, whose effect a client can read straight
+    // off the answer.
+    let gateway = Gateway::new();
+    let (api, root) = create_api_with(&gateway, "redeploy-settings", json!({})).await;
+    // Long enough to be over every threshold a row sets, and compressible.
+    let served = format!(r#"{{"filler":"{}"}}"#, "compress-me ".repeat(300));
+    mock_route(&gateway, &api, &root, "report", &served).await;
+    deploy(&gateway, &api, STAGE).await;
+
+    /// What one step does to the api's own records before it reads the stage again.
+    enum Change {
+        /// Nothing: the step only deploys and reads.
+        None,
+        /// `minimumCompressionSize` replaced with this value.
+        Set(&'static str),
+        /// `minimumCompressionSize` removed, which disables compression.
+        Removed,
+    }
+
+    /// One step of the walk: what the api-level member is changed to, whether the api is
+    /// deployed again after the change, and the coding the stage then serves under.
+    struct Step {
+        name: &'static str,
+        change: Change,
+        redeploy: bool,
+        expected_encoding: Option<&'static str>,
+    }
+
+    // The rows walk the rule in both directions — a setting ENABLED and a setting REMOVED —
+    // each read before and after the deployment that captures it, so what the stage serves
+    // changes at the deployment and never at the change.
+    let steps = [
+        Step {
+            name: "compression enabled, before any new deployment",
+            change: Change::Set("0"),
+            redeploy: false,
+            expected_encoding: None,
+        },
+        Step {
+            name: "the same setting, after the api is deployed again",
+            change: Change::None,
+            redeploy: true,
+            expected_encoding: Some("gzip"),
+        },
+        Step {
+            name: "compression removed, before any new deployment",
+            change: Change::Removed,
+            redeploy: false,
+            expected_encoding: Some("gzip"),
+        },
+        Step {
+            name: "the removal, after the api is deployed again",
+            change: Change::None,
+            redeploy: true,
+            expected_encoding: None,
+        },
+    ];
+    for step in steps {
+        match step.change {
+            Change::None => {}
+            Change::Set(threshold) => {
+                replace_member(&gateway, &api, "/minimumCompressionSize", Some(threshold)).await;
+            }
+            Change::Removed => {
+                replace_member(&gateway, &api, "/minimumCompressionSize", None).await;
+            }
+        }
+        if step.redeploy {
+            deploy(&gateway, &api, STAGE).await;
+        }
+        let answered = invoke_bytes(
+            &gateway,
+            &api,
+            "POST",
+            &format!("/{STAGE}/report"),
+            &[
+                ("content-type", "application/json"),
+                ("accept-encoding", "gzip, deflate"),
+            ],
+            Bytes::new(),
+        )
+        .await;
+        assert_eq!(
+            answered.status, 200,
+            "case {:?}: expected 200, got {} with {:?}",
+            step.name,
+            answered.status,
+            answered.text()
+        );
+        assert_eq!(
+            answered.header("content-encoding"),
+            step.expected_encoding,
+            "case {:?}: expected Content-Encoding {:?}, got {:?}",
+            step.name,
+            step.expected_encoding,
+            answered.header("content-encoding")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_payload_that_does_not_decode_under_its_declared_coding_is_refused() {
+    // The endpoint decodes a request payload under the content codings it also serves an
+    // answer under — `gzip`, `deflate` and `identity`, the encodings API Gateway's own
+    // payload-compression documentation names — so a payload that declares one of them and
+    // is not encoded under it cannot be decoded at all and is refused `415` with an EMPTY
+    // body, before anything of the api is read — and so is a request declaring a coding the
+    // endpoint does not decode at all. A payload that DOES decode reaches the
+    // integration decoded, which is what this route echoes back.
+    let gateway = Gateway::new();
+    let (api, root) = create_api_with(&gateway, "request-decoding", json!({})).await;
+    let resource = resource_under(&gateway, &api, &root, "report").await;
+    put_method(
+        &gateway,
+        &api,
+        &resource,
+        "POST",
+        json!({ "authorizationType": "NONE" }),
+    )
+    .await;
+    // The MOCK's request template reads a member OF THE METHOD REQUEST's own payload, so
+    // what the integration was given is readable off the answer: a payload the endpoint did
+    // not decode renders no member at all.
+    put_integration(
+        &gateway,
+        &api,
+        &resource,
+        "POST",
+        json!({
+            "type": "MOCK",
+            "requestTemplates": {
+                "application/json": r#"{"statusCode": 200, "echo": $input.json('$.order')}"#,
+            },
+        }),
+    )
+    .await;
+    method_response(&gateway, &api, &resource, "POST", "200", json!({})).await;
+    integration_response(
+        &gateway,
+        &api,
+        &resource,
+        "POST",
+        "200",
+        json!({ "responseTemplates": { "application/json": "$input.body" } }),
+    )
+    .await;
+    deploy(&gateway, &api, STAGE).await;
+
+    /// `plain` as the gzip framing writes it.
+    fn gzipped(plain: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut encoder, plain).expect("the encoder takes bytes");
+        encoder.finish().expect("the encoder finishes")
+    }
+
+    /// `plain` as the zlib framing of `deflate` writes it.
+    fn deflated(plain: &[u8]) -> Vec<u8> {
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut encoder, plain).expect("the encoder takes bytes");
+        encoder.finish().expect("the encoder finishes")
+    }
+
+    let plain = br#"{"order":"1"}"#.to_vec();
+    /// What the integration echoes for a payload the endpoint handed it decoded.
+    const ECHOED: &str = r#"{"statusCode": 200, "echo": "1"}"#;
+    // Rows differ along what the rule generalises over: WHICH coding the request declares,
+    // and whether the payload really is that coding — encoded under the declared coding,
+    // encoded under the other one, not encoded at all, truncated, and a coding this endpoint
+    // decodes nothing for.
+    let cases: [(&str, Option<&str>, Vec<u8>, u16); 9] = [
+        ("no coding declared", None, plain.clone(), 200),
+        ("identity over plain bytes", Some("identity"), plain.clone(), 200),
+        ("gzip over gzip bytes", Some("gzip"), gzipped(&plain), 200),
+        ("deflate over zlib bytes", Some("deflate"), deflated(&plain), 200),
+        ("gzip over plain bytes", Some("gzip"), plain.clone(), 415),
+        ("deflate over plain bytes", Some("deflate"), plain.clone(), 415),
+        ("gzip over deflate bytes", Some("gzip"), deflated(&plain), 415),
+        (
+            "gzip over a truncated gzip stream",
+            Some("gzip"),
+            gzipped(&plain)[..gzipped(&plain).len() - 4].to_vec(),
+            415,
+        ),
+        // A coding the endpoint does not decode at all: there is no payload under it the
+        // endpoint can process, so it is refused like one that does not decode.
+        ("a coding the endpoint does not decode", Some("br"), plain.clone(), 415),
+    ];
+    for (case, declared, payload, expected) in cases {
+        let mut headers: Vec<(&str, &str)> = vec![("content-type", "application/json")];
+        if let Some(declared) = declared {
+            headers.push(("content-encoding", declared));
+        }
+        let answered = invoke_bytes(
+            &gateway,
+            &api,
+            "POST",
+            &format!("/{STAGE}/report"),
+            &headers,
+            Bytes::from(payload),
+        )
+        .await;
+        assert_eq!(
+            answered.status, expected,
+            "case {case:?}: expected {expected}, got {} with {:?}",
+            answered.status,
+            answered.text()
+        );
+        if expected == 415 {
+            // Refused at the edge: the integration never ran, and the refusal carries no
+            // body at all — there is none for the api's own gateway responses to word.
+            assert!(
+                answered.body.is_empty(),
+                "case {case:?}: expected an empty body, got {:?}",
+                answered.text()
+            );
+        } else {
+            // Served: the integration was given the payload the coding stood for, which is
+            // what the member it echoes was read out of.
+            assert_eq!(
+                answered.text(),
+                ECHOED,
+                "case {case:?}: expected the integration to be given the decoded payload, got \
+                 {:?}",
+                answered.text()
+            );
+        }
+    }
+}

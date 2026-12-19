@@ -1231,12 +1231,19 @@ pub async fn serve<Eng: Send + Sync + 'static>(
     // been answered ([`trace_context`]). A stage that is not tracing leaves it empty and
     // records nothing.
     let mut traced: Option<trace_context::Recording> = None;
+    // The response compression the RELEASE this request is served from asks for, filled by
+    // the resolution below from the deployment's own captured `minimumCompressionSize` and
+    // applied to the answer at the funnel ([`compression`]).
+    let mut compression_threshold: Option<usize> = None;
     // The documented payload limit is the ENDPOINT's, and it is answered HERE, before
     // anything the api's own records decide: not the stage, the route, the authorization, the
     // validator or the integration, and not the content coding `minimumCompressionSize` asks
     // for either — so a developer's records cannot change the bytes of a refusal taken before
     // they were read. The bound on the request's own HEADER LINES is the endpoint's in exactly
-    // the same way, and is read beside it ([`oversized_headers`]).
+    // the same way, and is read beside it ([`oversized_headers`]); so is the DECODING of the
+    // payload under the coding the request declared ([`request_decoding`]), which is applied
+    // to the bytes as received and whose refusal is answered with the status alone.
+    let decoding = request_decoding::decoding(req);
     let answered = match oversized_payload(req).or_else(|| oversized_headers(req)) {
         Some(refusal) => {
             tracing::warn!(
@@ -1246,26 +1253,46 @@ pub async fn serve<Eng: Send + Sync + 'static>(
             );
             refusal_response(None, refusal)
         }
-        // COMPRESSED at the one funnel every other outcome reaches, so what the api's
-        // `minimumCompressionSize` asks for applies to a served integration, a cached
-        // response and a gateway refusal alike ([`compression`]).
-        None => compression::compressed(
-            engine,
-            req,
-            serve_resolved(
-                engine,
-                req,
-                ctx,
-                0,
-                &ids,
-                ServedRecords {
-                    logs: &mut recorded,
-                    traced: &mut traced,
-                },
-                None,
-            )
-            .await,
-        ),
+        None => match decoding {
+            request_decoding::Decoding::Refused(refusal) => {
+                tracing::warn!(
+                    "the request's payload does not decode under the content coding it \
+                     declared"
+                );
+                *refusal
+            }
+            // COMPRESSED at the one funnel every other outcome reaches, so what the
+            // `minimumCompressionSize` the served release captured asks for applies to a
+            // served integration, a cached response and a gateway refusal alike
+            // ([`compression`]).
+            //
+            // What the serving is given is the request with its payload DECODED, where the
+            // coding the request declared was one this endpoint undoes; the request AS
+            // RECEIVED travels beside it for the one decision about the bytes the client put
+            // on the wire, which is the SigV4 signature over them.
+            decoded => {
+                let decoded = match &decoded {
+                    request_decoding::Decoding::Decoded(decoded) => Some(decoded.as_ref()),
+                    _as_received => None,
+                };
+                let answered = serve_resolved(
+                    engine,
+                    decoded.unwrap_or(req),
+                    ctx,
+                    0,
+                    &ids,
+                    ServedRecords {
+                        logs: &mut recorded,
+                        traced: &mut traced,
+                        compression_threshold: &mut compression_threshold,
+                    },
+                    None,
+                    decoded.map(|_decoded| req),
+                )
+                .await;
+                compression::compressed(req, compression_threshold, answered)
+            }
+        },
     };
     // BOTH ids are reported on the answer: the request id in the header API Gateway reports a
     // request in, and the extended id in its own, so a client reads the endpoint's own naming
@@ -1315,6 +1342,15 @@ pub async fn serve<Eng: Send + Sync + 'static>(
 /// through, when it is the onward request of a private integration carried over a VPC link
 /// ([`private_delivery`]): `None` for every request that arrived from outside, which is what
 /// keeps the endpoint a call arrived through out of a caller's hands.
+///
+/// `as_received` is the request AS THE CLIENT SENT IT, for a request whose payload this
+/// endpoint DECODED before serving it ([`request_decoding`]), and `None` where `req` is
+/// already that request. It is read by the one decision about the bytes a client put on the
+/// wire — the SigV4 signature over them — and by nothing else.
+// Each argument is a distinct fact of ONE request — the engine, the request, its context, the
+// hop count, its ids, the records it fills, the endpoint it was delivered through and the
+// request as received — and the recursion below passes them on unchanged.
+#[allow(clippy::too_many_arguments)]
 fn serve_resolved<'a, 'c: 'a, Eng: Send + Sync + 'static>(
     engine: &'a Eng,
     req: &'a RtRequest,
@@ -1323,22 +1359,46 @@ fn serve_resolved<'a, 'c: 'a, Eng: Send + Sync + 'static>(
     ids: &'a CallIds,
     records: ServedRecords<'a>,
     delivered_through: Option<&'a str>,
+    as_received: Option<&'a RtRequest>,
 ) -> BoxFuture<'a, RtResponse> {
-    Box::pin(async move { serving(engine, req, ctx, hop, ids, records, delivered_through).await })
+    Box::pin(async move {
+        serving(
+            engine,
+            req,
+            ctx,
+            hop,
+            ids,
+            records,
+            delivered_through,
+            as_received,
+        )
+        .await
+    })
 }
 
-/// The two records SERVING a request fills for the funnel that delivers them off the answer
-/// ([`serve`]): what the stage logs about the request ([`stage_logs::Recorded`]) and what a
-/// stage that is tracing records about it ([`trace_context::Recording`]).
+/// The three records SERVING a request fills for the funnel that finishes it ([`serve`]):
+/// what the stage logs about the request ([`stage_logs::Recorded`]), what a stage that is
+/// tracing records about it ([`trace_context::Recording`]), and the content coding the
+/// answer is served under ([`Self::compression_threshold`]).
 ///
-/// They travel together because they are owed together: both are about a request that was
-/// ANSWERED, so neither can be delivered from inside the serving that computes the answer, and
-/// each hop a request is passed through fills a pair of its own.
+/// They travel together because they are owed together: each is about a request that was
+/// ANSWERED, so none can be delivered or applied from inside the serving that computes the
+/// answer, and each hop a request is passed through fills a set of its own.
 struct ServedRecords<'a> {
     /// What the stage's own access and execution logs are rendered from.
     logs: &'a mut stage_logs::Recorded,
     /// What the stage's own X-Ray segment is recorded from, where it is tracing.
     traced: &'a mut Option<trace_context::Recording>,
+    /// The `minimumCompressionSize` IN FORCE for this request, as a byte count, filled from
+    /// the DEPLOYMENT the stage serves ([`crate::state::DeploymentEntry::minimum_compression_size`])
+    /// once the request has resolved to one; `None` where the request resolved to no
+    /// deployment at all or the captured configuration disables compression.
+    ///
+    /// Carried out to the funnel because that is where the coding is applied
+    /// ([`compression::compressed`]): the threshold is a fact of the RELEASE this request
+    /// was served from, which the response does not carry and which resolving the api a
+    /// second time could not recover.
+    compression_threshold: &'a mut Option<usize>,
 }
 
 /// Submit the X-Ray segment a tracing stage recorded for the request it answered with
@@ -1362,6 +1422,8 @@ async fn recorded_segment(
 
 /// [`serve_resolved`]'s body, written as an ordinary `async fn` so only the recursion
 /// above pays for a box.
+// The same arguments [`serve_resolved`] takes, for the reason stated there.
+#[allow(clippy::too_many_arguments)]
 async fn serving<Eng: Send + Sync + 'static>(
     engine: &Eng,
     req: &RtRequest,
@@ -1370,11 +1432,17 @@ async fn serving<Eng: Send + Sync + 'static>(
     ids: &CallIds,
     records: ServedRecords<'_>,
     delivered_through: Option<&str>,
+    as_received: Option<&RtRequest>,
 ) -> RtResponse {
     let ServedRecords {
         logs: recorded,
         traced,
+        compression_threshold,
     } = records;
+    // The request the SIGNATURE covers: the bytes the client put on the wire, which for a
+    // request whose payload this endpoint decoded is the one it arrived as rather than the
+    // decoded one everything else is served from ([`request_decoding`]).
+    let as_signed = as_received.unwrap_or(req);
     // When this stage began serving the request, which is the instant its own segment reports
     // as the start of the work it covers ([`trace_context`]).
     let serving_started = SystemTime::now();
@@ -1501,6 +1569,17 @@ async fn serving<Eng: Send + Sync + 'static>(
             // only once the api is deployed again
             // ([`crate::state::DeploymentEntry::gateway_responses`]).
             let deployed_responses = &deployment.gateway_responses;
+            // The RESPONSE COMPRESSION this answer is served under, from the same snapshot:
+            // `minimumCompressionSize` is api-level configuration a deployment captures, so
+            // enabling, re-sizing or disabling it reaches this caller only once the api is
+            // deployed again ([`crate::state::DeploymentEntry::minimum_compression_size`]).
+            // Carried out to the funnel that applies it to whatever this serving answers
+            // ([`compression`]); a negative stored value is no byte count and is read as
+            // compression disabled, since the member is "non-negative between 0 and
+            // 10485760".
+            *compression_threshold = deployment
+                .minimum_compression_size
+                .and_then(|size| usize::try_from(size).ok());
             if deployment.disable_execute_api_endpoint && resolved.custom_domain.is_none() {
                 // `disableExecuteApiEndpoint`: "Specifies whether clients can invoke your API
                 // by using the default execute-api endpoint… To require that clients use a
@@ -1541,7 +1620,10 @@ async fn serving<Eng: Send + Sync + 'static>(
                     Some(deployed_responses),
                     unrouted_call::refusal(
                         engine,
-                        req,
+                        // The request the signature covers, since this refusal AUTHENTICATES
+                        // the credential before it decides anything about the principal; its
+                        // other readings are of headers, which decoding leaves alone.
+                        as_signed,
                         ctx,
                         &unrouted_call::Unrouted {
                             region: api.arn_region(),
@@ -1592,7 +1674,14 @@ async fn serving<Eng: Send + Sync + 'static>(
             // refusal: it is the missing-token one the method's own authorization states
             // below ([`authorization_refusal`]).
             if authorization_type == AUTHORIZATION_AWS_IAM && carries_sigv4_credential(req) {
-                if let Some(unauthenticated) = sigv4_authentication::refusal(req, ctx) {
+                if let Some(unauthenticated) = sigv4_authentication::refusal(
+                    as_signed,
+                    ctx,
+                    // The Regions the endpoint this request reached answers for: the api's
+                    // own, beside the Region label the addressed endpoint host spells where
+                    // the addressing spells one.
+                    &served_regions(api.arn_region(), addressed_endpoint_region(req)),
+                ) {
                     tracing::warn!(
                         api_id = %api.id,
                         stage = %stage.stage_name,
@@ -1950,6 +2039,11 @@ async fn serving<Eng: Send + Sync + 'static>(
                 match api_key_admission(
                     &store,
                     api,
+                    // The `apiKeySource` the DEPLOYMENT captured, like every other api-level
+                    // member this plane serves by: moving the source between the header and
+                    // the method's authorizer reaches this caller only once the api is
+                    // deployed again ([`crate::state::DeploymentEntry::api_key_source`]).
+                    deployment.api_key_source.as_deref(),
                     &stage.stage_name,
                     req,
                     authorizer_key.as_deref(),
@@ -2376,6 +2470,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                 // stage it reached, so that stage's segment is submitted for the answer IT
                 // served ([`recorded_segment`]).
                 let mut onward_traced: Option<trace_context::Recording> = None;
+                let mut onward_compression: Option<usize> = None;
                 // The VPC ENDPOINT that onward request ARRIVES through, asked for only now
                 // that there IS one to serve, and with no lock of this service held because
                 // it asks the two services that own those records ([`private_delivery`]):
@@ -2401,8 +2496,15 @@ async fn serving<Eng: Send + Sync + 'static>(
                     ServedRecords {
                         logs: &mut onward_recorded,
                         traced: &mut onward_traced,
+                        // The onward request's answer is this integration's answer, which the
+                        // funnel serving the CLIENT compresses under the configuration the
+                        // client's own release carries; nothing reads this hop's.
+                        compression_threshold: &mut onward_compression,
                     },
                     delivered_through.as_deref(),
+                    // The onward request IS the request this hop sends: nothing of it was
+                    // decoded on the way here.
+                    None,
                 )
                 .await;
                 recorded_segment(ctx, onward_traced.as_ref(), &onward_answered).await;
@@ -3403,30 +3505,36 @@ impl Metered {
 /// The admission the API key a request presents earns at `stage`, or `None` when the
 /// records associate no such key with it.
 ///
-/// WHERE the key is read from is the api's own `apiKeySource`, "the source of the API key
-/// for metering requests according to a usage plan": `HEADER` reads it from
+/// WHERE the key is read from is `api_key_source`, "the source of the API key
+/// for metering requests according to a usage plan" — the api-level member as the DEPLOYMENT
+/// the stage serves captured it, so a change of source reaches a caller only once the api is
+/// deployed again: `HEADER` reads the key from
 /// [`API_KEY_HEADER`], and `AUTHORIZER` reads it from the `usageIdentifierKey` the method's
 /// custom authorizer returned (`authorizer_key`, what that authorization published). So an
 /// api metering by its authorizer never consults the request header, and an api metering by
-/// the header never consults the authorizer: the OTHER source's value admits nothing.
+/// the header never consults the authorizer: the OTHER source's value admits nothing. `None`
+/// is a release that captured no source at all, which is the service's own default
+/// ([`crate::state::DEFAULT_API_KEY_SOURCE`]).
 ///
 /// A key admits the call when it is ENABLED and this api's `stage` is among the stages the
 /// records associate it with — see [`plans_metering`] and `ApiKey$stageKeys` for the two
 /// associations that say so. A value no stored key carries, a disabled key and a key
 /// associated with some other stage are each a key that does not admit the call.
+// Each argument is a distinct fact of ONE metered call: the records, the api and the
+// api-level source its release captured, the stage, the request, what its authorizer
+// published, and the method the call addressed.
+#[allow(clippy::too_many_arguments)]
 fn api_key_admission(
     store: &crate::state::ComAmazonawsApigatewayBackplanecontrolserviceState,
     api: &RestApiEntry,
+    api_key_source: Option<&str>,
     stage: &str,
     req: &RtRequest,
     authorizer_key: Option<&str>,
     resource_path: &str,
     http_method: &str,
 ) -> Option<Metered> {
-    let source = api
-        .api_key_source
-        .as_deref()
-        .unwrap_or(crate::state::DEFAULT_API_KEY_SOURCE);
+    let source = api_key_source.unwrap_or(crate::state::DEFAULT_API_KEY_SOURCE);
     let presented = match source {
         API_KEY_SOURCE_AUTHORIZER => authorizer_key.filter(|key| !key.is_empty())?,
         API_KEY_SOURCE_HEADER => req
@@ -4690,6 +4798,31 @@ fn sigv4_access_key_id(req: &RtRequest) -> Option<String> {
         .filter(|key_id| !key_id.is_empty())
 }
 
+/// The REGION the ENDPOINT this request was addressed on names — the Region label of an
+/// `execute-api` endpoint host ([`endpoint_labels`]) — or `None` for an addressing that
+/// spells no Region at all (the path-style and stage-only forms a client of this emulator
+/// uses, and a custom domain name).
+///
+/// Read beside the api's own Region where a credential SCOPE is held to the endpoint it
+/// addresses ([`sigv4_authentication`]): one endpoint is reached under both spellings, so a
+/// scope naming either names the endpoint the request reached.
+pub(super) fn addressed_endpoint_region(req: &RtRequest) -> Option<&str> {
+    let host = Addressed::of_request(req).host?;
+    endpoint_labels(host).map(|(_first, region)| region)
+}
+
+/// The Regions the endpoint one invoke reached ANSWERS FOR, which is what a credential scope
+/// is held to ([`sigv4_authentication::refusal`]): the api's own Region, and the Region label
+/// of the addressed endpoint host where the addressing spells one. Empty neither can be read
+/// for.
+pub(super) fn served_regions<'a>(api_region: &'a str, addressed: Option<&'a str>) -> Vec<&'a str> {
+    [Some(api_region), addressed]
+        .into_iter()
+        .flatten()
+        .filter(|region| !region.is_empty())
+        .collect()
+}
+
 /// The SIGNING NAME the request's credential scope names — the fourth element of
 /// `<akid>/<date>/<region>/<service>/aws4_request` — or `None` when the request carries no
 /// credential or a scope with no such element.
@@ -4703,6 +4836,20 @@ pub(super) fn sigv4_credential_scope_service(req: &RtRequest) -> Option<String> 
         .into_iter()
         .nth(3)
         .filter(|service| !service.is_empty())
+}
+
+/// The REGION the request's credential scope names — the third element of
+/// `<akid>/<date>/<region>/<service>/aws4_request` — or `None` when the request carries no
+/// credential or a scope with no such element.
+///
+/// Read beside the signing name by [`sigv4_credential_elements`], because a scope addresses
+/// ONE endpoint by both: [`sigv4_authentication`] holds each to the endpoint the request
+/// reached, and AWS words the two refusals differently.
+pub(super) fn sigv4_credential_scope_region(req: &RtRequest) -> Option<String> {
+    sigv4_credential_elements(req)?
+        .into_iter()
+        .nth(2)
+        .filter(|region| !region.is_empty())
 }
 
 /// The elements of the credential scope the request presents, in the order SigV4 writes
@@ -4737,6 +4884,10 @@ pub use response_cache::*;
 /// The RESPONSE COMPRESSION the api asks for, in a file of its own: the one concern that is
 /// about the BYTES of an answer rather than about which answer is served.
 mod compression;
+
+/// The DECODING of a request's own payload, in a file of its own beside the encoding of an
+/// answer: the refusal a payload that does not decode under the coding it declares earns.
+mod request_decoding;
 
 /// The method's own REQUEST VALIDATOR, in a file of its own; re-exported whole, so the
 /// resolution above still reaches each name unqualified.

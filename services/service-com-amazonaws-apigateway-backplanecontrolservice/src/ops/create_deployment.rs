@@ -476,6 +476,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             disable_execute_api_endpoint: api.disable_execute_api_endpoint,
             gateway_responses: api.gateway_responses.clone(),
             binary_media_types: api.binary_media_types.clone(),
+            // ... and the two api-level settings the SERVING of a request reads: the
+            // compression the answer is served under and where a metered call's API key is
+            // read from. See `DeploymentEntry::minimum_compression_size` and
+            // `DeploymentEntry::api_key_source`.
+            minimum_compression_size: api.minimum_compression_size,
+            api_key_source: api.api_key_source.clone(),
             sequence,
             // The address this emulator answers itself on, which an invoke of a stage
             // pointing at this deployment performs its integration over — see

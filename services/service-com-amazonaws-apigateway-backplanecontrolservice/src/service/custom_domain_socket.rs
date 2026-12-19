@@ -40,19 +40,32 @@
 //! ([`::service_common::acm_certificate_termination`]).
 //!
 //! Two connections are handed to the core's own TLS server instead, under the emulator's own
-//! certificate: one to a domain name that enforces no mutual TLS and whose certificate this
+//! certificate: one to a domain name that enforces no mutual TLS, admits every TLS version
+//! this emulator negotiates and whose certificate this
 //! emulator holds no key material for (a certificate Certificate Manager ISSUED rather than
 //! one a caller imported into it, so no private key for it exists anywhere here), and one
 //! that arrives before this emulator has a TLS server prepared. Nothing is invented for
 //! them.
 //!
-//! A domain name that DOES enforce mutual TLS and whose certificate no material is held for
-//! is terminated here under a certificate minted for that domain name — one key pair and one
+//! A domain name whose own configuration only THIS socket can serve, and for whose
+//! certificate no material is held, is terminated here under a certificate minted for that
+//! domain name — one key pair and one
 //! self-signed leaf per socket, so every handshake on the address presents the same
-//! certificate. It is not presented as Certificate Manager's: it exists because a handshake
-//! needs a server certificate before a client certificate can be asked for at all, and
-//! without it the whole truststore contract would be unobservable on an address that reports
-//! itself as enforcing it.
+//! certificate. It is not presented as Certificate Manager's: it exists because the record's
+//! own contract is unobservable without a server certificate. Two configurations are of that
+//! kind — a record that enforces MUTUAL TLS, because a handshake needs a server certificate
+//! before a client certificate can be asked for at all, and a record whose `securityPolicy`
+//! refuses a TLS version the core's own server negotiates, because that server takes no
+//! version bound ([`negotiated_versions`]).
+//!
+//! # The TLS version contract
+//!
+//! `securityPolicy` is "the Transport Layer Security (TLS) version + cipher suite for this
+//! DomainName", and every value of the modelled enum NAMES the versions it admits, so the
+//! lowest version a policy's name states is the floor a handshake on this address is held to
+//! ([`negotiated_versions`]). A `ClientHello` offering no version the policy admits is
+//! refused at the handshake, with no HTTP response ever written — which is what a TLS version
+//! floor does.
 //!
 //! # The mutual-TLS contract
 //!
@@ -299,6 +312,9 @@ struct ConnectionPlan {
     /// Where the mutual-TLS truststore is, for a record that enforces mutual TLS: the
     /// `s3://bucket/key` of `truststoreUri` and the `truststoreVersion` beside it.
     truststore: Option<TruststoreLocation>,
+    /// The TLS versions this address may complete a handshake under, as the record's
+    /// `securityPolicy` names them ([`negotiated_versions`]).
+    versions: Vec<&'static ::rustls::SupportedProtocolVersion>,
 }
 
 /// What ACCEPTING one connection on this address settled: the stream the requests are read
@@ -397,6 +413,10 @@ impl CustomDomainSocket {
             domain_name: record.domain_name.clone(),
             certificate_arns,
             truststore: truststore_location(record),
+            // `DomainName$securityPolicy` is "the Transport Layer Security (TLS) version +
+            // cipher suite for this DomainName", so WHICH versions a handshake here may
+            // complete under is the record's to say.
+            versions: negotiated_versions(record.security_policy.as_deref()),
         })
     }
 
@@ -453,7 +473,8 @@ impl CustomDomainSocket {
             None => None,
         };
         let certificates = self.material_of(plan, anchors.is_some());
-        let Some(config) = tls_server_config(&certificates, anchors.is_some()) else {
+        let Some(config) = tls_server_config(&certificates, anchors.is_some(), &plan.versions)
+        else {
             // No certificate to present: the connection is served by the core's own TLS
             // server, under the emulator's own certificate. Such a connection asks for no
             // client certificate — so a record that ENFORCES mutual TLS has none of its
@@ -567,10 +588,18 @@ impl CustomDomainSocket {
     /// The key material of each certificate the record names, in the order it names them,
     /// skipping every certificate no material is held for.
     ///
-    /// When mutual TLS is enforced and no material is held for any of them, the certificate
-    /// this socket minted for the domain name is the one presented: a handshake needs a
-    /// server certificate before a client certificate can be asked for at all. See this
-    /// module's own documentation.
+    /// When nothing is held for any of them, the certificate this socket minted for the
+    /// domain name is the one presented — for a record whose own configuration this socket
+    /// alone can serve:
+    ///
+    /// * one that enforces MUTUAL TLS, because a handshake needs a server certificate before
+    ///   a client certificate can be asked for at all (see this module's own documentation);
+    /// * one whose `securityPolicy` REFUSES a version the core's TLS server negotiates
+    ///   ([`negotiated_versions`]), because that server takes no version bound: a handshake
+    ///   it completed would complete under a version the record does not admit.
+    ///
+    /// Every other record with no material is left to the core's own TLS server, under the
+    /// emulator's own certificate.
     fn material_of(
         &self,
         plan: &ConnectionPlan,
@@ -586,7 +615,7 @@ impl CustomDomainSocket {
                     .collect()
             }
         };
-        if !held.is_empty() || !mutual_tls {
+        if !held.is_empty() || !(mutual_tls || bounds_the_tls_version(&plan.versions)) {
             return held;
         }
         self.minted
@@ -703,14 +732,13 @@ fn minted_material(domain_name: &str) -> Option<Arc<CertificateKeyMaterial>> {
 /// presents is TRUSTED is decided after the handshake, against the truststore's own anchors
 /// ([`trust_verdict`]), because AWS answers an untrusted certificate in HTTP.
 ///
-/// The versions negotiated are the library's defaults, TLS 1.2 and TLS 1.3. `securityPolicy`
-/// is a MINIMUM — its two values are `TLS_1_0` and `TLS_1_2`
-/// (`smithy_query(query="shape", shape="SecurityPolicy")`) — and both of those are satisfied
-/// by every version negotiated here, so no record's policy admits a version this address
-/// would refuse.
+/// `versions` are the protocol versions the record's own `securityPolicy` admits
+/// ([`negotiated_versions`]): a `ClientHello` offering none of them is refused at the
+/// handshake, which is what a security policy bounding the TLS version does.
 fn tls_server_config(
     certificates: &[Arc<CertificateKeyMaterial>],
     mutual_tls: bool,
+    versions: &[&'static ::rustls::SupportedProtocolVersion],
 ) -> Option<Arc<::rustls::ServerConfig>> {
     let client_certificates: Option<Arc<dyn client_certificates::ClientCertVerifier>> = mutual_tls
         .then(|| {
@@ -718,12 +746,109 @@ fn tls_server_config(
                 ::service_common::acm_certificate_termination::provider(),
             )) as Arc<dyn client_certificates::ClientCertVerifier>
         });
-    // No protocol versions are named, so the library's safe defaults are negotiated.
     ::service_common::acm_certificate_termination::server_config(
         certificates,
-        &[],
+        versions,
         client_certificates,
     )
+}
+
+/// The TLS versions a handshake on a record carrying `security_policy` may complete under.
+///
+/// `DomainName$securityPolicy` is "the Transport Layer Security (TLS) version + cipher suite
+/// for this DomainName", and each value of the modelled `SecurityPolicy` enum
+/// (`smithy_query(query="shape", shape="SecurityPolicy")`) NAMES the TLS versions it admits:
+/// the legacy `TLS_1_0` and `TLS_1_2` name one version as their floor, and a
+/// `SecurityPolicy_…` value names the highest version first and, where it admits an older one
+/// too, that version after it — `TLS13_1_2` admits TLS 1.3 and TLS 1.2, `TLS13_1_3` admits
+/// TLS 1.3 alone, `TLS12_…` admits TLS 1.2. So the LOWEST version a policy's name states is
+/// the floor the handshake is held to, and this address negotiates every version it
+/// implements at or above it.
+///
+/// TLS 1.0 and TLS 1.1 are negotiated by no connection of this emulator: the library it
+/// terminates handshakes with implements TLS 1.2 and TLS 1.3 only, and every policy naming an
+/// older version admits TLS 1.2 as well, so each of them still negotiates the highest version
+/// it admits. An EMPTY list is never returned for a policy whose floor this emulator
+/// implements; a record carrying no policy at all, or one this reading places no version for,
+/// takes the library's own safe defaults.
+fn negotiated_versions(
+    security_policy: Option<&str>,
+) -> Vec<&'static ::rustls::SupportedProtocolVersion> {
+    let Some(floor) = security_policy.and_then(admitted_floor) else {
+        return Vec::new();
+    };
+    [
+        (TLS_1_2_MINOR, &::rustls::version::TLS12),
+        (TLS_1_3_MINOR, &::rustls::version::TLS13),
+    ]
+    .into_iter()
+    .filter(|(minor, _version)| *minor >= floor)
+    .map(|(_minor, version)| version)
+    .collect()
+}
+
+/// The minor TLS version of the two this emulator's library implements.
+const TLS_1_2_MINOR: u8 = 2;
+const TLS_1_3_MINOR: u8 = 3;
+
+/// Whether `versions` REFUSE a version the library would otherwise negotiate — a policy that
+/// bounds the handshake rather than one every connection already satisfies.
+///
+/// An empty list is the library's own defaults, which bound nothing; a list naming both
+/// versions this emulator implements bounds nothing either.
+fn bounds_the_tls_version(versions: &[&'static ::rustls::SupportedProtocolVersion]) -> bool {
+    !versions.is_empty() && versions.len() < 2
+}
+
+/// The LOWEST TLS 1.x version `security_policy`'s own name states, or `None` for a value this
+/// reading places no version for — which is a record left to the library's defaults.
+///
+/// The two spellings are the ones the modelled enum uses: the legacy `TLS_1_<minor>` and the
+/// `SecurityPolicy_TLS1<major-minor>[_1_<minor>]_…` family, whose name writes the versions it
+/// admits as its leading tokens and its vintage after them.
+fn admitted_floor(security_policy: &str) -> Option<u8> {
+    let mut floor: Option<u8> = None;
+    let tokens: Vec<&str> = security_policy.split('_').collect();
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = tokens[index];
+        // `TLS_1_<minor>`: the legacy spelling, which states its floor as three tokens.
+        if token == "TLS" {
+            if let Some(minor) = tokens
+                .get(index + 1)
+                .filter(|major| **major == "1")
+                .and_then(|_major| tokens.get(index + 2))
+                .and_then(|minor| minor.parse::<u8>().ok())
+            {
+                floor = Some(floor.map_or(minor, |held: u8| held.min(minor)));
+                index += 3;
+                continue;
+            }
+        }
+        // `TLS1<minor>`: the version a `SecurityPolicy_…` value leads with.
+        if let Some(minor) = token
+            .strip_prefix("TLS1")
+            .and_then(|minor| minor.parse::<u8>().ok())
+        {
+            floor = Some(floor.map_or(minor, |held: u8| held.min(minor)));
+            index += 1;
+            continue;
+        }
+        // `_1_<minor>`: the older version such a value admits BESIDE the one it leads with.
+        if token == "1" {
+            if let Some(minor) = tokens
+                .get(index + 1)
+                .and_then(|minor| minor.parse::<u8>().ok())
+                .filter(|minor| *minor <= TLS_1_3_MINOR)
+            {
+                floor = Some(floor.map_or(minor, |held: u8| held.min(minor)));
+                index += 2;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    floor
 }
 
 /// The client-certificate verifier of a mutual-TLS address: a certificate is MANDATORY and

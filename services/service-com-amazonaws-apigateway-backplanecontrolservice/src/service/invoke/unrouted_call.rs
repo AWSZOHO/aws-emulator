@@ -120,7 +120,11 @@ pub(super) fn refusal<Eng: Send + Sync + 'static>(
     }
     // The credential is AUTHENTICATED before anything is decided about the principal it
     // speaks for, exactly as it is for a method the stage does serve.
-    if let Some(unauthenticated) = sigv4_authentication::refusal(req, ctx) {
+    if let Some(unauthenticated) = sigv4_authentication::refusal(
+        req,
+        ctx,
+        &super::served_regions(unrouted.region, super::addressed_endpoint_region(req)),
+    ) {
         return invalid_signature(unauthenticated);
     }
     let caller = execute_api_authorization::signing_caller(

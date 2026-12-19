@@ -1174,6 +1174,22 @@ pub struct DeploymentEntry {
     /// as bytes or as the base64 text it is was decided by the configuration the stage
     /// serves.
     pub binary_media_types: Vec<String>,
+    /// The `minimumCompressionSize` the API carried when this deployment was created —
+    /// [`RestApiEntry::minimum_compression_size`] as it then stood, stored exactly as that
+    /// member stores it (`None` for an API whose compression is disabled).
+    ///
+    /// Part of the same snapshot: the content coding a stage serves an answer under is the
+    /// api-level setting the deployment it points at captured, so enabling, re-sizing or
+    /// disabling compression reaches live traffic only once the api is deployed again.
+    pub minimum_compression_size: Option<i32>,
+    /// The `apiKeySource` the API carried when this deployment was created —
+    /// [`RestApiEntry::api_key_source`] as it then stood.
+    ///
+    /// Part of the same snapshot: WHERE a metered call's API key is read from is api-level
+    /// configuration of the stage being served, so moving the source between the request
+    /// header and the method's authorizer reaches live traffic only once the api is deployed
+    /// again.
+    pub api_key_source: Option<String>,
     /// This deployment's creation rank, from
     /// [`ComAmazonawsApigatewayBackplanecontrolserviceState::next_sequence`].
     pub sequence: u64,

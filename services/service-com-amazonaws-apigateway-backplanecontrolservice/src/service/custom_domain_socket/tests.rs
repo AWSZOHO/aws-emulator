@@ -228,6 +228,101 @@ async fn a_truststore_that_does_not_answer_is_a_verdict_rather_than_a_wait() {
     );
 }
 
+/// RULE: a record's `securityPolicy` names the TLS versions a handshake on its address may
+/// complete under, and the lowest version the policy's own name states is the floor: this
+/// address negotiates every version it implements at or above that floor and refuses the
+/// rest.
+#[test]
+fn a_security_policy_names_the_tls_versions_its_address_negotiates() {
+    /// The version tokens the assertions below compare, read off the library's own
+    /// descriptions so the rows name versions rather than pointers.
+    fn negotiated(policy: Option<&str>) -> Vec<&'static str> {
+        negotiated_versions(policy)
+            .into_iter()
+            .map(|version| match version.version {
+                ::rustls::ProtocolVersion::TLSv1_3 => "TLSv1.3",
+                ::rustls::ProtocolVersion::TLSv1_2 => "TLSv1.2",
+                _other => "other",
+            })
+            .collect()
+    }
+
+    // Source: the `SecurityPolicy` enum's own values
+    // (`crate::ops::types::SECURITY_POLICY_VALUES`, from
+    // `smithy_query(query="shape", shape="SecurityPolicy")`). The rows span the three
+    // families it declares — the legacy `TLS_1_x`, the `TLS12_…` and `TLS13_1_2_…` values
+    // that admit TLS 1.2, and the `TLS13_1_3_…`/`TLS13_…` values that admit TLS 1.3 alone —
+    // and a record that carries no policy at all.
+    let cases: [(&str, Option<&str>, Vec<&'static str>); 10] = [
+        ("no policy at all", None, vec![]),
+        ("the legacy floor of TLS 1.0", Some("TLS_1_0"), vec!["TLSv1.2", "TLSv1.3"]),
+        ("the legacy floor of TLS 1.2", Some("TLS_1_2"), vec!["TLSv1.2", "TLSv1.3"]),
+        (
+            "an edge policy naming TLS 1.2",
+            Some("SecurityPolicy_TLS12_2018_EDGE"),
+            vec!["TLSv1.2", "TLSv1.3"],
+        ),
+        (
+            "a policy naming TLS 1.3 and TLS 1.2",
+            Some("SecurityPolicy_TLS13_1_2_2021_06"),
+            vec!["TLSv1.2", "TLSv1.3"],
+        ),
+        (
+            "a post-quantum policy naming TLS 1.3 and TLS 1.2",
+            Some("SecurityPolicy_TLS13_1_2_Ext2_FIPS_PQ_2025_09"),
+            vec!["TLSv1.2", "TLSv1.3"],
+        ),
+        (
+            "a policy naming TLS 1.3 alone",
+            Some("SecurityPolicy_TLS13_1_3_2025_09"),
+            vec!["TLSv1.3"],
+        ),
+        (
+            "a FIPS policy naming TLS 1.3 alone",
+            Some("SecurityPolicy_TLS13_1_3_FIPS_2025_09"),
+            vec!["TLSv1.3"],
+        ),
+        (
+            "an edge policy naming TLS 1.3",
+            Some("SecurityPolicy_TLS13_2025_EDGE"),
+            vec!["TLSv1.3"],
+        ),
+        ("a value naming no version", Some("STRICT"), vec![]),
+    ];
+    for (case, policy, expected) in cases {
+        let actual = negotiated(policy);
+        assert_eq!(
+            actual, expected,
+            "case {case:?} ({policy:?}): expected {expected:?}, got {actual:?}"
+        );
+        // A policy that refuses a version the library would otherwise negotiate is one this
+        // socket has to terminate itself, whatever material is held for the record.
+        let bounds = bounds_the_tls_version(&negotiated_versions(policy));
+        assert_eq!(
+            bounds,
+            expected.len() == 1,
+            "case {case:?} ({policy:?}): expected the policy to bound the handshake = {}, got \
+             {bounds}",
+            expected.len() == 1
+        );
+    }
+}
+
+/// RULE: every value the model declares for `SecurityPolicy` names a floor this address can
+/// hold a handshake to — none of them is left to the library's defaults.
+#[test]
+fn every_modelled_security_policy_places_a_tls_floor() {
+    for policy in crate::ops::types::SECURITY_POLICY_VALUES {
+        let versions = negotiated_versions(Some(policy));
+        assert!(
+            !versions.is_empty(),
+            "case {policy:?}: expected the policy to name at least one version this emulator \
+             negotiates, got {} of them",
+            versions.len()
+        );
+    }
+}
+
 /// A certificate authority a case signs client certificates with: its PEM and the key pair
 /// that signs.
 struct Authority {

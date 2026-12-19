@@ -803,11 +803,15 @@ async fn an_integration_that_cannot_be_performed_is_reported_through_the_gateway
             "case {case:?}: expected simulated status {status}, got {:?}",
             simulated.body
         );
-        // The two serializations the service sends: a call its own PERFORMANCE failed carries
-        // the envelope API Gateway serializes itself, with the space after the member
-        // separator, and every other refusal carries the compact rendering of the response
-        // type's own default template — neither carrying anything after the document.
-        let expected_body = if row.response_type == API_CONFIGURATION_ERROR {
+        // The two serializations the service sends: a refusal the service serializes ITSELF
+        // carries the envelope with the space after the member separator
+        // (`SERVICE_SERIALIZED_RESPONSE_TYPES`, which is the configuration error below beside
+        // the unmapped media type), and every other refusal carries the compact rendering of
+        // the response type's own default template — neither carrying anything after the
+        // document.
+        let expected_body = if row.response_type == API_CONFIGURATION_ERROR
+            || row.response_type == "UNSUPPORTED_MEDIA_TYPE"
+        {
             format!("{{\"message\": {}}}", json!(row.message))
         } else {
             json!({ "message": row.message }).to_string()

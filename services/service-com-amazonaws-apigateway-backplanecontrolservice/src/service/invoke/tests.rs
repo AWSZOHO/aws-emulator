@@ -462,9 +462,11 @@ fn a_default_gateway_response_body_is_the_rendered_document_and_its_own_terminat
             expected: r#"{"message":"Limit Exceeded"}"#.to_string(),
         },
         Body {
+            // One of the three classes the service serializes ITSELF, whose envelope carries
+            // a SPACE after the member separator.
             case: "a content type the integration maps nothing for",
             refusal: UNSUPPORTED_MEDIA_TYPE,
-            expected: r#"{"message":"Unsupported Media Type"}"#.to_string(),
+            expected: r#"{"message": "Unsupported Media Type"}"#.to_string(),
         },
         Body {
             case: "a request the stage's web ACL blocked",

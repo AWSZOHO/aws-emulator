@@ -35,6 +35,19 @@
 //! its signer read differently. Both are functions of the request alone and are composed by
 //! [`canonical_request`].
 //!
+//! ## What a SCOPE states
+//!
+//! A credential scope — `<akid>/<date>/<region>/<service>/aws4_request` — ADDRESSES one
+//! endpoint, by its Region and by its signing name, and an `execute-api` endpoint is regional
+//! (`{api-id}.execute-api.{region}.amazonaws.com`). Both addressing elements are therefore
+//! held to the endpoint the request actually reached, BEFORE the signature itself is
+//! verified: a scope naming another signing name or a Region the reached endpoint does not
+//! answer for is a signature over a canonical request for another endpoint whatever secret
+//! produced it, and AWS words each of those two refusals with a fixed sentence of its own.
+//! WHICH Regions the endpoint answers for is the caller's to state (`served_regions`): one
+//! endpoint is reached under several addressings here, and a Region any of them names is the
+//! Region of the endpoint that was reached.
+//!
 //! ## When it is asked at all
 //!
 //! Only where the emulator serving the request authenticates requests — which is what the
@@ -88,6 +101,12 @@ pub enum Unauthenticated {
     /// stage is signed under, so the signature is over a canonical request for a different
     /// endpoint whatever secret produced it.
     MisscopedCredential,
+    /// The credential's scope names another REGION than the one the api this invoke
+    /// addressed lives in. A credential scope is
+    /// `<akid>/<date>/<region>/<service>/aws4_request` and the endpoint verifies BOTH of its
+    /// addressing elements, so a signature minted for another Region is over a canonical
+    /// request for another endpoint whatever secret produced it.
+    MisregionedCredential,
     /// The access key id names a credential, and the signature the request carries is not
     /// the one that credential's secret produces over this canonical request — a wrong
     /// secret, or a signature over a different request.
@@ -111,8 +130,10 @@ impl Unauthenticated {
                 Cow::Borrowed("The security token included in the request is invalid.")
             }
             Self::MisscopedCredential => Cow::Owned(format!(
-                "Credential should be scoped to correct service: '{EXECUTE_API_SIGNING_NAME}'."
+                "Credential should be scoped to correct service: \
+                 '{EXECUTE_API_SIGNING_NAME}'.{SCOPE_SENTENCE_SEPARATOR}"
             )),
+            Self::MisregionedCredential => Cow::Borrowed(MISREGIONED_CREDENTIAL_SENTENCE),
             Self::SignatureMismatch(expected) => match expected {
                 Some(expected) => {
                     Cow::Owned(format!("{SIGNATURE_MISMATCH_SENTENCE}{}", expected.stated()))
@@ -128,7 +149,9 @@ impl Unauthenticated {
     pub fn error_type(&self) -> &'static str {
         match self {
             Self::UnknownCredential => "UnrecognizedClientException",
-            Self::MisscopedCredential | Self::SignatureMismatch(_) => "InvalidSignatureException",
+            Self::MisscopedCredential
+            | Self::MisregionedCredential
+            | Self::SignatureMismatch(_) => "InvalidSignatureException",
         }
     }
 
@@ -141,10 +164,24 @@ impl Unauthenticated {
         match self {
             Self::UnknownCredential => "unknown credential",
             Self::MisscopedCredential => "mis-scoped credential",
+            Self::MisregionedCredential => "mis-regioned credential",
             Self::SignatureMismatch(_) => "signature mismatch",
         }
     }
 }
+
+/// What a credential-scope refusal's sentence ENDS with: this endpoint words each of them as
+/// one sentence of a report and terminates it the way that report separates sentences — a
+/// full stop and the space that would precede the next one — so a client byte-comparing the
+/// refusal sees the bytes the endpoint sends. Fixed text, carrying nothing of the request.
+const SCOPE_SENTENCE_SEPARATOR: &str = " ";
+
+/// The sentence AWS refuses a credential whose scope names another Region with: fixed text
+/// that names no Region at all — neither the one the request scoped itself to nor the one the
+/// endpoint serves — terminated as every credential-scope sentence of this endpoint is
+/// ([`SCOPE_SENTENCE_SEPARATOR`]).
+const MISREGIONED_CREDENTIAL_SENTENCE: &str =
+    "Credential should be scoped to a valid region. ";
 
 /// The sentence AWS refuses a signature that is not the one the credential's secret produces
 /// with, up to the two values it then quotes back.
@@ -157,13 +194,24 @@ const SIGNATURE_MISMATCH_SENTENCE: &str =
 /// `None` for every request of an emulator that authenticates nothing at all (see the module
 /// docs).
 ///
+/// `served_regions` are the Regions the endpoint this request reached answers for: the Region
+/// the api lives in, beside the Region label of the endpoint host the client addressed where
+/// the addressing spells one. A credential scope addresses an endpoint by its Region as much
+/// as by its signing name, so a scope naming NONE of them is held to the endpoint that was
+/// reached; an empty list is a request this plane resolved no Region for, which states nothing
+/// to hold a scope to.
+///
 /// Asked only for a method whose `authorizationType` is `AWS_IAM`, and only once the request
 /// is known to CARRY a credential: a method that authenticates nobody
 /// (`authorizationType` `NONE`, a key-required method, an authorizer-backed one) is served
 /// whatever a request's `Authorization` header says, as AWS serves it, and a request
 /// carrying no credential at all is the missing-token refusal rather than this one.
 #[must_use]
-pub fn refusal(req: &RtRequest, ctx: &OperationContext<'_>) -> Option<Unauthenticated> {
+pub fn refusal(
+    req: &RtRequest,
+    ctx: &OperationContext<'_>,
+    served_regions: &[&str],
+) -> Option<Unauthenticated> {
     if !vended(ctx) {
         return None;
     }
@@ -180,6 +228,17 @@ pub fn refusal(req: &RtRequest, ctx: &OperationContext<'_>) -> Option<Unauthenti
         .is_some_and(|service| service != EXECUTE_API_SIGNING_NAME)
     {
         return Some(Unauthenticated::MisscopedCredential);
+    }
+    // ... and the scope's REGION beside it, against the Regions the endpoint that was reached
+    // answers for: a scope addresses one endpoint, and an `execute-api` endpoint is regional
+    // (`{api-id}.execute-api.{region}.amazonaws.com`), so a signature minted for another
+    // Region names an endpoint this request did not reach whatever secret produced it. A
+    // request whose scope names no Region at all states nothing to hold to the endpoint and
+    // is left to the verification below, which is the one decision that reads the signature.
+    if super::sigv4_credential_scope_region(req).is_some_and(|scoped| {
+        !served_regions.is_empty() && !served_regions.contains(&scoped.as_str())
+    }) {
+        return Some(Unauthenticated::MisregionedCredential);
     }
     // The verification reads the request as the front door would: its method, its URI and
     // its headers, beside the body the signature covers. A request this plane cannot
@@ -258,7 +317,13 @@ mod tests {
             (
                 "a credential scoped to another service",
                 Unauthenticated::MisscopedCredential,
-                "Credential should be scoped to correct service: 'execute-api'.",
+                "Credential should be scoped to correct service: 'execute-api'. ",
+                "InvalidSignatureException",
+            ),
+            (
+                "a credential scoped to another region",
+                Unauthenticated::MisregionedCredential,
+                "Credential should be scoped to a valid region. ",
                 "InvalidSignatureException",
             ),
             (
@@ -291,6 +356,41 @@ mod tests {
             "case \"a mis-scoped credential against a wrong signature\": expected distinct \
              sentences, got {:?}",
             Unauthenticated::MisscopedCredential.message()
+        );
+        assert_ne!(
+            Unauthenticated::MisregionedCredential.message(),
+            Unauthenticated::MisscopedCredential.message(),
+            "case \"a mis-regioned credential against a mis-scoped one\": expected distinct \
+             sentences, got {:?}",
+            Unauthenticated::MisregionedCredential.message()
+        );
+    }
+
+    /// RULE: each credential-scope sentence is terminated as the endpoint terminates one — a
+    /// full stop and the space that separates it from the next sentence of the report — so a
+    /// client byte-comparing the refusal sees the bytes the endpoint sends.
+    #[test]
+    fn every_scope_sentence_carries_the_separator_the_endpoint_writes() {
+        // Rows are the two classes the endpoint refuses a credential SCOPE with: the service
+        // element and the Region element of `<akid>/<date>/<region>/<service>/aws4_request`.
+        let rows = [
+            ("the service element", Unauthenticated::MisscopedCredential),
+            ("the region element", Unauthenticated::MisregionedCredential),
+        ];
+        for (case, class) in rows {
+            let stated = class.message().into_owned();
+            assert!(
+                stated.ends_with(". "),
+                "case {case:?}: expected a sentence terminated with a full stop and a space, \
+                 got {stated:?}"
+            );
+        }
+        // A sentence the endpoint does NOT write as one of that report keeps its own
+        // terminator: the mismatch sentence ends at its full stop.
+        assert!(
+            SIGNATURE_MISMATCH_SENTENCE.ends_with("details."),
+            "case \"a signature mismatch\": expected the sentence to end at its full stop, got \
+             {SIGNATURE_MISMATCH_SENTENCE:?}"
         );
     }
 

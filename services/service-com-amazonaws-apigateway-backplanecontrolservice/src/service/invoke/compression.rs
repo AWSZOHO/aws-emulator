@@ -9,8 +9,12 @@
 //! or decompression on the payload if the payload size is smaller than the configured
 //! threshold". So a response is compressed when all of these hold:
 //!
-//! 1. the api carries a `minimumCompressionSize` — a null one is compression DISABLED, and
-//!    nothing about the response changes;
+//! 1. the release the stage serves captured a `minimumCompressionSize` — a null one is
+//!    compression DISABLED, and nothing about the response changes. It is read off the
+//!    DEPLOYMENT rather than off the api's live record, because "a Deployment resource is a
+//!    snapshot of your REST API configuration": a stage keeps serving the api-level
+//!    configuration its deployment captured until the api is deployed again
+//!    ([`crate::state::DeploymentEntry::minimum_compression_size`]);
 //! 2. the body is at least that many bytes;
 //! 3. the client asked for a coding this endpoint serves ([`negotiated`]): API Gateway
 //!    documents `gzip`, `deflate` and `identity` as the supported content encodings, and
@@ -133,18 +137,22 @@ pub(super) fn negotiated(accepted: Option<&str>) -> Option<Encoding> {
 /// with no preference of its own sends to take whatever the endpoint has.
 const ANY_CODING: &str = "*";
 
-/// `response`, compressed as the api that served it asks for.
+/// `response`, compressed as the release that served it asks for.
+///
+/// `threshold` is the `minimumCompressionSize` IN FORCE for the request — the byte count the
+/// deployment the stage serves captured — and `None` is compression disabled, which is both
+/// an api that enables none and a request that resolved to no deployment at all.
 ///
 /// Applied at the ONE funnel every outcome of this data plane reaches ([`super::serve`]), so
 /// a served integration and a gateway refusal are compressed under one rule — and the
 /// STAGE's cache holds the integration's own uncompressed answer, which is what lets a
 /// cached response be served to a client that accepts no coding at all.
-pub(super) fn compressed<Eng: Send + Sync + 'static>(
-    engine: &Eng,
+pub(super) fn compressed(
     req: &RtRequest,
+    threshold: Option<usize>,
     response: RtResponse,
 ) -> RtResponse {
-    let Some(threshold) = minimum_compression_size(engine, req) else {
+    let Some(threshold) = threshold else {
         return response;
     };
     if response.headers().get(CONTENT_ENCODING_HEADER).is_some() {
@@ -169,24 +177,6 @@ pub(super) fn compressed<Eng: Send + Sync + 'static>(
         .headers_mut()
         .try_insert("content-length", length.to_string());
     response
-}
-
-/// The `minimumCompressionSize` of the api this request addressed, as a byte count, or
-/// `None` when the endpoint serves no api of this account or the api's compression is
-/// disabled.
-///
-/// A negative stored value is no byte count and is read as compression disabled: the member
-/// is "non-negative between 0 and 10485760", so nothing within the documented range is
-/// lost.
-fn minimum_compression_size<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    req: &RtRequest,
-) -> Option<usize> {
-    let state = crate::state::service_state(engine)?;
-    let store = state.lock();
-    let addressed = Addressed::of_request(req);
-    let api = resolve(&store, &addressed)?.api;
-    usize::try_from(api.minimum_compression_size?).ok()
 }
 
 #[cfg(test)]

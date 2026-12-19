@@ -343,16 +343,20 @@ pub(super) const AUTHORIZER_FAILURE: GatewayRefusal = GatewayRefusal {
     message_member: MESSAGE_MEMBER,
 };
 
+/// The gateway response type a request whose content type the integration has no template
+/// for is answered through; see [`UNSUPPORTED_MEDIA_TYPE`].
+pub(super) const UNSUPPORTED_MEDIA_TYPE_TYPE: &str = "UNSUPPORTED_MEDIA_TYPE";
+
 /// The request's content type maps to no integration request template and the
 /// integration's `passthroughBehavior` does not let an unmapped body through: `415`
-/// `{"message":"Unsupported Media Type"}`.
+/// `{"message": "Unsupported Media Type"}`.
 ///
 /// The class is the client-input one ([`BAD_REQUEST_EXCEPTION`]): what the endpoint refused is
 /// the CONTENT TYPE the request declared, which is the caller's to change, so a client reads
 /// the same class off this 415 as off the two halves of a request validator's finding — and
 /// never the untyped refusal that leaves the prose of the body as its only handle.
 pub(super) const UNSUPPORTED_MEDIA_TYPE: GatewayRefusal = GatewayRefusal {
-    response_type: "UNSUPPORTED_MEDIA_TYPE",
+    response_type: UNSUPPORTED_MEDIA_TYPE_TYPE,
     message: Some(Cow::Borrowed("Unsupported Media Type")),
     error_type: Some(BAD_REQUEST_EXCEPTION),
     validation_detail: Cow::Borrowed(""),
@@ -424,12 +428,15 @@ pub(super) const INTEGRATION_TIMEOUT_TYPE: &str = "INTEGRATION_TIMEOUT";
 /// The gateway response types whose default body API Gateway serializes ITSELF rather than
 /// rendering from the response type's own default template.
 ///
-/// Two classes of answer are the service's own serialization, and both write a SPACE after
+/// Three classes of answer are the service's own serialization, and each writes a SPACE after
 /// the member separator:
 ///
 /// * the two refusals the method's REQUEST VALIDATOR produces —
 ///   `{"message": "Invalid request body"}`, as the Developer Guide's request-validation
 ///   walkthrough shows both of them;
+/// * the refusal a request's own CONTENT TYPE earns, where the integration has no template
+///   for the type the request declared and its `passthroughBehavior` does not let the body
+///   through ([`UNSUPPORTED_MEDIA_TYPE`]): `{"message": "Unsupported Media Type"}`;
 /// * the refusals a call's own PERFORMANCE earns, where what failed is the api's
 ///   configuration or the backend behind it rather than anything about the request: an
 ///   integration that did not answer in time ([`INTEGRATION_TIMEOUT`]) is answered
@@ -446,9 +453,10 @@ pub(super) const INTEGRATION_TIMEOUT_TYPE: &str = "INTEGRATION_TIMEOUT";
 /// `{"message":$context.error.messageString}`), which is compact and renders JSON `null` for
 /// a class the gateway sets no message for. One list, read by [`default_refusal_body`], so
 /// the two renderings cannot drift apart.
-pub(super) const SERVICE_SERIALIZED_RESPONSE_TYPES: [&str; 5] = [
+pub(super) const SERVICE_SERIALIZED_RESPONSE_TYPES: [&str; 6] = [
     BAD_REQUEST_BODY_TYPE,
     BAD_REQUEST_PARAMETERS_TYPE,
+    UNSUPPORTED_MEDIA_TYPE_TYPE,
     INTEGRATION_TIMEOUT_TYPE,
     API_CONFIGURATION_ERROR_TYPE,
     // The class fallback, which is the type a failure API Gateway places in no specific

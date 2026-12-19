@@ -568,12 +568,12 @@ async fn a_content_type_no_request_template_keys_is_refused_where_passthrough_is
         );
         if expected == 415 {
             // The refusal API Gateway answers an unmapped media type with, through the
-            // `UNSUPPORTED_MEDIA_TYPE` gateway response — the response type's own default
-            // template rendered, with nothing after the document
-            // — and nothing of the backend in it.
+            // `UNSUPPORTED_MEDIA_TYPE` gateway response — the envelope the service
+            // serializes itself, with a space after the member separator and nothing after
+            // the document — and nothing of the backend in it.
             assert_eq!(
                 answered.text(),
-                r#"{"message":"Unsupported Media Type"}"#,
+                r#"{"message": "Unsupported Media Type"}"#,
                 "case {case:?}: expected the UNSUPPORTED_MEDIA_TYPE body with the backend \
                  never called, got {:?}",
                 answered.text()

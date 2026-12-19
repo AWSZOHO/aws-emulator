@@ -8,10 +8,13 @@
 //!
 //! > A request to a deployed method whose `authorizationType` is `AWS_IAM` is AUTHENTICATED
 //! > before anything else is decided about it: the access key id in its SigV4 credential must
-//! > name a credential this emulator holds, and the signature must be the one that
+//! > name a credential this emulator holds, its credential SCOPE must address the endpoint
+//! > the request reached — by the signing name the invoke endpoint is published under and by
+//! > a Region that endpoint answers for — and the signature must be the one that
 //! > credential's secret produces over the canonical request — in the `Authorization` header
 //! > or in a presigned URL's query. An access key id that names no
-//! > credential, a credential whose scope names another service, and a real one signed with
+//! > credential, a credential whose scope names another service or another Region, and a real
+//! > one signed with
 //! > any other secret or over any other request, are refused HTTP `403` with no integration
 //! > performed, each carrying the sentence AWS words its class with — and a signature that
 //! > does not match carries, after that sentence, the canonical request and the
@@ -24,7 +27,8 @@
 //! emulator published, an access key id never issued in each of the two prefixes AWS mints
 //! long-term and temporary keys under, the right key id with another secret), WHERE the
 //! credential travels (the `Authorization` header, a presigned query), WHICH service the
-//! credential's scope names (the data plane's own, and the control plane's), WHETHER the
+//! credential's scope names (the data plane's own, and the control plane's), WHICH Region it
+//! names (the endpoint's own, and another Region's), WHETHER the
 //! signed request is the request sent (a query and a header changed after signing), and WHICH
 //! `authorizationType` the method declares (`AWS_IAM`, `NONE`).
 //!
@@ -79,9 +83,19 @@ const SIGNATURE_MISMATCH: &str = "The request signature we calculated does not m
                                   details.";
 
 /// The sentence AWS refuses a credential whose scope names another service than the one the
-/// invoke endpoint is signed under with.
+/// invoke endpoint is signed under with. Its trailing space is part of the text the endpoint
+/// sends, which is what a client byte-comparing the refusal sees.
 const MISSCOPED_CREDENTIAL: &str =
-    "Credential should be scoped to correct service: 'execute-api'.";
+    "Credential should be scoped to correct service: 'execute-api'. ";
+
+/// The sentence AWS refuses a credential whose scope names a Region the reached endpoint
+/// does not answer for with — fixed text naming no Region at all, terminated like the
+/// sentence above.
+const MISREGIONED_CREDENTIAL: &str = "Credential should be scoped to a valid region. ";
+
+/// A Region the api under test is NOT reached in: the credential scope a row signs with to
+/// address another Region's endpoint.
+const ANOTHER_REGION: &str = "eu-west-1";
 
 /// The sentence an `AWS_IAM` method reached with no credential at all is answered with.
 const MISSING_TOKEN: &str = "Missing Authentication Token";
@@ -269,6 +283,9 @@ struct Row {
     /// The signing name the credential's scope names: the data plane's own
     /// ([`INVOKE_SIGNING_NAME`]) for every row but the mis-scoped one.
     signing_name: &'static str,
+    /// The REGION the credential's scope names: the api's own ([`REGION`]) for every row but
+    /// the mis-regioned one.
+    region: &'static str,
     place: Where,
     tamper: Tamper,
     path: &'static str,
@@ -290,6 +307,7 @@ fn signed(
     key_id: &str,
     secret: &str,
     signing_name: &str,
+    region: &str,
     place: Where,
 ) -> http::Request<Vec<u8>> {
     let mut request = request;
@@ -301,7 +319,7 @@ fn signed(
     }
     let params = SigningParams::builder()
         .identity(&identity)
-        .region(REGION)
+        .region(region)
         .name(signing_name)
         .time(SystemTime::now())
         .settings(settings)
@@ -347,7 +365,14 @@ fn request_of(row: &Row, api: &str) -> http::Request<Vec<u8>> {
         .header("x-request-marker", "signed")
         .body(Vec::new())
         .expect("the test request is well formed");
-    let mut request = signed(built, &row.key_id, &row.secret, row.signing_name, row.place);
+    let mut request = signed(
+        built,
+        &row.key_id,
+        &row.secret,
+        row.signing_name,
+        row.region,
+        row.place,
+    );
     match row.tamper {
         Tamper::None => {}
         Tamper::Query => {
@@ -438,6 +463,7 @@ fn an_iam_authorized_method_authenticates_the_credential_its_request_presents() 
                         key_id: key_id.clone(),
                         secret: secret.clone(),
                         signing_name: INVOKE_SIGNING_NAME,
+                        region: REGION,
                         place: Where::Header,
                         tamper: Tamper::None,
                         path: IAM_PATH,
@@ -448,6 +474,7 @@ fn an_iam_authorized_method_authenticates_the_credential_its_request_presents() 
                         key_id: key_id.clone(),
                         secret: secret.clone(),
                         signing_name: INVOKE_SIGNING_NAME,
+                        region: REGION,
                         place: Where::PresignedQuery,
                         tamper: Tamper::None,
                         path: IAM_PATH,
@@ -458,6 +485,7 @@ fn an_iam_authorized_method_authenticates_the_credential_its_request_presents() 
                         key_id: key_id.clone(),
                         secret: "0123456789abcdef0123456789abcdef01234567".to_string(),
                         signing_name: INVOKE_SIGNING_NAME,
+                        region: REGION,
                         place: Where::Header,
                         tamper: Tamper::None,
                         path: IAM_PATH,
@@ -468,6 +496,7 @@ fn an_iam_authorized_method_authenticates_the_credential_its_request_presents() 
                         key_id: key_id.clone(),
                         secret: secret.clone(),
                         signing_name: INVOKE_SIGNING_NAME,
+                        region: REGION,
                         place: Where::Header,
                         tamper: Tamper::Query,
                         path: IAM_PATH,
@@ -479,6 +508,7 @@ fn an_iam_authorized_method_authenticates_the_credential_its_request_presents() 
                         key_id: key_id.clone(),
                         secret: secret.clone(),
                         signing_name: INVOKE_SIGNING_NAME,
+                        region: REGION,
                         place: Where::Header,
                         tamper: Tamper::Header,
                         path: IAM_PATH,
@@ -490,6 +520,7 @@ fn an_iam_authorized_method_authenticates_the_credential_its_request_presents() 
                         key_id: key_id.clone(),
                         secret: secret.clone(),
                         signing_name: "apigateway",
+                        region: REGION,
                         place: Where::Header,
                         tamper: Tamper::None,
                         path: IAM_PATH,
@@ -500,6 +531,7 @@ fn an_iam_authorized_method_authenticates_the_credential_its_request_presents() 
                         key_id: key_id.clone(),
                         secret: secret.clone(),
                         signing_name: "apigateway",
+                        region: REGION,
                         place: Where::PresignedQuery,
                         tamper: Tamper::None,
                         path: IAM_PATH,
@@ -510,6 +542,41 @@ fn an_iam_authorized_method_authenticates_the_credential_its_request_presents() 
                         key_id: key_id.clone(),
                         secret: "0123456789abcdef0123456789abcdef01234567".to_string(),
                         signing_name: INVOKE_SIGNING_NAME,
+                        region: REGION,
+                        place: Where::Header,
+                        tamper: Tamper::None,
+                        path: OPEN_PATH,
+                        expected: Expected::Served(OPEN_BODY),
+                    },
+                    Row {
+                        case: "the right key and secret, scoped to another Region than the \
+                               endpoint's",
+                        key_id: key_id.clone(),
+                        secret: secret.clone(),
+                        signing_name: INVOKE_SIGNING_NAME,
+                        region: ANOTHER_REGION,
+                        place: Where::Header,
+                        tamper: Tamper::None,
+                        path: IAM_PATH,
+                        expected: Expected::Refused(MISREGIONED_CREDENTIAL),
+                    },
+                    Row {
+                        case: "the same Region, carried in a presigned URL's query",
+                        key_id: key_id.clone(),
+                        secret: secret.clone(),
+                        signing_name: INVOKE_SIGNING_NAME,
+                        region: ANOTHER_REGION,
+                        place: Where::PresignedQuery,
+                        tamper: Tamper::None,
+                        path: IAM_PATH,
+                        expected: Expected::Refused(MISREGIONED_CREDENTIAL),
+                    },
+                    Row {
+                        case: "a method that authenticates nobody, signed for another Region",
+                        key_id: key_id.clone(),
+                        secret: secret.clone(),
+                        signing_name: INVOKE_SIGNING_NAME,
+                        region: ANOTHER_REGION,
                         place: Where::Header,
                         tamper: Tamper::None,
                         path: OPEN_PATH,
@@ -522,6 +589,7 @@ fn an_iam_authorized_method_authenticates_the_credential_its_request_presents() 
                         key_id: (*never_issued).to_string(),
                         secret: secret.clone(),
                         signing_name: INVOKE_SIGNING_NAME,
+                        region: REGION,
                         place: Where::Header,
                         tamper: Tamper::None,
                         path: IAM_PATH,
@@ -532,6 +600,7 @@ fn an_iam_authorized_method_authenticates_the_credential_its_request_presents() 
                         key_id: (*never_issued).to_string(),
                         secret: secret.clone(),
                         signing_name: INVOKE_SIGNING_NAME,
+                        region: REGION,
                         place: Where::PresignedQuery,
                         tamper: Tamper::None,
                         path: IAM_PATH,
