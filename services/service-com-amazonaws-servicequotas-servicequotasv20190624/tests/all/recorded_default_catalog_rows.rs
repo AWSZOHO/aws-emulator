@@ -2201,6 +2201,50 @@ const ROWS: &[Row] = &[
         metric: Metric::None,
         context: None,
     },
+    // quicksight — three further planes the recording states a code and a limit for: the
+    // GROUPS one approval policy may apply to, the ACTIVE SESSIONS one user may hold at once
+    // and the SIZE one skill may reach. Their sentences and adjustability are the form this
+    // service's own sourced sibling of the same shape is published in.
+    Row {
+        service_code: "quicksight",
+        service_name: "Amazon QuickSight",
+        quota_code: "L-04458D9F",
+        quota_name: "Maximum applicable groups per approval policy",
+        value: 5.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum number of groups that can be applied to a single approval \
+                      policy.",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "quicksight",
+        service_name: "Amazon QuickSight",
+        quota_code: "L-FF353768",
+        quota_name: "Maximum active sessions per user",
+        value: 3.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum number of sessions a user can have active at one time.",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "quicksight",
+        service_name: "Amazon QuickSight",
+        quota_code: "L-F73CB479",
+        quota_name: "Maximum skill size",
+        value: 6.0,
+        unit: "Megabytes",
+        adjustable: false,
+        description: "The maximum size in megabytes (MBs) of a single skill.",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
 ];
 
 /// Rows of the SAME class published by two service codes this suite's issue never cited,

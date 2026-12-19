@@ -94,16 +94,19 @@ fn action_timeout(code: &str, quota_name: &str, hours: f64, description: &str) -
 /// under the code it vacated, and the manual-approval timeout `L-8DF1BAAD` displaced is left
 /// with no code of its own and is published under no row.
 ///
-/// That listing states the quota published under four further codes this catalog had bound
+/// That listing states the quota published under six further codes this catalog had bound
 /// to other planes: the Amazon S3 DEPLOYMENT action timeout (`L-ABB870A7`), the source
 /// artifact an Amazon EBS deployment may take (`L-F2AD11A6`, in megabytes), the AWS
-/// CodeDeploy action timeout (`L-CE1F2EE9`) and the JSON object a CloudFormation action's
-/// parameter overrides may reach (`L-F8F56C9F`). Each is published under its own code with
-/// the members that listing states for it, and each published member it does not state is
-/// the code's own — a code's sourced adjustability holds whichever plane the row carries. The
-/// deploy-action and source-action timeouts, the per-pipeline tag plane and the
-/// execution-history span those four bindings displaced name no code any source available
-/// here states, so they are published under no row rather than under another quota's code.
+/// CodeDeploy action timeout (`L-CE1F2EE9`), the JSON object a CloudFormation action's
+/// parameter overrides may reach (`L-F8F56C9F`, one KILOBYTE), the AWS CodeCommit or GitHub
+/// source artifact (`L-1E23CE75`, one GIGABYTE) and the image definitions JSON file
+/// (`L-DCBA35EE`, a hundred KILOBYTES). Each is published under its own code with the members
+/// that listing states for it, and each published member it does not state is the code's own
+/// — a code's sourced adjustability holds whichever plane the row carries. The deploy-action
+/// and source-action timeouts, the per-pipeline tag plane, the execution-history span, the
+/// pipeline-structure size and the action types of a Region those bindings displaced name no
+/// code any source available here states, so they are published under no row rather than
+/// under another quota's code.
 pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
     vec![
         // The ceiling on executions in flight at once, which applies to a pipeline whose
@@ -125,15 +128,21 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
             .describe(&the_maximum_number_of(
                 "V2 type pipelines per region in an AWS account",
             )),
-        // UNSOURCED BINDING: no source names the quota CodePipeline publishes under
-        // `L-1E23CE75` — the CodeBuild action timeout it had carried is published under
-        // `L-F7192911` — so the code carries the pipeline-structure size that binding
-        // displaced rather than resolving to nothing.
-        quota("Maximum size of a pipeline structure", 100.0)
+        // The AWS CodeCommit or GitHub SOURCE ARTIFACT a pipeline may take in, which the
+        // recorded listing publishes under THIS code, measures in GIGABYTES and publishes at
+        // one. Its own published sentence is not among the data available here, so the row
+        // words the limit its name names in this service's measured-size voice (the sourced
+        // `L-F2AD11A6` row below states it for the Amazon EBS artifact) and is replaced the
+        // moment that sentence is sourced. The pipeline-structure size this code had carried
+        // names no code any source available here states, so it is published under no row.
+        quota("Total AWS CodeCommit or GitHub source artifact size", 1.0)
             .code("L-1E23CE75")
-            .unit("Kilobytes")
+            .unit("Gigabytes")
             .fixed()
-            .describe("The maximum size, in kilobytes, of a pipeline structure."),
+            .describe(
+                "The maximum total size, in gigabytes, of the AWS CodeCommit or GitHub \
+                 source artifact.",
+            ),
         quota("Total parallel actions per stage", 100.0)
             .code("L-2B3011E2")
             .fixed()
@@ -250,12 +259,20 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
             "The length of time, in days, before an AWS CodeDeploy deployment action times \
              out",
         ),
-        quota("Total action types", 50.0)
+        // The IMAGE DEFINITIONS JSON file an Amazon ECS deployment action reads, which the
+        // recorded listing publishes under THIS code, measures in KILOBYTES and publishes at
+        // a hundred. Its own published sentence is not among the data available here, so the
+        // row words the limit its name names in this service's measured-size voice and is
+        // replaced the moment that sentence is sourced. The action types of a Region this
+        // code had carried name no code any source available here states, so they are
+        // published under no row.
+        quota("Total image definitions JSON file size", 100.0)
             .code("L-DCBA35EE")
+            .unit("Kilobytes")
             .fixed()
-            .describe(&the_maximum_number_of(
-                "action types per region in an AWS account",
-            )),
+            .describe(
+                "The maximum total size, in kilobytes, of the image definitions JSON file.",
+            ),
         // The source artifact an Amazon EBS deployment may take in, which the recorded
         // listing publishes under THIS code and measures in MEGABYTES — a measured size
         // published with a unit, unlike the revision size this service publishes as a plain
@@ -284,20 +301,19 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
         )
         .fixed(),
         // The JSON object a CloudFormation action's parameter overrides may reach, which the
-        // recorded listing publishes under THIS code and measures rather than counting. Its
-        // own published limit and sentence are not among the data available here, so the row
-        // carries the size this service publishes the PARAMETER-OVERRIDES object at and
-        // words it in the service's measured-size voice; both are replaced the moment the
-        // row's own are sourced. The execution-history span this code had carried names no
-        // code any source available here states, so it is published under no row (see the
-        // catalog header).
-        quota("Total JSON object size for Parameter Overrides", 1000.0)
+        // recorded listing publishes under THIS code, measures in KILOBYTES and publishes at
+        // one. Its own published sentence is not among the data available here, so the row
+        // words the limit its name names in this service's measured-size voice and is
+        // replaced the moment that sentence is sourced. The execution-history span this code
+        // had carried names no code any source available here states, so it is published
+        // under no row (see the catalog header).
+        quota("Total JSON object size for Parameter Overrides", 1.0)
             .code("L-F8F56C9F")
-            .unit("Bytes")
+            .unit("Kilobytes")
             .fixed()
             .describe(
-                "The maximum size, in bytes, of the JSON object that can store the parameter \
-                 overrides of an AWS CloudFormation action.",
+                "The maximum size, in kilobytes, of the JSON object that can store the \
+                 parameter overrides of an AWS CloudFormation action.",
             ),
         quota("Total webhooks", 300.0)
             .code("L-FE939BB2")

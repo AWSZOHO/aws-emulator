@@ -1097,6 +1097,22 @@ async fn every_row_is_described_in_the_voice_its_service_publishes() {
         if quota["UsageMetric"]["MetricName"] != json!("CallCount") {
             continue;
         }
+        // The one throttle this service publishes over a one-MINUTE window states the class's
+        // sentence over THAT window: the window a throttle is counted on is a published fact
+        // of the row, and the sentence names it.
+        let window = quota["Period"]["PeriodUnit"].as_str().unwrap_or_default();
+        if window == "MINUTE" {
+            assert_eq!(
+                quota["Description"],
+                json!(
+                    "The maximum number of operation requests you can make per minute without \
+                     being throttled."
+                ),
+                "case {case}: a per-minute throttle states the class's sentence over its own \
+                 window, got {quota}"
+            );
+            continue;
+        }
         throttles += 1;
         assert_eq!(
             quota["Description"],

@@ -57,7 +57,7 @@ const DISPLACED: &[(&str, &str)] = &[
 /// SOURCE: none for the binding itself — that is the point of the row. What is asserted is
 /// that the code keeps resolving and that the plane it carries is published once.
 const VACATED: &[(&str, &str, &str)] = &[
-    ("cloudtrail", "L-6826A2E9", "Concurrent queries"),
+    ("cloudtrail", "L-BEC68768", "Concurrent queries"),
     ("codepipeline", "L-31A751EC", "Total triggers per pipeline"),
 ];
 

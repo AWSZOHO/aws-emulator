@@ -60,6 +60,13 @@ use super::*;
 /// two sentences are the ones it states under `L-8D8B7044` and `L-9715A85D`, the second of
 /// which it also states the limit of, so those rows now carry what it states for their own
 /// codes rather than the form of a sibling.
+///
+/// It states three more planes of this service, each published below under its own code at the
+/// limit it states for it: the GROUPS one approval policy may apply to (`L-04458D9F`, five of
+/// them), the ACTIVE SESSIONS one user may hold at once (`L-FF353768`, three) and the SIZE one
+/// skill may reach (`L-F73CB479`, six megabytes). Their sentences and adjustability are stated
+/// nowhere available here, so each row carries the form this service's own SOURCED sibling of
+/// the same shape is published in, marked where the row is built.
 pub(in crate::state) fn quicksight_quotas() -> Vec<QuotaRow> {
     vec![
         // The CONCURRENT TOOL EXECUTIONS of the account's agents, beside the connectors it
@@ -202,6 +209,37 @@ pub(in crate::state) fn quicksight_quotas() -> Vec<QuotaRow> {
                 "The maximum number of approval policies that can be created in a single account \
                  across all asset types.",
             ),
+        // The GROUPS one approval policy may apply to, published under the code and at the
+        // limit the recorded listing states for the plane. Its sentence and its adjustability
+        // are stated nowhere available here, so the row carries the form this service's
+        // SOURCED approval-policy rows are published in (`L-D75C2D48` above and `L-8D8B7044`
+        // below): an adjustable plane whose sentence counts what it bounds in the account's
+        // voice. Both are this catalog's choice rather than a published fact and are replaced
+        // the moment the row's own can be sourced.
+        quota("Maximum applicable groups per approval policy", 5.0)
+            .code("L-04458D9F")
+            .describe(
+                "The maximum number of groups that can be applied to a single approval policy.",
+            ),
+        // The ACTIVE SESSIONS one user may hold at once, published under the code and at the
+        // limit the recorded listing states for the plane. Its sentence and its adjustability
+        // are the form this service's SOURCED per-user rows are published in (`L-CD711E4F`
+        // above): a hard limit of the user, worded as what the user may have. Both are this
+        // catalog's choice rather than a published fact.
+        quota("Maximum active sessions per user", 3.0)
+            .code("L-FF353768")
+            .fixed()
+            .describe("The maximum number of sessions a user can have active at one time."),
+        // The SIZE one skill may reach, published under the code, at the limit and in the
+        // megabytes the recorded listing states for the plane. Its sentence and its
+        // adjustability are the form this service's SOURCED megabyte-measured rows are
+        // published in (`L-26532294` above) — a hard limit whose sentence names the unit —
+        // rather than a cited fact, and are marked here as such.
+        quota("Maximum skill size", 6.0)
+            .code("L-F73CB479")
+            .unit("Megabytes")
+            .fixed()
+            .describe("The maximum size in megabytes (MBs) of a single skill."),
         quota("Maximum installed connectors", 100.0)
             .code("L-E653EE50")
             .fixed()

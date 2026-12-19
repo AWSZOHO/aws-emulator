@@ -77,21 +77,25 @@ fn throughput(
 /// resource planes — so a row is fixed here only where that listing shows the service
 /// publishes it as one that cannot be raised.
 ///
-/// That listing also states the quota published under four codes this catalog had bound to
-/// other planes: the PARTITION-KEY size (`L-324B5396`, in bytes), the data one add-Region
-/// operation may restore (`L-7F2EAE05`, in terabytes), the concurrent imports from Amazon S3
-/// (`L-FDBA801F`, with the sentence it states for the plane) and the published NAME of the
-/// UDT-name length (`L-964C49BD`). Each of those rows is published under its own code with
-/// the members that listing states for it, and the published members it does not state are
-/// the code's own: a code's sourced `Unit` and adjustability hold whichever plane the row
+/// That listing also states the quota published under seven codes this catalog had bound to
+/// other planes: the PARTITION-KEY size (`L-324B5396`, in bytes, with the sentence it states
+/// for the plane), the data an add-Region operation may restore CONCURRENTLY (`L-7F2EAE05`,
+/// in terabytes, with the sentence it states for it), the concurrent imports from Amazon S3
+/// (`L-FDBA801F`, with the sentence it states for the plane), the published NAME of the
+/// UDT-name length (`L-964C49BD`), the concurrent table restores point-in-time recovery may
+/// run (`L-F41E662B`, four of them) and the TOTAL IMPORT SOURCE size from Amazon S3
+/// (`L-50DCCF0B`, in terabytes). Each of those rows is published under its own code with the
+/// members that listing states for it, and the published members it does not state are the
+/// code's own: a code's sourced `Unit` and adjustability hold whichever plane the row
 /// carries, which is why the partition-key size is published as NOT adjustable under
 /// `L-324B5396` where this catalog had published it as raisable.
 ///
 /// The code the partition-key size vacated (`L-4C49F3DB`) carries the plane that binding
 /// displaced — the tables of a Region — at its OWN code's published adjustability; the
-/// nested-UDT depth and the partition-key column count the other two bindings displaced name
-/// no code any source available here states, so they are published under no row rather than
-/// under another quota's code.
+/// nested-UDT depth, the partition-key column count, the static data of a logical partition
+/// and the simultaneous CQL connections the other bindings displaced name no code any source
+/// available here states, so they are published under no row rather than under another
+/// quota's code.
 pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
     vec![
         quota("Max clustering key size", 850.0)
@@ -146,12 +150,19 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
             ),
         // The PARTITION-KEY size, which the recorded listing publishes under THIS code, in
         // bytes and as NOT adjustable — the adjustability is this code's own published
-        // member, which the row it carries does not change.
+        // member, which the row it carries does not change. Its sentence is the one that
+        // listing states for the plane: the COMBINED size of the partition key columns, the
+        // metadata overhead each column adds, and the service's quotas-page reference, the
+        // same three parts the clustering-key row above carries.
         quota("Max partition key size", 2048.0)
             .code("L-324B5396")
             .unit("Bytes")
             .fixed()
-            .describe("The maximum combined size of all partition key columns in a row."),
+            .describe(&with_quotas_reference(
+                "The maximum combined size of all partition key columns. Up to 3 bytes of \
+                 additional storage are added to the raw size of each partition key column \
+                 for metadata.",
+            )),
         // UNSOURCED BINDING: no source names the quota Keyspaces publishes under
         // `L-3D8ED127`, so the code carries the plane the sourced `L-66D0104D` binding
         // displaced — the resource TAG plane — rather than resolving to nothing. The
@@ -174,10 +185,20 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
                 "The maximum number of tables that can be created per region in this \
                  account.",
             ),
-        quota("Max static data per logical partition", 1.0)
+        // The TOTAL IMPORT SOURCE size: the data one import from Amazon S3 may read, which
+        // the recorded listing publishes under THIS code and measures in TERABYTES rather
+        // than in the megabytes the static-data plane this code had carried is measured in.
+        // Its published sentence is not among the data available here, so the row states the
+        // limit its name names in the plain voice this service's other IMPORT rows
+        // (`L-66D0104D` and `L-FDBA801F`) are worded in, and it is replaced the moment that
+        // sentence is sourced. The static data of a logical partition that binding displaced
+        // names no code any source available here states, so it is published under no row.
+        quota("Max total import source size from Amazon S3", 15.0)
             .code("L-50DCCF0B")
-            .unit("Megabytes")
-            .describe("The maximum size of all static data in a logical partition."),
+            .unit("Terabytes")
+            .describe(
+                "The maximum total size of the Amazon S3 source data per import operation.",
+            ),
         quota("Max number of columns per table", 225.0)
             .code("L-5823D982")
             .fixed()
@@ -221,16 +242,15 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
                  keyspaces.",
             ),
         // The data ONE add-Region operation may restore, which the recorded listing publishes
-        // under THIS code and measures in TERABYTES. Its published sentence is not among the
-        // data available here, so the row states the limit its name names in the service's
-        // plain voice and is replaced the moment that sentence is sourced. The nested-UDT
-        // depth this code had carried names no code any source available here states, so it
-        // is published under no row (see the module header).
+        // under THIS code, measures in TERABYTES and words as the data restored
+        // CONCURRENTLY by those operations. The nested-UDT depth this code had carried names
+        // no code any source available here states, so it is published under no row (see the
+        // module header).
         quota("Max amount of data restored using add Region operations", 10.0)
             .code("L-7F2EAE05")
             .unit("Terabytes")
             .describe(
-                "The maximum amount of data that can be restored using add Region \
+                "The maximum size of data that can be concurrently restored by add Region \
                  operations.",
             ),
         // The UDT NAME length, which Keyspaces publishes under this code and counts in
@@ -264,12 +284,23 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
         quota("Max number of partition keys per IN clause", 100.0)
             .code("L-E7DB0CFF")
             .describe("The maximum number of partition keys supported in an IN clause."),
-        quota("Max number of simultaneous CQL connections", 3000.0)
-            .code("L-F41E662B")
-            .describe(
-                "The maximum number of simultaneous CQL client connections in this account \
-                 in the current Region.",
-            ),
+        // The concurrent RESTORE plane of point-in-time recovery: the table restores PITR may
+        // run at once, which the recorded listing publishes under THIS code at four. Its
+        // published sentence is not among the data available here, so the row states the
+        // limit its name names in the per-account-per-region voice this service words its
+        // other concurrency plane with (`L-FDBA801F` below), and it is replaced the moment
+        // that sentence is sourced. The simultaneous CQL connections this code had carried
+        // name no code any source available here states, so they are published under no row
+        // (see the module header).
+        quota(
+            "Max concurrent table restores using Point-in-time Recovery (PITR)",
+            4.0,
+        )
+        .code("L-F41E662B")
+        .describe(
+            "The maximum number of concurrent table restores using point-in-time recovery \
+             (PITR) per account per region.",
+        ),
         quota("Max amount of direct child UDTs per UDT", 10.0)
             .code("L-F90953AC")
             .describe("The maximum number of child UDTs supported for a UDT."),

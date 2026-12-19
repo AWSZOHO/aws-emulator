@@ -186,7 +186,12 @@ fn rows() -> Vec<Row> {
             value: Some(2048.0),
             unit: Some("Bytes"),
             adjustable: false,
-            description: Some("The maximum combined size of all partition key columns in a row."),
+            description: Some(
+                "The maximum combined size of all partition key columns. Up to 3 bytes of \
+                 additional storage are added to the raw size of each partition key column \
+                 for metadata. For more information, see \
+                 https://docs.aws.amazon.com/keyspaces/latest/devguide/quotas.html",
+            ),
             period: None,
             metric: None,
         },
@@ -308,10 +313,13 @@ fn rows() -> Vec<Row> {
             service_code: "cloudtrail",
             quota_code: "L-CA6CC904",
             quota_name: "Transactions per minute (TPM) for the GenerateQuery API",
-            value: None,
+            value: Some(4.0),
             unit: Some("None"),
             adjustable: false,
-            description: Some(CLOUDTRAIL_THROTTLE),
+            description: Some(
+                "The maximum number of operation requests you can make per minute without \
+                 being throttled.",
+            ),
             period: Some((1, "MINUTE")),
             metric: Some(call_count("CloudTrail", "GenerateQuery")),
         },
@@ -478,9 +486,9 @@ fn rows() -> Vec<Row> {
             service_code: "monitoring",
             quota_code: "L-9FFA42D2",
             quota_name: "Rate of PutInsightRule requests",
-            value: None,
+            value: Some(5.0),
             unit: Some("None"),
-            adjustable: true,
+            adjustable: false,
             description: Some(
                 "The maximum number of PutInsightRule requests that you can make, per second, \
                  in this account in the current region.",
@@ -503,9 +511,9 @@ fn rows() -> Vec<Row> {
             service_code: "monitoring",
             quota_code: "L-C1B4557E",
             quota_name: "Rate of GetMetricData datapoints for metrics older than three hours",
-            value: None,
+            value: Some(396_000.0),
             unit: Some("None"),
-            adjustable: true,
+            adjustable: false,
             description: None,
             period: Some((1, "SECOND")),
             metric: None,

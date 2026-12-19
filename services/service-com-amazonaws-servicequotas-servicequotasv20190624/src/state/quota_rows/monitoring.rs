@@ -61,13 +61,16 @@ fn cloudwatch_request_rate(api_name: &str, requests_per_second: f64) -> QuotaRow
 /// a code whose quota this catalog would be guessing at (see
 /// [`super::descriptive_quota_code`] for the rule about a row's code).
 ///
-/// The recorded listing states the quota four further codes name: the `PutDashboard` rate
-/// (`L-6753900D`), the `PutInsightRule` rate (`L-9FFA42D2`), the rate Metrics Insights may
-/// be used at inside `GetMetricData` (`L-A4883EA4`) and the rate of `GetMetricData`
-/// datapoints for metrics older than three hours (`L-C1B4557E`). None of those four rows'
-/// own figures is among the data available here, so each carries the figure this service
-/// publishes for the SOURCED sibling of its own plane, named at its call site, and each is
-/// replaced the moment its own figure is sourced.
+/// The recorded listing states the quota five further codes name: the `PutDashboard` rate
+/// (`L-6753900D`), the `PutInsightRule` rate (`L-9FFA42D2`, five requests a second and NOT
+/// adjustable), the rate Metrics Insights may be used at inside `GetMetricData`
+/// (`L-A4883EA4`, ten uses a second), the rate of `GetMetricData` datapoints for metrics
+/// whose `StartTime` is more than three hours ago (`L-C1B4557E`, 396 000 a second and NOT
+/// adjustable) and the ALARM MUTE RULES of the account (`L-6411EBD9`, two thousand of them,
+/// counted by the `AWS/Usage` `ResourceCount` series of the rule resource over a five-minute
+/// window). The rows whose own figures are not among the data available here carry the figure
+/// this service publishes for the SOURCED sibling of their own plane, named at their call
+/// site, and each is replaced the moment its own figure is sourced.
 pub(in crate::state) fn monitoring_quotas() -> Vec<QuotaRow> {
     vec![
         // This API states its own rate: "There is a limit of 20 transactions per second
@@ -86,12 +89,11 @@ pub(in crate::state) fn monitoring_quotas() -> Vec<QuotaRow> {
         // the data available here, so the row carries the rate this service publishes for
         // the SOURCED sibling of the same plane (`ListDashboards`, ten requests a second).
         cloudwatch_request_rate("PutDashboard", 10.0).code("L-6753900D"),
-        // The INSIGHT-RULE plane's write call. SOURCE: the recorded listing of this code,
-        // which states the operation it throttles; its own published figure is not among
-        // the data available here, so the row carries the rate this service publishes for
-        // the SOURCED sibling of the same plane (`DisableInsightRules`, one request a
-        // second).
-        cloudwatch_request_rate("PutInsightRule", 1.0).code("L-9FFA42D2"),
+        // The INSIGHT-RULE plane's write call, published under this code at five requests a
+        // second and as NOT adjustable.
+        cloudwatch_request_rate("PutInsightRule", 5.0)
+            .code("L-9FFA42D2")
+            .fixed(),
         cloudwatch_request_rate("StartMetricStreams", 10.0).code("L-787E531D"),
         // The rate of the metric-stream plane's other control call. SOURCE: the recorded
         // listing of this code, which states the operation it throttles; its own published
@@ -134,15 +136,11 @@ pub(in crate::state) fn monitoring_quotas() -> Vec<QuotaRow> {
             ),
         // A rate CloudWatch puts on the METRICS INSIGHTS query language rather than on an
         // API: how often a Metrics Insights query may be used across all `GetMetricData`
-        // requests in a second. SOURCE: the recorded listing of this code, which states the
-        // quota it names. Like the metric-math row above it carries no `UsageMetric`,
-        // because `AWS/Usage` publishes a `CallCount` series per API operation and no series
-        // counts one language's use inside a call of `GetMetricData`; its own published
-        // figure and adjustability are not among the data available here, so the row carries
-        // the ones this service publishes for the SOURCED sibling of the same plane (the
-        // `ANOMALY_DETECTION_BAND` usage row above) and is replaced the moment its own are
-        // sourced.
-        quota("Rate of Metrics Insights usage in GetMetricData", 1000.0)
+        // requests in a second, published under this code at ten and as a hard limit. Like
+        // the metric-math row above it carries no `UsageMetric`, because `AWS/Usage` publishes
+        // a `CallCount` series per API operation and no series counts one language's use
+        // inside a call of `GetMetricData`.
+        quota("Rate of Metrics Insights usage in GetMetricData", 10.0)
             .code("L-A4883EA4")
             .fixed()
             .period(1, "SECOND")
@@ -152,22 +150,40 @@ pub(in crate::state) fn monitoring_quotas() -> Vec<QuotaRow> {
             ),
         // The DATAPOINT rate of `GetMetricData` for metrics older than three hours, which
         // CloudWatch publishes beside the call rate of the same API: the quota counts
-        // datapoints rather than calls, so it carries no API call-count series. SOURCE: the
-        // recorded listing of this code, which states the quota it names; its own published
-        // figure and sentence are not among the data available here, so the row carries the
-        // figure this service publishes the datapoint plane at and words it in the class's
-        // per-second voice, and both are replaced the moment the row's own are sourced.
+        // datapoints rather than calls, so it carries no API call-count series. The recorded
+        // listing publishes it under this code at 396 000 datapoints a second, as a hard
+        // limit, and words the age of the metrics it covers as a request `StartTime` of more
+        // than three hours rather than as the metrics' own age; its sentence is otherwise
+        // worded in this service's per-second voice, which is this catalog's choice and is
+        // replaced the moment the row's own sentence is sourced.
         quota(
             "Rate of GetMetricData datapoints for metrics older than three hours",
-            90_000.0,
+            396_000.0,
         )
         .code("L-C1B4557E")
+        .fixed()
         .period(1, "SECOND")
         .describe(
-            "The maximum number of GetMetricData datapoints for metrics that are older \
-             than three hours that you can request, per second, in this account in the \
+            "The maximum number of GetMetricData datapoints that you can request, per \
+             second, with a StartTime of more than three hours ago, in this account in the \
              current region.",
         ),
+        // The ALARM MUTE RULE plane of the account: a plain count of the rules one account
+        // may hold in a Region, published under this code as a hard limit and metered by the
+        // `AWS/Usage` `ResourceCount` series of the rule resource, over the five-minute
+        // window the recorded listing publishes the plane's counts on. Its sentence is the
+        // one this catalog words a counted plane with, which is its choice rather than a
+        // published fact, and is replaced the moment the row's own is sourced.
+        resource_count_plane(
+            "L-6411EBD9",
+            "Number of Alarm Mute Rules",
+            2000.0,
+            CLOUDWATCH_USAGE_SERVICE,
+            "AlarmMuteRule",
+            "alarm mute rules",
+        )
+        .fixed()
+        .period(5, "MINUTE"),
         // The CANARY plane this service code publishes: a plain count of the Synthetics
         // canaries one account may hold in a Region, published as adjustable. It is not a
         // rate, so it carries neither a window nor a call-count metric. SOURCE: the

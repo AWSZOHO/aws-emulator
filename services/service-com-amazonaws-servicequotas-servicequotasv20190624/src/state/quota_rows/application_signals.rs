@@ -59,12 +59,23 @@ fn application_signals_request_rate(code: &str, api_name: &str, per_second: f64)
 /// That listing also states the operation three further codes throttle — `L-6BBF1A92` is
 /// the `ListServices` rate, `L-715DC88B` the `ListServiceStates` rate and `L-C48E6360` the
 /// `BatchGetServiceLevelObjectiveBudgetReport` rate — and the rate published under
-/// `L-A755C830` (five requests a second). The three rows' own figures are not among the
-/// data available here, so each carries the rate this service publishes for the SOURCED
-/// sibling of its own plane, named at its call site, rather than a number chosen here, and
-/// each is replaced the moment its own figure is sourced.
+/// `L-A755C830` (five requests a second) and under `L-C48E6360` (ten requests a second). The
+/// two rows whose own figures are not among the data available here each carry the rate this
+/// service publishes for the SOURCED sibling of its own plane, named at its call site, rather
+/// than a number chosen here, and each is replaced the moment its own figure is sourced.
+///
+/// It states the operation three further codes throttle as well — `L-2C8EDAF0` is the
+/// `PutGroupingConfiguration` rate and `L-CD5EC149` the `ListServiceOperations` rate, both
+/// at ten requests a second, and `L-7A9D456C` is the `UntagResource` rate — so each is
+/// published below under its own code. The nine remaining codes that listing reports name
+/// operations no source available here states, and the throttled operation is what every
+/// member of a row of this class is built from, so those are left to the
+/// default-quota-set gap rather than published under a guessed operation.
 pub(in crate::state) fn application_signals_quotas() -> Vec<QuotaRow> {
     vec![
+        // The GROUPING-CONFIGURATION write of the discovery plane, published at ten requests
+        // a second.
+        application_signals_request_rate("L-2C8EDAF0", "PutGroupingConfiguration", 10.0),
         // The SLO plane of ONE service: a plain count rather than a rate, so it carries
         // neither the one-second window nor a call-count metric, and it is published as
         // adjustable with the sentence this service words the plane with.
@@ -86,20 +97,28 @@ pub(in crate::state) fn application_signals_quotas() -> Vec<QuotaRow> {
         // (`ListServiceLevelObjectives` and `StartDiscovery` below, five requests a second).
         application_signals_request_rate("L-715DC88B", "ListServiceStates", 5.0),
         application_signals_request_rate("L-7A03F44C", "ListGroupingAttributeDefinitions", 10.0),
+        // The UNTAG call of the tagging pair. SOURCE: the recorded listing of this code,
+        // which states the operation it throttles; its own published figure is not among the
+        // data available here, so the row carries the rate this service publishes for the
+        // SOURCED WRITE rows of its planes (`UpdateServiceLevelObjective` and
+        // `BatchUpdateExclusionWindows` below, five requests a second) rather than a number
+        // chosen here, and it is replaced the moment its own figure is sourced.
+        application_signals_request_rate("L-7A9D456C", "UntagResource", 5.0),
         application_signals_request_rate("L-7AB759D6", "UpdateServiceLevelObjective", 5.0),
         application_signals_request_rate("L-A3B40D72", "ListServiceDependencies", 10.0),
         application_signals_request_rate("L-A755C830", "BatchUpdateExclusionWindows", 5.0),
         application_signals_request_rate("L-A7EC90F1", "GetService", 10.0),
         application_signals_request_rate("L-B4EFDB9E", "ListServiceLevelObjectives", 5.0),
-        // The `BatchGetServiceLevelObjectiveBudgetReport` rate. Its own published figure is
-        // not among the data available here, so the row carries the rate this service
-        // publishes for the sourced BATCH row of the same plane
-        // (`BatchUpdateExclusionWindows` above, five requests a second).
+        // The `BatchGetServiceLevelObjectiveBudgetReport` rate, at the ten requests a second
+        // the recorded listing publishes under this code.
         application_signals_request_rate(
             "L-C48E6360",
             "BatchGetServiceLevelObjectiveBudgetReport",
-            5.0,
+            10.0,
         ),
+        // The SERVICE-OPERATION listing of the discovery plane, published at ten requests a
+        // second.
+        application_signals_request_rate("L-CD5EC149", "ListServiceOperations", 10.0),
         application_signals_request_rate("L-D898488F", "ListAuditFindings", 1.0),
         application_signals_request_rate("L-EB837E0B", "StartDiscovery", 5.0),
     ]

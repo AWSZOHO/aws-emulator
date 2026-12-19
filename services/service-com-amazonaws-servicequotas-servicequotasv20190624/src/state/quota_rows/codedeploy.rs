@@ -49,29 +49,40 @@ fn span(code: &str, quota_name: &str, value: f64, counted: &str) -> QuotaRow {
 /// DEPLOYMENT, and publishes time limits beside those counts, so a row names the plane it is
 /// counted on.
 ///
-/// The recorded listing names the quota published under four codes this catalog had bound to
-/// other planes: the account's GitHub connection tokens (`L-B0CB7B38`), the seconds a
-/// lifecycle event has to complete in (`L-BB837EF6`, in SECONDS), the hours a blue/green
-/// deployment waits before traffic shifts to the replacement instances (`L-B8C6A115`) and
-/// the size of a tag KEY (`L-696A9A65`). Each is published under its own code with the
-/// members that listing states for it, and each published member it does not state is the
+/// The recorded listing names the quota published under eight codes this catalog had bound to
+/// other planes: the account's GitHub connection tokens (`L-B0CB7B38`, with the sentence it
+/// states for the plane), the seconds a lifecycle event has to complete in (`L-BB837EF6`, in
+/// SECONDS), the hours a blue/green deployment waits before traffic shifts to the replacement
+/// instances (`L-B8C6A115`), the size of a tag KEY (`L-696A9A65`, at 128 characters), the size
+/// of a tag VALUE (`L-B2AEFF5A`, at 256), the deployment groups one Amazon ECS service may be
+/// associated with (`L-0CB3C26F`, at one) and the hours the original instances of a blue/green
+/// deployment are kept for (`L-A58C473C`, at 48). Each is published under its own code with
+/// the members that listing states for it, and each published member it does not state is the
 /// code's own — a code's sourced adjustability holds whichever plane the row carries.
 ///
 /// The code the GitHub-token plane vacated (`L-DC0E5D95`) carries the plane that binding
 /// displaced, the deployments in progress to one instance; the lifecycle-event hooks of a
-/// deployment, the deployment groups an on-premises instance may be in and the EC2 tag
-/// filters of a deployment group the other three bindings displaced name no code any source
-/// available here states, so they are published under no row rather than under another
-/// quota's code.
+/// deployment, the deployment groups an on-premises instance may be in, the EC2 tag filters of
+/// a deployment group, the applications of an AWS account and the alarms of a deployment group
+/// the other bindings displaced name no code any source available here states, so they are
+/// published under no row rather than under another quota's code.
 pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
     vec![
-        // UNSOURCED BINDING: no source names the quota CodeDeploy publishes under
-        // `L-0CB3C26F`, so the code goes on answering the row it has answered rather than
-        // resolving to nothing.
-        quota("Applications in an AWS account", 1000.0)
-            .code("L-0CB3C26F")
-            .fixed()
-            .describe(&maximum_number_of("applications in an AWS account")),
+        // The deployment groups ONE Amazon ECS SERVICE may be associated with, which the
+        // recorded listing publishes under THIS code at one. Its sentence is the one this
+        // service words a count with ([`maximum_number_of`]) around the plane its own name
+        // names. The applications of an AWS account this code had carried name no code any
+        // source available here states, so they are published under no row (see the catalog
+        // header).
+        quota(
+            "Number of deployment groups that can be associated with an Amazon ECS service",
+            1.0,
+        )
+        .code("L-0CB3C26F")
+        .fixed()
+        .describe(&maximum_number_of(
+            "deployment groups that can be associated with an Amazon ECS service",
+        )),
         // The batch read of on-premises instances: the API action's own page size, which is
         // what a caller sizes a batch of instance ids against.
         quota(
@@ -137,15 +148,12 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
             "minutes a blue/green deployment can wait after a successful deployment before \
              terminating instances from the original deployment",
         )),
-        // The size of a tag KEY, which the recorded listing publishes under THIS code and
-        // counts in CHARACTERS the way the deployment-group name length below is counted, so
-        // the row states no measured unit. Its own published figure is not among the data
-        // available here, so it carries the limit this service publishes the CLASS at — the
-        // sourced `Size of deployment group name` row's hundred characters — and it is
-        // replaced the moment its own figure is sourced. The EC2 tag filters of a deployment
-        // group this code had carried name no code any source available here states, so they
-        // are published under no row (see the catalog header).
-        quota("Size of tag key", 100.0)
+        // The size of a tag KEY, which the recorded listing publishes under THIS code at 128
+        // characters, counted the way the deployment-group name length below is counted, so
+        // the row states no measured unit. The EC2 tag filters of a deployment group this
+        // code had carried name no code any source available here states, so they are
+        // published under no row (see the catalog header).
+        quota("Size of tag key", 128.0)
             .code("L-696A9A65")
             .fixed()
             .describe(&maximum_number_of("characters in a tag key")),
@@ -200,10 +208,19 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
         .describe(&maximum_number_of(
             "target groups for a traffic route during an Amazon ECS deployment",
         )),
-        quota("Alarms in a deployment group", 10.0)
-            .code("L-A58C473C")
-            .fixed()
-            .describe(&maximum_number_of("alarms in a deployment group")),
+        // The hours the instances of the original deployment are kept for after a blue/green
+        // deployment completes, which the recorded listing publishes under THIS code at 48 —
+        // a span published as a plain count, like every other span of this service
+        // ([`span`]). The alarms of a deployment group this code had carried name no code any
+        // source available here states, so they are published under no row (see the catalog
+        // header).
+        span(
+            "L-A58C473C",
+            "Hours original instances are kept after a blue/green deployment",
+            48.0,
+            "hours original instances are kept after a blue/green deployment",
+        )
+        .fixed(),
         // The per-deployment-group concurrency ceiling, whose published sentence states
         // what the limit is FOR beside the count itself.
         quota("Concurrent deployments per deployment group", 1.0)
@@ -221,20 +238,23 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
             "hours a deployment can run",
         ),
         // The account's GitHub connection tokens, which the recorded listing publishes under
-        // THIS code, at its published default and under the name it states for the plane.
+        // THIS code, at its published default and with the sentence it states for the plane,
+        // which counts the tokens of a SINGLE AWS account.
         quota("GitHub connection tokens per account", 25.0)
             .code("L-B0CB7B38")
             .fixed()
             .describe(&maximum_number_of(
-                "GitHub connection tokens per account",
+                "GitHub connection tokens for a single AWS account",
             )),
-        span(
-            "L-B2AEFF5A",
-            "Hours original instances are kept after a blue/green deployment",
-            48.0,
-            "hours original instances are kept after a blue/green deployment",
-        )
-        .fixed(),
+        // The size of a tag VALUE, which the recorded listing publishes under THIS code at
+        // 256 characters, beside the tag KEY size published under `L-696A9A65` above and
+        // counted the same way, so the row states no measured unit. The hours the original
+        // instances of a blue/green deployment are kept for, which this code had carried, are
+        // published under `L-A58C473C`.
+        quota("Size of tag value", 256.0)
+            .code("L-B2AEFF5A")
+            .fixed()
+            .describe(&maximum_number_of("characters in a tag value")),
         // The wait between a revision's deployment and the traffic shift to the replacement
         // instances of an EC2/On-Premises blue/green deployment, which the recorded listing
         // publishes under THIS code in HOURS — a span published as a plain count, like every

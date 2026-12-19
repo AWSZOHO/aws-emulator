@@ -14,15 +14,16 @@
 //! planes, which is what makes `QuotaCode` the join key between the catalog and an
 //! increase request.
 //!
-//! The rows below span what the rule generalises over: published rates of 1, 3, 9, 10, 20,
-//! 500 and 1000 per second (two rows that happen to share a rate, so one cannot be a
-//! default for the other), rows AWS publishes as adjustable beside rows it publishes as
+//! The rows below span what the rule generalises over: published rates of 1, 3, 5, 9, 10,
+//! 20, 400, 500 and 1000 per second (two rows that happen to share a rate, so one cannot be
+//! a default for the other), rows AWS publishes as adjustable beside rows it publishes as
 //! fixed, and every kind of row this catalog carries for the service — the rate of one API
 //! operation, with its call-count metric, a rate on a metric-math function, with a window
-//! and no metric, a rate whose SENTENCE is its own rather than the class's, and a plain
-//! count of resources, with neither window nor metric. Two of them (`L-6FCAAA2E`,
-//! `L-722EAE58`) are rows no issue reported wrong, so the rule is asserted past the cited
-//! cases.
+//! and no metric, a rate whose SENTENCE is its own rather than the class's, a COUNT of
+//! resources in use, with the `ResourceCount` series and the five-minute window such a count
+//! is published over, and a plain count of resources, with neither window nor metric. Two of
+//! them (`L-6FCAAA2E`, `L-722EAE58`) are rows no issue reported wrong, so the rule is
+//! asserted past the cited cases.
 //!
 //! SOURCE for every expectation: the recorded `ListAWSDefaultServiceQuotas` response of
 //! `monitoring`, which states each row's `QuotaCode`, `QuotaName`, published rate,
@@ -60,6 +61,11 @@ struct PublishedRow {
     /// per-operation request-rate class; `None` for a rate on something other than one
     /// operation's calls, which publishes no call-count series.
     throttled_api: Option<&'static str>,
+    /// The `AWS/Usage` `Resource` dimension the row's resources are counted under, for a
+    /// row AWS publishes as a COUNT of resources in use rather than as a rate: such a row
+    /// carries a `ResourceCount` series and the five-minute window those counts are
+    /// published over instead of a call-count series and the rate's one-second window.
+    counted_resource: Option<&'static str>,
     description: &'static str,
 }
 
@@ -72,6 +78,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         value: 20.0,
         adjustable: true,
         one_second_window: true,
+        counted_resource: None,
         throttled_api: Some("GetMetricWidgetImage"),
         description: "The maximum number of GetMetricWidgetImage requests that you can make, \
                       per second, in this account in the current region.",
@@ -82,6 +89,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         value: 10.0,
         adjustable: true,
         one_second_window: true,
+        counted_resource: None,
         throttled_api: Some("ListDashboards"),
         description: "The maximum number of ListDashboards requests that you can make, per \
                       second, in this account in the current region.",
@@ -92,6 +100,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         value: 10.0,
         adjustable: true,
         one_second_window: true,
+        counted_resource: None,
         throttled_api: Some("DescribeAnomalyDetectors"),
         description: "The maximum number of DescribeAnomalyDetectors requests that you can \
                       make, per second, in this account in the current region.",
@@ -105,6 +114,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         value: 500.0,
         adjustable: true,
         one_second_window: true,
+        counted_resource: None,
         throttled_api: Some("GetMetricData"),
         description: "The maximum number of GetMetricData requests that you can make, per \
                       second, in this account in the current region.",
@@ -118,6 +128,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         value: 400.0,
         adjustable: true,
         one_second_window: true,
+        counted_resource: None,
         throttled_api: Some("GetMetricStatistics"),
         description: "The maximum number of GetMetricStatistics requests that you can make, per \
                       second, in this account in the current region.",
@@ -132,6 +143,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         value: 10.0,
         adjustable: true,
         one_second_window: true,
+        counted_resource: None,
         throttled_api: Some("PutDashboard"),
         description: "The maximum number of PutDashboard requests that you can make, per \
                       second, in this account in the current region.",
@@ -139,9 +151,10 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
     PublishedRow {
         quota_code: "L-9FFA42D2",
         quota_name: "Rate of PutInsightRule requests",
-        value: 1.0,
-        adjustable: true,
+        value: 5.0,
+        adjustable: false,
         one_second_window: true,
+        counted_resource: None,
         throttled_api: Some("PutInsightRule"),
         description: "The maximum number of PutInsightRule requests that you can make, per \
                       second, in this account in the current region.",
@@ -152,6 +165,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         value: 10.0,
         adjustable: true,
         one_second_window: true,
+        counted_resource: None,
         throttled_api: Some("StartMetricStreams"),
         description: "The maximum number of StartMetricStreams requests that you can make, per \
                       second, in this account in the current region.",
@@ -165,6 +179,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         value: 10.0,
         adjustable: true,
         one_second_window: true,
+        counted_resource: None,
         throttled_api: Some("StopMetricStreams"),
         description: "The maximum number of StopMetricStreams requests that you can make, per \
                       second, in this account in the current region.",
@@ -175,6 +190,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         value: 1.0,
         adjustable: false,
         one_second_window: true,
+        counted_resource: None,
         throttled_api: Some("DisableInsightRules"),
         description: "The maximum number of DisableInsightRules requests you can make per \
                       second in this account.",
@@ -185,6 +201,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         value: 9.0,
         adjustable: false,
         one_second_window: true,
+        counted_resource: None,
         throttled_api: Some("DescribeAlarmsForMetric"),
         description: "The maximum number of DescribeAlarmsForMetric requests that you can \
                       make, per second, in this account in the current region.",
@@ -195,6 +212,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         value: 3.0,
         adjustable: false,
         one_second_window: true,
+        counted_resource: None,
         throttled_api: Some("EnableAlarmActions"),
         description: "The maximum number of EnableAlarmActions requests that you can make, per \
                       second, in this account in the current region.",
@@ -205,6 +223,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         value: 1000.0,
         adjustable: false,
         one_second_window: true,
+        counted_resource: None,
         throttled_api: None,
         description: "The maximum number of times the ANOMALY_DETECTION_BAND function can be \
                       used in all GetMetricData requests, per second, in this account in the \
@@ -219,9 +238,10 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
     PublishedRow {
         quota_code: "L-A4883EA4",
         quota_name: "Rate of Metrics Insights usage in GetMetricData",
-        value: 1000.0,
+        value: 10.0,
         adjustable: false,
         one_second_window: true,
+        counted_resource: None,
         throttled_api: None,
         description: "The maximum number of times Metrics Insights can be used in all \
                       GetMetricData requests, per second, in this account in the current \
@@ -230,13 +250,30 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
     PublishedRow {
         quota_code: "L-C1B4557E",
         quota_name: "Rate of GetMetricData datapoints for metrics older than three hours",
-        value: 90_000.0,
-        adjustable: true,
+        value: 396_000.0,
+        adjustable: false,
         one_second_window: true,
+        counted_resource: None,
         throttled_api: None,
-        description: "The maximum number of GetMetricData datapoints for metrics that are \
-                      older than three hours that you can request, per second, in this \
+        description: "The maximum number of GetMetricData datapoints that you can request, \
+                      per second, with a StartTime of more than three hours ago, in this \
                       account in the current region.",
+    },
+    // The ALARM MUTE RULE plane: a COUNT of the rules one account holds rather than a rate,
+    // so it publishes the `AWS/Usage` `ResourceCount` series of the rule resource and the
+    // five-minute window those counts are published over instead of a call-count series and
+    // the rate class's one-second window. CLASS-DERIVED: its sentence is the one this catalog
+    // words a counted plane with (see `src/state/quota_rows/monitoring.rs`).
+    PublishedRow {
+        quota_code: "L-6411EBD9",
+        quota_name: "Number of Alarm Mute Rules",
+        value: 2000.0,
+        adjustable: false,
+        one_second_window: false,
+        counted_resource: Some("AlarmMuteRule"),
+        throttled_api: None,
+        description: "The maximum number of alarm mute rules in this account in the current \
+                      Region.",
     },
     // The one row of this catalog that is NOT a rate: a plain count of the canaries an
     // account may hold in a Region, so it publishes neither a window nor a usage metric.
@@ -246,6 +283,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         value: 500.0,
         adjustable: true,
         one_second_window: false,
+        counted_resource: None,
         throttled_api: None,
         description: "The maximum number of canaries per account per region.",
     },
@@ -282,6 +320,22 @@ fn expected_record(row: &PublishedRow, region: &str) -> Value {
                 "Service": "CloudWatch",
                 "Resource": api,
                 "Type": "API",
+                "Class": "None",
+            },
+        });
+    }
+    if let Some(resource) = row.counted_resource {
+        // A counted plane is metered by the largest count seen over the window AWS publishes
+        // those counts on, which is five minutes rather than the rate class's second.
+        record["Period"] = json!({"PeriodValue": 5, "PeriodUnit": "MINUTE"});
+        record["UsageMetric"] = json!({
+            "MetricNamespace": "AWS/Usage",
+            "MetricName": "ResourceCount",
+            "MetricStatisticRecommendation": "Maximum",
+            "MetricDimensions": {
+                "Service": "CloudWatch",
+                "Resource": resource,
+                "Type": "Resource",
                 "Class": "None",
             },
         });
