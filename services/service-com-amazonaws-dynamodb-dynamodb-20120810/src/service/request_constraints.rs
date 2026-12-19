@@ -265,9 +265,62 @@ fn transact_items_clauses(document: &Value) -> Vec<String> {
     Vec::new()
 }
 
+/// The member that COMBINES the entries of a legacy condition map, as the model spells it on
+/// the wire.
+const CONDITIONAL_OPERATOR_MEMBER: &str = "ConditionalOperator";
+
+/// Which map each operation that carries that member combines the entries OF, as the model
+/// spells both on the wire: the condition map a single-item WRITE states its intent through,
+/// and the filter map each paged READ narrows its result with.
+///
+/// It is the pairing the handlers themselves read the member against
+/// (`crate::ops::query`, `crate::state::ReadFilter::resolve`,
+/// `crate::state::check_write_condition`), restated here because the refusal this seam answers
+/// is raised BEFORE any handler runs.
+const CONDITIONAL_OPERATOR_COMPANIONS: &[(&str, &str)] = &[
+    ("DeleteItem", "Expected"),
+    ("PutItem", "Expected"),
+    ("UpdateItem", "Expected"),
+    ("Query", "QueryFilter"),
+    ("Scan", "ScanFilter"),
+];
+
+/// The number of entries in the map the served request sent the legacy COMBINING member to
+/// combine, or `None` for a request that sent no such member (and for an operation that
+/// carries none).
+///
+/// It is read HERE, off the body, because the member says how the map beside it is READ, and
+/// both the refusal such a request earns and the FORM that refusal takes follow what the map
+/// holds rather than which operation carried it ([`super::validation_envelope`] and
+/// [`super::EnumClauses::form`] read it back): a request that states how to combine fewer
+/// conditions than the member combines has asked for nothing the service can do with the map.
+/// The handler that reaches the same verdict words its sentence from the same selector
+/// (`crate::state::conditional_operator_companion_clause`); what is read here only fixes WHEN
+/// it is reached.
+pub fn conditional_operator_companion_entries(operation: &str, req: &RtRequest) -> Option<usize> {
+    let (_, companion) = CONDITIONAL_OPERATOR_COMPANIONS
+        .iter()
+        .find(|(named, _)| *named == operation)?;
+    let body = req.body().bytes()?;
+    let document = super::request_body_document::document(body)?;
+    // A member the body states as `null` states no value for it, exactly as one it leaves out
+    // does, so neither asks for anything to be combined.
+    if document
+        .get(CONDITIONAL_OPERATOR_MEMBER)
+        .is_none_or(Value::is_null)
+    {
+        return None;
+    }
+    Some(
+        document
+            .get(*companion)
+            .and_then(Value::as_object)
+            .map_or(0, serde_json::Map::len),
+    )
+}
+
 // =============================================================================
-// A CAPPED LIST PAST ITS MAXIMUM
-//
+// A CAPPED LIST PAST ITS MAXIMUM//
 // A list member carrying more elements than the model admits is a violation the validating
 // WALK reports, so the request is refused before the handler that has the decoded list in
 // hand runs. The recorded refusal of ONE such member QUOTES the rejected collection back:

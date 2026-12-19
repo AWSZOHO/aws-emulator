@@ -431,16 +431,8 @@ const SERVICE_CHECKED_ENUMS: &[(&str, &[&str], CheckedEnumClause)] = &[
 /// `tests/all/legacy_conditional_operator_refusals.rs` and
 /// `tests/all/enum_refusal_envelope.rs` read the forms back side by side.
 const CHECKED_ENUM_CLAUSE_OVERRIDES: &[(&str, &str, CheckedEnumClause)] = &[
-    (
-        "DeleteItem",
-        "conditionalOperator",
-        CheckedEnumClause::PathAndValue,
-    ),
-    (
-        "Query",
-        "conditionalOperator",
-        CheckedEnumClause::PathAndValue,
-    ),
+    ("DeleteItem", COMBINING_MEMBER, CheckedEnumClause::PathAndValue),
+    ("Query", COMBINING_MEMBER, CheckedEnumClause::PathAndValue),
 ];
 
 /// The overrides the clauses of `operation` take ([`CHECKED_ENUM_CLAUSE_OVERRIDES`]), as the
@@ -1805,6 +1797,14 @@ tokio::task_local! {
     /// this service its own count of a collection, and the collection AWS quotes is only in
     /// the request.
     static SERVED_SUBMITTED_BODY: Option<submitted_collections::SubmittedBody>;
+
+    /// How many entries the map the served request sent the legacy COMBINING member to
+    /// combine holds ([`request_constraints::conditional_operator_companion_entries`]), set
+    /// around the same run and read back by [`validation_envelope`] and by
+    /// [`EnumClauses::form`]: the member says how the map beside it is read, so both the
+    /// refusal such a request earns and the form a clause about the member takes follow what
+    /// that map holds.
+    static SERVED_CONDITIONAL_OPERATOR_COMPANION: Option<usize>;
 }
 
 /// The forms the operation this task is serving states its clauses in.
@@ -1994,6 +1994,15 @@ fn served_submitted_string(path: &str) -> Option<String> {
         .flatten()
 }
 
+/// How many entries the map the request this task is serving sent the legacy COMBINING member
+/// to combine holds. None at all is a request that sent no such member, and a refusal raised
+/// outside an operation's run, where there is no request to have read those members off.
+fn served_conditional_operator_companion() -> Option<usize> {
+    SERVED_CONDITIONAL_OPERATOR_COMPANION
+        .try_with(|held| *held)
+        .unwrap_or(None)
+}
+
 /// Serves a request as the operation the generated routing table names, with that
 /// operation's clause form ([`clause_form`]) in scope for the whole run, and names the
 /// request in the response's header (see "Naming the request a response answers").
@@ -2180,7 +2189,10 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                     ),
                 )
             };
-            let answered = SERVED_CLAUSE_FORM
+            let answered = SERVED_CONDITIONAL_OPERATOR_COMPANION
+                .scope(
+                    request_constraints::conditional_operator_companion_entries(operation, req),
+                    SERVED_CLAUSE_FORM
                 .scope(
                     clause_forms(operation),
                     SERVED_ENUM_CLAUSES.scope(
@@ -2239,6 +2251,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                         ),
                     ),
                     ),
+                ),
                 )
                 .await;
             let took = started.elapsed();
@@ -2922,6 +2935,13 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
     // the member is wrong once ([`first_per_member`]).
     let one_per_member = first_per_member(violations);
     let violations = one_per_member.as_slice();
+    // The legacy member that COMBINES the entries of a condition map says how that map is
+    // READ, so a request that sends it beside a map holding ONE condition has asked for
+    // nothing the service can do with it — one condition is combined with nothing — and THAT
+    // is what such a request is told ([`conditional_operator_arity_refusal`]).
+    if let Some(refusal) = conditional_operator_arity_refusal(violations) {
+        return Some(refusal);
+    }
     // A member whose own value-set check the service makes BEFORE the rest of the request's
     // values are held to theirs outranks them: where a request carries a value outside such a
     // member's set the refusal states THAT and nothing of the other sets the same request fell
@@ -3665,7 +3685,6 @@ fn leaf_member(path: &str) -> &str {
 
 /// `violations` with the other value-set findings dropped where the same request also carries
 /// one about a member whose own check OUTRANKS them ([`OUTRANKING_ENUM_MEMBERS`]).
-///
 /// It is a precedence among the value-SET findings alone. A request that also breaks a
 /// declared BOUND, or states no value for a member its input requires, is refused by the
 /// validator, and every clause of such a refusal is the validator's over every member it
@@ -3686,6 +3705,62 @@ fn outranking_service_checked_enums(violations: &[Violation]) -> Vec<Violation> 
         .filter(|violation| outranking(violation))
         .cloned()
         .collect()
+}
+
+/// The members the arity rule above is ABOUT, each named the way the validating walk reports
+/// it (the member itself at the top level, and the comparator of one ENTRY of each map it can
+/// combine, by the whole path the walk reports that entry under).
+///
+/// These are the parameters a caller whose map holds one condition has to change, whatever
+/// values they carry, which is why the rule outranks their value sets and nothing else's.
+const CONDITION_PARAMETER_MEMBERS: &[&str] = &[
+    COMBINING_MEMBER,
+    "expected.*.member.comparisonOperator",
+    "queryFilter.*.member.comparisonOperator",
+    "scanFilter.*.member.comparisonOperator",
+];
+
+/// The member that COMBINES the entries of a legacy condition map, as the validating walk
+/// reports it and as [`SERVICE_CHECKED_ENUMS`] names it.
+const COMBINING_MEMBER: &str = "conditionalOperator";
+
+/// The WHOLE refusal a request that sent the combining member beside a map holding ONE
+/// condition earns, or `None` where that is not what the served request did.
+///
+/// "AND - If all of the conditions evaluate to true ... OR - If at least one of the conditions
+/// evaluate to true" (`ConditionalOperator`): the member combines the ENTRIES of the map beside
+/// it, so a map of one entry gives it nothing to combine and the request is refused by that
+/// rule (`crate::state::conditional_operator_companion_clause` words it, which is the same
+/// selector the handler reaches).
+///
+/// It outranks the value SETS of the parameters the rule is ABOUT — the member's own value and
+/// the comparator of one of the map's entries ([`CONDITION_PARAMETER_MEMBERS`]) — because a
+/// caller has to change one of those parameters whatever value it carries. Every other finding
+/// of the same request is the validator's and is reported as such: a bound the walk found, a
+/// member the request states no value for, and a value outside the set of a member this rule
+/// says nothing about (a report member, a selection mode) — so is a map the request sent NO
+/// entry for, which gives the member's own value-set finding nothing to outrank.
+///
+/// Which envelope the sentence carries follows the operation, like every other sentence this
+/// service resolves itself ([`ENVELOPED_SENTENCE_OPERATIONS`]).
+fn conditional_operator_arity_refusal(violations: &[Violation]) -> Option<String> {
+    if served_conditional_operator_companion()? != 1 {
+        return None;
+    }
+    let about_the_condition = |violation: &Violation| {
+        matches!(violation.kind, ViolationKind::EnumValue(_))
+            && CONDITION_PARAMETER_MEMBERS
+                .iter()
+                .any(|named| enum_path_matches(named, &violation.path))
+    };
+    if violations.is_empty() || !violations.iter().all(about_the_condition) {
+        return None;
+    }
+    let clause = crate::state::conditional_operator_companion_clause(1)?.to_string();
+    match served_states_sentence_in_the_envelope() {
+        true => crate::state::validation_message([clause]),
+        false => Some(clause),
+    }
 }
 
 /// The members whose own value-set check is made BEFORE the rest of the request's values are

@@ -509,9 +509,15 @@ async fn the_statement_surface_words_each_refusal_class_in_its_own_sentence() {
                 .to_string(),
         ),
         (
+            // A magnitude outside the stored number range is refused as the VALUE rule it
+            // breaks, with the document path of the literal behind it — not as a parse
+            // defect: the statement reads perfectly well, it merely spells a number this
+            // service cannot store.
             "a literal below the smallest magnitude the surface states",
             &tiny_literal,
-            parse_failure(""),
+            "Number underflow. Attempting to store a number with magnitude smaller than \
+             supported range under root"
+                .to_string(),
         ),
     ];
 

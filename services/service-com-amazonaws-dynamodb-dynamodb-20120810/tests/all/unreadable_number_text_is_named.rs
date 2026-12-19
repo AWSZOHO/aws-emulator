@@ -8,10 +8,10 @@
 //!
 //! > A text an `N` carries that cannot be read as a number at all is refused with
 //! > `ValidationException` stating "The parameter cannot be converted to a numeric value"
-//! > followed by a `: ` separator and the text the request sent. The text is the VARIABLE half
-//! > of the sentence and the separator arrives with it, so a text of NO characters — which has
-//! > nothing to name — earns the sentence alone, and every other text earns the sentence, the
-//! > separator and itself.
+//! > followed by a `: ` separator and the text the request sent. The sentence AND the
+//! > separator are the FIXED half of the template and the text behind them is the variable
+//! > half, so a text of NO characters leaves the message ending in that separator and every
+//! > other text is named behind it.
 //!
 //! The rows differ along what the rule generalises over: the FORM the unreadable text takes (no
 //! characters at all, whitespace, a word, a sign with no digits, two decimal points, a
@@ -39,13 +39,10 @@ const ENVELOPE: &str = "1 validation error detected: ";
 /// The sentence, and the separator that introduces the text it could not convert.
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
-/// The clause `text` earns: the sentence, and behind the separator the text as the request
-/// sent it — a text of no characters names nothing, so it earns the sentence alone.
+/// The clause `text` earns: the sentence and its separator, both fixed, and behind them the
+/// text as the request sent it — a text of no characters names nothing behind the separator.
 fn conversion_clause(text: &str) -> String {
-    match text.is_empty() {
-        true => NOT_NUMERIC.to_string(),
-        false => format!("{NOT_NUMERIC}: {text}"),
-    }
+    format!("{NOT_NUMERIC}: {text}")
 }
 
 /// An emulator holding one active table.
@@ -75,8 +72,8 @@ async fn seeded() -> smithy_server_runtime::MultiServiceRouter {
 /// The forms a text that denotes no number at all takes.
 fn unreadable_texts() -> Vec<(&'static str, String)> {
     vec![
-        // The recorded case: a text of NO characters, which leaves the sentence nothing to
-        // name and so no separator either.
+        // The recorded case: a text of NO characters, which leaves the message ending in the
+        // separator the template carries.
         ("no characters at all", String::new()),
         ("a single space", " ".to_string()),
         ("a word", "abc".to_string()),

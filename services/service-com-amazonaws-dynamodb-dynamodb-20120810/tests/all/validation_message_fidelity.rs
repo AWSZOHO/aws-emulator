@@ -224,11 +224,11 @@ async fn a_number_outside_the_documented_rules_is_stated_inside_the_envelope() {
             "The parameter cannot be converted to a numeric value: abc".to_string(),
         ),
         (
-            // The text the sentence names is the VARIABLE half, and the separator arrives
-            // with it, so a text of NO characters earns the sentence alone.
+            // The text the sentence names is the VARIABLE half and the separator is part of
+            // the fixed template, so a text of NO characters leaves the clause ending in it.
             "an empty text",
             String::new(),
-            "The parameter cannot be converted to a numeric value".to_string(),
+            "The parameter cannot be converted to a numeric value: ".to_string(),
         ),
         (
             "a sign with no digits",

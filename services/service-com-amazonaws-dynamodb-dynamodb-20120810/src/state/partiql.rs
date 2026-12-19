@@ -1127,28 +1127,34 @@ fn check_scalar_operands<'o>(
 /// that value's own root ([`ValuePosition`]): a statement spells its numbers itself, so a
 /// client is told WHERE the number it cannot store sits.
 ///
-/// A literal whose number this surface's own reader cannot state \u2014 an exponent outside the
-/// integer it reads one into, or a shift that integer cannot carry
-/// ([`statement_number_fault`]) \u2014 is no number the SCANNER could read, so such a statement is
-/// refused as the text this parser could not read ([`ParseDefect::Lexeme`]) rather than as a
-/// value: a literal is part of the statement's text, where a `Parameters` entry is a value
-/// the request handed over and is refused as the parameter it is.
+/// A literal whose EXPONENT this surface's own reader cannot state at all — one outside the
+/// integer it reads one into ([`statement_number_fault`]) — is no number the SCANNER could
+/// read, so such a statement is refused as the text this parser could not read
+/// ([`ParseDefect::Lexeme`]) rather than as a value: a literal is part of the statement's text,
+/// where a `Parameters` entry is a value the request handed over and is refused as the
+/// parameter it is.
 ///
-/// A magnitude BELOW the documented range is the same answer, for the same reason: the scanner
-/// reads a literal as the digits it spells shifted by the exponent it spells, and a shift that
-/// leaves the number smaller than the smallest magnitude this surface states leaves nothing at
-/// the position to read \u2014 so the literal is text the parse could not read, while the same
-/// text handed over as a `Parameters` entry is the value refusal naming the end of the range it
-/// left. A magnitude ABOVE the range IS read and refused as the value it is, with the path of
-/// the number inside the item named after it: that is the half of the range a statement's own
-/// literal is observed to be refused by.
+/// A magnitude outside the documented range is read and refused as the VALUE it is, with the
+/// path of the number inside the item named after it — at both ends of that range: a literal
+/// too small to store and one too large break the same documented rule about the magnitude a
+/// stored number may have, so both are stated as that rule rather than as text the parse could
+/// not read.
 fn statement_number(lexeme: &str, path: &str) -> Result<String, RequestError> {
-    if statement_number_fault(lexeme).is_some() {
-        return Err(statement_parse_error(ParseDefect::Lexeme));
+    if let Some(fault) = statement_number_fault(lexeme) {
+        return match fault {
+            // The reader's own shift left the magnitude below the documented range, which is
+            // the value rule the literal breaks.
+            NumberFault::Underflow => Err(under_key(
+                unenveloped(number_rejection(lexeme, fault)),
+                path,
+            )),
+            // An exponent this surface's reader cannot state at all is no number the SCANNER
+            // could read, so the statement is refused as the text the parse stopped on.
+            _ => Err(statement_parse_error(ParseDefect::Lexeme)),
+        };
     }
     match NumberKey::try_parse(lexeme) {
         Ok(number) => Ok(number.canonical_text()),
-        Err(NumberFault::Underflow) => Err(statement_parse_error(ParseDefect::Lexeme)),
         Err(fault) => Err(under_key(
             unenveloped(number_rejection(lexeme, fault)),
             path,
@@ -4490,6 +4496,10 @@ pub fn compare_by_attribute(
 /// applied to whatever it matches. A read inside a transaction addresses one item the
 /// same way, which is why both reach this.
 pub fn singleton_key(table: &Table, predicate: &Predicate) -> Result<ItemKey, RequestError> {
+    // The SHAPE of the clause first: a clause that states one key attribute twice addresses
+    // no single item whatever the values say, so it is refused before the values it compares
+    // against are read ([`check_one_condition_per_key`]).
+    check_one_condition_per_key(table, predicate)?;
     check_pinned_key_types(table, Some(predicate))?;
     let pinned = pinned_equalities(predicate);
     let mut key = Item::new();
@@ -4505,6 +4515,116 @@ pub fn singleton_key(table: &Table, predicate: &Predicate) -> Result<ItemKey, Re
         key.insert(element.attribute_name.clone(), value.clone());
     }
     table.key_of_key_map(&key)
+}
+
+/// How a `WHERE` clause that constrains ONE key attribute more than once is refused: the
+/// attribute the clause states twice, and the fixed sentence naming the three single-item
+/// writes the rule holds for.
+///
+/// "ExecuteStatement allows you to perform reads and SINGLETON writes" (the operation's doc):
+/// such a write addresses the ONE item its key names, which is the item the equalities on each
+/// key attribute pin — so a second condition on one of those attributes asks for an item the
+/// key cannot name, whether or not any stored item happens to satisfy both. The statement is
+/// refused as the shape it is, rather than evaluated against the addressed item and reported as
+/// a condition that did not hold.
+fn multiple_conditions_on_key(attribute: &str) -> RequestError {
+    RequestError::Validation(format!(
+        "Multiple conditions on same key {attribute}. Only single item Update/Insert/Delete are \
+         supported"
+    ))
+}
+
+/// Refuse a single-item write whose `WHERE` clause states more than one condition on one of
+/// the table's KEY attributes ([`multiple_conditions_on_key`]).
+///
+/// One TERM of the clause is one condition, however many times it names the attribute (a
+/// range on one attribute, a membership test over several values), and the terms of a
+/// conjunction are read in the order the clause spells them, so the attribute reported is the
+/// first one a second condition is stated on. Only the table's own key attributes are held to
+/// it: every other attribute of an item is an ordinary condition a single-item write may
+/// state as often as it likes.
+pub fn check_one_condition_per_key(
+    table: &Table,
+    predicate: &Predicate,
+) -> Result<(), RequestError> {
+    let keys: Vec<&str> = table
+        .key_schema
+        .iter()
+        .map(|element| element.attribute_name.as_str())
+        .collect();
+    let mut constrained: Vec<String> = Vec::new();
+    for term in conjunction_terms(predicate) {
+        let mut named: Vec<String> = Vec::new();
+        constrained_attributes(term, &mut named);
+        named.sort();
+        named.dedup();
+        for name in named {
+            if !keys.contains(&name.as_str()) {
+                continue;
+            }
+            if constrained.contains(&name) {
+                return Err(multiple_conditions_on_key(&name));
+            }
+            constrained.push(name);
+        }
+    }
+    Ok(())
+}
+
+/// The TERMS of this predicate's top-level conjunction, in the order the clause spells them:
+/// a conjunction contributes its own terms, flattened, and every other predicate is one term.
+fn conjunction_terms(predicate: &Predicate) -> Vec<&Predicate> {
+    let mut terms: Vec<&Predicate> = Vec::new();
+    let mut pending: Vec<&Predicate> = vec![predicate];
+    while let Some(predicate) = pending.pop() {
+        match predicate {
+            Predicate::All(branches) => pending.extend(branches.iter().rev()),
+            term => terms.push(term),
+        }
+    }
+    terms
+}
+
+/// Every TOP-LEVEL attribute one term of a clause constrains, appended to `named`.
+///
+/// A path into a nested value (`a.b`, `a[0]`) constrains the attribute at its root, which is
+/// what a key is; a value the term compares against names none. The walk is ITERATIVE, over an
+/// explicit stack, for the reason [`pinned_equalities`]'s is: how deeply a clause nests is the
+/// caller's choice, so recursing on it would make stack use a function of the statement.
+fn constrained_attributes(predicate: &Predicate, named: &mut Vec<String>) {
+    let mut pending: Vec<&Predicate> = vec![predicate];
+    while let Some(predicate) = pending.pop() {
+        let mut operands: Vec<&PredicateOperand> = Vec::new();
+        let mut paths: Vec<&StatementPath> = Vec::new();
+        match predicate {
+            Predicate::All(branches) | Predicate::Any(branches) => {
+                pending.extend(branches.iter());
+            }
+            Predicate::Not(inner) => pending.push(inner),
+            Predicate::Compare(left, _, right) => operands.extend([left, right]),
+            Predicate::Between(value, low, high) => operands.extend([value, low, high]),
+            Predicate::In(value, members) => {
+                operands.push(value);
+                operands.extend(members.iter());
+            }
+            Predicate::IsNull(path, _)
+            | Predicate::IsMissing(path, _)
+            | Predicate::Exists(path, _) => paths.push(path),
+            Predicate::BeginsWith(path, value)
+            | Predicate::Contains(path, value)
+            | Predicate::AttributeType(path, value) => {
+                paths.push(path);
+                operands.push(value);
+            }
+        }
+        for operand in operands {
+            match operand {
+                PredicateOperand::Path(path) | PredicateOperand::Size(path) => paths.push(path),
+                PredicateOperand::Value(_) => {}
+            }
+        }
+        named.extend(paths.into_iter().map(|path| path.attribute().to_string()));
+    }
 }
 
 /// The name of the sort key of the SOURCE a statement reads: the index's own, when its

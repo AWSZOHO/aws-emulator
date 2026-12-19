@@ -4784,12 +4784,24 @@ pub fn check_conditional_operator_companion(
     if conditional_operator.is_none() {
         return Ok(());
     }
-    let clause = match elements {
-        0 => CONDITIONAL_OPERATOR_WITHOUT_MAP_MESSAGE,
-        1 => CONDITIONAL_OPERATOR_NEEDS_TWO_ELEMENTS_MESSAGE,
-        _ => return Ok(()),
+    let Some(clause) = conditional_operator_companion_clause(elements) else {
+        return Ok(());
     };
     Err(legacy_parameter_refusal(clause.to_string()))
+}
+
+/// The clause a `ConditionalOperator` sent beside a map of `elements` entries earns, or
+/// `None` where the map holds entries for it to combine.
+///
+/// The ONE place the two sentences are selected between, so the check a HANDLER makes and the
+/// refusal raised ahead of one (`crate::service::request_constraints`) cannot state different
+/// sentences for one request.
+pub fn conditional_operator_companion_clause(elements: usize) -> Option<&'static str> {
+    match elements {
+        0 => Some(CONDITIONAL_OPERATOR_WITHOUT_MAP_MESSAGE),
+        1 => Some(CONDITIONAL_OPERATOR_NEEDS_TWO_ELEMENTS_MESSAGE),
+        _ => None,
+    }
 }
 
 /// State one refusal about a legacy condition map — one entry's members, the comparison it

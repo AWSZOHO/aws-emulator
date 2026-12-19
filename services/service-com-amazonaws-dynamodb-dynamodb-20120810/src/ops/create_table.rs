@@ -429,7 +429,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The warm throughput the table starts life with: the request's values where it
         // named them, otherwise the pair the table's own capacity keeps warm, in force
-        // from creation.
+        // from creation. A table created in the ON-DEMAND capacity mode is held to the
+        // throughput such a table starts with, so a pair below it is refused here — a fact
+        // of the REQUEST, settled before the store is read and before any table is minted
+        // ([`crate::state::check_warm_throughput_over_on_demand_initial`]).
+        crate::state::check_warm_throughput_over_on_demand_initial(
+            input.warm_throughput.as_ref(),
+            provisioned_throughput.as_ref(),
+        )
+        .map_err(lift)?;
         let warm_throughput = crate::state::resolved_warm_throughput(
             input.warm_throughput.as_ref(),
             &crate::state::WarmThroughputSettings::tracking(provisioned_throughput.as_ref(), now),
@@ -1265,6 +1273,23 @@ pub fn validated_key_schema(
     // its key schema and its declaration wrong is told about the SCHEMA, which is what the
     // table could not be built from.
     check_distinct_definitions(&definitions)?;
+    // A key attribute of one of the table's SECONDARY index schemas that `AttributeDefinitions`
+    // declares nothing for is the same fault the table's own key schema is refused for above,
+    // and it is reported BEFORE a definition no schema uses: a schema naming an attribute
+    // nothing declares is what the index could not be built from, while an unused definition is
+    // a declaration the caller may simply drop — a request that gets both wrong is told to ADD
+    // the definition it is missing rather than to remove one it does not need
+    // ([`undefined_key_refusal`], the one place both sentences are chosen between).
+    for index_key_schema in declared_index_key_schemas(declared) {
+        let undefined = index_key_schema.iter().any(|element| {
+            !definitions
+                .iter()
+                .any(|definition| definition.attribute_name == element.attribute_name)
+        });
+        if undefined {
+            return Err(undefined_key_refusal(index_key_schema, &definitions));
+        }
+    }
     // Every defined attribute must be consumed by a schema of the table — its own key, the
     // key of one of its secondary indexes, or the vector attribute or search schema of one
     // of its vector indexes — and WHICH sentence a declaration carrying one that is not
@@ -1311,6 +1336,28 @@ fn declares_a_secondary_index(declared: &DeclaredTable<'_>) -> bool {
     !declared.global_secondary_indexes.is_empty()
         || !declared.local_secondary_indexes.is_empty()
         || !declared.vector_indexes.is_empty()
+}
+
+/// The KEY SCHEMAS the declaration's secondary indexes are built on, in the order the
+/// declaration states them: every global secondary index's, then every local one's.
+///
+/// Each of them draws the types of its key attributes from the one `AttributeDefinitions`
+/// list the request declared, which is what makes an attribute none of them declares a fault
+/// of the SCHEMA rather than of the index ([`validated_index_key_schema`] holds each schema to
+/// every other rule of its own kind).
+fn declared_index_key_schemas<'d>(
+    declared: &'d DeclaredTable<'d>,
+) -> impl Iterator<Item = &'d [KeySchemaElement]> {
+    declared
+        .global_secondary_indexes
+        .iter()
+        .map(|index| index.key_schema.as_slice())
+        .chain(
+            declared
+                .local_secondary_indexes
+                .iter()
+                .map(|index| index.key_schema.as_slice()),
+        )
 }
 
 /// AWS's fixed text for a declaration whose only schema is the table's own primary key and
