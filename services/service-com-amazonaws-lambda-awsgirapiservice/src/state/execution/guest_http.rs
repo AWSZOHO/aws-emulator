@@ -245,6 +245,50 @@ pub struct Sending<'a> {
     pub serving: Option<&'a super::aws_api::AwsAccess>,
 }
 
+/// The header a client states the TRANSFER FRAMING of the body it wrote in.
+const TRANSFER_ENCODING_HEADER: &str = "transfer-encoding";
+
+/// The framing token that says the body is a sequence of length-prefixed chunks.
+const CHUNKED: &str = "chunked";
+
+/// The PAYLOAD of a body the client FRAMED itself, out of the bytes it wrote.
+///
+/// A client that writes a body of unknown length states `transfer-encoding: chunked` and writes
+/// the chunks itself — a hex length, the bytes, a terminating chunk and whatever trailers follow
+/// — which is what a shipped HTTP stack does for a streamed upload. The framing is a TRANSPORT
+/// concern that the server reading the request off the connection decodes before anything reads
+/// the body, so a request carried over this seam has to arrive the same way: the payload those
+/// chunks carry, with the framing gone (the header itself never travels, [`HOST_OWNED_HEADERS`]
+/// and [`CONNECTION_HEADERS`]). Handing the framing on instead would deliver the length lines
+/// and the trailers to the service as if they were the caller's own bytes.
+///
+/// Its grammar is the one `aws-chunked` is written in, so the tree's one decoder of a
+/// length-prefixed chunk stream reads it (`aws_smithy_schema_server::aws_chunked::decode`, which
+/// skips chunk extensions and does not interpret the trailers); a chunked body carrying nothing
+/// at all is a payload of no bytes rather than a framing error. A body that declares the framing
+/// and does not conform to it cannot be read at all, which is reported as a request that was not
+/// made — never passed through, which would store the framing as the payload.
+fn framed_payload<'b>(
+    headers: &[(String, String)],
+    body: &'b [u8],
+) -> Result<::std::borrow::Cow<'b, [u8]>, Refusal> {
+    let framed = headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case(TRANSFER_ENCODING_HEADER)
+            && value
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case(CHUNKED))
+    });
+    if !framed {
+        return Ok(::std::borrow::Cow::Borrowed(body));
+    }
+    if body.is_empty() {
+        return Ok(::std::borrow::Cow::Borrowed(body));
+    }
+    ::aws_smithy_schema_server::aws_chunked::decode(body, None)
+        .map(::std::borrow::Cow::Owned)
+        .map_err(|error| Refusal::NotMade(error.to_string()))
+}
+
 /// Make ONE request, as `sending` states it.
 pub async fn sent(sending: &Sending<'_>) -> Result<Answered, Refusal> {
     let method = sending.method.to_ascii_uppercase();
@@ -256,6 +300,14 @@ pub async fn sent(sending: &Sending<'_>) -> Result<Answered, Refusal> {
     if sending.body.len() > MAX_REQUEST_BYTES {
         return Err(Refusal::RequestTooLarge);
     }
+    // The body as the SERVICE is handed it: the payload of a body the client framed itself, and
+    // the bytes it wrote for one it did not ([`framed_payload`]). Read once, so every interface
+    // below is handed the same bytes a server reading this request off a connection would.
+    let payload = framed_payload(sending.headers, sending.body)?;
+    let sending = &Sending {
+        body: payload.as_ref(),
+        ..*sending
+    };
     // The RUNTIME API is answered by the host itself, from the address
     // `AWS_LAMBDA_RUNTIME_API` names: it is not a service of this emulator and no signature
     // is put on it, so it is answered before an address is read as one

@@ -14,7 +14,9 @@
 //! this execution environment that really answers — so this module is that address:
 //!
 //! * a host that names a service's OWN endpoint of AWS's naming
-//!   ([`names_a_service_endpoint`]) resolves to this machine's loopback address
+//!   ([`names_a_service_endpoint`]) — by that endpoint's own name, or with the name of what is
+//!   addressed carried as a label in front of it, the VIRTUAL-HOSTED form an SDK that configures
+//!   no endpoint builds for a bucket — resolves to this machine's loopback address
 //!   ([`ENDPOINT_ADDRESS`]), which is where every plane this emulator opens is served
 //!   ([`super::guest_resolver`]). A RESOURCE's own host is not one of them: what a control
 //!   plane publishes for a resource is the `host:port` of the listener the core opened for it
@@ -80,20 +82,40 @@ const FORWARDED_SCHEME: &str = "https";
 /// it sent.
 const CONNECTION_FRAMING: &str = "transfer-encoding";
 
-/// Whether `host` names a SERVICE's own endpoint of AWS's naming.
+/// Whether `host` names a SERVICE's own endpoint of AWS's naming — addressed by that endpoint's
+/// own name, or VIRTUAL-HOSTED, with the addressed name carried as a label in front of it.
 ///
 /// AWS names a service's own endpoint `<prefix>.<region>.<zone>` and its global one
 /// `<prefix>.<zone>`, in the zones it publishes its endpoints in (the tree's one list of them,
-/// `service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES`). A host carrying MORE
-/// labels than that names a RESOURCE rather than a service — a search domain, a database
-/// cluster, a virtual-hosted bucket — and what a control plane publishes for a resource of
-/// this emulator is the address of the listener the core opened for it, so such a host names
+/// `service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES`).
+///
+/// The SAME endpoint is also addressed with the name of what is being addressed put in FRONT of
+/// it — `<name>.<prefix>.<region>.<zone>`, the form the object store publishes for a bucket
+/// ("the bucket name is part of the domain name", `GetObject`'s own documentation) and the form
+/// every AWS SDK builds for one by default, with no endpoint configured. That name resolves to
+/// the service's endpoint and the service answers the request there, which is why the leading
+/// label is read here as part of the ADDRESS rather than as a host of its own: the same reading
+/// the sibling HTTP seam already attributes to that service
+/// ([`super::guest_http`], whose endpoint prefix is the label beside the Region one), so the
+/// two seams cannot disagree about which host is a service's endpoint.
+///
+/// A host whose service label stands BEHIND the Region one (`<resource>.<region>.<prefix>.<zone>`
+/// — a search domain, a database cluster), and any host carrying more labels than the two forms
+/// above, names a RESOURCE rather than a service: what a control plane publishes for a resource
+/// of this emulator is the address of the listener the core opened for it, so such a host names
 /// no endpoint here and resolves through that register instead.
 #[must_use]
 pub fn names_a_service_endpoint(host: &str) -> bool {
     let lowered = ::service_common::data_plane_addressing::host_only(host.trim())
         .trim_end_matches('.')
         .to_ascii_lowercase();
+    endpoint_host(&lowered) || virtual_hosted_endpoint(&lowered)
+}
+
+/// Whether `lowered` — a host already case-folded and stripped of its port and its root dot — is
+/// a service's own endpoint host itself: `<prefix>.<region>.<zone>`, or the global
+/// `<prefix>.<zone>`.
+fn endpoint_host(lowered: &str) -> bool {
     let Some(zone) = ::service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES
         .iter()
         .find(|suffix| lowered.ends_with(*suffix))
@@ -107,6 +129,33 @@ pub fn names_a_service_endpoint(host: &str) -> bool {
         [service, region] => endpoint_prefix(service) && super::guest_http::region_shaped(region),
         _ => false,
     }
+}
+
+/// Whether `lowered` addresses a service's own endpoint VIRTUAL-HOSTED: the name of what is
+/// addressed as ONE label in front of that endpoint's host ([`endpoint_host`]).
+///
+/// One label, because that is the whole of this form — what stands in front of the endpoint is
+/// the name of the thing addressed, and a host carrying more labels than that in front of a
+/// service label is a RESOURCE's own host, whose listener this emulator publishes an address
+/// for.
+fn virtual_hosted_endpoint(lowered: &str) -> bool {
+    lowered
+        .split_once('.')
+        .is_some_and(|(addressed, endpoint)| addressed_label(addressed) && endpoint_host(endpoint))
+}
+
+/// Whether `label` is a DNS label a name can be addressed under: the characters a host label
+/// carries, beginning and ending with one that is not the separator, and no longer than a label
+/// may be (`service_common::data_plane_addressing::MAX_DNS_LABEL_LENGTH`).
+fn addressed_label(label: &str) -> bool {
+    let alphanumeric = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    !label.is_empty()
+        && label.len() <= ::service_common::data_plane_addressing::MAX_DNS_LABEL_LENGTH
+        && label
+            .bytes()
+            .all(|byte| alphanumeric(byte) || byte == b'-')
+        && label.bytes().next().is_some_and(alphanumeric)
+        && label.bytes().next_back().is_some_and(alphanumeric)
 }
 
 /// Whether `label` is shaped like the endpoint prefix of a service: the characters AWS names
@@ -323,15 +372,18 @@ fn plain(status: u16, stated: &str) -> ::http::Response<Full<Bytes>> {
 mod tests {
     use super::{addresses_the_api, names_a_service_endpoint};
 
-    /// RULE: a host that names a SERVICE's own endpoint of AWS's naming addresses this
-    /// emulator's API, and one that names a RESOURCE, another zone or no AWS endpoint at all
-    /// does not.
+    /// RULE: a host that names a SERVICE's own endpoint of AWS's naming — by that endpoint's own
+    /// name or with the name of what is addressed as a label in FRONT of it, the virtual-hosted
+    /// form — addresses this emulator's API, and one that names a RESOURCE's own endpoint,
+    /// another zone or no AWS endpoint at all does not.
     ///
     /// The rows span what the rule generalises over: a regional endpoint, a global one, the
     /// dual-stack and short-form zones, another partition's zone, a prefix spelled with the
-    /// characters AWS names one with, the three shapes of RESOURCE host (a search domain, a
-    /// database cluster, a virtual-hosted bucket), a host under no AWS endpoint zone, and the
-    /// values that are no host at all.
+    /// characters AWS names one with, the virtual-hosted form of each of those endpoints and the
+    /// shapes an addressed name takes in it (a bucket, a hyphenated and digit-carrying label, a
+    /// label of the longest length a label may have and one past it), the RESOURCE hosts whose
+    /// service label stands behind the Region one (a search domain, a database cluster), a host
+    /// under no AWS endpoint zone, and the values that are no host at all.
     #[test]
     fn only_a_services_own_endpoint_host_names_this_emulators_api() {
         let rows: &[(&str, &str, bool)] = &[
@@ -353,9 +405,49 @@ mod tests {
                 "cluster-x.cluster-abc.us-east-1.docdb.amazonaws.com",
                 false,
             ),
+            // The virtual-hosted form of a service endpoint: the addressed name as a label in
+            // front of the endpoint host. "The bucket name is part of the domain name" —
+            // `https://bucket-name.s3.region-code.amazonaws.com/key-name`, Amazon S3's
+            // `GetObject` documentation — which is the address an SDK with no endpoint
+            // configured builds.
             (
                 "a virtual-hosted bucket",
                 "bucket.s3.ap-southeast-4.amazonaws.com",
+                true,
+            ),
+            (
+                "the same host in capitals",
+                "Bucket.S3.AP-SOUTHEAST-4.AMAZONAWS.COM",
+                true,
+            ),
+            (
+                "a virtual-hosted name carrying hyphens and digits",
+                "logs-2026-archive.s3.us-west-2.amazonaws.com",
+                true,
+            ),
+            (
+                "a virtual-hosted name on a global endpoint",
+                "bucket.s3.amazonaws.com",
+                true,
+            ),
+            (
+                "a virtual-hosted name on a hyphenated prefix",
+                "ap-7-abcdef.s3-accesspoint.eu-west-1.amazonaws.com",
+                true,
+            ),
+            (
+                "a virtual-hosted name in the dual-stack zone",
+                "bucket.s3.us-east-1.api.aws",
+                true,
+            ),
+            (
+                "a leading label that is no DNS label",
+                "-bucket.s3.us-west-2.amazonaws.com",
+                false,
+            ),
+            (
+                "two labels in front of a service endpoint",
+                "a.bucket.s3.us-west-2.amazonaws.com",
                 false,
             ),
             ("a host under no AWS endpoint zone", "aws.amazon.com", false),
@@ -369,6 +461,22 @@ mod tests {
             assert_eq!(
                 actual, *expected,
                 "case {case:?}: expected {expected} for {host:?}, got {actual}"
+            );
+        }
+        // The BOUND on the addressed name, on the published length of a DNS label and one
+        // character past it (`service_common::data_plane_addressing::MAX_DNS_LABEL_LENGTH`),
+        // built rather than written out so the two rows differ in that one character alone.
+        let longest = ::service_common::data_plane_addressing::MAX_DNS_LABEL_LENGTH;
+        for (case, length, expected) in [
+            ("the longest label a name may carry", longest, true),
+            ("one character past that length", longest + 1, false),
+        ] {
+            let host = format!("{}.s3.us-west-2.amazonaws.com", "b".repeat(length));
+            let actual = names_a_service_endpoint(&host);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected} for a name of {length} characters, got \
+                 {actual}"
             );
         }
     }
@@ -386,6 +494,18 @@ mod tests {
         let rows: &[(&str, &str, u16, bool)] = &[
             ("the endpoint host over https", "sts.us-west-2.amazonaws.com", 443, true),
             ("the endpoint host over http", "sts.us-west-2.amazonaws.com", 80, true),
+            (
+                "the virtual-hosted form of an endpoint over https",
+                "bucket.s3.us-west-2.amazonaws.com",
+                443,
+                true,
+            ),
+            (
+                "the same host on a resource's own port",
+                "bucket.s3.us-west-2.amazonaws.com",
+                5432,
+                false,
+            ),
             ("the address it resolves to", "127.0.0.1", 443, true),
             ("this machine's own name", "localhost", 443, true),
             ("the IPv6 loopback literal", "[::1]", 443, true),
