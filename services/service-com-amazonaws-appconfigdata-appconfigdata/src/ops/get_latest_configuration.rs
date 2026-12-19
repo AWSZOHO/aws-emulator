@@ -54,6 +54,14 @@
 //! the token, rather than told anything about its request, about the session, or about the
 //! configuration behind the token.
 //!
+//! Past that gate, the value the request supplied is read as INPUT before it is read as a
+//! token: the member's own modelled `@pattern` is a rule about the request, so a value that
+//! expression does not admit is refused as the constraint violation it is — the standard
+//! validation clause naming the member, the value and the expression
+//! ([`pattern_violation`]) — ahead of every lookup against session state, and the verdict
+//! path ([`bad_configuration_token`]) therefore only ever answers for a value that could be
+//! a token at all.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -270,6 +278,89 @@ fn bad_configuration_token(problem: &str) -> GetLatestConfigurationError {
     .into()
 }
 
+/// The modelled `@pattern` the `ConfigurationToken` input member carries, read off this
+/// operation's own input schema rather than written out here — so the requirement this
+/// handler holds a value to, and the expression its refusal quotes, are both the model's own
+/// text (`smithy_query(query="shape", shape="Token")` states it as `^\S{1,8192}$`).
+///
+/// `None` for a member the model declares no expression for, which leaves nothing to enforce.
+fn configuration_token_pattern() -> Option<&'static str> {
+    let member = super::types::GET_LATEST_CONFIGURATION_INPUT_SCHEMA
+        .members()
+        .iter()
+        .find(|member| member.member_name() == Some(CONFIGURATION_TOKEN_MEMBER))?;
+    let declared = member
+        .traits()?
+        .get(&::aws_smithy_schema_server::constraints::PatternTrait::TRAIT_ID)?;
+    Some(
+        declared
+            .as_any()
+            .downcast_ref::<::aws_smithy_schema_server::constraints::PatternTrait>()?
+            .regex,
+    )
+}
+
+/// Refuse the call when the value the request supplied for `ConfigurationToken` is one the
+/// member's modelled `@pattern` does not admit, and `None` when it is a value that expression
+/// accepts.
+///
+/// A `@pattern` is a rule about the REQUEST: a value the expression does not admit is input
+/// that fails the service's constraints — the modelled `BadRequestException` (HTTP 400) —
+/// rather than a token that resolves to nothing, so it is decided here, ahead of every lookup
+/// against session state, and the verdict path below only ever answers for a value that could
+/// be a token at all.
+///
+/// The sentence is the standard constraint-violation one, built from the framework's own
+/// clause and envelope (`aws_smithy_schema_server::constraints`) rather than spelled here, so
+/// a violation this handler finds reads exactly like one the validating walk finds: the
+/// member named as the wire spells it, the value the request carried, and the requirement it
+/// broke. Two parts come from the shared renderings every service states a clause with: the
+/// expression quoted is the one the service PUBLISHES rather than the anchored wrapping the
+/// model writes around it (`service_common::validation::unanchored`), and the value is echoed
+/// to the one ceiling a clause of this tree quotes a value under
+/// (`service_common::validation::quoted_echo`). `Reason` and `Details` are left out for the
+/// reason `crate::service` leaves them out of every refusal the input schema decides.
+///
+/// The value is held to the expression by the engines every `@pattern` of this tree is applied
+/// by (`service_common::unapplied_patterns`): this member's repetition is wider than the
+/// program ceiling the framework's boundary validator compiles under, so that walk declares
+/// the expression and passes over every value — which is why the member's own requirement is
+/// applied here instead.
+fn pattern_violation(token: &str) -> Option<GetLatestConfigurationError> {
+    use ::aws_smithy_schema_server::constraints::{envelope, path, Violation, ViolationKind};
+
+    let pattern = configuration_token_pattern()?;
+    if ::service_common::unapplied_patterns::modelled_pattern_admits_wide_repetition(
+        pattern, token,
+    ) {
+        return None;
+    }
+    // An attribution record for the refusal: WHICH member the request got wrong. The value
+    // itself is not recorded — a caller's token is its credential for a session — even though
+    // the clause AWS states quotes it back to the caller that sent it.
+    tracing::debug!(
+        operation = "GetLatestConfiguration",
+        outcome = "BadRequestException",
+        member = CONFIGURATION_TOKEN_MEMBER,
+        "refused a configuration token the member's modelled pattern does not admit"
+    );
+    let violations = [Violation {
+        path: path::member(CONFIGURATION_TOKEN_MEMBER),
+        kind: ViolationKind::Pattern(::service_common::validation::unanchored(pattern)),
+        value: Some(::service_common::validation::quoted_echo(token).into_owned()),
+        sensitive: false,
+    }];
+    Some(
+        GetLatestConfigurationErrorModeled::BadRequestException(BadRequestException {
+            // `envelope` answers `None` only for an empty set of violations, which this is not.
+            message: Some(envelope(&violations).unwrap_or_else(|| violations[0].message())),
+            reason: None,
+            details: None,
+        })
+        .into(),
+    )
+}
+
 /// Refuse the call because the request supplied no usable value for the one `@required`
 /// input member — the modelled `BadRequestException` (HTTP 400), with
 /// [`CONFIGURATION_TOKEN_REQUIRED_MESSAGE`] and NO `Reason` or `Details`.
@@ -404,6 +495,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which no run of whitespace satisfies.
         if token.trim().is_empty() {
             return Err(configuration_token_required());
+        }
+
+        // STEP 0c — the value the request DID supply is held to that member's own modelled
+        // `@pattern` before anything is resolved against state: an expression on an input
+        // member is a rule about the REQUEST, so a value it does not admit is refused as the
+        // constraint violation it is rather than looked up and missed. See
+        // [`pattern_violation`], which is also where the sentence such a refusal states comes
+        // from.
+        if let Some(refusal) = pattern_violation(&token) {
+            return Err(refusal);
         }
 
         // STEP 1 — resolve the token and check it may be used, under this service's
@@ -784,4 +885,104 @@ fn control_plane_unavailable() -> GetLatestConfigurationError {
         ),
     })
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the expression a constraint refusal of `ConfigurationToken` quotes, and the one
+    /// its value is held to, is the member's own modelled `@pattern` — read off the
+    /// operation's input schema, never written out in this handler.
+    #[test]
+    fn the_token_pattern_is_read_off_the_input_schema() {
+        let declared = configuration_token_pattern();
+        assert_eq!(
+            declared,
+            Some(r"^\S{1,8192}$"),
+            "expected the modelled @pattern of the ConfigurationToken member \
+             (smithy_query(query=\"shape\", shape=\"Token\")), got {declared:?}"
+        );
+    }
+
+    /// RULE: a value the member's modelled `@pattern` does not admit is refused as the
+    /// constraint violation it is, in the standard clause naming the member as the wire
+    /// spells it, quoting the value the request carried and the expression the service
+    /// publishes; a value the expression admits is not refused here at all.
+    ///
+    /// The rows differ along what the expression bounds: whether the value carries a
+    /// character the class excludes, where in the value it carries it, and how long the value
+    /// is — the recorded case (a token with a word appended after a space) being one row.
+    #[test]
+    fn a_value_outside_the_modelled_pattern_is_refused_as_a_constraint_violation() {
+        /// A value of the shape this service mints a token as: hex, no whitespace.
+        const MINTED: &str = "21596374c7806799728f6fa61048cdd2fbfd1f5822a8f713445aff38097b666e";
+
+        let at_the_maximum = "a".repeat(8192);
+        let past_the_maximum = "a".repeat(8193);
+        let word_appended = format!("{MINTED} probe");
+        let trailing_space = format!("{MINTED} ");
+        // (case, the value the request supplied)
+        let refused: [(&str, &str); 6] = [
+            ("a word appended after a space", &word_appended),
+            ("a space inside the value", "not a token"),
+            ("a tab inside the value", "not\ta token"),
+            ("a newline inside the value", "not\na token"),
+            ("a trailing space", &trailing_space),
+            (
+                "one character past the repetition's maximum",
+                &past_the_maximum,
+            ),
+        ];
+        for (case, value) in refused {
+            let refusal = pattern_violation(value);
+            let error = match refusal {
+                Some(crate::scaffolded::Scaffolded::Modeled(
+                    GetLatestConfigurationErrorModeled::BadRequestException(error),
+                )) => error,
+                other => panic!(
+                    "case {case:?}: expected the modelled BadRequestException, got {other:?}"
+                ),
+            };
+            let expected = format!(
+                "1 validation error detected: Value '{value}' at 'configurationToken' failed to \
+                 satisfy constraint: Member must satisfy regular expression pattern: \
+                 \\S{{1,8192}}"
+            );
+            assert_eq!(
+                error.message.as_deref(),
+                Some(expected.as_str()),
+                "case {case:?}: expected the standard constraint clause, got {:?}",
+                error.message
+            );
+            assert_eq!(
+                error.reason, None,
+                "case {case:?}: a value outside a modelled constraint is not a parameter the \
+                 service could not use, so no Reason is reported, got {:?}",
+                error.reason
+            );
+            assert!(
+                error.details.is_none(),
+                "case {case:?}: a constraint violation carries no verdict about a token, got \
+                 {:?}",
+                error.details
+            );
+        }
+
+        // The other side of the rule: a value the expression admits is not refused here.
+        let admitted: [(&str, &str); 3] = [
+            ("a minted token", MINTED),
+            ("a single character", "a"),
+            ("the repetition's maximum", &at_the_maximum),
+        ];
+        for (case, value) in admitted {
+            let refusal = pattern_violation(value);
+            assert!(
+                refusal.is_none(),
+                "case {case:?}: a value of {} character(s) the expression admits must reach the \
+                 token lookup, got {refusal:?}",
+                value.chars().count()
+            );
+        }
+    }
 }

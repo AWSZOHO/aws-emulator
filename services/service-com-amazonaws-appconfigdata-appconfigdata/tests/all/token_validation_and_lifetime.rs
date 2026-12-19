@@ -15,6 +15,12 @@
 //!   `Details.InvalidParameters[…].Problem`) is reserved for a value that WAS supplied,
 //!   which is what keeps "I sent no token" distinguishable from "the token I sent means
 //!   nothing here";
+//! * a value the request DOES supply is held to the member's own modelled `@pattern`
+//!   (`^\S{1,8192}$`) before it is resolved against anything: an expression on an input member
+//!   is a rule about the REQUEST, so a value it does not admit is refused as the constraint
+//!   violation it is — the standard validation clause naming the member, the value and the
+//!   expression — and never looked up, which is what keeps "the token I sent is malformed"
+//!   distinguishable from "the token I sent means nothing here";
 //! * a configuration token answers a poll for as long as its lifetime runs. The model states
 //!   that bound on the member itself — "This token should only be used once. To support
 //!   long poll use cases, the token is valid for up to 24 hours. If a
@@ -97,7 +103,13 @@ struct TokenParameterCase {
 /// (`%20` a space, `%09` a tab, `%0A` a newline, `+` a space per
 /// application/x-www-form-urlencoded), and none of them can satisfy the modelled `Token`
 /// pattern `^\S{1,8192}$` (smithy_query query="shape" shape="Token"). The last rows are
-/// the other side of the rule: a value that really was supplied earns a verdict.
+/// the other side of the rule: a well-formed value that really was supplied earns a verdict.
+///
+/// A value that supplies characters a token could be made of AND breaks that pattern — one
+/// with whitespace INSIDE it, one past the repetition's maximum — is neither of those: it is
+/// a constraint violation, refused with the clause naming the member and the expression
+/// ([`a_token_outside_the_modelled_pattern_is_refused_as_a_constraint_violation`], whose own
+/// table carries those values).
 const TOKEN_PARAMETER_CASES: &[TokenParameterCase] = &[
     TokenParameterCase {
         name: "no configuration_token parameter at all",
@@ -145,11 +157,6 @@ const TOKEN_PARAMETER_CASES: &[TokenParameterCase] = &[
             "configuration_token=\
              0000000000000000000000000000000000000000000000000000000000000000",
         ),
-        expected: Expected::CorruptedVerdict,
-    },
-    TokenParameterCase {
-        name: "a value with a space inside it",
-        query: Some("configuration_token=not%20a%20token"),
         expected: Expected::CorruptedVerdict,
     },
 ];
@@ -250,6 +257,176 @@ async fn a_request_that_supplies_no_usable_token_is_refused_as_a_missing_paramet
             }
         }
     }
+}
+
+/// One `configuration_token` value the modelled `@pattern` does not admit: how it travels in
+/// the query string, and the value that spelling carries.
+struct PatternViolationCase {
+    name: &'static str,
+    /// The `configuration_token` query value exactly as a client sends it, percent-encoded.
+    sent: String,
+    /// The value that encoding carries — the value the clause quotes back, since a constraint
+    /// clause states the value the request SUPPLIED rather than the bytes it was spelled with.
+    received: String,
+}
+
+/// The clause AWS refuses a value outside a member's modelled `@pattern` with: the standard
+/// validation envelope naming the member as the wire spells it, quoting the value the request
+/// carried and the expression that value has to satisfy.
+///
+/// The expression is the member's own (`smithy_query(query="shape", shape="Token")`:
+/// `^\S{1,8192}$`), quoted as the service publishes it — without the `^`/`$` pair the model
+/// writes around it to make the match a whole-value one.
+fn constraint_clause(received: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{received}' at 'configurationToken' failed to \
+         satisfy constraint: Member must satisfy regular expression pattern: \\S{{1,8192}}"
+    )
+}
+
+/// A value the `ConfigurationToken` member's modelled `@pattern` does not admit is refused as
+/// the CONSTRAINT VIOLATION it is — HTTP 400, `BadRequestException`, the standard validation
+/// clause naming the member, the value and the expression — before the value is resolved
+/// against session state at all, so the refusal carries no verdict about a token (no `Reason`,
+/// no `Details`) and rotates nothing.
+///
+/// The rows differ along what the expression bounds: which character the class excludes, where
+/// in the value it sits, and how long the value is — one row being a token this very emulator
+/// minted with a word appended after a space, which is the shape a client reaches by logging,
+/// shell quoting or re-encoding the token it was handed. The last rows are the other side of
+/// the rule: a value the expression ADMITS is not a constraint violation, so a well-formed
+/// value this emulator never minted still earns the token verdict, and the session's own token
+/// is still served.
+#[tokio::test]
+async fn a_token_outside_the_modelled_pattern_is_refused_as_a_constraint_violation() {
+    let emulator = Emulator::new();
+    let hierarchy = emulator
+        .create_hierarchy("MyApp", "Prod", "MyProfile")
+        .await;
+    emulator
+        .deploy(
+            &hierarchy,
+            &hierarchy.profile_id,
+            br#"{"feature":"on"}"#,
+            "application/json",
+            Some("v-one"),
+        )
+        .await;
+    // A live session, so no row is refused merely because there is nothing to serve, and the
+    // token the first row breaks is one this emulator really minted.
+    let minted = emulator
+        .session_token(&hierarchy.application_id, &hierarchy.environment_id, &hierarchy.profile_id)
+        .await;
+    assert!(
+        is_modelled_token(&minted),
+        "the minted token {minted:?} must itself satisfy the modelled pattern"
+    );
+
+    // One character past the repetition's maximum of 8192, the only other way a value leaves
+    // the expression.
+    let past_the_maximum = "a".repeat(8193);
+    let cases = [
+        PatternViolationCase {
+            name: "a minted token with a word appended after a space",
+            sent: format!("{minted}%20probe"),
+            received: format!("{minted} probe"),
+        },
+        PatternViolationCase {
+            name: "a space inside the value",
+            sent: "not%20a%20token".to_string(),
+            received: "not a token".to_string(),
+        },
+        PatternViolationCase {
+            name: "a tab inside the value",
+            sent: "not%09a%20token".to_string(),
+            received: "not\ta token".to_string(),
+        },
+        PatternViolationCase {
+            name: "a newline inside the value",
+            sent: "not%0Aa%20token".to_string(),
+            received: "not\na token".to_string(),
+        },
+        PatternViolationCase {
+            name: "a minted token with a trailing space",
+            sent: format!("{minted}%20"),
+            received: format!("{minted} "),
+        },
+        PatternViolationCase {
+            name: "a form-encoded space inside the value",
+            sent: "not+a+token".to_string(),
+            received: "not a token".to_string(),
+        },
+        PatternViolationCase {
+            name: "one character past the repetition's maximum",
+            sent: past_the_maximum.clone(),
+            received: past_the_maximum.clone(),
+        },
+    ];
+
+    for case in &cases {
+        let name = case.name;
+        let reply = emulator
+            .get_configuration(Some(&format!("configuration_token={}", case.sent)))
+            .await;
+        assert_eq!(
+            reply.status,
+            400,
+            "case {name}: expected 400, got {} body {}",
+            reply.status,
+            reply.text()
+        );
+        assert_eq!(
+            reply.error_code(),
+            "BadRequestException",
+            "case {name}: expected BadRequestException, got {}",
+            reply.text()
+        );
+        let body = reply.json();
+        assert_eq!(
+            body["Message"].as_str(),
+            Some(constraint_clause(&case.received).as_str()),
+            "case {name}: expected the constraint clause, got {}",
+            reply.text()
+        );
+        assert!(
+            body["Reason"].is_null(),
+            "case {name}: a value outside a modelled constraint is not a parameter the service \
+             could not use, so no Reason is reported, got {}",
+            reply.text()
+        );
+        assert!(
+            body["Details"].is_null(),
+            "case {name}: a constraint violation carries no verdict about a token, got {}",
+            reply.text()
+        );
+        assert_eq!(
+            reply.header("next-poll-configuration-token"),
+            None,
+            "case {name}: a refusal rotates no token, got {:?}",
+            reply.header("next-poll-configuration-token")
+        );
+    }
+
+    // A value the expression admits is judged as a token: unknown here, so the modelled
+    // verdict on the token that WAS presented.
+    let unknown = emulator.get_latest_configuration("not-a-real-token").await;
+    assert_eq!(
+        unknown.json()["Details"]["InvalidParameters"]["ConfigurationToken"]["Problem"].as_str(),
+        Some("Corrupted"),
+        "a well-formed value this emulator never minted must earn the token verdict, got {}",
+        unknown.text()
+    );
+
+    // ... and the session's own token is still served: the check refuses a value the
+    // expression excludes and nothing else.
+    let served = emulator.get_latest_configuration(&minted).await;
+    assert_eq!(
+        served.status,
+        200,
+        "the minted token must still be served, got {} body {}",
+        served.status,
+        served.text()
+    );
 }
 
 /// One session, polled by following the rotation. The rows differ along the

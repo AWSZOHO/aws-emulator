@@ -103,6 +103,17 @@
 //! for one value and one expression, by the same engines and under the same reading: the
 //! requirement the model states for a member cannot then differ with whether the payload
 //! could be read.
+//!
+//! # An expression too WIDE for either engine's program ceiling
+//!
+//! One more way an expression goes unapplied, and the same gap: an expression that states a
+//! value's whole size as a repetition of a character class (`\S{1,8192}`) compiles to one copy
+//! of that class per repetition, and both engines refuse a program past their own default
+//! ceiling — so the expression admits every value, however little it resembles one the model
+//! describes. [`modelled_pattern_admits_wide_repetition`] is that one evaluation with the
+//! ceiling raised to a constant of this module ([`WIDE_REPETITION_PROGRAM_CEILING`]), applied
+//! only where neither engine compiled the expression at all, so nothing an engine already
+//! decides is decided differently.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -435,6 +446,90 @@ pub fn modelled_pattern_admits(pattern: &'static str, value: &str) -> bool {
         Some(compiled) => compiled.is_match(value),
         None => satisfies(pattern, value) != Some(false),
     }
+}
+
+/// The program-size ceiling an expression repeating a CHARACTER CLASS widely is compiled
+/// under here, raised above the one the boundary's own engine compiles every expression under.
+///
+/// An expression stating a value's whole size as a repetition of a class — `\S{1,8192}` for a
+/// token, say — compiles to one copy of that class per repetition, and the engine the boundary
+/// validates with refuses a program past its own default ceiling (10 MiB) and treats the
+/// expression as SATISFIED, which is the gap this module closes. The expressions are MODEL
+/// CONSTANTS, never built from a request, so what this ceiling admits is bounded by the models
+/// shipped rather than by a caller: the widest one emulated today compiles into under 24 MiB,
+/// which this module's own suite pins, and a program past this ceiling is left unapplied
+/// exactly as before.
+const WIDE_REPETITION_PROGRAM_CEILING: usize = 64 << 20;
+
+/// The byte budget ONE match of such an expression may keep its lazy-DFA cache within.
+///
+/// Raised alongside the program ceiling and for the same reason: an automaton this wide does
+/// not fit the engine's default match-time cache (2 MiB), and an engine whose cache will not
+/// hold it falls back to a matcher whose cost is the value's length TIMES the program's states
+/// — work a caller buys by sending one malformed value. The value a match runs over is a
+/// request's, so this is the ceiling that keeps the match itself cheap.
+const WIDE_REPETITION_MATCH_CACHE_CEILING: usize = 64 << 20;
+
+/// One expression's wide reading, built at most ONCE however many requests reach it together:
+/// the cell is published to the cache before the program is built, and every request that
+/// finds it waits on that one build rather than starting a build of its own.
+type WideReading = Arc<::std::sync::OnceLock<Option<Arc<::regex::Regex>>>>;
+
+/// The wide readings this module holds, keyed by the expression's source text, so a compiled
+/// form cannot drift from the text a clause quotes.
+type WideReadings = HashMap<&'static str, WideReading>;
+
+/// `pattern` compiled by the engine the framework's boundary validates with, under
+/// [`WIDE_REPETITION_PROGRAM_CEILING`] and [`WIDE_REPETITION_MATCH_CACHE_CEILING`] rather than
+/// that engine's own defaults — and `None` when even those will not hold it, or the text is not
+/// an expression that engine reads at all.
+///
+/// Held per expression, as [`reading`] holds the other readings, and kept OUT of that reading:
+/// a program this wide costs more to build than every other reading of an expression put
+/// together, so it is built only for an expression a caller asks this reading of, and then
+/// once per process — once in total, not once per request that arrives while it is building
+/// ([`WideReading`]).
+///
+/// Nothing expensive happens under the lock: it is taken to publish or find the cell and is
+/// released before the program is built, so concurrent requests for OTHER expressions are not
+/// serialised behind this one.
+fn widely_compiled(pattern: &'static str) -> Option<Arc<::regex::Regex>> {
+    static WIDE: LazyLock<Mutex<WideReadings>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    let cell = Arc::clone(locked(&WIDE).entry(pattern).or_default());
+    cell.get_or_init(|| {
+        ::regex::RegexBuilder::new(pattern)
+            .size_limit(WIDE_REPETITION_PROGRAM_CEILING)
+            .dfa_size_limit(WIDE_REPETITION_MATCH_CACHE_CEILING)
+            .build()
+            .ok()
+            .map(Arc::new)
+    })
+    .clone()
+}
+
+/// [`modelled_pattern_admits`], for a member whose expression repeats a character class so
+/// widely that NEITHER engine compiles it under its own program ceiling — which leaves every
+/// value admitted, the gap this module closes seen from one more side.
+///
+/// The decision is the SAME one every other value of this tree gets wherever an engine reaches
+/// it: this reads the expression again, under [`WIDE_REPETITION_PROGRAM_CEILING`], only where
+/// neither engine compiled it at all, and defers to [`modelled_pattern_admits`] everywhere
+/// else — so an expression either engine already applies is decided exactly as before, and one
+/// no ceiling here will hold still admits every value.
+///
+/// The reading is the model's own expression text, as a FIND over the value, which is what a
+/// Smithy `@pattern` states: nothing about the expression is rewritten, so a value is refused
+/// only by the requirement the model publishes for that member.
+#[must_use]
+pub fn modelled_pattern_admits_wide_repetition(pattern: &'static str, value: &str) -> bool {
+    let read = reading(pattern);
+    if read.boundary.is_none() && read.compiled.is_none() {
+        if let Some(compiled) = widely_compiled(pattern) {
+            return compiled.is_match(value);
+        }
+    }
+    modelled_pattern_admits(pattern, value)
 }
 
 /// What one modelled expression is to this check: the expression as the engine the
@@ -1373,6 +1468,55 @@ mod tests {
                 admitted, expected,
                 "case {case:?}: expected the expression {pattern:?} to admit {value:?} == \
                  {expected}, got {admitted}"
+            );
+        }
+    }
+
+    /// RULE: an expression repeating a character class so widely that neither engine compiles
+    /// it under its own program ceiling is APPLIED under the raised one, so a value it refuses
+    /// is refused rather than admitted — and an expression an engine already applies is
+    /// decided exactly as it was.
+    ///
+    /// The rows span what the repetition bounds: a value inside it, values broken by each
+    /// kind of whitespace the class excludes, the empty value, and both ends of the
+    /// repetition's own range (its maximum, and one character past it). The last rows are the
+    /// deferral: an expression the boundary's engine compiles is decided by that engine
+    /// through this entry point too.
+    #[test]
+    fn a_wide_repetition_is_applied_under_the_raised_ceiling() {
+        // AppConfigData's `Token` (`smithy_query(query="shape", shape="Token")`), which every
+        // configuration token is a value of.
+        const TOKEN: &str = r"^\S{1,8192}$";
+        // An expression the boundary's own engine compiles, for the deferral rows.
+        const CHANNEL_ARN: &str = "^arn:.*$";
+
+        assert!(
+            !applied_at_the_boundary(TOKEN),
+            "case {TOKEN:?}: the boundary's own engine is expected not to compile a repetition \
+             this wide; with it compiled there this entry point has nothing to add"
+        );
+        let at_the_maximum = "a".repeat(8192);
+        let past_the_maximum = "a".repeat(8193);
+        // (case, the expression, the value, whether the expression admits it)
+        let rows: [(&str, &str, &str, bool); 10] = [
+            ("a minted token", TOKEN, "21596374c7806799728f6fa61048cdd2", true),
+            ("one character", TOKEN, "a", true),
+            ("a token with a space appended", TOKEN, "21596374c7806799728f6fa61048cdd2 probe", false),
+            ("a token broken by a tab", TOKEN, "2159637\t4c780679", false),
+            ("a token broken by a newline", TOKEN, "2159637\n4c780679", false),
+            ("the empty value", TOKEN, "", false),
+            ("a single space", TOKEN, " ", false),
+            ("the repetition's maximum", TOKEN, &at_the_maximum, true),
+            ("one character past the maximum", TOKEN, &past_the_maximum, false),
+            ("an expression the boundary applies", CHANNEL_ARN, "not-an-arn", false),
+        ];
+        for (case, pattern, value, expected) in rows {
+            let admitted = modelled_pattern_admits_wide_repetition(pattern, value);
+            assert_eq!(
+                admitted, expected,
+                "case {case:?}: expected the expression {pattern:?} to admit a value of {} \
+                 character(s) == {expected}, got {admitted}",
+                value.chars().count()
             );
         }
     }
