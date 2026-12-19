@@ -345,62 +345,59 @@ async fn a_created_product_is_read_back_member_for_member() {
 /// What one update supplies, and what every member must read as afterwards.
 struct UpdateCase {
     case: &'static str,
-    request: Value,
+    /// The request, built from the ARN of a page the product holds: a navigation order
+    /// references page resources, so the only `displayOrder` a product accepts is one
+    /// whose entries the service can dereference.
+    request: fn(&str) -> Value,
     display_name: &'static str,
     description: &'static str,
     /// Whether the update supplied a `displayOrder`, which the read must then carry.
-    overview_page_arn: Option<&'static str>,
+    references_overview_page: bool,
 }
-
-/// A product page ARN inside `ProductPageArn`'s modelled pattern,
-/// `^arn:aws[a-z\-]*:apiportal:[a-z0-9\-]+:[0-9]{12}:products/[a-z0-9]{10,30}/productpages/[a-z0-9]{10,30}$`
-/// (`smithy_query(query="shape", shape="DisplayOrder")`).
-const OVERVIEW_PAGE_ARN: &str =
-    "arn:aws:apiportal:us-west-2:000000000000:products/p000000001/productpages/pp00000001";
 
 fn update_cases() -> Vec<UpdateCase> {
     vec![
         UpdateCase {
             case: "only the description",
-            request: json!({"description": "updated copy"}),
+            request: |_| json!({"description": "updated copy"}),
             display_name: "Payments API",
             description: "updated copy",
-            overview_page_arn: None,
+            references_overview_page: false,
         },
         UpdateCase {
             case: "only the displayName",
-            request: json!({"displayName": "Payments"}),
+            request: |_| json!({"displayName": "Payments"}),
             display_name: "Payments",
             description: "public payments product",
-            overview_page_arn: None,
+            references_overview_page: false,
         },
         UpdateCase {
             case: "only the displayOrder",
-            request: json!({"displayOrder": {"overviewPageArn": OVERVIEW_PAGE_ARN}}),
+            request: |page_arn| json!({"displayOrder": {"overviewPageArn": page_arn}}),
             display_name: "Payments API",
             description: "public payments product",
-            overview_page_arn: Some(OVERVIEW_PAGE_ARN),
+            references_overview_page: true,
         },
         UpdateCase {
             case: "the displayName and the description together",
-            request: json!({"displayName": "Payments", "description": "updated copy"}),
+            request: |_| json!({"displayName": "Payments", "description": "updated copy"}),
             display_name: "Payments",
             description: "updated copy",
-            overview_page_arn: None,
+            references_overview_page: false,
         },
         UpdateCase {
             case: "the empty description, which the bound admits",
-            request: json!({"description": ""}),
+            request: |_| json!({"description": ""}),
             display_name: "Payments API",
             description: "",
-            overview_page_arn: None,
+            references_overview_page: false,
         },
         UpdateCase {
             case: "no member at all, so nothing changes",
-            request: json!({}),
+            request: |_| json!({}),
             display_name: "Payments API",
             description: "public payments product",
-            overview_page_arn: None,
+            references_overview_page: false,
         },
     ]
 }
@@ -416,7 +413,7 @@ async fn an_update_changes_only_the_members_it_supplies() {
         request,
         display_name,
         description,
-        overview_page_arn,
+        references_overview_page,
     } in update_cases()
     {
         let created = emulator
@@ -427,8 +424,9 @@ async fn an_update_changes_only_the_members_it_supplies() {
             }))
             .await;
         let product_id = minted_product_id(case, &created);
+        let (_, page_arn) = emulator.page_with_title(&product_id, "Overview").await;
 
-        let updated = emulator.update_product(&product_id, &request).await;
+        let updated = emulator.update_product(&product_id, &request(&page_arn)).await;
         assert_eq!(
             updated.status, 200,
             "case {case:?}: UpdateProduct must answer 200, got {} with {:?}",
@@ -493,8 +491,9 @@ async fn an_update_changes_only_the_members_it_supplies() {
         );
         assert_eq!(
             read.body["displayOrder"]["overviewPageArn"].as_str(),
-            overview_page_arn,
-            "case {case:?}: expected overviewPageArn {overview_page_arn:?}, got {:?}",
+            references_overview_page.then_some(page_arn.as_str()),
+            "case {case:?}: expected overviewPageArn {:?}, got {:?}",
+            references_overview_page.then_some(page_arn.as_str()),
             read.body
         );
     }

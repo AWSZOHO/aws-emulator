@@ -6,13 +6,18 @@
 //! store holds this service's control plane; the product resource — the primary
 //! resource of API Portal — lives in [`products`], which also owns the rules the
 //! product handlers share (its id and ARN forms, its API-selection validation and the
-//! shape every response reports it in).
+//! shape every response reports it in). The pages a product publishes, and the parsing
+//! a page reference in its navigation order goes through, live in [`pages`].
 
+mod pages;
 mod products;
 
+pub use pages::*;
 pub use products::*;
 
 use std::collections::BTreeMap;
+
+use crate::ops::types::{DisplayOrder, Section};
 
 /// The region an ARN carries when the request's SigV4 credential scope names none the
 /// modelled ARN patterns would accept.
@@ -49,6 +54,59 @@ fn region_is_well_formed(region: &str) -> bool {
         })
 }
 
+/// The most tags one resource carries.
+///
+/// `Tags` is documented as "up to 50 tags per request, matching API Gateway's limit of
+/// 50 tags per resource" (`smithy_query(query="shape", shape="Tags")`), so 50 is the
+/// resource's limit as well as the request's.
+pub const MAX_TAGS_PER_RESOURCE: usize = 50;
+
+/// Add or replace the tags a tagging request supplied, leaving every other tag the
+/// resource carries in place; `Err` with the quota sentence when the resource would be
+/// left carrying more tags than [`MAX_TAGS_PER_RESOURCE`].
+///
+/// `TagResource` "adds or updates tags on an API Portal resource"
+/// (`smithy_query(query="doc", shape="TagResource")`), so a key the request names takes
+/// the request's value and a key it does not name keeps the value the resource already
+/// had.
+pub fn merge_tags(
+    tags: &mut BTreeMap<String, String>,
+    supplied: std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    let mut merged = tags.clone();
+    merged.extend(supplied);
+    if merged.len() > MAX_TAGS_PER_RESOURCE {
+        return Err(format!(
+            "A service quota was exceeded: a resource can carry up to \
+             {MAX_TAGS_PER_RESOURCE} tags. Reduce the number of resources and try again."
+        ));
+    }
+    *tags = merged;
+    Ok(())
+}
+
+/// The `ResourceNotFoundException` message for an API Portal resource ARN this store
+/// holds no record of, naming the kind of resource the ARN designates.
+///
+/// A tagging request names its resource by ARN rather than by id, so the refusal names
+/// the resource the ARN designates: the page sentences are fixed text, and a product's
+/// is the one the product handlers already share.
+pub fn resource_not_found_message(arn: &str) -> String {
+    if parse_product_page_arn(arn).is_some() {
+        return PRODUCT_PAGE_NOT_FOUND_MESSAGE.to_string();
+    }
+    if parse_product_api_page_arn(arn).is_some() {
+        return PRODUCT_API_PAGE_NOT_FOUND_MESSAGE.to_string();
+    }
+    match parse_apiportal_resource(arn)
+        .and_then(|resource| resource.strip_prefix("products/"))
+        .filter(|product_id| !product_id.contains('/'))
+    {
+        Some(product_id) => product_not_found_message(product_id),
+        None => RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+    }
+}
+
 /// A `nextToken` resuming after the resource id `id`.
 ///
 /// The token encodes a POSITION, not a secret and not a capability: it names the
@@ -73,7 +131,9 @@ pub fn decode_page_token(token: &str) -> Option<String> {
 /// `engine::emulator_account_id()` — so a resource id is a resource's complete
 /// identity here: no record carries an owner discriminator, because there is no second
 /// account whose resources could be reached. Growth is bounded by [`MAX_PRODUCTS`],
-/// which `CreateProduct` enforces, and released by `DeleteProduct`.
+/// which `CreateProduct` enforces, and released by `DeleteProduct`; a product's own
+/// pages are bounded by [`MAX_PAGES_PER_PRODUCT`] and its tags by
+/// [`MAX_TAGS_PER_RESOURCE`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsApiportalApiportalcontrolserviceState {
     /// Products, keyed by `productId`. A `BTreeMap` keeps one deterministic order for
@@ -83,6 +143,10 @@ pub struct ComAmazonawsApiportalApiportalcontrolserviceState {
     /// Monotonic counter behind every `productId` this service mints, so an id is
     /// unique for the life of the store and is never reused by a later create.
     pub next_product_seq: u64,
+    /// Monotonic counter behind every `productPageId` this service mints, for the same
+    /// reason. Product pages live in the [`Product`] record that owns them, so the
+    /// counter — the one thing they share across products — lives here.
+    pub next_product_page_seq: u64,
 }
 
 impl ComAmazonawsApiportalApiportalcontrolserviceState {
@@ -90,6 +154,93 @@ impl ComAmazonawsApiportalApiportalcontrolserviceState {
     pub fn next_product_sequence(&mut self) -> u64 {
         self.next_product_seq += 1;
         self.next_product_seq
+    }
+
+    /// The next value of the product page id counter. Unique for the life of the store.
+    pub fn next_product_page_sequence(&mut self) -> u64 {
+        self.next_product_page_seq += 1;
+        self.next_product_page_seq
+    }
+
+    /// Whether `arn` names a product API page this store holds.
+    ///
+    /// A navigation reference resolves only to a page of the product it names: the
+    /// `productId` is part of the ARN, so an entry naming a page nothing ever created
+    /// resolves to nothing.
+    pub fn holds_product_api_page(&self, arn: &str) -> bool {
+        parse_product_api_page_arn(arn).is_some_and(|(product_id, page_id)| {
+            self.products
+                .get(product_id)
+                .is_some_and(|product| product.holds_product_api_page(page_id))
+        })
+    }
+
+    /// Whether `arn` names a product page this store holds, resolved the same way.
+    pub fn holds_product_page(&self, arn: &str) -> bool {
+        parse_product_page_arn(arn).is_some_and(|(product_id, page_id)| {
+            self.products
+                .get(product_id)
+                .is_some_and(|product| product.pages.contains_key(page_id))
+        })
+    }
+
+    /// Whether every product page `display_order` points at is one this store holds.
+    ///
+    /// `overviewPageArn` and `productPageArns` are references to page resources, so an
+    /// order naming a page the service does not hold names a page no client could
+    /// fetch.
+    pub fn holds_every_product_page_reference(&self, display_order: &DisplayOrder) -> bool {
+        display_order
+            .overview_page_arn
+            .iter()
+            .chain(display_order.product_page_arns.iter().flatten())
+            .all(|arn| self.holds_product_page(arn))
+    }
+
+    /// `display_order` as the service persists it: every section keeps only the
+    /// `productApiPageArns` entries that resolve to a product API page this store
+    /// holds, and a section left with none carries no `productApiPageArns` at all.
+    ///
+    /// A navigation entry is a REFERENCE to a page resource, so the service keeps only
+    /// the references it can dereference; one that names no page is not part of the
+    /// product's order.
+    pub fn resolved_display_order(&self, display_order: DisplayOrder) -> DisplayOrder {
+        let contents = display_order.contents.map(|contents| {
+            contents
+                .into_iter()
+                .map(|section| Section {
+                    section_name: section.section_name,
+                    product_api_page_arns: section.product_api_page_arns.and_then(|arns| {
+                        let resolved: Vec<String> = arns
+                            .into_iter()
+                            .filter(|arn| self.holds_product_api_page(arn))
+                            .collect();
+                        (!resolved.is_empty()).then_some(resolved)
+                    }),
+                })
+                .collect()
+        });
+        DisplayOrder {
+            contents,
+            ..display_order
+        }
+    }
+
+    /// The product a `ProductArn` names, or `None` when this store holds no such
+    /// product — what a tag write against a product ARN resolves through.
+    pub fn product_by_arn_mut(&mut self, arn: &str) -> Option<&mut Product> {
+        let product_id = parse_apiportal_resource(arn)?.strip_prefix("products/")?;
+        if product_id.contains('/') {
+            return None;
+        }
+        self.products.get_mut(product_id)
+    }
+
+    /// The product page a `ProductPageArn` names, or `None` when this store holds no
+    /// such page.
+    pub fn product_page_by_arn_mut(&mut self, arn: &str) -> Option<&mut ProductPage> {
+        let (product_id, page_id) = parse_product_page_arn(arn)?;
+        self.products.get_mut(product_id)?.pages.get_mut(page_id)
     }
 
     /// Materialise every transition the clock has already made due at `now_millis`.

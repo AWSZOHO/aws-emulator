@@ -10,9 +10,10 @@
 //! into it and `DeleteProduct` removes it, so every one of those answers is computed
 //! from this one record.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use super::pages::ProductPage;
 use crate::ops::types::{
     ApiSelectionConfiguration, DisplayOrder, ProductSummary, RuleFilter,
     API_SELECTION_MODE_VALUES,
@@ -173,6 +174,21 @@ pub fn validate_api_selection_configuration(
     Ok(())
 }
 
+/// `display_order` as a response reports it: the collection members a `DisplayOrder`
+/// carries are reported, as the empty list when nothing is ordered.
+///
+/// `DisplayOrder.productPageArns` and `DisplayOrder.contents` both admit
+/// `@length(min: 0)` (`smithy_query(query="shape", shape="DisplayOrder")`), so "nothing
+/// ordered" is the value `[]`, a member that is PRESENT and empty — not an absent one.
+/// A client walking the navigation order reads a list either way.
+fn reported_display_order(display_order: DisplayOrder) -> DisplayOrder {
+    DisplayOrder {
+        overview_page_arn: display_order.overview_page_arn,
+        product_page_arns: Some(display_order.product_page_arns.unwrap_or_default()),
+        contents: Some(display_order.contents.unwrap_or_default()),
+    }
+}
+
 /// One product, as the store holds it.
 #[derive(Debug, Clone)]
 pub struct Product {
@@ -200,6 +216,16 @@ pub struct Product {
     /// [`Product::settle`] materialises it on the next call at or after this instant.
     pub evaluation_due_millis: i64,
     pub tags: BTreeMap<String, String>,
+    /// The pages this product publishes, keyed by `productPageId`. A page lives in the
+    /// product that owns it: its id and ARN are scoped to that product, and deleting
+    /// the product takes its pages with it.
+    pub pages: BTreeMap<String, ProductPage>,
+    /// The product API pages this product holds, by `productApiPageId` — what a
+    /// `displayOrder` section's `productApiPageArns` entry is resolved against.
+    ///
+    /// `CreateProductApiPage` is the only operation that mints one and is still
+    /// scaffolded, so this set is empty and every such reference resolves to nothing.
+    pub api_page_ids: BTreeSet<String>,
     /// The Managed APIs that are members of this product, as the store holds them.
     ///
     /// Membership is what `ListProducts`' `managedApiId` filter selects on. The
@@ -234,6 +260,8 @@ impl Product {
             updated_at_millis: now_millis,
             evaluation_due_millis: now_millis,
             tags,
+            pages: BTreeMap::new(),
+            api_page_ids: BTreeSet::new(),
             member_managed_api_ids: BTreeSet::new(),
         };
         if product.is_rule_based() {
@@ -336,10 +364,45 @@ impl Product {
         self.description.clone().unwrap_or_default()
     }
 
-    /// `displayOrder` as a shape that requires it reports it: a `DisplayOrder` with no
-    /// pages ordered yet, for a product that has none.
+    /// `displayOrder` as a shape that requires it reports it: the order this product
+    /// holds, or one that orders nothing for a product that has none.
     pub fn display_order_or_empty(&self) -> DisplayOrder {
-        self.display_order.clone().unwrap_or_default()
+        reported_display_order(self.display_order.clone().unwrap_or_default())
+    }
+
+    /// `displayOrder` as a shape that makes it optional reports it: the order this
+    /// product holds, and no member at all until a write gives it one.
+    pub fn display_order_reported(&self) -> Option<DisplayOrder> {
+        self.display_order.clone().map(reported_display_order)
+    }
+
+    /// Whether `page_id` names a product API page this product holds.
+    pub fn holds_product_api_page(&self, page_id: &str) -> bool {
+        self.api_page_ids.contains(page_id)
+    }
+
+    /// Persist a newly minted page of this product.
+    pub fn insert_page(&mut self, page: ProductPage) {
+        self.pages.insert(page.product_page_id.clone(), page);
+    }
+
+    /// Remove one of this product's pages, and with it every navigation entry that
+    /// pointed at it. Answers the page that was removed, or `None` when the product
+    /// holds no such page.
+    ///
+    /// A `displayOrder` entry is a REFERENCE to a page resource: once the page is gone
+    /// there is nothing to dereference, so the order no longer carries it.
+    pub fn remove_page(&mut self, page_id: &str) -> Option<ProductPage> {
+        let page = self.pages.remove(page_id)?;
+        if let Some(display_order) = self.display_order.as_mut() {
+            if display_order.overview_page_arn.as_deref() == Some(page.product_page_arn.as_str()) {
+                display_order.overview_page_arn = None;
+            }
+            if let Some(page_arns) = display_order.product_page_arns.as_mut() {
+                page_arns.retain(|arn| arn != &page.product_page_arn);
+            }
+        }
+        Some(page)
     }
 
     /// `apiSelectionConfiguration`, as a response reports it.

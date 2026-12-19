@@ -249,7 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             product_id: product.product_id.clone(),
             product_arn: product.product_arn.clone(),
             display_name: product.display_name.clone(),
-            display_order: product.display_order.clone(),
+            display_order: product.display_order_reported(),
             description: product.description.clone(),
             updated_at: product.updated_at(),
             tags: product.tags(),

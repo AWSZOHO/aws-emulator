@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateProductPage
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateProductPage`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateProductPage::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: mints a product page under the product the request names and persists
+//! it in this service's store, so `GetProductPage` answers the same record and the
+//! product's `displayOrder` can reference it.
 //!
 //! ## Shape of an operation
 //!
@@ -96,13 +90,22 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-apiportal-apiportalcont
 // here — hence the `CreateProductPageError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.apiportal#CreateProductPage")]
+//
+// One shape this SERVICE models that this OPERATION does not list is widened in:
+//
+// * `InternalServerException` (500) — the modelled server fault for a state store this
+//   handler cannot reach, which must never be reported as a client error.
+#[smithy_macros::operation_error(
+    "com.amazonaws.apiportal#CreateProductPage",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum CreateProductPageErrorModeled {
     AccessDeniedException(AccessDeniedException),
     BadRequestException(BadRequestException),
     LimitExceededException(LimitExceededException),
     ResourceNotFoundException(ResourceNotFoundException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -156,18 +159,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateProductPage` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateProductPageErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateProductPage"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateProductPageErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "The service encountered an internal error. Try the request again."
+                        .to_string(),
+                },
+            )
+            .into());
+        };
+
+        let tags: std::collections::BTreeMap<String, String> =
+            input.tags.unwrap_or_default().into_iter().collect();
+        let now = crate::state::now_millis();
+        let region = crate::state::request_region(ctx.parts());
+
+        let mut store = state.lock();
+        store.settle(now);
+
+        // A page belongs to a product, so a request naming a product this store does
+        // not hold names no product to publish it under.
+        if !store.products.contains_key(&input.product_id) {
+            return Err(CreateProductPageErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::product_not_found_message(&input.product_id),
+                },
+            )
+            .into());
+        }
+
+        // "A product can have up to 40 pages."
+        if store
+            .products
+            .get(&input.product_id)
+            .is_some_and(|product| product.pages.len() >= crate::state::MAX_PAGES_PER_PRODUCT)
+        {
+            return Err(CreateProductPageErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: format!(
+                        "A service quota was exceeded: a product can have up to {} pages. \
+                         Reduce the number of resources and try again.",
+                        crate::state::MAX_PAGES_PER_PRODUCT
+                    ),
+                },
+            )
+            .into());
+        }
+
+        let sequence = store.next_product_page_sequence();
+        let product_page_id = crate::state::product_page_id(sequence);
+        let product_page_arn =
+            crate::state::product_page_arn(&region, &input.product_id, &product_page_id);
+        let page = crate::state::ProductPage::new(
+            product_page_id,
+            product_page_arn,
+            input.display_content,
+            tags,
+            now,
+        );
+
+        // The response is the record that is about to be stored, so a later read of the
+        // same page answers exactly what this create reported.
+        let output = CreateProductPageOutput {
+            product_page_id: page.product_page_id.clone(),
+            product_page_arn: page.product_page_arn.clone(),
+            display_content: Some(page.display_content()),
+            updated_at: page.updated_at(),
+            tags: page.tags(),
+        };
+        if let Some(product) = store.products.get_mut(&input.product_id) {
+            product.insert_page(page);
+        }
+        Ok(output)
     }
 }

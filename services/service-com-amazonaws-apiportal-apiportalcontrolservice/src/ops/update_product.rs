@@ -209,13 +209,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle(now);
 
-        let Some(product) = store.products.get_mut(&input.product_id) else {
-            return Err(UpdateProductErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::product_not_found_message(&input.product_id),
-                },
-            )
-            .into());
+        let not_found = || {
+            UpdateProductErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::product_not_found_message(&input.product_id),
+            })
+        };
+
+        let Some(product) = store.products.get(&input.product_id) else {
+            return Err(not_found().into());
         };
 
         // "The selection mode can't be changed after the product is created."
@@ -239,10 +240,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // Every navigation entry is a REFERENCE to a page resource, and the order the
+        // service persists carries only references it can dereference: a product page
+        // the service does not hold is refused, and a product API page it does not hold
+        // is no part of the section that named it.
+        let display_order = match input.display_order {
+            None => None,
+            Some(requested) => {
+                if !store.holds_every_product_page_reference(&requested) {
+                    return Err(UpdateProductErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: crate::state::PRODUCT_PAGE_NOT_FOUND_MESSAGE.to_string(),
+                        },
+                    )
+                    .into());
+                }
+                Some(store.resolved_display_order(requested))
+            }
+        };
+
+        let Some(product) = store.products.get_mut(&input.product_id) else {
+            return Err(not_found().into());
+        };
+
         product.apply_update(
             input.display_name,
             input.description,
-            input.display_order,
+            display_order,
             input.api_selection_configuration,
             now,
         );
@@ -251,7 +275,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             product_id: product.product_id.clone(),
             product_arn: product.product_arn.clone(),
             display_name: product.display_name.clone(),
-            display_order: product.display_order.clone(),
+            display_order: product.display_order_reported(),
             description: product.description.clone(),
             updated_at: product.updated_at(),
             api_selection_configuration: product.api_selection_configuration(),

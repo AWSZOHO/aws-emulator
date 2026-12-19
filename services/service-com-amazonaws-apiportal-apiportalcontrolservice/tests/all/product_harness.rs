@@ -37,6 +37,16 @@ pub const DESCRIPTION_MAX: usize = 1024;
 pub const MAX_RESULTS_MIN: i64 = 1;
 pub const MAX_RESULTS_MAX: i64 = 100;
 
+/// `DisplayContent`'s modelled `@length` bounds, from
+/// `smithy_query(query="shape", shape="DisplayContent")`.
+pub const PAGE_TITLE_MIN: usize = 1;
+pub const PAGE_TITLE_MAX: usize = 255;
+pub const PAGE_BODY_MIN: usize = 1;
+
+/// The most pages one product holds, from `ProductPageArnList`'s `@length`
+/// (`smithy_query(query="shape", shape="ProductPageArnList")`).
+pub const MAX_PAGES_PER_PRODUCT: usize = 40;
+
 /// One emulator: a router with only this service mounted, over one shared engine.
 pub struct Emulator {
     router: MultiServiceRouter,
@@ -128,6 +138,87 @@ impl Emulator {
         };
         self.call("GET", &uri, &Value::Null).await
     }
+
+    pub async fn create_product_page(&self, product_id: &str, request: &Value) -> Answer {
+        self.call(
+            "POST",
+            &format!("/products/{}/productpages", encode(product_id)),
+            request,
+        )
+        .await
+    }
+
+    pub async fn get_product_page(&self, product_id: &str, product_page_id: &str) -> Answer {
+        self.call(
+            "GET",
+            &format!(
+                "/products/{}/productpages/{}",
+                encode(product_id),
+                encode(product_page_id)
+            ),
+            &Value::Null,
+        )
+        .await
+    }
+
+    pub async fn delete_product_page(&self, product_id: &str, product_page_id: &str) -> Answer {
+        self.call(
+            "DELETE",
+            &format!(
+                "/products/{}/productpages/{}",
+                encode(product_id),
+                encode(product_page_id)
+            ),
+            &Value::Null,
+        )
+        .await
+    }
+
+    /// `TagResource`: the resource's ARN is one path segment, so every character the
+    /// ARN carries is percent-encoded the way an SDK encodes an `@httpLabel` member.
+    pub async fn tag_resource(&self, resource_arn: &str, tags: &Value) -> Answer {
+        self.call(
+            "POST",
+            &format!("/tags/{}", encode(resource_arn)),
+            &serde_json::json!({ "tags": tags }),
+        )
+        .await
+    }
+
+    /// Create a product with `display_name` and answer its `productId`, for a test
+    /// whose subject is what happens AFTER the create.
+    pub async fn product_with_name(&self, display_name: &str) -> String {
+        let created = self
+            .create_product(&serde_json::json!({ "displayName": display_name }))
+            .await;
+        assert_eq!(
+            created.status, 201,
+            "CreateProduct({display_name:?}) must answer 201, got {} with {:?}",
+            created.status, created.body
+        );
+        created.string("productId").to_string()
+    }
+
+    /// Create one page of `product_id` and answer its `(productPageId, productPageArn)`.
+    pub async fn page_with_title(&self, product_id: &str, title: &str) -> (String, String) {
+        let created = self
+            .create_product_page(
+                product_id,
+                &serde_json::json!({
+                    "displayContent": {"title": title, "body": "# page"},
+                }),
+            )
+            .await;
+        assert_eq!(
+            created.status, 201,
+            "CreateProductPage({title:?}) must answer 201, got {} with {:?}",
+            created.status, created.body
+        );
+        (
+            created.string("productPageId").to_string(),
+            created.string("productPageArn").to_string(),
+        )
+    }
 }
 
 impl Default for Emulator {
@@ -185,6 +276,11 @@ impl Answer {
     pub fn next_token(&self) -> Option<String> {
         self.body["nextToken"].as_str().map(str::to_string)
     }
+
+    /// The `displayOrder` member of a product answer.
+    pub fn display_order(&self) -> &Value {
+        &self.body["displayOrder"]
+    }
 }
 
 /// Percent-encode a value for one URI path segment, the way an AWS SDK encodes an
@@ -240,6 +336,16 @@ pub fn is_well_formed_product_arn(arn: &str) -> bool {
         && region_is_well_formed
         && account_is_well_formed
         && resource_is_well_formed
+}
+
+/// Whether `arn` satisfies `ProductPageArn`:
+/// `^arn:aws[a-z\-]*:apiportal:[a-z0-9\-]+:[0-9]{12}:products/[a-z0-9]{10,30}/productpages/[a-z0-9]{10,30}$`
+/// (`smithy_query(query="shape", shape="ProductPageArn")`).
+pub fn is_well_formed_product_page_arn(arn: &str) -> bool {
+    let Some((product_arn, page_id)) = arn.rsplit_once("/productpages/") else {
+        return false;
+    };
+    is_well_formed_product_arn(product_arn) && is_well_formed_product_id(page_id)
 }
 
 /// A string of exactly `length` characters, for a case that sits on a published bound.
