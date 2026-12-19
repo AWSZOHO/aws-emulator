@@ -180,15 +180,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Removal is by key and is idempotent: the request states the tags the stream
         // must not carry afterwards, so a key it never carried is already in that
-        // state and is not an error.
+        // state and is not an error (`crate::state::remove_tags`, which both untagging
+        // surfaces ask).
         let stream_name = stream.stream_name.clone();
-        for key in &input.tag_key_list {
-            stream.tags.remove(key);
-        }
+        let wrote = crate::state::remove_tags(
+            &mut stream.tags,
+            input.tag_key_list.iter().map(String::as_str),
+        );
 
-        // The record changed, so its optimistic-concurrency token is re-minted: a
-        // `CurrentVersion` read before this write is a stale read from here on.
-        store.remint_stream_version(&region, &stream_name);
+        // The record's optimistic-concurrency token is re-minted only when this call
+        // really wrote the record: a `CurrentVersion` read before such a write is a stale
+        // read from here on, while a request that asked for the state the stored map was
+        // already in wrote nothing and leaves the token as it was.
+        if wrote {
+            store.remint_stream_version(&region, &stream_name);
+        }
 
         Ok(UntagStreamOutput {})
     }

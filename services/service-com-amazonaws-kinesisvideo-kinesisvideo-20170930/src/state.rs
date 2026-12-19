@@ -732,6 +732,59 @@ pub fn merged_tags_over_ceiling<'a>(
     count_over_ceiling(&mut stored.into_iter().chain(added))
 }
 
+/// MERGE `pairs` into the stored tag map `tags`, and answer whether the map CHANGED.
+///
+/// Tagging is a merge keyed by tag key: a key the resource already carries takes the new
+/// value and a key it does not is added. A pair whose key is already stored under the SAME
+/// value asks for the state the map is already in, so applying it writes nothing — which is
+/// what `false` reports, so a caller re-mints the record's `Version` only after a call that
+/// really wrote it
+/// ([`ComAmazonawsKinesisvideoKinesisvideo20170930State::remint_stream_version`]).
+///
+/// Both tagging surfaces this service models — the one keyed on a bare `ResourceARN` and
+/// the one keyed on `StreamName`/`StreamARN` — ask THIS function, so one statement of the
+/// merge decides both what the map holds afterwards and whether the write happened.
+pub fn merge_tags(
+    tags: &mut BTreeMap<String, String>,
+    pairs: impl IntoIterator<Item = (String, String)>,
+) -> bool {
+    /// The one body, non-generic so each caller's iterator adds no second copy of it.
+    fn merge(
+        tags: &mut BTreeMap<String, String>,
+        pairs: &mut dyn Iterator<Item = (String, String)>,
+    ) -> bool {
+        let mut wrote = false;
+        for (key, value) in pairs {
+            wrote |= tags.get(&key).is_none_or(|stored| *stored != value);
+            tags.insert(key, value);
+        }
+        wrote
+    }
+    merge(tags, &mut pairs.into_iter())
+}
+
+/// REMOVE every key of `keys` from the stored tag map `tags`, and answer whether the map
+/// CHANGED.
+///
+/// Removal is by key and is idempotent: the request states the tags the resource must not
+/// carry afterwards, so a key it never carried is already in that state and is not an
+/// error — and removing it writes nothing, which is what `false` reports. The counterpart
+/// of [`merge_tags`], asked by both untagging surfaces for the same reason.
+pub fn remove_tags<'a>(
+    tags: &mut BTreeMap<String, String>,
+    keys: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    /// The one body, non-generic so each caller's iterator adds no second copy of it.
+    fn remove(tags: &mut BTreeMap<String, String>, keys: &mut dyn Iterator<Item = &str>) -> bool {
+        let mut wrote = false;
+        for key in keys {
+            wrote |= tags.remove(key).is_some();
+        }
+        wrote
+    }
+    remove(tags, &mut keys.into_iter())
+}
+
 /// `TagKey`'s modeled minimum length, from
 /// `smithy_query(query="shape", shape="TagKey")` (`@length(min: 1, max: 128)`).
 pub const MIN_TAG_KEY_LENGTH: usize = 1;
@@ -1186,6 +1239,11 @@ impl ComAmazonawsKinesisvideoKinesisvideo20170930State {
     /// version number" (`CurrentVersion` on `UpdateDataRetention`). So a caller holding
     /// the token it read BEFORE this write is told the record moved under it instead of
     /// being served on a stale read.
+    ///
+    /// A call that wrote NOTHING — one asking for the state the record already held — is
+    /// not such a write and does not ask for a re-mint: it would otherwise invalidate a
+    /// caller's `CurrentVersion` over a call that changed nothing, so each writer decides
+    /// whether it wrote before calling here ([`merge_tags`], [`remove_tags`]).
     ///
     /// Stated once, so every writer of a stream's stored configuration re-mints the one
     /// way. The record is reached by the region and the stream NAME, which is the primary

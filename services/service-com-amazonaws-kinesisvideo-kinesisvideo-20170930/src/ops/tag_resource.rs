@@ -208,15 +208,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        for tag in input.tags {
-            stored.insert(tag.key, tag.value);
-        }
+        let wrote = crate::state::merge_tags(
+            stored,
+            input.tags.into_iter().map(|tag| (tag.key, tag.value)),
+        );
 
-        // The record changed, so its optimistic-concurrency token is re-minted: a
-        // `CurrentVersion` read before this write is a stale read from here on. The ARN
-        // names whichever of the two indexes holds the record, and the re-mint follows it
-        // there.
-        store.remint_resource_version(&region, input.resource_arn.as_str());
+        // The record's optimistic-concurrency token is re-minted only when this call
+        // really wrote the record: a `CurrentVersion` read before such a write is a stale
+        // read from here on, while a request whose pairs the stored map already carried
+        // wrote nothing and leaves the token as it was. The ARN names whichever of the two
+        // indexes holds the record, and the re-mint follows it there.
+        if wrote {
+            store.remint_resource_version(&region, input.resource_arn.as_str());
+        }
 
         Ok(TagResourceOutput {})
     }

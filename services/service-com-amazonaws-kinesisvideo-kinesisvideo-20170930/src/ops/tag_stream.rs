@@ -211,13 +211,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let stream_name = stream.stream_name.clone();
-        for (key, value) in input.tags {
-            stream.tags.insert(key, value);
-        }
+        let wrote = crate::state::merge_tags(&mut stream.tags, input.tags);
 
-        // The record changed, so its optimistic-concurrency token is re-minted: a
-        // `CurrentVersion` read before this write is a stale read from here on.
-        store.remint_stream_version(&region, &stream_name);
+        // The record's optimistic-concurrency token is re-minted only when this call
+        // really wrote the record: a `CurrentVersion` read before such a write is a stale
+        // read from here on, while a request whose pairs the stored map already carried
+        // wrote nothing and leaves the token as it was.
+        if wrote {
+            store.remint_stream_version(&region, &stream_name);
+        }
 
         Ok(TagStreamOutput {})
     }

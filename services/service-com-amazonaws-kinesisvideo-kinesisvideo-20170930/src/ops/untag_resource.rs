@@ -177,15 +177,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ))
             })?;
 
-        for key in &input.tag_key_list {
-            stored.remove(key);
-        }
+        // Removal is by key and is idempotent: a key the resource never carried is
+        // already in the state the request asks for (`crate::state::remove_tags`, which
+        // the `StreamName`/`StreamARN`-keyed half asks too).
+        let wrote =
+            crate::state::remove_tags(stored, input.tag_key_list.iter().map(String::as_str));
 
-        // The record changed, so its optimistic-concurrency token is re-minted: a
-        // `CurrentVersion` read before this write is a stale read from here on. The ARN
-        // names whichever of the two indexes holds the record, and the re-mint follows it
-        // there.
-        store.remint_resource_version(&region, input.resource_arn.as_str());
+        // The record's optimistic-concurrency token is re-minted only when this call
+        // really wrote the record: a `CurrentVersion` read before such a write is a stale
+        // read from here on, while a request that asked for the state the stored map was
+        // already in wrote nothing and leaves the token as it was. The ARN names whichever
+        // of the two indexes holds the record, and the re-mint follows it there.
+        if wrote {
+            store.remint_resource_version(&region, input.resource_arn.as_str());
+        }
 
         Ok(UntagResourceOutput {})
     }
