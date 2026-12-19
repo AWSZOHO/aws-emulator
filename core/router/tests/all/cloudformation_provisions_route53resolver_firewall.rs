@@ -15,8 +15,9 @@
 //! than in either crate.
 //!
 //! The rows differ along what the rule generalises over: whether the domain list declares
-//! domains at all and how many, whether the rule group declares rules and how many, each
-//! `Action` and `BlockResponse` a declared rule may carry, whether an integer property is
+//! domains at all, how many and of which FORM (a plain name, a wildcard over a name, the bare
+//! asterisk that stands for every domain), whether the rule group declares rules and how many,
+//! each `Action` and `BlockResponse` a declared rule may carry, whether an integer property is
 //! written as a number or as the quoted scalar a template may write it as, whether the
 //! association declares mutation protection or takes its documented default, whether the
 //! template is JSON or YAML, and which intrinsic each output reads a resource with (`Ref`,
@@ -506,6 +507,57 @@ const ROWS: &[Row] = &[
         expected_domains: &[],
         expected_group_name: "empty-group",
         expected_rules: &[],
+        expected_vpc_id: None,
+        expected_priority: None,
+        expected_association_name: None,
+        expected_mutation_protection: None,
+        list_id_outputs: &["DomainListId"],
+        group_id_outputs: &["RuleGroupId"],
+        association_id_outputs: &[],
+    },
+    Row {
+        // A domain list of the BARE ASTERISK, which is how a template says "every domain":
+        // `UpdateFirewallDomains$Domains` requires nothing after the optional starting
+        // asterisk, so the declaration deploys like any other and the list holds it.
+        case: "a domain list of the bare asterisk, allowed by its rule group",
+        region: "us-west-2",
+        template: || {
+            json!({
+                "Resources": {
+                    "DomainList": {
+                        "Type": "AWS::Route53Resolver::FirewallDomainList",
+                        "Properties": {
+                            "Name": "allowed-domains",
+                            "Domains": ["*"]
+                        }
+                    },
+                    "RuleGroup": {
+                        "Type": "AWS::Route53Resolver::FirewallRuleGroup",
+                        "Properties": {
+                            "Name": "allowing-group",
+                            "FirewallRules": [
+                                {
+                                    "FirewallDomainListId": { "Ref": "DomainList" },
+                                    "Priority": 100,
+                                    "Action": "ALLOW"
+                                }
+                            ]
+                        }
+                    }
+                },
+                "Outputs": {
+                    "DomainListId": { "Value": { "Fn::GetAtt": ["DomainList", "Id"] } },
+                    "RuleGroupId": { "Value": { "Ref": "RuleGroup" } }
+                }
+            })
+            .to_string()
+        },
+        expected_list_name: "allowed-domains",
+        // The declared asterisk, in the fully qualified form a domain list holds its domains
+        // in: the asterisk stands over the root.
+        expected_domains: &["*."],
+        expected_group_name: "allowing-group",
+        expected_rules: &[(100, "ALLOW", None)],
         expected_vpc_id: None,
         expected_priority: None,
         expected_association_name: None,

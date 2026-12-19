@@ -2609,8 +2609,18 @@ pub fn firewall_domain_canonical(domain: &str) -> String {
 /// octets RFC 1035 §2.3.4 allows, optionally ending in the root label written
 /// as a trailing dot (RFC 1035 §3.1). The length is the model's own
 /// (`FirewallDomainName`, 1..255), already enforced before a handler runs.
+///
+/// The asterisk is a PREFIX over a possibly-empty remainder, not a label
+/// qualifier: the doc requires nothing after it, so a specification consisting
+/// of nothing but the optional starting asterisk — the whole-namespace wildcard
+/// a domain list expresses "every domain" with — satisfies every stated
+/// requirement (one character, the optional asterisk, no other characters) and
+/// is well formed, whether written bare or rooted (`*.`). What is not a
+/// specification is a name with NO asterisk and no label either: the empty
+/// string, and the root label on its own.
 pub fn firewall_domain_is_wellformed(domain: &str) -> bool {
     let name = match domain.strip_prefix('*') {
+        Some(rest) if rest.is_empty() || rest == "." => return true,
         Some(rest) => rest.strip_prefix('.').unwrap_or(rest),
         None => domain,
     };

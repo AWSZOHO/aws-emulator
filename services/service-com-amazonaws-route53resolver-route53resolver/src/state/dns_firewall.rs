@@ -85,6 +85,11 @@ const MAX_VIEW_DOMAINS_PER_RULE: usize = 1_000;
 /// it and every name under it.
 const WILDCARD_PREFIX: &str = "*.";
 
+/// The same wildcard over an EMPTY remainder, which is what an entry of nothing but that
+/// optional starting asterisk is: the asterisk stands over the root, so the entry covers every
+/// name there is.
+const WILDCARD_ALONE: &str = "*";
+
 /// ONE rule of the view, as a decision reads it.
 ///
 /// What the rule decides is what the register states ([`::service_common::vpc_dns_firewall`]):
@@ -222,7 +227,13 @@ fn canonical_domain(name: &str) -> String {
 /// An entry is matched whole: `example.com` covers that name and nothing else, while the
 /// wildcard form `*.example.com` covers it and every name under it — the only form an entry may
 /// take besides a plain domain ("it can optionally start with `*`").
+///
+/// The asterisk's remainder may be EMPTY, and an entry that is nothing but the asterisk stands
+/// over the root: it covers every name, which is how a domain list says "all domains".
 fn entry_matches(entry: &str, asked: &str) -> bool {
+    if entry == WILDCARD_ALONE {
+        return true;
+    }
     match entry.strip_prefix(WILDCARD_PREFIX) {
         Some(suffix) => {
             asked == suffix
@@ -681,8 +692,9 @@ mod tests {
     }
 
     /// RULE: an entry is matched whole — a plain domain covers itself alone, and the wildcard
-    /// form covers the domain that follows it and every name under it. A rule naming a `Qtype`
-    /// decides only queries of that type.
+    /// form covers the domain that follows it and every name under it, the asterisk over an
+    /// empty remainder covering every name there is. A rule naming a `Qtype` decides only
+    /// queries of that type.
     #[test]
     fn an_entry_covers_the_names_its_form_states() {
         let rows: &[(&str, &str, &str, bool)] = &[
@@ -694,9 +706,18 @@ mod tests {
             ("a name under a wildcard entry", "*.example.com", "www.example.com", true),
             ("a deeper name under it", "*.example.com", "a.b.example.com", true),
             ("a name only ending in its text", "*.example.com", "notexample.com", false),
+            // The asterisk alone, in the two spellings one canonicalises to: it covers a
+            // single label, a deep name and a name of any other zone alike.
+            ("a single label under the bare asterisk", "*", "localhost", true),
+            ("a two-label name under it", "*", "example.com", true),
+            ("a deep name under it", "*", "a.b.c.example.net", true),
+            ("a rooted name under it", "*", "example.com.", true),
+            ("the bare asterisk written rooted", "*.", "example.com", true),
         ];
         for (case, entry, asked, expected) in rows {
-            let matched = entry_matches(entry, &canonical_domain(asked));
+            // A view holds its entries canonical ([`canonical_domain`]), so the entry is read
+            // here exactly as the one a stored domain list puts in the view.
+            let matched = entry_matches(&canonical_domain(entry), &canonical_domain(asked));
             assert_eq!(
                 matched, *expected,
                 "case {case:?}: expected {entry} to cover {asked}: {expected}, got {matched}"
