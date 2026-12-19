@@ -14,7 +14,8 @@
 //!   persists until `DeleteAssociation` releases it;
 //! * an end naming no stored entity — an ARN nothing created, an entity kind whose
 //!   create is not implemented, another Region, account or partition, a deleted entity —
-//!   is refused with the modelled `ResourceNotFound` and stores nothing;
+//!   is refused by `AddAssociation` with the modelled `ResourceNotFound` and stores nothing
+//!   (the RELEASE of an edge resolves no end at all: `crate::lineage_edge_release`);
 //! * an entity CAN be the source and the destination of one association: neither end
 //!   carries a "must differ" constraint, so a self-loop is recorded like any other edge;
 //! * `AssociationType`, when sent, is one member of the modelled `AssociationEdgeType`
@@ -238,10 +239,11 @@ fn unused_arn(region: &str, kind: &str, name: &str) -> String {
     format!("arn:aws:sagemaker:{region}:{ACCOUNT}:{kind}/{name}")
 }
 
-/// Whether the emulator holds the association `source` -> `destination`, decided by the
-/// only reader of one this crate implements: `DeleteAssociation` releases a stored edge
-/// with a 200 and refuses an absent one with `ResourceNotFound`. It CONSUMES the edge,
-/// so a case that asserts persistence does it once.
+/// Release the association `source` -> `destination`, signing for `region`.
+///
+/// The release is IDEMPOTENT and resolves neither end — it answers 200 with both ARNs
+/// whether or not the edge was there (`crate::lineage_edge_release`) — so it is a WRITE
+/// here and never a probe for whether the edge exists; [`listed_pair`] answers that.
 async fn delete_association(
     emulator: &Emulator,
     region: &str,
@@ -257,7 +259,66 @@ async fn delete_association(
         .await
 }
 
-/// Assert that no association `source` -> `destination` is stored.
+/// The association summaries the emulator reports for the pair `source` -> `destination` in
+/// `region`, or `None` when that listing is refused because an END names no lineage entity
+/// this account holds — a pair one of whose ends the account does not hold can hold no edge
+/// either.
+async fn listed_pair(
+    emulator: &Emulator,
+    region: &str,
+    source: &str,
+    destination: &str,
+) -> Option<Vec<Value>> {
+    let (status, parsed) = emulator
+        .call_in(
+            region,
+            "ListAssociations",
+            &json!({
+                "SourceArn": source,
+                "DestinationArn": destination,
+                "MaxResults": 50,
+            }),
+        )
+        .await;
+    if status == 400 && error_code(&parsed) == "ResourceNotFound" {
+        return None;
+    }
+    assert_eq!(
+        status, 200,
+        "listing {source} -> {destination} in {region}: expected HTTP 200, got {status} with \
+         {parsed}"
+    );
+    Some(
+        parsed
+            .get("AssociationSummaries")
+            .and_then(|summaries| summaries.as_array())
+            .unwrap_or_else(|| panic!("expected an AssociationSummaries list in {parsed}"))
+            .clone(),
+    )
+}
+
+/// Assert that the association `source` -> `destination` IS stored, read back through the
+/// listing narrowed to exactly that pair.
+async fn assert_association_stored(
+    emulator: &Emulator,
+    region: &str,
+    source: &str,
+    destination: &str,
+    case: &str,
+) {
+    let found = listed_pair(emulator, region, source, destination)
+        .await
+        .unwrap_or_else(|| panic!("case {case:?}: both ends of a stored edge must resolve"));
+    assert_eq!(
+        found.len(),
+        1,
+        "case {case:?}: exactly one edge must be stored for the pair, got {found:?}"
+    );
+}
+
+/// Assert that no association `source` -> `destination` is stored: either the listing
+/// narrowed to that pair reports nothing, or it refuses because an end names no entity the
+/// account holds, which is the same fact about the pair.
 async fn assert_no_association(
     emulator: &Emulator,
     region: &str,
@@ -265,16 +326,12 @@ async fn assert_no_association(
     destination: &str,
     case: &str,
 ) {
-    let (status, parsed) = delete_association(emulator, region, source, destination).await;
-    assert_eq!(
-        status, 400,
-        "case {case:?}: no association must be stored, got {status} with {parsed}"
-    );
-    assert_eq!(
-        error_code(&parsed),
-        "ResourceNotFound",
-        "case {case:?}: expected ResourceNotFound for an absent association, got {parsed:?}"
-    );
+    if let Some(found) = listed_pair(emulator, region, source, destination).await {
+        assert!(
+            found.is_empty(),
+            "case {case:?}: no association must be stored, got {found:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -323,8 +380,9 @@ async fn an_association_between_two_stored_entities_is_recorded_until_it_is_dele
                     "case {case:?}: the response echoes the destination, got {added:?}"
                 );
 
-                // The edge is PERSISTED: the delete that releases it answers 200, which it
-                // only does for an association the store holds.
+                // The edge is PERSISTED: the listing narrowed to this pair reports it,
+                // and the release that follows answers both ends.
+                assert_association_stored(&emulator, region, &source, &destination, &case).await;
                 let (status, released) =
                     delete_association(&emulator, region, &source, &destination).await;
                 assert_eq!(
@@ -341,7 +399,7 @@ async fn an_association_between_two_stored_entities_is_recorded_until_it_is_dele
                     "case {case:?}: the delete echoes both ends, got {released:?}"
                 );
 
-                // And it is GONE: releasing it twice is refused.
+                // And it is GONE: the listing narrowed to the pair reports nothing.
                 assert_no_association(&emulator, region, &source, &destination, &case).await;
 
                 row += 1;
@@ -573,8 +631,9 @@ async fn an_entity_can_be_the_source_and_the_destination_of_one_association() {
             "case {case:?}: both ends must answer the entity's own ARN, got {parsed:?}"
         );
 
-        // The edge is really stored: the only reader of one this crate implements
-        // releases it with a 200, and finds nothing the second time.
+        // The edge is really stored: the listing narrowed to the self-referencing pair
+        // reports it, and the release that follows leaves nothing.
+        assert_association_stored(&emulator, "us-east-1", &arn, &arn, &case).await;
         let (status, released) = delete_association(&emulator, "us-east-1", &arn, &arn).await;
         assert_eq!(
             status, 200,
@@ -715,7 +774,16 @@ async fn the_pair_is_the_associations_identity_so_adding_it_twice_leaves_one_edg
         );
     }
 
-    // Exactly one edge was filed: the first release succeeds, the second finds nothing.
+    // Exactly one edge was filed: the listing narrowed to the pair reports one summary,
+    // and releasing it leaves nothing.
+    assert_association_stored(
+        &emulator,
+        "us-east-1",
+        &source,
+        &destination,
+        "four-adds",
+    )
+    .await;
     let (status, released) = delete_association(&emulator, "us-east-1", &source, &destination).await;
     assert_eq!(
         status, 200,

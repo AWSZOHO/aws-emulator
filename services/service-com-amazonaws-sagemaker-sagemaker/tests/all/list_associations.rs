@@ -530,14 +530,6 @@ async fn each_filter_selects_only_the_associations_carrying_that_value() {
             json!({ "MaxResults": 50, "SourceType": "NoSuchType" }),
             BTreeSet::new(),
         ),
-        (
-            "arn-nothing-created".to_string(),
-            json!({
-                "MaxResults": 50,
-                "SourceArn": format!("arn:aws:sagemaker:{region}:{ACCOUNT}:artifact/absent"),
-            }),
-            BTreeSet::new(),
-        ),
     ];
 
     for (case, body, expected) in &cases {

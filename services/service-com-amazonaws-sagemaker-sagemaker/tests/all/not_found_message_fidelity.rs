@@ -162,16 +162,6 @@ async fn a_missing_tracking_entity_is_reported_as_not_existing() {
             expected: format!("Trial component '{absent_component_arn}' does not exist."),
         },
         Row {
-            case: "disassociate a component from a stored trial",
-            region: "us-east-1",
-            operation: "DisassociateTrialComponent",
-            body: json!({
-                "TrialComponentName": "absent-component",
-                "TrialName": "stored-trial",
-            }),
-            expected: format!("Trial component '{absent_component_arn}' does not exist."),
-        },
-        Row {
             case: "read an artifact by its ARN",
             region: "us-east-1",
             operation: "DescribeArtifact",

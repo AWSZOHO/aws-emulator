@@ -2,8 +2,9 @@
 
 //! @op ListAssociations
 //! IMPLEMENTED: a pure READ over the lineage edges `AddAssociation` recorded in
-//! `crate::state`, narrowed by the request's filters, sorted and paged. This is the ONLY
-//! file to touch for this operation.
+//! `crate::state`, narrowed by the request's filters, sorted and paged, and refusing an end
+//! filter that names no lineage entity this account holds with the modelled
+//! `ResourceNotFound`. This is the ONLY file to touch for this operation.
 //!
 //! The SCAFFOLDED marker line this file used to carry is gone, because the stub census
 //! (the grep over those lines) must not count this operation as unwritten any more.
@@ -252,6 +253,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
 
         let store = state.lock();
+        // A listing NARROWED TO AN ENTITY asks about that entity: `SourceArn` and
+        // `DestinationArn` each name one end of an edge, so each is resolved against the
+        // lineage entities this account holds and an ARN naming none is answered with the
+        // modelled not-found failure rather than with an empty page. A caller cannot tell an
+        // entity with no edges from one that is gone otherwise. Recorded behaviour: the same
+        // ARN the edge release answers 200 for (`crate::ops::delete_association` removes an
+        // edge without resolving either end) is reported here as a resource that does not
+        // exist. The sentence is the one this service words an unresolvable END OF AN EDGE
+        // with (`crate::state::association_end_does_not_exist`), shared with
+        // `AddAssociation`, and the source is resolved first, so a request naming two
+        // unknown ARNs reports the first end it could not resolve.
+        for arn in [input.source_arn.as_deref(), input.destination_arn.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if !store.lineage_entity_exists(&region, arn) {
+                return Err(ListAssociationsErrorModeled::ResourceNotFound(ResourceNotFound {
+                    message: Some(crate::state::association_end_does_not_exist(arn)),
+                })
+                .into());
+            }
+        }
         let mut matching: Vec<ResolvedAssociation> = store
             .associations
             .values()

@@ -53,13 +53,17 @@ async fn assert_edge_refusal(emulator: &Emulator, case: &str, source: &str, dest
         association_end_sentence(absent)
     );
 
-    // The refusal recorded no edge: the destination lists no association at all.
+    // The refusal recorded no edge: the end that DOES resolve lists no association at all,
+    // in the position it occupied. (It is the resolvable end that is listed, because a
+    // listing narrowed to an entity this account does not hold is refused in its own right —
+    // see `crate::lineage_edge_release`.)
+    let narrowed = if source == absent {
+        json!({ "DestinationArn": destination })
+    } else {
+        json!({ "SourceArn": source })
+    };
     let (status, listed) = emulator
-        .call_in(
-            REGION,
-            "ListAssociations",
-            &json!({ "DestinationArn": destination }),
-        )
+        .call_in(REGION, "ListAssociations", &narrowed)
         .await;
     assert_eq!(
         status, 200,

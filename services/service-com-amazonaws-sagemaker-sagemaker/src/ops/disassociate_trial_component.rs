@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateTrialComponent
-//! IMPLEMENTED: resolves the trial and the trial component the request names in
-//! `crate::state`, refuses either one the account does not hold with the modelled
-//! `ResourceNotFound`, and otherwise drops the membership from
+//! IMPLEMENTED: drops the membership the request's `(TrialName, TrialComponentName)` pair
+//! names from
 //! [`crate::state::ComAmazonawsSagemakerSagemakerState::trial_component_trials`] — the
-//! index `ListTrialComponents`' `TrialName` and `ExperimentName` filters read — then
-//! answers both resolved ARNs. This is the ONLY file to touch for this operation.
+//! index `ListTrialComponents`' `TrialName` and `ExperimentName` filters read — and answers
+//! the ARN of each end, whether or not the account holds that end. This is the ONLY file to
+//! touch for this operation.
+//!
+//! The modelled `ResourceNotFound` is therefore never answered here: the removal resolves
+//! neither end — see the note in `handle`.
 //!
 //! ## Shape of an operation
 //!
@@ -153,50 +156,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
 
         let mut store = state.lock();
-        // A membership relates two STORED entities, so this call addresses two records that
-        // must exist: a trial or a component this account holds none of gets the not-found
-        // failure this operation models, never a 200 recording the removal of nothing. Both
-        // lookups fold case the way `ExperimentEntityName` is documented to ("is not
-        // case-sensitive"), through the owning slices' own keys, and each refusal reuses the
-        // sentence that slice's own reader words, so one fact is not stated two ways.
-        let Some(trial) = store.trial(&input.trial_name) else {
-            return Err(DisassociateTrialComponentErrorModeled::ResourceNotFound(
-                ResourceNotFound {
-                    message: Some(crate::state::trial_does_not_exist(
-                        &region,
-                        &input.trial_name,
-                    )),
-                },
-            )
-            .into());
-        };
-        // The trial as the STORED record spells it, so the membership is looked up under the
-        // one key every reader resolves by whatever casing this request carried.
-        let trial_arn = trial.arn.clone();
-        let trial_key = crate::state::entity_key(&trial.name);
-
+        // A membership IS the `(trial, component)` pair, and the removal is IDEMPOTENT and
+        // resolves NEITHER end: the state the caller asked for — this component is not part
+        // of this trial — is the state it ends up with, so a pair the store does not hold,
+        // and a pair whose ends name no stored trial or component at all, are answered with
+        // both ends' ARNs rather than refused. Recorded behaviour: a request naming a trial
+        // and a component nothing created is answered 200 with both ARNs. Its sibling edge
+        // release, `DeleteAssociation`, answers an unrecorded lineage edge the same way.
+        //
+        // Both names are looked up folding case the way `ExperimentEntityName` is documented
+        // to ("is not case-sensitive"), through the owning slices' own keys, so whatever
+        // casing this request carried names the one membership.
+        let trial_key = crate::state::entity_key(&input.trial_name);
         let component_key = crate::state::entity_key(&input.trial_component_name);
-        let Some(component) = store.trial_components.get(&component_key) else {
-            return Err(DisassociateTrialComponentErrorModeled::ResourceNotFound(
-                ResourceNotFound {
-                    message: Some(crate::state::trial_component_does_not_exist(
-                        &region,
-                        &input.trial_component_name,
-                    )),
-                },
-            )
-            .into());
-        };
-        let component_arn = component.arn.clone();
+        // The ARN each end REPORTS is the stored record's where the account holds that end —
+        // a resource's ARN names the Region it was created in, not the Region this call
+        // signed for — and otherwise the ARN that name denotes in the Region this call signed
+        // for, which is the only Region a name nothing created can be read in.
+        let trial_arn = store.trial(&input.trial_name).map_or_else(
+            || crate::state::resource_arn(&region, crate::state::TRIAL_KIND, &input.trial_name),
+            |trial| trial.arn.clone(),
+        );
+        let component_arn = store.trial_components.get(&component_key).map_or_else(
+            || {
+                crate::state::resource_arn(
+                    &region,
+                    crate::state::TRIAL_COMPONENT_KIND,
+                    &input.trial_component_name,
+                )
+            },
+            |component| component.arn.clone(),
+        );
 
-        // A membership IS the `(trial, component)` pair, so dropping it drops that ONE
-        // entry: the component keeps every other trial it is part of ("This doesn't effect
-        // other trials the component is associated with"), the trial keeps its other
-        // components, and both resources themselves survive — only the edge goes. The pair
-        // is the whole identity of the edge, so a disassociate naming a pair that is not
-        // recorded has nothing to remove and still answers both ARNs: this operation models
-        // no failure for an absent membership, and the state the caller asked for is the
-        // state it ends up with.
+        // Dropping the membership drops that ONE entry: the component keeps every other
+        // trial it is part of ("This doesn't effect other trials the component is associated
+        // with"), the trial keeps its other components, and both resources themselves
+        // survive — only the edge goes.
         let detached = store.trial_component_trials.remove(&(trial_key, component_key));
         drop(store);
 

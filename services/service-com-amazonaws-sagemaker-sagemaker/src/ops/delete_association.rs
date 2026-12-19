@@ -3,11 +3,14 @@
 //! @op DeleteAssociation
 //! IMPLEMENTED: removes the lineage edge `SourceArn` -> `DestinationArn` from
 //! `crate::state`, so a later `AddAssociation` of the same pair files a fresh edge, and
-//! refuses a pair no association was added for with the modelled `ResourceNotFound`. This
-//! is the ONLY file to touch for this operation.
+//! answers the pair it was asked about whether or not that edge was there. This is the ONLY
+//! file to touch for this operation.
 //!
 //! The SCAFFOLDED marker line this file used to carry is gone, because the stub census
 //! (the grep over those lines) must not count this operation as unwritten any more.
+//!
+//! The modelled `ResourceNotFound` is therefore never answered here: nothing this operation
+//! reads can fail to resolve, because it resolves nothing — see the note in `handle`.
 //!
 //! ## Shape of an operation
 //!
@@ -146,25 +149,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
         // An association is identified by its `(SourceArn, DestinationArn)` pair and by
-        // nothing else, so the delete addresses the store by that pair. A pair no
-        // association was added for is refused with the modelled not-found failure rather
-        // than answered 200: a caller cannot tell a 200 for a deleted edge from a 200 for
-        // an edge that never existed.
+        // nothing else, so the delete addresses the store by that pair and removes the one
+        // entry it names.
         let key = (input.source_arn.clone(), input.destination_arn.clone());
 
         let mut store = state.lock();
-        if store.associations.remove(&key).is_none() {
-            return Err(DeleteAssociationErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(format!(
-                    "Could not find an association from \"{}\" to \"{}\".",
-                    input.source_arn, input.destination_arn
-                )),
-            })
-            .into());
-        }
+        // The removal is IDEMPOTENT and resolves NEITHER end: the state the caller asked
+        // for — no edge from this source to this destination — is the state it ends up
+        // with, so a pair the store does not hold is answered with both ARNs rather than
+        // refused, and so is a pair whose ends name no entity this account holds. Recorded
+        // behaviour: a well-formed pair naming two entities nothing created is answered 200
+        // with both ARNs echoed, while the listing asked about the SAME source ARN in the
+        // next breath reports it as a resource that does not exist (see
+        // `crate::ops::list_associations`) — so this operation does not resolve an end at
+        // all. Its sibling edge release, `DisassociateTrialComponent`, answers an
+        // unrecorded membership the same way.
+        let released = store.associations.remove(&key).is_some();
         drop(store);
 
-        crate::state::record_state_change(Self::NAME, &input.destination_arn, ctx);
+        // Only a call that really removed an edge changed anything, so only that one
+        // records a state change: a delete of a pair the store never held leaves the store
+        // exactly as it was.
+        if released {
+            crate::state::record_state_change(Self::NAME, &input.destination_arn, ctx);
+        }
         Ok(DeleteAssociationOutput {
             source_arn: Some(input.source_arn),
             destination_arn: Some(input.destination_arn),

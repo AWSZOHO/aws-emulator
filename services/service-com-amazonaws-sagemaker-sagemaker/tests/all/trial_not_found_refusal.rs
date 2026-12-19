@@ -42,19 +42,19 @@ fn expected_message(region: &str, name: &str) -> String {
 
 /// Every operation that resolves a trial by name, with the request body each takes.
 ///
-/// The membership operations resolve the trial BEFORE the component, so the trial is the
-/// end they report; `component` names a component that does exist, so the trial is the
+/// `AssociateTrialComponent` resolves the trial BEFORE the component, so the trial is the
+/// end it reports; `component` names a component that does exist, so the trial is the
 /// only thing missing in these rows.
+///
+/// `DisassociateTrialComponent` is NOT among them: releasing a membership resolves neither
+/// end and answers 200 with the ARN each name denotes
+/// (`crate::trial_component_disassociation`), so it states no refusal to word.
 fn trial_readers(trial: &str, component: &str) -> Vec<(&'static str, Value)> {
     vec![
         ("DescribeTrial", json!({ "TrialName": trial })),
         ("DeleteTrial", json!({ "TrialName": trial })),
         (
             "AssociateTrialComponent",
-            json!({ "TrialName": trial, "TrialComponentName": component }),
-        ),
-        (
-            "DisassociateTrialComponent",
             json!({ "TrialName": trial, "TrialComponentName": component }),
         ),
     ]
@@ -127,7 +127,7 @@ async fn every_reader_of_a_missing_trial_reports_the_quoted_resolved_arn() {
 
     for (case, region, name) in rows {
         // One emulator per row: every row below is a REFUSAL, and a refusal writes
-        // nothing, so the four readers of the row share the same seeded store.
+        // nothing, so the three readers of the row share the same seeded store.
         let emulator = seeded(region).await;
         for (operation, body) in trial_readers(&name, "stored-component") {
             let (status, refused) = emulator.call_in(region, operation, &body).await;

@@ -14,13 +14,14 @@
 //! each end was created in and whichever Region the call signs for; that only the named
 //! pair's edge goes, so the other trials the component is part of and the other components
 //! of the trial are untouched and both resources themselves survive; the case folding
-//! `ExperimentEntityName` documents; that a pair that is not recorded has nothing to drop;
-//! and the modelled `ResourceNotFound` for either end the account does not hold.
+//! `ExperimentEntityName` documents; and that the removal is IDEMPOTENT and resolves neither
+//! end — a pair that is not recorded, and a pair naming a trial or a component the account
+//! does not hold, are answered 200 with the ARN each name denotes and drop nothing.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sagemaker_sagemaker::ComAmazonawsSagemakerSagemakerState;
 
-use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emulator, ACCOUNT};
+use crate::inference_deployment_lifecycle::{str_field, Emulator, ACCOUNT};
 
 /// The ARN resource kind `TrialComponentArn` is modelled with
 /// (`^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:experiment-trial-component/`,
@@ -473,12 +474,11 @@ async fn disassociating_a_pair_that_is_not_recorded_changes_nothing() {
     }
 }
 
-/// RULE: a membership relates two STORED entities, so a disassociate naming an end the
-/// account does not hold is refused with the modelled `ResourceNotFound` (HTTP 400) — never
-/// a 200, never a 501 — the message names the end it could not resolve by that end's ARN,
-/// and no membership is dropped.
+/// RULE: the removal resolves NEITHER end, so a disassociate naming a trial or a component
+/// the account does not hold is still answered 200 with the ARN each name denotes — never a
+/// refusal, never a 501 — and no membership is dropped.
 #[tokio::test]
-async fn disassociating_an_end_that_does_not_exist_is_refused_and_drops_nothing() {
+async fn disassociating_an_end_that_does_not_exist_is_served_and_drops_nothing() {
     let emulator = Emulator::new();
     seed_trial(&emulator, "us-east-1", "exp-present", "trial-present").await;
     seed_component(&emulator, "us-east-1", "component-present").await;
@@ -490,73 +490,86 @@ async fn disassociating_an_end_that_does_not_exist_is_refused_and_drops_nothing(
 
     // Rows differ along which end is missing, what the missing name looks like (never
     // created, the OTHER end's name, a name differing from a stored one by more than case),
-    // and whether both ends are missing.
-    let cases: Vec<(&str, Value, String)> = vec![
+    // and whether both ends are missing. Each row states the ARNs the two names denote: the
+    // stored record's for an end the account holds, and the ARN the name denotes in the
+    // signed Region (`us-east-1`, the Region `Emulator::call` signs for) for one it does not.
+    let present_trial_arn =
+        format!("arn:aws:sagemaker:us-east-1:{ACCOUNT}:{TRIAL_KIND}/trial-present");
+    let present_component_arn =
+        format!("arn:aws:sagemaker:us-east-1:{ACCOUNT}:{COMPONENT_KIND}/component-present");
+    let cases: Vec<(&str, Value, String, String)> = vec![
         (
             "trial-never-created",
             json!({ "TrialName": "trial-absent", "TrialComponentName": "component-present" }),
             format!("arn:aws:sagemaker:us-east-1:{ACCOUNT}:{TRIAL_KIND}/trial-absent"),
+            present_component_arn.clone(),
         ),
         (
             "component-never-created",
             json!({ "TrialName": "trial-present", "TrialComponentName": "component-absent" }),
+            present_trial_arn.clone(),
             format!("arn:aws:sagemaker:us-east-1:{ACCOUNT}:{COMPONENT_KIND}/component-absent"),
         ),
         (
-            // Both missing: the trial is resolved first, so the trial is the end reported.
             "both-ends-missing",
             json!({ "TrialName": "nothing-here", "TrialComponentName": "nothing-there" }),
             format!("arn:aws:sagemaker:us-east-1:{ACCOUNT}:{TRIAL_KIND}/nothing-here"),
+            format!(
+                "arn:aws:sagemaker:us-east-1:{ACCOUNT}:{COMPONENT_KIND}/nothing-there"
+            ),
         ),
         (
             // A component is not a trial: naming one where the trial goes resolves no
-            // trial.
+            // trial, so the trial end reports the ARN that name denotes as a TRIAL.
             "component-name-where-the-trial-goes",
             json!({
                 "TrialName": "component-present",
                 "TrialComponentName": "component-present",
             }),
             format!("arn:aws:sagemaker:us-east-1:{ACCOUNT}:{TRIAL_KIND}/component-present"),
+            present_component_arn.clone(),
         ),
         (
             // A trial is not a component either.
             "trial-name-where-the-component-goes",
             json!({ "TrialName": "trial-present", "TrialComponentName": "trial-present" }),
+            present_trial_arn.clone(),
             format!("arn:aws:sagemaker:us-east-1:{ACCOUNT}:{COMPONENT_KIND}/trial-present"),
         ),
         (
             // A name differing from a stored one by more than case is a different name.
             "near-miss-name",
             json!({ "TrialName": "trial-present", "TrialComponentName": "component-presents" }),
+            present_trial_arn.clone(),
             format!(
                 "arn:aws:sagemaker:us-east-1:{ACCOUNT}:{COMPONENT_KIND}/component-presents"
             ),
         ),
     ];
 
-    for (case, body, named) in &cases {
-        let (status, refused) = emulator.call("DisassociateTrialComponent", body).await;
+    for (case, body, trial_arn, component_arn) in &cases {
+        let (status, answered) = emulator.call("DisassociateTrialComponent", body).await;
         assert_eq!(
-            status, 400,
-            "case {case}: expected HTTP 400, got {status} with {refused:?}"
+            status, 200,
+            "case {case}: expected HTTP 200, got {status} with {answered:?}"
         );
         assert_eq!(
-            error_code(&refused),
-            "ResourceNotFound",
-            "case {case}: error code, got {refused:?}"
+            str_field(&answered, "TrialArn"),
+            trial_arn.as_str(),
+            "case {case}: TrialArn, got {answered:?}"
         );
-        let reported = message(&refused);
-        assert!(
-            reported.contains(named),
-            "case {case}: expected the message to name {named}, got {reported:?}"
+        assert_eq!(
+            str_field(&answered, "TrialComponentArn"),
+            component_arn.as_str(),
+            "case {case}: TrialComponentArn, got {answered:?}"
         );
     }
 
-    // Every refusal above dropped nothing: both seeded memberships are still there.
+    // Every call above dropped nothing: both seeded memberships are still there.
     assert_eq!(
         membership_count(&emulator),
         2,
-        "a refused disassociate must drop no membership"
+        "a disassociate of a pair that is not recorded must drop no membership"
     );
     let listed = listed_names(
         &emulator,
@@ -566,7 +579,8 @@ async fn disassociating_an_end_that_does_not_exist_is_refused_and_drops_nothing(
     assert_eq!(
         listed,
         vec!["component-elsewhere".to_string(), "component-present".to_string()],
-        "the refused disassociates must leave the trial's membership alone, got {listed:?}"
+        "the served disassociates of unrecorded pairs must leave the trial's membership \
+         alone, got {listed:?}"
     );
 
     // The component created in another Region is addressed by name, so its disassociate is
