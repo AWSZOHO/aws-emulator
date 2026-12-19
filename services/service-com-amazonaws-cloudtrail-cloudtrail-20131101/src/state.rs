@@ -478,6 +478,18 @@ impl TrailRecord {
         }
     }
 
+    /// Configure event aggregation on this trail from the `requested` list, as
+    /// `PutEventConfiguration` carried it.
+    ///
+    /// The list is NORMALISED before it is stored, so what is held is the
+    /// configuration rather than the request that asked for it, and the write's own
+    /// answer and every later read report the same values. Writing goes through here
+    /// rather than assigning the field so a second writer cannot store a list the
+    /// reader would have to clean up.
+    pub fn configure_aggregation(&mut self, requested: &[AggregationConfiguration]) {
+        self.aggregation_configurations = requested.iter().map(normalize_aggregation).collect();
+    }
+
     /// Whether a request made in `region` sees this trail.
     ///
     /// A trail always shows in its home Region. A multi-Region trail also has a
@@ -485,6 +497,28 @@ impl TrailRecord {
     /// caller sets `includeShadowTrails` to false.
     pub fn visible_from(&self, region: &str, include_shadow_trails: bool) -> bool {
         self.home_region == region || (include_shadow_trails && self.is_multi_region_trail)
+    }
+}
+
+/// One aggregation configuration as it is CONFIGURED, from the one a request carried.
+///
+/// `AggregationConfiguration$Templates` is "a list of aggregation templates that can be
+/// used to configure event aggregation" — a list of the `Template` enum, so an entry
+/// names a template that is either configured or not and naming it again configures
+/// nothing further. What is stored is therefore the DISTINCT templates the request
+/// named, in the order it first named each, and a repeated name is absorbed into the
+/// one entry it repeats rather than kept as a second one. Every other member is the
+/// request's own.
+fn normalize_aggregation(requested: &AggregationConfiguration) -> AggregationConfiguration {
+    let mut seen = ::std::collections::BTreeSet::new();
+    AggregationConfiguration {
+        templates: requested
+            .templates
+            .iter()
+            .filter(|template| seen.insert(template.as_str()))
+            .cloned()
+            .collect(),
+        event_category: requested.event_category.clone(),
     }
 }
 

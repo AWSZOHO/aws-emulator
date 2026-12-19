@@ -529,7 +529,12 @@ fn configure_trail(
         }
     };
 
-    record.aggregation_configurations = aggregation_configurations.to_vec();
+    // What the trail holds is the configuration, not the request that asked for it:
+    // the record normalises the list it is given
+    // ([`crate::state::TrailRecord::configure_aggregation`]), so the answer below and
+    // every later read report the configured templates rather than the caller's
+    // sequence.
+    record.configure_aggregation(aggregation_configurations);
 
     // Report the STORED configuration, so this answer and every later read of the
     // trail are the same values. The aggregation configurations are the trail's whole
