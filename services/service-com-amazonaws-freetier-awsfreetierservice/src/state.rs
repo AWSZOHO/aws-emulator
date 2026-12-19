@@ -43,6 +43,12 @@ use ::aws_smithy_types::DateTime;
 
 use crate::ops::types::{ActivityReward, MonetaryAmount, LANGUAGE_CODE_VALUES};
 
+/// Which of an activity's two lifecycle instants a row reports, driven over the
+/// wire through the accessors below ([`Activity::reports_started_at`] and
+/// [`Activity::reports_completed_at`]).
+#[cfg(test)]
+mod activity_timestamp_reporting;
+
 /// `AccountPlanType` values, from the model's enum of the same name
 /// (`shared_types::ACCOUNT_PLAN_TYPE_VALUES`).
 pub const PLAN_TYPE_FREE: &str = "FREE";
@@ -316,6 +322,38 @@ impl Activity {
     /// member.
     pub fn reward_union(&self) -> ActivityReward {
         ActivityReward::Credit(self.reward.clone())
+    }
+
+    /// Whether this row's status reports the instant the activity STARTED.
+    ///
+    /// This crate's one statement of which statuses report `startedAt`: an
+    /// activity that has started, which is one still in progress or one already
+    /// completed ("This field appears only for activities in the `IN_PROGRESS`
+    /// or `COMPLETED` states",
+    /// `smithy_query(query="doc",shape="GetAccountActivityResponse",member="startedAt")`).
+    /// `GetAccountActivity` filters the stored instant through it, and the
+    /// tests that pin which timestamps a status reports ask it here instead of
+    /// restating the comparison — the same consolidation
+    /// [`Self::reward_union`] and [`UsageRecord::usage_percentage`] already are
+    /// for their own readings.
+    pub fn reports_started_at(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            ACTIVITY_STATUS_IN_PROGRESS | ACTIVITY_STATUS_COMPLETED
+        )
+    }
+
+    /// Whether this row's status reports the instant the activity COMPLETED.
+    ///
+    /// The counterpart of [`Self::reports_started_at`] for the second
+    /// lifecycle instant, and this crate's one statement of it: only a
+    /// completed activity has a completion to report ("This field appears only
+    /// for activities in the `COMPLETED` state",
+    /// `smithy_query(query="doc",shape="GetAccountActivityResponse",member="completedAt")`).
+    /// Reporting one implies reporting the other, because the status that
+    /// reports a completion is one of the two that report a start.
+    pub fn reports_completed_at(&self) -> bool {
+        self.status == ACTIVITY_STATUS_COMPLETED
     }
 }
 
@@ -1505,8 +1543,8 @@ fn seed_activities(now: DateTime) -> Vec<Activity> {
             reward: credit(ACTIVITY_CREDIT),
             estimated_time_to_complete_in_minutes: Some(10),
             expires_at: Some(DateTime::from_secs(secs + 7 * DAY)),
-            // Stored, but `GetAccountActivity` reports `startedAt` only for an
-            // IN_PROGRESS or COMPLETED activity, so this row's is withheld.
+            // Stored, but a row in this status reports no start
+            // ([`Activity::reports_started_at`]), so this one's is withheld.
             started_at: Some(DateTime::from_secs(secs - 5 * DAY)),
             completed_at: None,
         },

@@ -211,15 +211,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(unknown_activity());
         };
 
-        // `startedAt` appears only for an activity in the IN_PROGRESS or
-        // COMPLETED state, and `completedAt` only for a COMPLETED one, so the
-        // timestamps reported never contradict the status reported beside them.
-        let started = matches!(
-            activity.status.as_str(),
-            crate::state::ACTIVITY_STATUS_IN_PROGRESS | crate::state::ACTIVITY_STATUS_COMPLETED
-        );
-        let completed = activity.status == crate::state::ACTIVITY_STATUS_COMPLETED;
-
+        // Which of the two lifecycle instants the row reports is the row's own
+        // reading ([`crate::state::Activity::reports_started_at`] and its
+        // completion counterpart), so the timestamps reported never contradict
+        // the status reported beside them, and the rule is not restated here.
         Ok(GetAccountActivityOutput {
             activity_id: activity.activity_id.clone(),
             // The stored row's text in the requested language; a request that
@@ -231,8 +226,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             reward: activity.reward_union(),
             estimated_time_to_complete_in_minutes: activity.estimated_time_to_complete_in_minutes,
             expires_at: activity.expires_at,
-            started_at: activity.started_at.filter(|_| started),
-            completed_at: activity.completed_at.filter(|_| completed),
+            started_at: activity
+                .started_at
+                .filter(|_| activity.reports_started_at()),
+            completed_at: activity
+                .completed_at
+                .filter(|_| activity.reports_completed_at()),
         })
     }
 }
