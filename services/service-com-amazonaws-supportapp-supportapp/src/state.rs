@@ -316,8 +316,9 @@ pub struct ComAmazonawsSupportappSupportappState {
     /// [`ComAmazonawsSupportappSupportappState::channel_configuration_is_stored`],
     /// [`ComAmazonawsSupportappSupportappState::remove_channel_configuration`] and
     /// [`ComAmazonawsSupportappSupportappState::store_channel_configuration`] — rather
-    /// than building the key itself; the map stays reachable for the operations that read
-    /// it WHOLE (the listing, and the workspace delete's cascade).
+    /// than building the key itself, and so does the workspace delete's cascade
+    /// ([`ComAmazonawsSupportappSupportappState::remove_workspace_configuration`]); the
+    /// map stays reachable for the operation that reads it WHOLE, the listing.
     pub slack_channel_configurations: BTreeMap<(String, String), SlackChannelConfig>,
     /// The account alias `PutAccountAlias` wrote, which `GetAccountAlias` reports
     /// and `DeleteAccountAlias` clears. `None` until one is put: the account has no
@@ -330,8 +331,10 @@ pub struct ComAmazonawsSupportappSupportappState {
     /// a Slack channel configuration lives INSIDE a registered workspace, so a request to
     /// ADD one whose `teamId` is absent here has no workspace to add it to (see
     /// [`ComAmazonawsSupportappSupportappState::unregistered_workspace_conflict`]) and
-    /// deleting a workspace takes that workspace's channel configurations with it — which
-    /// is why a stored configuration is always one of a registered workspace.
+    /// deleting a workspace takes that workspace's channel configurations with it (see
+    /// [`ComAmazonawsSupportappSupportappState::remove_workspace_configuration`], which
+    /// owns the removal, the miss and that cascade) — which is why a stored configuration
+    /// is always one of a registered workspace.
     pub slack_workspace_configurations: BTreeMap<String, SlackWorkspaceConfig>,
     /// Every Slack workspace the Amazon Web Services Support Center console has
     /// authorized, keyed by `teamId` and seeded from
@@ -367,14 +370,46 @@ impl ComAmazonawsSupportappSupportappState {
     ///
     /// The registry-presence rule itself, owned where the registry is owned: a workspace
     /// is registered to this account exactly when
-    /// [`Self::slack_workspace_configurations`] holds its `teamId`. Both decisions that
-    /// turn on it read it from here — the channel-configuration create's
-    /// [`Self::unregistered_workspace_conflict`] and
+    /// [`Self::slack_workspace_configurations`] holds its `teamId`. Every decision that
+    /// turns on it reads it from here — the channel-configuration create's
+    /// [`Self::unregistered_workspace_conflict`],
     /// `RegisterSlackWorkspaceForOrganization`'s member-account conflict and quota
-    /// accounting — so the handlers cannot come to disagree about whether a workspace
-    /// is registered.
+    /// accounting, and the registry delete's own [`Self::remove_workspace_configuration`]
+    /// — so the handlers cannot come to disagree about whether a workspace is registered.
     pub fn workspace_is_registered(&self, team_id: &str) -> bool {
         self.slack_workspace_configurations.contains_key(team_id)
+    }
+
+    /// Take the Slack workspace configuration `team_id` names out of this account's
+    /// registry, together with the Slack channel configurations that lived inside it, or
+    /// report the miss exactly as [`slack_workspace_configuration_not_found`] words it.
+    ///
+    /// The removing half of the registry-presence rule above, owned here with the registry
+    /// itself: a `teamId` the registry holds is removed, and one it does not hold draws the
+    /// one miss message, so a delete cannot find a workspace the readers of
+    /// [`Self::workspace_is_registered`] would miss (or miss one they would find) and the
+    /// caller lifts this answer into its own operation's modelled error, adding nothing of
+    /// its own.
+    ///
+    /// A Slack channel configuration lives INSIDE a workspace registered to the account —
+    /// the create refuses one whose `teamId` the registry lacks
+    /// ([`Self::unregistered_workspace_conflict`]) — so the cascade belongs to this rule
+    /// too: keeping those configurations would leave the account holding configurations in
+    /// a workspace it no longer has, a state no sequence of calls can otherwise reach, and
+    /// they would reappear if that `teamId` were ever registered again. Which stored
+    /// configurations are the removed workspace's is read beside the channel map's own key
+    /// rule ([`Self::channel_configuration_key`]), not from a key shape rebuilt here.
+    pub fn remove_workspace_configuration(
+        &mut self,
+        team_id: &str,
+    ) -> Result<SlackWorkspaceConfig, String> {
+        let removed = self
+            .slack_workspace_configurations
+            .remove(team_id)
+            .ok_or_else(|| slack_workspace_configuration_not_found(team_id))?;
+        self.slack_channel_configurations
+            .retain(|key, _| !Self::channel_configuration_key_is_of_workspace(key, team_id));
+        Ok(removed)
     }
 
     /// The key [`Self::slack_channel_configurations`] holds one configuration under.
@@ -386,6 +421,18 @@ impl ComAmazonawsSupportappSupportappState {
     /// about how a configuration is keyed.
     fn channel_configuration_key(team_id: &str, channel_id: &str) -> (String, String) {
         (team_id.to_string(), channel_id.to_string())
+    }
+
+    /// Whether `key` — one key of [`Self::slack_channel_configurations`], as
+    /// [`Self::channel_configuration_key`] builds it — names a configuration of the Slack
+    /// workspace `team_id` identifies.
+    ///
+    /// The half of the identity rule the workspace cascade turns on, owned beside the key
+    /// itself: the key's first element is the configuration's `teamId`, so a configuration
+    /// belongs to the workspace that element names and
+    /// [`Self::remove_workspace_configuration`] states no key shape of its own.
+    fn channel_configuration_key_is_of_workspace(key: &(String, String), team_id: &str) -> bool {
+        key.0 == team_id
     }
 
     /// Whether this account holds a Slack channel configuration for the pair

@@ -194,33 +194,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `teamId` identifies a Slack workspace configuration, so the delete is a
         // lookup in this account's workspace registry: a `teamId` the account holds no
         // configuration for is the modelled `ResourceNotFoundException`, which is also
-        // what a repeated delete answers.
-        if store
-            .slack_workspace_configurations
-            .remove(&input.team_id)
-            .is_none()
-        {
+        // what a repeated delete answers. WHETHER the registry holds that `teamId`, how
+        // a miss is worded, and that the removed workspace's channel configurations go
+        // with it — a channel configuration lives INSIDE a registered workspace — is the
+        // state module's rule
+        // ([`crate::state::ComAmazonawsSupportappSupportappState::remove_workspace_configuration`]),
+        // the same registry fact the create and register paths read; this handler only
+        // lifts the answer it gives into this operation's error enum.
+        if let Err(message) = store.remove_workspace_configuration(&input.team_id) {
             return Err(
                 DeleteSlackWorkspaceConfigurationErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::slack_workspace_configuration_not_found(
-                            &input.team_id,
-                        )),
+                        message: Some(message),
                     },
                 )
                 .into(),
             );
         }
-
-        // A Slack channel configuration lives INSIDE a workspace registered to the
-        // account — `CreateSlackChannelConfiguration` refuses one whose `teamId` is not
-        // in the registry — so the channel configurations of the removed workspace go
-        // with it. Keeping them would leave the account holding configurations in a
-        // workspace it no longer has, a state no sequence of calls can otherwise reach,
-        // and they would reappear if that `teamId` were ever registered again.
-        store
-            .slack_channel_configurations
-            .retain(|(team_id, _), _| team_id != &input.team_id);
 
         Ok(DeleteSlackWorkspaceConfigurationOutput {})
     }

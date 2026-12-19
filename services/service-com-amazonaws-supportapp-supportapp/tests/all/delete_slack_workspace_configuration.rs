@@ -37,12 +37,18 @@ const TEAM_ID_MAX_LEN: usize = 256;
 
 /// The template a miss on a Slack workspace configuration is reported with: the
 /// resource and the member that identifies it, exactly as a channel miss is worded.
-fn not_found(team_id: &str) -> String {
+///
+/// `pub(crate)` so a sibling suite that reads the same miss words it once rather than
+/// restating the template.
+pub(crate) fn not_found(team_id: &str) -> String {
     format!("Slack workspace configuration for team {team_id} not found")
 }
 
 /// Require `reply` to be the modelled 404 for `team_id`, message included.
-fn assert_not_found(case: &str, team_id: &str, reply: &Reply) {
+///
+/// `pub(crate)` so every sibling suite that reads a workspace miss checks the one answer
+/// the same way.
+pub(crate) fn assert_not_found(case: &str, team_id: &str, reply: &Reply) {
     assert_eq!(
         reply.status, 404,
         "case {case:?}: expected HTTP 404, got {} / {}",
