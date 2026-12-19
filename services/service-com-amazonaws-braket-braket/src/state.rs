@@ -50,6 +50,12 @@ pub use device_parameters::*;
 /// own and nothing re-exports it.
 mod published_capability_framing;
 
+/// The schema of the device-parameters document a device publishes in its capability
+/// document's `deviceParameters` section, split out as its own concern; only
+/// [`capabilities_document`] publishes one, so it is this module's own and nothing
+/// re-exports it.
+mod published_device_parameters;
+
 // ---------------------------------------------------------------------------
 // Modelled enum values this service stores and emits.
 //
@@ -1768,30 +1774,19 @@ fn provider_namespace(arn: &str) -> String {
         .collect()
 }
 
-/// The JSON Schema of the `deviceParameters` a task for this device may carry.
+/// The schema of the `deviceParameters` a task for this device carries.
 ///
-/// `CreateQuantumTask` accepts any well-formed JSON document as a task's
-/// `deviceParameters`, so the schema published here is the draft-07 document that says
-/// exactly that, with the schema header a Braket device-parameter document carries. A
-/// client that validates its parameters before submitting them gets a usable schema
-/// rather than an empty object, and the emulator advertises no constraint it does not
-/// enforce.
+/// The published section is the schema of the device-parameters MODEL those documents are
+/// instances of, derived from the device's own parameters-schema name — the one the
+/// service names a task's document with ([`device_parameters::parameters_schema_for`]) — so
+/// a client that validates its parameters against the published section accepts exactly the
+/// documents this service reports. See [`published_device_parameters`] for the schema's own
+/// members.
 fn device_parameters_schema(seed: &DeviceSeed) -> serde_json::Value {
-    serde_json::json!({
-        "$schema": "http://json-schema.org/draft-07/schema#",
-        "title": format!("{} device parameters", seed.name),
-        "type": "object",
-        "properties": {
-            "braketSchemaHeader": {
-                "type": "object",
-                "properties": {
-                    "name": { "type": "string" },
-                    "version": { "type": "string" },
-                },
-            },
-        },
-        "additionalProperties": true,
-    })
+    published_device_parameters::published_schema(&device_parameters::parameters_schema_for(
+        seed.device_type,
+        seed.arn,
+    ))
 }
 
 /// The `action` entry one device publishes for one action type.

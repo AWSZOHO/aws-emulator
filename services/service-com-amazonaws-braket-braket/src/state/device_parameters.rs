@@ -20,17 +20,17 @@ use super::Device;
 
 /// The version every Braket device-schema document is published at, as the schema package
 /// numbers them (the same version [`super::task_results`] writes into a result document).
-const SCHEMA_VERSION: &str = "1";
+pub(super) const SCHEMA_VERSION: &str = "1";
 
 /// The schema of the gate-model paradigm parameters nested in a gate-model device's
 /// parameters document.
-const GATE_MODEL_PARAMETERS_SCHEMA: &str = "braket.device_schema.gate_model_parameters";
+pub(super) const GATE_MODEL_PARAMETERS_SCHEMA: &str = "braket.device_schema.gate_model_parameters";
 
 /// Whether the device may NOT rewire the program's qubits onto other physical ones.
 ///
 /// A program is submitted without pinning its qubits unless the caller says otherwise, so
 /// the default document reports rewiring as enabled.
-const DISABLE_QUBIT_REWIRING_DEFAULT: bool = false;
+pub(super) const DISABLE_QUBIT_REWIRING_DEFAULT: bool = false;
 
 /// The document a task carries when nothing states its parameters: an empty JSON object,
 /// so the required member is still a JSON document a client can parse.
@@ -46,10 +46,19 @@ pub const EMPTY_PARAMETERS: &str = "{}";
 /// `capabilities_schema` of this module's parent).
 #[must_use]
 pub fn parameters_schema(device: &Device) -> String {
-    if device.device_type == super::DEVICE_TYPE_SIMULATOR {
+    parameters_schema_for(&device.device_type, &device.device_arn)
+}
+
+/// [`parameters_schema`] for a device stated as its TYPE and its ARN: the published
+/// inventory decides the schema name while it is still composing the device's capability
+/// document, before a [`Device`] exists to read it off, and both readings have to be the
+/// one rule — a device whose published section names one schema and whose task documents
+/// name another is a device no client can validate against.
+pub(super) fn parameters_schema_for(device_type: &str, device_arn: &str) -> String {
+    if device_type == super::DEVICE_TYPE_SIMULATOR {
         "braket.device_schema.simulators.gate_model_simulator_device_parameters".to_string()
     } else {
-        let namespace = super::provider_namespace(&device.device_arn);
+        let namespace = super::provider_namespace(device_arn);
         format!("braket.device_schema.{namespace}.{namespace}_device_parameters")
     }
 }

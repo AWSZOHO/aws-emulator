@@ -347,7 +347,11 @@ async fn every_action_entry_publishes_the_properties_its_schema_defines() {
         }
 
         // deviceParameters is the schema a client validates its task parameters
-        // against, so it is a schema document rather than an empty object.
+        // against, so it is a schema document rather than an empty object — and the
+        // document it describes is this device's OWN parameters document: it defaults the
+        // document's schema header to that device's parameters schema and requires the
+        // paradigm parameters a program's register is stated in, rather than admitting
+        // every document alike.
         let parameters = document
             .get("deviceParameters")
             .unwrap_or_else(|| panic!("case device {arn}: no deviceParameters: {document}"));
@@ -356,6 +360,21 @@ async fn every_action_entry_publishes_the_properties_its_schema_defines() {
                 && parameters.get("type").and_then(Value::as_str) == Some("object"),
             "case device {arn}: expected deviceParameters to be a JSON Schema object, \
              got {parameters}"
+        );
+        assert!(
+            parameters["properties"]["braketSchemaHeader"]["default"]["name"]
+                .as_str()
+                .is_some_and(|schema| schema.starts_with("braket.device_schema.")
+                    && schema.ends_with("_device_parameters")),
+            "case device {arn}: expected the published section to name the device's own \
+             parameters schema, got {parameters}"
+        );
+        assert!(
+            string_array(parameters, "required", &format!("device {arn}"))
+                .iter()
+                .any(|member| member == "paradigmParameters"),
+            "case device {arn}: expected the paradigm parameters to be required by the \
+             published schema, got {parameters}"
         );
 
         let paradigm = device_properties(&document, &format!("device {arn}"));
