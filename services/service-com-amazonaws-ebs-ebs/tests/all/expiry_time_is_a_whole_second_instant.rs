@@ -24,7 +24,7 @@
 //! from the parent it was started from, or written into it), and with which listing reports
 //! the instant (`ListSnapshotBlocks` of one snapshot, `ListChangedBlocks` of two).
 
-use crate::changed_blocks_between_snapshots::compared;
+use crate::changed_blocks_between_snapshots::{compared, reported};
 use crate::snapshot_block_loop::{
     block_bytes, checksum, complete_snapshot, list_blocks, member, put_block, router_with_engine,
     start_snapshot, timestamp_member, write_snapshot, Reply, BLOCK_SIZE,
@@ -265,9 +265,11 @@ async fn a_write_re_anchored_expiry_is_a_whole_second_at_or_after_the_start_anch
 }
 
 /// RULE, over the OTHER listing that reports this instant: `ListChangedBlocks` reports the
-/// expiry of the tokens it handed out, which is the instant of the snapshots under
-/// comparison, so it is a whole second as well — and the one that expires first, because a
-/// token handed out by either side stops naming a block then.
+/// expiry of the tokens IT HANDED OUT, which is the instant of a snapshot under comparison,
+/// so it is a whole second as well — the earliest over the sides the answer really carried a
+/// token of, because a token stops naming a block at the expiry of the snapshot that minted
+/// it. The comparison below reports one index the first side holds no block at, so it hands
+/// out no token of that side and the instant it reports is the second side's own.
 #[tokio::test]
 async fn a_comparison_reports_a_whole_second_expiry_of_the_snapshots_it_compared() {
     for row in ROWS {
@@ -305,11 +307,28 @@ async fn a_comparison_reports_a_whole_second_expiry_of_the_snapshots_it_compared
 
         let comparison = compared(&router, row.case, &first, &second, "").await;
         let expiry = whole_second_instant(row.case, &comparison, "ExpiryTime");
+        // The second snapshot inherited the first's only block unchanged and wrote one index
+        // the first holds no block at, so the one entry reported carries no token of the
+        // first side — "this value is absent if the first snapshot does not have the changed
+        // block that is on the second snapshot" (`ChangedBlock$FirstBlockToken`).
+        let changed = reported(&comparison);
+        assert!(
+            changed
+                .iter()
+                .all(|block| block.first_block_token.is_none())
+                && changed
+                    .iter()
+                    .all(|block| block.second_block_token.is_some())
+                && !changed.is_empty(),
+            "case {:?}: expected a page carrying a token of the second side alone, got \
+             {changed:?}",
+            row.case
+        );
         assert_eq!(
-            expiry,
-            first_expiry.min(second_expiry),
-            "case {:?}: expected the comparison to report the earlier of the two snapshots' \
-             expiry instants ({first_expiry} and {second_expiry}), got {expiry}",
+            expiry, second_expiry,
+            "case {:?}: the answer handed out a token of the second snapshot alone, so it must \
+             report that snapshot's own instant ({second_expiry}) and not the first's \
+             ({first_expiry}), got {expiry}",
             row.case
         );
     }

@@ -302,16 +302,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one token, and a page carrying none carries none.
         let reports_changed_blocks = !page.is_empty();
 
+        // "The time when the `BlockToken` expires": every token this answer hands out is a
+        // token of ONE snapshot and stops resolving at that snapshot's own expiry
+        // ([`Snapshot::block_tokens_valid_at`]), so the one instant reported is the
+        // earliest over exactly the tokens THIS page carries. A side the page carries no
+        // token of — the first snapshot, whenever no entry of the page is an index it holds
+        // a block at, "this value is absent if the first snapshot does not have the changed
+        // block that is on the second snapshot" (`ChangedBlock`) — is not among them, so its
+        // expiry cannot pull the reported instant down: that would be the expiry of tokens
+        // nobody was given. An answer that hands out no token at all has no such instant to
+        // report, so the member is OMITTED.
+        let expiry_time = [
+            page.iter()
+                .any(|block| block.first_block_token.is_some())
+                .then_some(first.expiry_time),
+            // Total by construction — every reported block is a block the second snapshot
+            // holds, so [`changed_blocks`] always fills this side's token — and stated per
+            // side anyway, because the rule is about the tokens the page carries, not about
+            // which side happens to always carry one.
+            page.iter()
+                .any(|block| block.second_block_token.is_some())
+                .then_some(second.expiry_time),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .map(::aws_smithy_types::DateTime::from);
+
         Ok(ListChangedBlocksOutput {
             changed_blocks: Some(page),
-            // "The time when the `BlockToken` expires": the tokens this answer hands out
-            // are of BOTH snapshots, so the one instant it reports is the earliest at
-            // which any of them stops resolving. An answer that hands out no token has no
-            // such instant to report, so the member is OMITTED rather than filled with the
-            // expiry of tokens nobody was given.
-            expiry_time: reports_changed_blocks.then(|| {
-                ::aws_smithy_types::DateTime::from(first.expiry_time.min(second.expiry_time))
-            }),
+            expiry_time,
             // "The size of the volume in GB" and "the size of the blocks IN THE SNAPSHOT,
             // in bytes", read off the FIRST side of the comparison — the base the diff is
             // taken against, whose extent a caller sizing a restore target or bounding a
