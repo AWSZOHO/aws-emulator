@@ -14,11 +14,14 @@
 //! * an ARN it parsed and resolved to no resource — [`TAG_NOT_FOUND`], the code
 //!   [`TAG_NOT_FOUND_ERROR_CODE`] with the fixed sentence [`TAG_NOT_FOUND_MESSAGE`].
 //!
-//! The two differ in STATUS as well as in code, because they are different claims about the
-//! request: a value the layer could not read is a refusal of the input itself
-//! ([`TAG_BAD_REQUEST_STATUS`]), while an ARN it read and resolved to nothing addresses a
-//! resource that is not there ([`TAG_NOT_FOUND_STATUS`]) — a well-formed request about a
-//! missing resource.
+//! The two differ in code, because they are different claims about the request: a value the
+//! layer could not read is a refusal of the input itself, while an ARN it read and resolved to
+//! nothing addresses a resource that is not there. The STATUS each is answered in is a fact of
+//! the front door that answers it rather than something either claim implies, so
+//! [`TAG_BAD_REQUEST_STATUS`] and [`TAG_NOT_FOUND_STATUS`] are the values recorded for the
+//! families that answer them so far, and a family recorded answering a class in another status
+//! states that status itself — exactly as a family may word a class in its own fixed sentence
+//! ([`TaggingRefusal::worded`]).
 //!
 //! Each carries its sentence under the single lower-case `message` member, and each
 //! sentence is FIXED text — the same whichever value was presented — so neither refusal
@@ -51,10 +54,13 @@ pub const TAG_NOT_FOUND_MESSAGE: &str = "Resource was not found";
 /// `ResourceNotFoundException`.
 pub const TAG_NOT_FOUND_ERROR_CODE: &str = "NotFoundException";
 
-/// The HTTP status that refusal carries: an ARN the layer parsed and resolved to NO
-/// resource is a missing resource, which is the not-found status class — the request it
-/// answers was well formed, so it is not the class of a request the layer could not read
-/// (that one is [`TAG_BAD_REQUEST_STATUS`], answered before anything is resolved).
+/// The HTTP status that refusal carries where the answering front door is recorded answering
+/// it in the not-found status class.
+///
+/// Not a rule about the class: it is one recorded value, which a family whose own front door is
+/// recorded answering this class in the client-error class instead states for itself (the
+/// status a service's tagging front door answers the class in lives with that service, beside
+/// the error CHANNEL it lifts the refusal into).
 pub const TAG_NOT_FOUND_STATUS: u16 = 404;
 
 /// The sentence the tagging layer's refusal of an unparseable `ResourceArn` carries: fixed
