@@ -52,6 +52,11 @@ pub const POOL_ARN_TYPE: &str = "credentialproviderpool";
 /// holds it (`CredentialProviderArn`'s pattern).
 pub const PROVIDER_ARN_TYPE: &str = "credentialprovider";
 
+/// The longest resource id this service mints, from the one form a
+/// `CredentialProviderPoolId` and a `CredentialProviderId` share
+/// (`^[a-z0-9]{1,64}$`).
+pub const RESOURCE_ID_MAX: usize = 64;
+
 /// The `Status`/`ProviderStatus` value a create answers with: "Creation is
 /// asynchronous. The operation returns the pool with a transitional `status`".
 pub const STATUS_CREATING: &str = "CREATING";
@@ -564,6 +569,29 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
         Some(provider)
     }
 
+    /// The tags attached to the taggable resource `resource_arn` names: a
+    /// credential provider pool, or a credential provider nested under its pool.
+    ///
+    /// `ResourceArn` admits ONE spelling per resource — the resource's own ARN,
+    /// `credentialproviderpool/<poolId>` optionally followed by
+    /// `/credentialprovider/<providerId>` — so a bare id, and an otherwise
+    /// well-formed ARN of another account or another Region, name no resource this
+    /// store holds. A resource that carries no tags has an empty tag set, which is
+    /// not the same answer as a resource nobody holds (`None`).
+    pub fn resource_tags(&self, resource_arn: &str) -> Option<&BTreeMap<String, String>> {
+        if !resource_arn.starts_with(ARN_PREFIX) {
+            return None;
+        }
+        if let Some((Some(pool_id), provider_id)) = provider_ref_from_identifier(resource_arn) {
+            let provider = self.pools.get(&pool_id)?.providers.get(&provider_id)?;
+            // The tags of the provider that ARN belongs to, never of a provider
+            // whose id it merely ends in: the Region and the account have to match
+            // too.
+            return (provider.arn == resource_arn).then_some(&provider.tags);
+        }
+        Some(&self.pool_for_identifier(resource_arn)?.tags)
+    }
+
     /// The provider of the pool `pool_id` the `clientToken` `client_token`
     /// created, if that token created one.
     ///
@@ -890,6 +918,53 @@ pub fn provider_not_found(pool_identifier: &str, identifier: &str) -> ResourceNo
         resource_id: Some(identifier.to_string()),
         resource_type: Some(PROVIDER_ARN_TYPE.to_string()),
     }
+}
+
+/// The `ResourceNotFoundException` a tagging operation answers for a `resourceArn`
+/// that names no resource this account holds.
+///
+/// A tagging operation addresses its resource by ARN alone, whatever kind of
+/// resource that ARN names, so the refusal names the ARN the request carried and
+/// nothing else: `resourceId` and `resourceType` stay unset, as they are on the
+/// not-found refusals this service already words ("present only when the service
+/// attributes the failure to a single resource").
+pub fn tagged_resource_not_found(resource_arn: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: format!("Resource not found: {resource_arn}"),
+        resource_id: None,
+        resource_type: None,
+    }
+}
+
+/// The `ValidationException` a tagging operation answers for a `resourceArn` whose
+/// own form is within the ARN pattern but whose embedded resource id is not a
+/// resource id this service can have minted.
+///
+/// `ResourceArn`'s pattern bounds neither id it embeds, while
+/// `CredentialProviderPoolId` and `CredentialProviderId` are `^[a-z0-9]{1,64}$`:
+/// an id longer than that names no resource that could exist, so the ARN is
+/// refused as the invalid input it is rather than reported as a resource nobody
+/// holds.
+pub fn invalid_resource_arn(resource_arn: &str) -> Option<ValidationException> {
+    let (kind, embedded) = match provider_ref_from_identifier(resource_arn) {
+        // The ARN the caller supplied is the resource it names, so a provider ARN
+        // is reported as a provider ARN whichever of the two ids it embeds is out
+        // of bounds.
+        Some((Some(pool_id), provider_id)) => ("credential provider", vec![pool_id, provider_id]),
+        _ => (
+            "credential provider pool",
+            pool_id_from_identifier(resource_arn)
+                .into_iter()
+                .collect::<Vec<String>>(),
+        ),
+    };
+    embedded
+        .iter()
+        .any(|id| id.chars().count() > RESOURCE_ID_MAX)
+        .then(|| ValidationException {
+            message: format!("Invalid {kind} ARN"),
+            reason: REASON_INVALID_FIELD_VALUE.to_string(),
+        })
 }
 
 /// The `ConflictException` for a pool name the account already holds: the create
