@@ -43,6 +43,11 @@ pub mod private_ca;
 /// resource id, resource ARN and alias ARN a request may address one of them by.
 pub mod aliases;
 
+/// Tests for the projection every profile response — the listing's elements included — is
+/// built from.
+#[cfg(test)]
+mod profile_projection_tests;
+
 pub use aliases::*;
 pub use caller_identity::*;
 pub use subjects::*;
