@@ -192,7 +192,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // The transitions the clock already made due — owed at this instant whether or not
         // anybody called — in BOTH Regions this call reads: the destination's own replicated
-        // backups, a `creating` one of which the clock owes `active`, and the source instance
+        // backups, a `pending` one of which the clock owes `replicating`, and the source instance
         // whose existence this call is resolved against.
         store.settle_due_transitions(&destination);
         if source.region != destination {

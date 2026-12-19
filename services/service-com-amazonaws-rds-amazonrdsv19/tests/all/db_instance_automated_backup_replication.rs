@@ -15,9 +15,9 @@
 //! The rule under test: the automated backups of the DB instance a `SourceDBInstanceArn`
 //! names are replicated INTO the Region the enabling call was made to, which is a different
 //! Region from the source's; the destination Region then reports them as an automated backup
-//! of its own, under the three statuses `DescribeDBInstanceAutomatedBackups` publishes —
-//! `creating` while it is "waiting for the first automated snapshot to be available", `active`
-//! once it has one, and `retained` "after backup replication is stopped" — with its own ARN in
+//! of its own, under the three statuses a REPLICATED automated backup reports — `pending` while
+//! the replication is being established, `replicating` once it is in force, and `retained` "after
+//! backup replication is stopped" — with its own ARN in
 //! the destination Region, the SOURCE instance's Region, ARN, resource id and engine and
 //! storage properties, and the retention period the request asked for or the source's own; and
 //! the source instance's own automated backup reports the replication while it is in force.
@@ -69,11 +69,15 @@ const NOT_FOUND_BACKUP: &str = "DBInstanceAutomatedBackupNotFound";
 /// The Query API error code Amazon RDS answers a value a parameter does not accept with.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
-/// The status a replicated automated backup reports while it is "waiting for the first
-/// automated snapshot to be available".
-const CREATING: &str = "creating";
+/// The status a replicated automated backup reports while its replication is being
+/// established.
+const PENDING: &str = "pending";
 
-/// The status it reports once it has one.
+/// The status it reports while the replication is in force.
+const REPLICATING: &str = "replicating";
+
+/// The status a LIVE instance's OWN automated backup reports in its own Region — "automated
+/// backups for current instances", which no replicated backup ever reports.
 const ACTIVE: &str = "active";
 
 /// The status it reports "after backup replication is stopped".
@@ -287,7 +291,7 @@ fn backups_arn(region: &str, resource_id: &str) -> String {
 /// A start replicates the source instance's automated backups into the Region of the call:
 /// the destination reports them as an automated backup of its own, with its own ARN there,
 /// the source's identity and properties, and the retention period the request asked for —
-/// `creating` first and `active` once the clock has taken it there — and the source
+/// `pending` first and `replicating` once the clock has taken it there — and the source
 /// instance's own backup reports the replication.
 #[tokio::test]
 async fn start_replicates_the_source_instance_backups_into_the_destination_region() {
@@ -357,7 +361,7 @@ async fn start_replicates_the_source_instance_backups_into_the_destination_regio
 
         // The call answers the backups it just began replicating: their own ARN in the
         // destination Region, the SOURCE instance's identity and Region, and the retention
-        // period asked for — `creating`, because no snapshot has been replicated yet.
+        // period asked for — `pending`, because the replication is not in force yet.
         let backup = the_backup(case, &started);
         assert_eq!(
             text(&backup, "DBInstanceAutomatedBackupsArn"),
@@ -367,9 +371,8 @@ async fn start_replicates_the_source_instance_backups_into_the_destination_regio
         );
         assert_eq!(
             text(&backup, "Status"),
-            CREATING,
-            "case {case:?}: a replication just enabled waits for its first snapshot, got \
-             {backup}"
+            PENDING,
+            "case {case:?}: a replication just enabled is not in force yet, got {backup}"
         );
         assert_eq!(
             text(&backup, "DBInstanceIdentifier"),
@@ -413,19 +416,19 @@ async fn start_replicates_the_source_instance_backups_into_the_destination_regio
         );
         assert!(
             element_is_empty(&window[0], "RestoreWindow"),
-            "case {case:?}: a replication with no snapshot yet can be restored to no \
+            "case {case:?}: a replication not in force yet can be restored to no \
              instant, so the window carries neither time, got {backup}"
         );
 
         // The destination Region reports them from now on, and the clock takes them to
-        // `active`: polling a REPORTING call is what a client does, and only a transition
+        // `replicating`: polling a REPORTING call is what a client does, and only a transition
         // this service owes can end the loop.
         let (reported, _) = poll_until(
             case,
-            "the replicated backups reaching active",
+            "the replicated backups reaching replicating",
             || describe_backups_of(&router, row.destination_region, &resource_id),
             |status, body| {
-                status == 200 && optional_text(body, "Status").as_deref() == Some(ACTIVE)
+                status == 200 && optional_text(body, "Status").as_deref() == Some(REPLICATING)
             },
         )
         .await;
@@ -436,13 +439,13 @@ async fn start_replicates_the_source_instance_backups_into_the_destination_regio
             "case {case:?}: the destination Region reports the backups under their own ARN, \
              got {backup}"
         );
-        // Active backups cover a window: it reaches back no further than the instant
+        // Backups being replicated cover a window: it reaches back no further than the instant
         // replication began, so both of its bounds are reported.
         let window = subtrees(&backup, "RestoreWindow");
         assert_eq!(
             window.len(),
             1,
-            "case {case:?}: active replicated backups report the window they cover, got \
+            "case {case:?}: replicating backups report the window they cover, got \
              {backup}"
         );
         for member in ["EarliestTime", "LatestTime"] {
@@ -649,9 +652,11 @@ async fn stop_retains_the_replicated_backups_and_can_be_started_again() {
     );
     poll_until(
         case,
-        "the replicated backups reaching active",
+        "the replicated backups reaching replicating",
         || describe_backups_of(&router, destination, &resource_id),
-        |status, body| status == 200 && optional_text(body, "Status").as_deref() == Some(ACTIVE),
+        |status, body| {
+            status == 200 && optional_text(body, "Status").as_deref() == Some(REPLICATING)
+        },
     )
     .await;
 
@@ -706,16 +711,15 @@ async fn stop_retains_the_replicated_backups_and_can_be_started_again() {
     );
 
     // Starting again begins a new replication into the same Region, of the source as it
-    // stands now: the record reads `creating` once more and the source reports it again.
+    // stands now: the record reads `pending` once more and the source reports it again.
     let restarted = expect_ok(
         case,
         start_replication(&router, destination, &source_arn, &[]).await,
     );
     assert_eq!(
         text(&the_backup(case, &restarted), "Status"),
-        CREATING,
-        "case {case:?}: a replication enabled again waits for its first snapshot, got \
-         {restarted}"
+        PENDING,
+        "case {case:?}: a replication enabled again is not in force yet, got {restarted}"
     );
     let at_source = expect_ok(
         case,
@@ -749,17 +753,20 @@ async fn starting_a_replication_already_in_force_re_asserts_its_settings() {
         )
         .await,
     );
-    let (active, _) = poll_until(
+    let (replicating, _) = poll_until(
         case,
-        "the replicated backups reaching active",
+        "the replicated backups reaching replicating",
         || describe_backups_of(&router, destination, &resource_id),
-        |status, body| status == 200 && optional_text(body, "Status").as_deref() == Some(ACTIVE),
+        |status, body| {
+            status == 200 && optional_text(body, "Status").as_deref() == Some(REPLICATING)
+        },
     )
     .await;
     assert_eq!(
-        text(&the_backup(case, &active), "BackupRetentionPeriod"),
+        text(&the_backup(case, &replicating), "BackupRetentionPeriod"),
         "3",
-        "case {case:?}: the first start's retention period is the one in force, got {active}"
+        "case {case:?}: the first start's retention period is the one in force, got \
+         {replicating}"
     );
 
     let again = expect_ok(
@@ -775,7 +782,7 @@ async fn starting_a_replication_already_in_force_re_asserts_its_settings() {
     let backup = the_backup(case, &again);
     assert_eq!(
         text(&backup, "Status"),
-        ACTIVE,
+        REPLICATING,
         "case {case:?}: backups already replicating are not taken again, got {backup}"
     );
     assert_eq!(

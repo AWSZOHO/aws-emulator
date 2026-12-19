@@ -51,8 +51,8 @@ const NOT_FOUND: &str = "DBInstanceNotFound";
 /// The Query API error code Amazon RDS answers a value a parameter does not accept with.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
-/// The status a replicated automated backup reports once it has its first snapshot.
-const ACTIVE: &str = "active";
+/// The status a replicated automated backup reports while its replication is in force.
+const REPLICATING: &str = "replicating";
 
 /// The status it reports "after backup replication is stopped".
 const RETAINED: &str = "retained";
@@ -288,9 +288,11 @@ async fn a_stop_whose_source_exists_and_replicates_nothing_here_is_refused_the_s
     );
     poll_until(
         case,
-        "the replicated backups reaching active",
+        "the replicated backups reaching replicating",
         || describe_backups_of(&router, "us-east-1", &resource_id),
-        |status, body| status == 200 && optional_text(body, "Status").as_deref() == Some(ACTIVE),
+        |status, body| {
+            status == 200 && optional_text(body, "Status").as_deref() == Some(REPLICATING)
+        },
     )
     .await;
     let served = expect_ok(

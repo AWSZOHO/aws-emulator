@@ -233,6 +233,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .db_instances
             .get(&key)
             .and_then(|record| store.db_cluster_of(record));
+        // And so are the replications of this instance's automated backups: they are records
+        // of the DESTINATION Regions, which this record holds no half of.
+        let backup_replications = store
+            .db_instances
+            .get(&key)
+            .map(|record| store.automated_backups_replications_of(&record.dbi_resource_id))
+            .unwrap_or_default();
         let record = store
             .db_instances
             .get_mut(&key)
@@ -268,6 +275,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             db_subnet_group.as_ref(),
             db_parameter_group.as_ref(),
             db_cluster.as_ref(),
+            backup_replications,
         );
         // "Rebooting a DB instance restarts the database engine service": the sessions
         // the engine held do not survive the restart, and whatever they had not committed

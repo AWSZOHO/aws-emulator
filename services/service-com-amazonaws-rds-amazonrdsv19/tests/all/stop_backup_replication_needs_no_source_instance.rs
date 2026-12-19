@@ -38,14 +38,14 @@ const ACCOUNT: &str = "000000000000";
 /// stop whose ARN names no DB instance of the Region it points at answers.
 const NOT_FOUND: &str = "DBInstanceNotFound";
 
-/// The status a replicated automated backup reports once it has its first snapshot.
-const ACTIVE: &str = "active";
+/// The status a replicated automated backup reports while its replication is in force.
+const REPLICATING: &str = "replicating";
 
 /// The status it reports "after backup replication is stopped".
 const RETAINED: &str = "retained";
 
-/// Start a replication of `source_arn`'s backups into `destination` and poll them to `active`,
-/// so the stop under test acts on a replication fully in force.
+/// Start a replication of `source_arn`'s backups into `destination` and poll them to
+/// `replicating`, so the stop under test acts on a replication fully in force.
 async fn replication_in_force(
     router: &MultiServiceRouter,
     case: &str,
@@ -59,9 +59,11 @@ async fn replication_in_force(
     );
     poll_until(
         case,
-        "the replicated backups reaching active",
+        "the replicated backups reaching replicating",
         || describe_backups_of(router, destination, resource_id),
-        |status, body| status == 200 && optional_text(body, "Status").as_deref() == Some(ACTIVE),
+        |status, body| {
+            status == 200 && optional_text(body, "Status").as_deref() == Some(REPLICATING)
+        },
     )
     .await;
 }

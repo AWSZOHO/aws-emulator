@@ -1311,9 +1311,9 @@ impl ComAmazonawsRdsAmazonrdsv19State {
         for key in gone {
             self.custom_db_engine_versions.remove(&key);
         }
-        // The automated backups replicated INTO this region owe the clock the one transition
-        // a backup still waiting for its first replicated snapshot has: `creating` ->
-        // `active`. Nothing removes one, so this walk answers no keys.
+        // The automated backups replicated INTO this region owe the clock the one transition a
+        // replication being established has: `pending` -> `replicating`. Nothing removes one, so
+        // this walk answers no keys.
         self.settle_replicated_instance_backups(region, now);
         // A reserved DB instance settles against two clocks as well: the state the purchase
         // owed it, and the retirement its own term makes due
@@ -1679,11 +1679,18 @@ impl ComAmazonawsRdsAmazonrdsv19State {
     /// [`Self::cluster_to_wire`] — so every operation that reports a DB instance reports
     /// the same group for it, and a group `ModifyDBSubnetGroup` changes is reported as it
     /// is now rather than as it was when the instance was created.
+    ///
+    /// `DBInstanceAutomatedBackupsReplications`, "the list of replicated automated backups
+    /// associated with the DB instance", is read off the DESTINATION Regions' own records
+    /// ([`Self::automated_backups_replications_of`]) rather than stored on the instance, so the
+    /// instance and its own automated backup report one and the same list of replications, and
+    /// an instance replicating its backups nowhere reports it EMPTY.
     pub fn instance_to_wire(&self, record: &DbInstanceRecord) -> DBInstance {
         record.to_wire(
             self.db_subnet_group_of(record).as_ref(),
             self.db_parameter_group_of(record).as_ref(),
             self.db_cluster_of(record).as_ref(),
+            self.automated_backups_replications_of(&record.dbi_resource_id),
         )
     }
 

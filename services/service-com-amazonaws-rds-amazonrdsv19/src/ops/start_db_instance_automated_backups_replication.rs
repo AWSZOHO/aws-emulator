@@ -6,10 +6,10 @@
 //! made to: the source instance is named by its ARN (`SourceDBInstanceArn`) and lives in
 //! another Region, and what this stores is the destination Region's own record of the
 //! replicated backups ([`crate::state::ReplicatedInstanceBackupRecord`]), which
-//! `DescribeDBInstanceAutomatedBackups` reports there from then on — `creating` while it waits
-//! for its first replicated snapshot, then `active`. The SOURCE instance's automated backup
+//! `DescribeDBInstanceAutomatedBackups` reports there from then on — `pending` while the
+//! replication is being established, then `replicating`. The SOURCE instance's automated backup
 //! reports the replication on its side (`DBInstanceAutomatedBackupsReplications`), read off
-//! this record rather than stored beside it.
+//! this record rather than stored beside it, and so does the instance itself.
 //!
 //! ## Shape of an operation
 //!

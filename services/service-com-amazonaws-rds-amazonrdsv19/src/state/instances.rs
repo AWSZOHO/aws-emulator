@@ -1360,11 +1360,17 @@ impl DbInstanceRecord {
     /// whose storage, port, master user and database its cluster manages
     /// ([`cluster_manages_member_attributes`]) reports THAT record's values, so the member
     /// and the cluster cannot disagree about storage the cluster manages for both.
+    /// `automated_backups_replications` is "the list of replicated automated backups
+    /// associated with the DB instance", read by the store off the DESTINATION Regions' own
+    /// records ([`ComAmazonawsRdsAmazonrdsv19State::automated_backups_replications_of`]): the
+    /// other half of each replication lives in another Region, and this record holds no half
+    /// of it, so an instance replicating its backups nowhere reports the list EMPTY.
     pub fn to_wire(
         &self,
         db_subnet_group: Option<&DbSubnetGroupRecord>,
         db_parameter_group: Option<&DbParameterGroupRecord>,
         db_cluster: Option<&DbClusterRecord>,
+        automated_backups_replications: Vec<DBInstanceAutomatedBackupsReplication>,
     ) -> DBInstance {
         // The members this instance reports from its CLUSTER rather than from its own
         // record: a member of a cluster that manages its storage, port, master user and
@@ -1385,6 +1391,12 @@ impl DbInstanceRecord {
             db_instance_class: Some(self.db_instance_class.clone()),
             engine: Some(self.engine.clone()),
             db_instance_status: Some(self.status.clone()),
+            // "The list of replicated automated backups associated with the DB instance": the
+            // replications of this instance's automated backups INTO other Regions, as the
+            // store read them off those Regions' own records. Reported on every envelope, and
+            // EMPTY for an instance replicating its backups nowhere, which is what says it has
+            // none.
+            db_instance_automated_backups_replications: Some(automated_backups_replications),
             // `AutomaticRestartTime`: when a stopped instance is restarted automatically, read
             // off the stop that earned it ([`Self::automatic_restart_time`]); absent for an
             // instance that is not waiting for one.

@@ -11,12 +11,16 @@
 //! by the destination Region and carries the source instance's own Region inside it.
 //!
 //! A replicated automated backup is an automated backup like any other, so it is reported by
-//! `DescribeDBInstanceAutomatedBackups` in the Region it was replicated TO, under the statuses
-//! that report publishes: `creating` while it is "waiting for the first automated snapshot to
-//! be available", `active` once it has one, and `retained` — which that report's `status`
-//! filter documents as "automated backups for deleted instances AND AFTER BACKUP REPLICATION
-//! IS STOPPED" — once the replication has been stopped. Those three statuses are the whole
-//! vocabulary; none is invented here.
+//! `DescribeDBInstanceAutomatedBackups` in the Region it was replicated TO — but the statuses it
+//! reports are the REPLICATION's rather than those of a Region's own automated backup: Amazon RDS
+//! answers [`DB_INSTANCE_AUTOMATED_BACKUP_STATUS_PENDING`] for a replication that has just been
+//! enabled and [`DB_INSTANCE_AUTOMATED_BACKUP_STATUS_REPLICATING`] for one in force — the status
+//! under which a cross-Region automated backup is reported for as long as the source's backups are
+//! being copied into this Region — and `retained`, which that report's `status` filter documents as
+//! "automated backups for deleted instances AND AFTER BACKUP REPLICATION IS STOPPED", once the
+//! replication has been stopped. Those three statuses are the whole vocabulary of a replicated
+//! backup; none is invented here, and none is one of the statuses an instance's own backup reports
+//! in its own Region (`creating`, `active`), which no replication ever enters.
 //!
 //! The SOURCE's half of the relationship is not stored on the source: its automated backup
 //! reports the replications of it (`DBInstanceAutomatedBackupsReplications`, "the list of
@@ -34,6 +38,20 @@
 //! the backups a deleted instance leaves.
 
 use super::*;
+
+/// `pending` — the status a cross-Region automated backup reports from the instant its
+/// replication is enabled until that replication is in force.
+///
+/// It is a status of the REPLICATION rather than of a Region's own automated backup, which is
+/// why it is not among the three the `DescribeDBInstanceAutomatedBackups` `status` filter
+/// lists: a replication just enabled has copied nothing into the destination Region yet, and
+/// the backups it will hold are not `creating` there — the source's are already taken.
+pub const DB_INSTANCE_AUTOMATED_BACKUP_STATUS_PENDING: &str = "pending";
+
+/// `replicating` — the status a cross-Region automated backup reports while the source
+/// instance's automated backups are being copied into this Region, which is the whole time the
+/// replication is in force.
+pub const DB_INSTANCE_AUTOMATED_BACKUP_STATUS_REPLICATING: &str = "replicating";
 
 /// What a `SourceDBInstanceArn` NAMES: the Region the source DB instance is in, and the
 /// identifier this store keys it by.
@@ -199,14 +217,13 @@ pub struct ReplicatedInstanceBackupRecord {
     /// `Tags`: "a list of tags to associate with the replicated automated backups" — the
     /// replicated backups' own tags, which is why they are not the source instance's.
     pub tags: Vec<Tag>,
-    /// The status this backup reports, one of the three
-    /// `DescribeDBInstanceAutomatedBackups` publishes: [`DB_INSTANCE_AUTOMATED_BACKUP_STATUS_CREATING`]
-    /// while it waits for its first snapshot, [`DB_INSTANCE_AUTOMATED_BACKUP_STATUS_ACTIVE`]
-    /// once it has one, and [`DB_INSTANCE_AUTOMATED_BACKUP_STATUS_RETAINED`] after the
-    /// replication is stopped.
+    /// The status this backup reports, one of the three a REPLICATED automated backup has:
+    /// [`DB_INSTANCE_AUTOMATED_BACKUP_STATUS_PENDING`] while the replication is being
+    /// established, [`DB_INSTANCE_AUTOMATED_BACKUP_STATUS_REPLICATING`] once it is in force,
+    /// and [`DB_INSTANCE_AUTOMATED_BACKUP_STATUS_RETAINED`] after the replication is stopped.
     pub status: String,
-    /// The transition the clock owes this record: `creating` -> `active`, once the first
-    /// replicated snapshot is due. `None` for a record in a settled status.
+    /// The transition the clock owes this record: `pending` -> `replicating`, once the
+    /// replication is in force. `None` for a record in a settled status.
     pub pending_status: Option<PendingStatus>,
     /// When the replication was STOPPED, for a record whose replication has been: from then
     /// on nothing is replicated into it, so its restore window reaches no further than this
@@ -217,8 +234,8 @@ pub struct ReplicatedInstanceBackupRecord {
 impl ReplicatedInstanceBackupRecord {
     /// The record a `StartDBInstanceAutomatedBackupsReplication` into `destination_region`
     /// stores for `instance`: the source's properties as of now, the settings the request
-    /// carried, and the `creating` status a backup "waiting for the first automated snapshot
-    /// to be available" reports — which the clock owes `active`.
+    /// carried, and the `pending` status a replication just enabled reports — which the clock
+    /// owes `replicating`.
     pub fn started(
         destination_region: &str,
         instance: &DbInstanceRecord,
@@ -239,9 +256,9 @@ impl ReplicatedInstanceBackupRecord {
             // key in the destination Region, and an unencrypted source has no key at all.
             kms_key_id: kms_key_id.or_else(|| instance.kms_key_id.clone()),
             tags,
-            status: DB_INSTANCE_AUTOMATED_BACKUP_STATUS_CREATING.to_string(),
+            status: DB_INSTANCE_AUTOMATED_BACKUP_STATUS_PENDING.to_string(),
             pending_status: Some(PendingStatus::in_a_moment(
-                DB_INSTANCE_AUTOMATED_BACKUP_STATUS_ACTIVE,
+                DB_INSTANCE_AUTOMATED_BACKUP_STATUS_REPLICATING,
             )),
             stopped_at: None,
         }
@@ -309,13 +326,13 @@ impl ReplicatedInstanceBackupRecord {
     /// up to the last instant anything was replicated into it, which is the instant the
     /// replication was stopped or, for one still replicating, now.
     ///
-    /// `None` while the backups are still `creating`, "waiting for the first automated
-    /// snapshot to be available": there is no instant they can be restored to yet, so no
-    /// window is reported rather than one nothing covers. The member itself is still published
+    /// `None` while the replication is still `pending`: nothing has been replicated into this
+    /// Region yet, so there is no instant the backups can be restored to and no window is
+    /// reported rather than one nothing covers. The member itself is still published
     /// — EMPTY, carrying neither time — which is the wire form a backup with nothing to restore
     /// to takes ([`DbInstanceRecord::automated_backup_to_wire`]).
     pub fn restore_window(&self) -> Option<RestoreWindow> {
-        if self.status == DB_INSTANCE_AUTOMATED_BACKUP_STATUS_CREATING {
+        if self.status == DB_INSTANCE_AUTOMATED_BACKUP_STATUS_PENDING {
             return None;
         }
         let latest = self.stopped_at.unwrap_or_else(now_as_wire_timestamp);
@@ -546,9 +563,9 @@ impl ComAmazonawsRdsAmazonrdsv19State {
     }
 
     /// Materialise the transitions the clock has made due for the automated backups replicated
-    /// into `region`: the `creating` -> `active` each one owes once its first replicated
-    /// snapshot is due. Called by [`Self::settle_due_transitions`], which is where every
-    /// handler materialises what the clock already owed.
+    /// into `region`: the `pending` -> `replicating` each one owes once its replication is in
+    /// force. Called by [`Self::settle_due_transitions`], which is where every handler
+    /// materialises what the clock already owed.
     pub(super) fn settle_replicated_instance_backups(&mut self, region: &str, now: Instant) {
         for (key, backup) in self
             .db_instance_automated_backup_replications
