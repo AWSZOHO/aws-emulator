@@ -169,3 +169,204 @@ pub fn epoch_seconds(at: SystemTime) -> f64 {
     at.duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0.0, |since| since.as_secs_f64())
 }
+
+#[cfg(test)]
+mod recorded_instant_fraction {
+    //! The FRACTION a `date-time` member reporting a RECORDED instant of this service is
+    //! written with, pinned at the seam the whole crate shares: the projection out of state
+    //! ([`super::date_time`]) followed by the rendering every such member's text is written
+    //! by (`crate::ops::types::date_time_wire`).
+    //!
+    //! # The rule under test
+    //!
+    //! An Amazon Bedrock control-plane record holds its instants at MILLISECOND resolution,
+    //! so every `@timestampFormat("date-time")` member reporting one is written as a UTC RFC
+    //! 3339 instant whose fractional-second part names whole milliseconds and is therefore at
+    //! most three digits wide — never the finer reading of whatever clock the instant came
+    //! from, which a strict RFC 3339 reader either refuses or silently shortens, and which a
+    //! client round-tripping the value through a millisecond clock can never reproduce.
+    //!
+    //! The rule holds for every member of every shape of this crate that reports a stored
+    //! instant — a create, an update, a read of one resource and a listing's summaries alike
+    //! — because this projection is the one place such an instant becomes a wire timestamp:
+    //! it is this crate's only `DateTime` built from a clock reading, while a PUBLISHED
+    //! catalogue row carries the instant its own published text states
+    //! (`crate::state::foundation_models` parses that text rather than reading a clock).
+    //!
+    //! # What the table generalises over
+    //!
+    //! The sub-second offset a clock hands the service, spanning the span a millisecond
+    //! truncation can move — none at all, a single nanosecond, one nanosecond short of a
+    //! millisecond, exactly a millisecond, a millisecond and a half, offsets a wall clock
+    //! hands over, a whole tenth of a second, and one nanosecond short of a whole second —
+    //! crossed with the whole second the instant sits at, from the epoch itself to one past
+    //! this century, so no row depends on the host's clock.
+    //!
+    //! `tests/all/served_instant_fraction.rs` and `tests/all/recorded_instant_precision.rs`
+    //! drive the same rule end to end, over the operations that report such a member.
+
+    use ::std::time::{Duration, SystemTime};
+
+    use crate::ops::types::date_time_wire::{date_time_text, millis_text};
+
+    /// The most fractional-second digits a member reporting a recorded instant may carry.
+    const MILLISECOND_DIGITS: usize = 3;
+
+    /// The whole seconds the offsets are crossed with: the epoch itself, an instant of this
+    /// decade, and one well past this century.
+    const SECONDS: &[(&str, u64)] = &[
+        ("the epoch itself", 0),
+        ("an instant of this decade", 1_730_743_341),
+        ("an instant past this century", 4_102_444_800),
+    ];
+
+    /// One row of the offset table: a sub-second offset a clock can hand the service, and the
+    /// whole milliseconds the served instant must then name.
+    struct OffsetCase {
+        /// What the row contributes: the sub-second offset it stands for.
+        case: &'static str,
+        /// The nanoseconds past the whole second the clock reading carries.
+        nanos: u32,
+        /// The whole milliseconds past that second the served instant must name.
+        millis: u32,
+    }
+
+    const OFFSETS: &[OffsetCase] = &[
+        OffsetCase {
+            case: "a whole second",
+            nanos: 0,
+            millis: 0,
+        },
+        OffsetCase {
+            case: "a single nanosecond",
+            nanos: 1,
+            millis: 0,
+        },
+        OffsetCase {
+            case: "one nanosecond short of a millisecond",
+            nanos: 999_999,
+            millis: 0,
+        },
+        OffsetCase {
+            case: "exactly one millisecond",
+            nanos: 1_000_000,
+            millis: 1,
+        },
+        OffsetCase {
+            case: "a millisecond and a half",
+            nanos: 1_500_000,
+            millis: 1,
+        },
+        OffsetCase {
+            case: "a sub-second offset a wall clock hands over",
+            nanos: 802_244_238,
+            millis: 802,
+        },
+        OffsetCase {
+            case: "another sub-second offset a wall clock hands over",
+            nanos: 330_251_714,
+            millis: 330,
+        },
+        OffsetCase {
+            case: "a whole tenth of a second",
+            nanos: 900_000_000,
+            millis: 900,
+        },
+        OffsetCase {
+            case: "one nanosecond short of a whole second",
+            nanos: 999_999_999,
+            millis: 999,
+        },
+    ];
+
+    /// The fractional-second digits of an RFC 3339 instant, empty when it carries none.
+    fn fraction_of(instant: &str) -> &str {
+        instant
+            .strip_suffix('Z')
+            .unwrap_or(instant)
+            .split_once('.')
+            .map_or("", |(_, fraction)| fraction)
+    }
+
+    /// The instant `text` names, in whole milliseconds since the epoch, read back the way a
+    /// client reading a `date-time` member reads it.
+    fn read_back(case: &str, text: &str) -> i128 {
+        let parsed = ::aws_smithy_types::DateTime::from_str(
+            text,
+            ::aws_smithy_types::date_time::Format::DateTime,
+        )
+        .unwrap_or_else(|error| {
+            panic!("case {case}: {text:?} does not parse as an RFC 3339 date-time: {error}")
+        });
+        super::epoch_millis(&parsed)
+    }
+
+    #[test]
+    fn a_recorded_instant_is_written_with_at_most_millisecond_digits() {
+        for (second_case, seconds) in SECONDS {
+            for row in OFFSETS {
+                let case = format!("{second_case} / {}", row.case);
+                let at = SystemTime::UNIX_EPOCH + Duration::new(*seconds, row.nanos);
+                let projected = super::date_time(at);
+                let expected_millis = i128::from(*seconds) * 1_000 + i128::from(row.millis);
+
+                assert_eq!(
+                    projected.subsec_nanos() % super::NANOS_PER_MILLISECOND,
+                    0,
+                    "case {case}: the projection must hold whole milliseconds, got {} ns",
+                    projected.subsec_nanos()
+                );
+                assert_eq!(
+                    super::epoch_millis(&projected),
+                    expected_millis,
+                    "case {case}: expected the instant {expected_millis} ms after the epoch, got \
+                     {} ms",
+                    super::epoch_millis(&projected)
+                );
+                assert!(
+                    projected.subsec_nanos() <= row.nanos,
+                    "case {case}: the projection truncates towards the epoch, so it is never \
+                     later than the {} ns it projects, got {} ns",
+                    row.nanos,
+                    projected.subsec_nanos()
+                );
+
+                // The member's own text: the fraction it carries, and the instant a client
+                // reads back out of it.
+                let text = date_time_text(&projected)
+                    .unwrap_or_else(|error| panic!("case {case}: the member must render: {error}"));
+                let fraction = fraction_of(&text);
+                assert!(
+                    fraction.len() <= MILLISECOND_DIGITS
+                        && fraction.bytes().all(|byte| byte.is_ascii_digit()),
+                    "case {case}: expected at most {MILLISECOND_DIGITS} fractional-second digits, \
+                     got {fraction:?} in {text:?}"
+                );
+                let reported = read_back(&case, &text);
+                assert_eq!(
+                    reported, expected_millis,
+                    "case {case}: expected {text:?} to name the instant {expected_millis} ms \
+                     after the epoch, got {reported} ms"
+                );
+
+                // The fixed-width rendering a prompt router's two instants take: the same
+                // instant, always exactly three fractional digits.
+                let fixed = millis_text(&projected)
+                    .unwrap_or_else(|error| panic!("case {case}: the member must render: {error}"));
+                let fixed_fraction = fraction_of(&fixed);
+                assert_eq!(
+                    fixed_fraction.len(),
+                    MILLISECOND_DIGITS,
+                    "case {case}: a fixed-width rendering states exactly {MILLISECOND_DIGITS} \
+                     fractional-second digits, got {fixed_fraction:?} in {fixed:?}"
+                );
+                let fixed_reported = read_back(&case, &fixed);
+                assert_eq!(
+                    fixed_reported, expected_millis,
+                    "case {case}: expected {fixed:?} to name the instant {expected_millis} ms \
+                     after the epoch, got {fixed_reported} ms"
+                );
+            }
+        }
+    }
+}
