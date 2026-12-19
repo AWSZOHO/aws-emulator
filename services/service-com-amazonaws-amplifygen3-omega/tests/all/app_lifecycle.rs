@@ -59,6 +59,14 @@ const DEFAULT_MIGRATIONS_DIRECTORY: &str = "migrations";
 /// `state::DEFAULT_PERMISSION_MODE`.
 const DEFAULT_PERMISSION_MODE: &str = "SCOPED";
 
+/// The gradual-rollout schedule, alias routing and version skew protection an
+/// environment is created with when its create request names none, from
+/// `state::DEFAULT_ROLLOUT_PRESET` and its siblings.
+const DEFAULT_ROLLOUT_PRESET: &str = "ALL_AT_ONCE";
+const DEFAULT_ALIAS_ROUTING_MODE: &str = "AUTO_ROUTE_TO_LATEST";
+const DEFAULT_SKEW_PROTECTION_STATUS: &str = "ENABLED";
+const DEFAULT_SKEW_PROTECTION_COOKIE_MAX_AGE_SECONDS: i64 = 86_400;
+
 /// How long a case may wait for a transition the clock owes before giving up. Generous
 /// against `state::BACKEND_SETTLE_DELAY` so a loaded or slow host does not fail a case
 /// that is only waiting for a condition to hold.
@@ -339,6 +347,20 @@ async fn an_app_round_trips_through_get_app() {
             "no source and no web settings",
             minimal_app("frontend-only"),
             Value::Null,
+            // An app no web configuration has been set on reports none: the build
+            // settings are the caller's, and this request named none.
+            Value::Null,
+        ),
+        (
+            "web settings naming no command at all",
+            json!({
+                "AppName": "defaulted-web",
+                "DefaultEnvironmentsConfiguration": default_environments("defaulted-web"),
+                "Web": {},
+            }),
+            Value::Null,
+            // The request HAS set a web configuration, so the app has one, and every
+            // command it left unnamed takes its default.
             json!({"BuildConfig": default_build_config()}),
         ),
         (
@@ -355,7 +377,7 @@ async fn an_app_round_trips_through_get_app() {
             // branch patterns of the Production and Preview environments that it
             // creates. The app doesn't store it."
             json!({"GitHubSource": {"RepositoryUrl": "https://github.com/example/site"}}),
-            json!({"BuildConfig": default_build_config()}),
+            Value::Null,
         ),
         (
             "a GitLab source and a part of the build settings",
@@ -436,9 +458,10 @@ async fn an_app_round_trips_through_get_app() {
             app.get("SourceConfig")
         );
         assert_eq!(
-            app["Web"], expected_web,
+            app.get("Web").cloned().unwrap_or(Value::Null),
+            expected_web,
             "case {case:?}: expected the stored web settings, got {:?}",
-            app["Web"]
+            app.get("Web")
         );
         // "Omitted when the app has no web ACL association", and nothing has associated
         // one.
@@ -458,9 +481,12 @@ async fn an_app_round_trips_through_get_app() {
             "case {case:?}: expected a CreatedAt instant, got {:?}",
             app["CreatedAt"]
         );
-        assert!(
-            app.get("UpdatedAt").is_none(),
-            "case {case:?}: expected no UpdatedAt on an app nothing has updated, got {:?}",
+        // An app last changed when it was created until something changes it, so a read
+        // of a freshly created app reports that instant as both.
+        assert_eq!(
+            app.get("UpdatedAt").and_then(Value::as_f64),
+            app["CreatedAt"].as_f64(),
+            "case {case:?}: expected UpdatedAt at the creation instant, got {:?}",
             app.get("UpdatedAt")
         );
 
@@ -698,29 +724,55 @@ async fn an_environment_round_trips_through_get_environment() {
              got {:?}",
             environment["EnvironmentRolePermissionMode"]
         );
-        for member in [
-            "SourceConfig",
-            "GradualRolloutConfig",
-            "NetworkConfig",
-        ] {
-            assert_eq!(
-                environment.get(member).cloned().unwrap_or(Value::Null),
-                request.get(member).cloned().unwrap_or(Value::Null),
-                "case {case:?}: expected {member} as it was stored, got {:?}",
-                environment.get(member)
-            );
-        }
+        assert_eq!(
+            environment.get("SourceConfig").cloned().unwrap_or(Value::Null),
+            request.get("SourceConfig").cloned().unwrap_or(Value::Null),
+            "case {case:?}: expected SourceConfig as it was stored, got {:?}",
+            environment.get("SourceConfig")
+        );
+        // `GradualRolloutConfig` and `NetworkConfig` are reported for EVERY environment:
+        // what the request named, or this service's own default for a request that named
+        // nothing (`state::DEFAULT_ROLLOUT_PRESET`, and no connector on either side).
+        assert_eq!(
+            environment.get("GradualRolloutConfig").cloned().unwrap_or(Value::Null),
+            request
+                .get("GradualRolloutConfig")
+                .cloned()
+                .unwrap_or_else(|| json!({"PresetConfig": {"Preset": DEFAULT_ROLLOUT_PRESET}})),
+            "case {case:?}: expected the stored gradual rollout, got {:?}",
+            environment.get("GradualRolloutConfig")
+        );
+        assert_eq!(
+            environment.get("NetworkConfig").cloned().unwrap_or(Value::Null),
+            request.get("NetworkConfig").cloned().unwrap_or_else(|| json!({})),
+            "case {case:?}: expected the stored network configuration, got {:?}",
+            environment.get("NetworkConfig")
+        );
         // `Web` is reported for EVERY environment — it delivers its access logs to the
-        // group provisioned for it, whatever the create request named — so the request's
-        // two members come back beside those delivery settings.
-        for member in ["EnvironmentAliasConfig", "SkewProtectionConfig"] {
+        // group provisioned for it, routes its alias and protects against version skew,
+        // whatever the create request named — so the request's two members come back
+        // beside those delivery settings, and a request that named neither gets this
+        // service's own defaults for both.
+        for (member, default) in [
+            (
+                "EnvironmentAliasConfig",
+                json!({"RoutingMode": DEFAULT_ALIAS_ROUTING_MODE}),
+            ),
+            (
+                "SkewProtectionConfig",
+                json!({
+                    "Status": DEFAULT_SKEW_PROTECTION_STATUS,
+                    "CookieMaxAgeSeconds": DEFAULT_SKEW_PROTECTION_COOKIE_MAX_AGE_SECONDS,
+                }),
+            ),
+        ] {
             assert_eq!(
                 environment["Web"].get(member).cloned().unwrap_or(Value::Null),
                 request
                     .get("Web")
                     .and_then(|web| web.get(member))
                     .cloned()
-                    .unwrap_or(Value::Null),
+                    .unwrap_or(default),
                 "case {case:?}: expected Web.{member} as it was stored, got {:?}",
                 environment["Web"].get(member)
             );
@@ -736,6 +788,12 @@ async fn an_environment_round_trips_through_get_environment() {
             environment["CreatedAt"].as_f64().is_some_and(|at| at > 0.0),
             "case {case:?}: expected a CreatedAt instant, got {:?}",
             environment["CreatedAt"]
+        );
+        assert_eq!(
+            environment.get("UpdatedAt").and_then(Value::as_f64),
+            environment["CreatedAt"].as_f64(),
+            "case {case:?}: expected UpdatedAt at the creation instant, got {:?}",
+            environment.get("UpdatedAt")
         );
     }
 }
@@ -781,12 +839,11 @@ async fn a_name_already_in_use_is_refused_and_changes_nothing() {
         "case the app after the refused create: expected the first app's ARN, got {:?}",
         app["AppArn"]
     );
-    assert_eq!(
-        app["Web"]["BuildConfig"]["BuildCommand"].as_str(),
-        Some(DEFAULT_BUILD_COMMAND),
-        "case the app after the refused create: the refused create must not have written, \
-         got {:?}",
-        app["Web"]
+    assert!(
+        app.get("Web").is_none(),
+        "case the app after the refused create: the refused create must not have written \
+         its web settings, got {:?}",
+        app.get("Web")
     );
     let listed = list_apps(&router, None, None).await;
     assert_eq!(

@@ -166,11 +166,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             app_name: app.app_name.clone(),
             app_arn: app.app_arn.clone(),
             source_config: app.source_config.clone(),
-            web: Some(app.web.clone()),
+            // Reported only for an app that HAS web settings: an app none have been set
+            // on has no build settings to report.
+            web: app.web.clone(),
             backend: app.reported_backend(now),
             waf_configs: app.reported_waf_configs(),
             created_at: crate::state::wire_timestamp(app.created_at),
-            updated_at: app.updated_at.map(crate::state::wire_timestamp),
+            updated_at: Some(crate::state::wire_timestamp(app.updated_at)),
         })
     }
 }

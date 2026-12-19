@@ -33,11 +33,14 @@ pub use access_log_delivery::{
 use crate::ops::types::{
     AccessLogConfig, AppBackend, AppBackendRequest, AppBuildConfig, AppBuildConfigRequest,
     AppGitHubSource,
-    AppGitLabSource, AppSourceConfig, AppSourceConfigRequest, AppWebConfig, AppWebConfigRequest,
+    AppGitLabSource, AppSourceConfig, AppSourceConfigRequest, AppUpdateBuildConfigRequest,
+    AppUpdateSourceConfigRequest,
+    AppWebConfig, AppWebConfigRequest,
     DatabaseConfig, DatabaseConfigRequest, EnvironmentBackend, EnvironmentBackendConfigRequest,
-    EnvironmentGitSource, EnvironmentNetworkConfig, EnvironmentNetworkConfigRequest,
-    EnvironmentSourceConfig, EnvironmentWebConfig,
-    EnvironmentWebConfigRequest, GradualRolloutConfig, WafConfig,
+    EnvironmentAliasConfig, EnvironmentGitSource, EnvironmentNetworkConfig,
+    EnvironmentNetworkConfigRequest, EnvironmentSourceConfig, EnvironmentWebConfig,
+    EnvironmentWebConfigRequest, GradualRolloutConfig, PresetConfig, SkewProtectionConfig,
+    WafConfig,
 };
 
 /// The ARN namespace and SigV4 signing name of this service (`OPERATIONS.md`, the
@@ -103,6 +106,36 @@ pub const DEFAULT_BUILD_COMMAND: &str = "npm run build";
 /// deploy-specification directory Amplify Hosting reads a build's output from; see
 /// [`DEFAULT_INSTALL_COMMAND`].
 pub const DEFAULT_OUTPUT_DIRECTORY: &str = ".amplify-hosting";
+
+/// `RolloutPreset`'s value for a rollout that sends every request to the new
+/// deployment at once — no gradual rollout at all
+/// (`smithy_query shape=RolloutPreset`), and so the schedule an environment is created
+/// with when its create request names none: a deployment to a new environment goes live
+/// as a whole.
+pub const DEFAULT_ROLLOUT_PRESET: &str = "ALL_AT_ONCE";
+
+/// `EnvironmentAliasRoutingMode`'s value for an alias that follows the environment's
+/// newest deployment by itself (`smithy_query shape=EnvironmentAliasRoutingMode`, whose
+/// other value is `MANUAL`), and so the routing an environment is created with: nothing
+/// has pinned its alias to a deployment of the caller's choosing yet.
+pub const DEFAULT_ALIAS_ROUTING_MODE: &str = "AUTO_ROUTE_TO_LATEST";
+
+/// `SkewProtectionStatus`'s value for version skew protection that is on
+/// (`smithy_query shape=SkewProtectionStatus`), which is how an environment is created:
+/// a client that loaded one deployment's assets keeps reaching that deployment while
+/// its cookie lasts.
+pub const SKEW_PROTECTION_ENABLED: &str = "ENABLED";
+
+/// How long the version skew protection cookie of an environment this service creates
+/// lasts: one day, well inside `CookieMaxAgeSeconds`' own `@range(min: 0, max: 604800)`
+/// (`smithy_query shape=CookieMaxAgeSeconds`).
+///
+/// Recorded behavior: no member of a create request states a cookie age — neither
+/// `DefaultEnvironmentConfiguration` nor `CreateEnvironment`'s `Web` lets a caller name
+/// the status either (`smithy_query shape=EnvironmentWebConfigRequest`) — so an
+/// environment is created with the age Amplify gives it, and `UpdateEnvironment` is what
+/// states another.
+pub const DEFAULT_SKEW_PROTECTION_COOKIE_MAX_AGE_SECONDS: i32 = 86_400;
 
 /// The branch pattern the PREVIEW environment an app is created with tracks: every
 /// branch, because a preview environment deploys pull requests from any branch rather
@@ -191,8 +224,10 @@ pub struct App {
     /// one.
     pub source_config: Option<AppSourceConfig>,
     /// The app's web hosting settings, with the defaults of
-    /// [`DEFAULT_INSTALL_COMMAND`] and its siblings already applied.
-    pub web: AppWebConfig,
+    /// [`DEFAULT_INSTALL_COMMAND`] and its siblings already applied — absent for an app
+    /// no web configuration has ever been set on, which has no build settings to
+    /// report.
+    pub web: Option<AppWebConfig>,
     /// The app's backend, absent for a frontend-only app ("Omit this for a
     /// frontend-only app", `smithy_query query="operation" operation="CreateApp"`,
     /// member `Backend`).
@@ -205,8 +240,10 @@ pub struct App {
     pub tags: BTreeMap<String, String>,
     /// When the app was created.
     pub created_at: SystemTime,
-    /// When it was last updated; absent for an app nothing has updated.
-    pub updated_at: Option<SystemTime>,
+    /// When the app last changed: the instant it was created until a write changes it,
+    /// and the instant of that write from then on. Every writer sets it, so a read
+    /// always reports when the app it reports was last touched.
+    pub updated_at: SystemTime,
     /// The app's environments, keyed by the name each is addressed by, in one total
     /// order for the same reason as [`ComAmazonawsAmplifygen3OmegaState::apps`].
     pub environments: BTreeMap<String, Environment>,
@@ -293,21 +330,23 @@ pub struct Environment {
     /// The branches the environment deploys, absent for an app with no source
     /// repository.
     pub source_config: Option<EnvironmentSourceConfig>,
-    /// The environment's gradual-rollout settings, absent when the request named none.
-    pub gradual_rollout_config: Option<GradualRolloutConfig>,
+    /// The environment's gradual-rollout settings, which every environment has: one the
+    /// create request named, or [`DEFAULT_ROLLOUT_PRESET`].
+    pub gradual_rollout_config: GradualRolloutConfig,
     /// The environment's web hosting settings, which every environment has: it delivers
     /// its access logs ([`access_log_delivery`]) whatever its create request named.
     pub web: EnvironmentWebConfig,
     /// The environment's backend settings, present only when the app has a backend.
     pub backend: Option<EnvironmentBackend>,
-    /// The VPC connectors the environment's build and compute use.
-    pub network_config: Option<EnvironmentNetworkConfig>,
+    /// The VPC connectors the environment's build and compute use, each absent while no
+    /// connector is attached to that side.
+    pub network_config: EnvironmentNetworkConfig,
     /// The tags the environment carries.
     pub tags: BTreeMap<String, String>,
     /// When the environment was created.
     pub created_at: SystemTime,
-    /// When it was last updated; absent for an environment nothing has updated.
-    pub updated_at: Option<SystemTime>,
+    /// When the environment last changed, kept like [`App::updated_at`].
+    pub updated_at: SystemTime,
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
@@ -540,11 +579,16 @@ pub fn default_environment_source(
 
 /// The web hosting settings an app stores for `request`, with every default applied —
 /// see [`DEFAULT_INSTALL_COMMAND`].
-pub fn stored_app_web(request: Option<&AppWebConfigRequest>) -> AppWebConfig {
-    let build = request.and_then(|web| web.build_config.as_ref());
-    AppWebConfig {
-        build_config: stored_build_config(build),
-    }
+///
+/// `None` when the request names no web settings at all: an app's build settings are
+/// the CALLER's, so until a request carries `Web` the app has none and a read of it
+/// reports none. A request that carries `Web` has set a web configuration, and then the
+/// commands it left unnamed take their defaults — `AppBuildConfig` makes them
+/// `@required`, so the configuration an app HAS is always complete.
+pub fn stored_app_web(request: Option<&AppWebConfigRequest>) -> Option<AppWebConfig> {
+    request.map(|web| AppWebConfig {
+        build_config: stored_build_config(web.build_config.as_ref()),
+    })
 }
 
 /// The build settings an app stores for `request`, with every default applied.
@@ -565,19 +609,112 @@ fn stored_build_config(request: Option<&AppBuildConfigRequest>) -> AppBuildConfi
     }
 }
 
+/// The wire name of the first build setting a CREATE request names as a blank value,
+/// or `None` when every setting it names carries something.
+///
+/// `AppBuildConfigRequest` gives all four settings `@length(min: 1)`
+/// (`smithy_query shape=AppBuildConfigRequest`), so none of them may arrive empty — the
+/// boundary validator refuses the empty string itself — and a value of nothing but
+/// whitespace is a command with nothing in it just the same. The name answered is the
+/// member as the wire carries it, which is what the refusal names.
+pub fn blank_created_build_setting(request: &AppBuildConfigRequest) -> Option<&'static str> {
+    first_blank_setting(&[
+        ("installCommand", request.install_command.as_deref()),
+        ("buildCommand", request.build_command.as_deref()),
+        ("rootDirectory", request.root_directory.as_deref()),
+        ("outputDirectory", request.output_directory.as_deref()),
+    ])
+}
+
+/// The first of `settings` that is named and carries nothing but whitespace: one pass, in
+/// the order the model lists the members, so a request naming two of them is refused for
+/// the first.
+fn first_blank_setting(settings: &[(&'static str, Option<&str>)]) -> Option<&'static str> {
+    settings
+        .iter()
+        .find(|(_, value)| value.is_some_and(|value| value.trim().is_empty()))
+        .map(|(member, _)| *member)
+}
+
+/// The build settings an UPDATE applies, or the wire name of the first setting it failed
+/// to name.
+///
+/// An update that names `BuildConfig` REPLACES the app's build settings rather than
+/// patching them: `AppBuildConfig` makes `InstallCommand`, `BuildCommand` and
+/// `OutputDirectory` `@required` (`smithy_query shape=AppBuildConfig`), so each of them
+/// must arrive with something in it — a setting the request omits, leaves empty or fills
+/// with nothing but whitespace is refused, naming that member. `RootDirectory` is the one
+/// setting an update may clear: `AppUpdateBuildConfigRequest` gives it `@length(min: 0)`
+/// while the member a read reports keeps `@length(min: 1)`, so a request that omits it or
+/// names it blank leaves the app with none.
+pub fn updated_build_config(
+    request: &AppUpdateBuildConfigRequest,
+) -> Result<AppBuildConfig, &'static str> {
+    Ok(AppBuildConfig {
+        install_command: required_build_setting("installCommand", &request.install_command)?,
+        build_command: required_build_setting("buildCommand", &request.build_command)?,
+        root_directory: request
+            .root_directory
+            .as_deref()
+            .filter(|directory| !directory.trim().is_empty())
+            .map(str::to_string),
+        output_directory: required_build_setting("outputDirectory", &request.output_directory)?,
+    })
+}
+
+/// `value` as a required build setting carries it, or `member` as the name of the setting
+/// the request failed to name.
+fn required_build_setting<'a>(
+    member: &'a str,
+    value: &Option<String>,
+) -> Result<String, &'a str> {
+    value
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_string)
+        .ok_or(member)
+}
+
+/// The app source a stored app takes when an update names `request`: the repository it
+/// names, or NO source at all for the union's `NoSource` member ("Removes the configured
+/// source repository.", `smithy_query shape=AppUpdateSourceConfigRequest`, member
+/// `NoSource`).
+pub fn updated_app_source(request: &AppUpdateSourceConfigRequest) -> Option<AppSourceConfig> {
+    match request {
+        AppUpdateSourceConfigRequest::GitHubSource(source) => {
+            Some(AppSourceConfig::GitHubSource(AppGitHubSource {
+                repository_url: source.repository_url.clone(),
+            }))
+        }
+        AppUpdateSourceConfigRequest::GitLabSource(source) => {
+            Some(AppSourceConfig::GitLabSource(AppGitLabSource {
+                repository_url: source.repository_url.clone(),
+                owner: source.owner.clone(),
+            }))
+        }
+        AppUpdateSourceConfigRequest::NoSource(_) => None,
+    }
+}
+
 /// The backend an app stores for `request`, due to report [`BACKEND_STATUS_READY`] one
 /// [`BACKEND_SETTLE_DELAY`] after `created_at`.
 pub fn stored_backend(request: &AppBackendRequest, created_at: SystemTime) -> Backend {
-    let migrations_directory = request
+    Backend {
+        migrations_directory: stored_migrations_directory(request),
+        ready_at: created_at + BACKEND_SETTLE_DELAY,
+    }
+}
+
+/// The migrations directory a backend takes for `request`: the one it names, or
+/// [`DEFAULT_MIGRATIONS_DIRECTORY`] when it names none or names the empty string
+/// ("Specify an empty string to reset to the default.").
+pub fn stored_migrations_directory(request: &AppBackendRequest) -> String {
+    request
         .migrations_directory
         .as_deref()
         .filter(|directory| !directory.is_empty())
         .unwrap_or(DEFAULT_MIGRATIONS_DIRECTORY)
-        .to_string();
-    Backend {
-        migrations_directory,
-        ready_at: created_at + BACKEND_SETTLE_DELAY,
-    }
+        .to_string()
 }
 
 /// The backend settings an environment stores for `request`.
@@ -617,28 +754,73 @@ fn stored_database_config(request: &DatabaseConfigRequest) -> DatabaseConfig {
 /// logs as `access_log_config` says.
 ///
 /// ALWAYS present, whatever the request named: every environment delivers its access
-/// logs ([`access_log_delivery`]), so every environment has web hosting settings to
-/// report, and what a request may state is the rest of them.
+/// logs ([`access_log_delivery`]), routes its alias and protects against version skew,
+/// so every environment has a complete set of web hosting settings to report, and what a
+/// request may state is which of them differ from the defaults this service applies.
 pub fn stored_environment_web(
     request: Option<&EnvironmentWebConfigRequest>,
     access_log_config: AccessLogConfig,
 ) -> EnvironmentWebConfig {
     EnvironmentWebConfig {
         access_log_config: Some(access_log_config),
-        environment_alias_config: request
-            .and_then(|web| web.environment_alias_config.clone()),
-        skew_protection_config: request.and_then(|web| web.skew_protection_config.clone()),
+        environment_alias_config: Some(
+            request
+                .and_then(|web| web.environment_alias_config.clone())
+                .unwrap_or_else(default_alias_config),
+        ),
+        skew_protection_config: Some(
+            request
+                .and_then(|web| web.skew_protection_config.clone())
+                .unwrap_or_else(default_skew_protection_config),
+        ),
     }
 }
 
+/// The alias routing an environment is created with when its create request names none:
+/// [`DEFAULT_ALIAS_ROUTING_MODE`].
+fn default_alias_config() -> EnvironmentAliasConfig {
+    EnvironmentAliasConfig {
+        routing_mode: Some(DEFAULT_ALIAS_ROUTING_MODE.to_string()),
+    }
+}
+
+/// The version skew protection an environment is created with when its create request
+/// names none: on, with the cookie age of
+/// [`DEFAULT_SKEW_PROTECTION_COOKIE_MAX_AGE_SECONDS`].
+fn default_skew_protection_config() -> SkewProtectionConfig {
+    SkewProtectionConfig {
+        status: Some(SKEW_PROTECTION_ENABLED.to_string()),
+        cookie_max_age_seconds: Some(DEFAULT_SKEW_PROTECTION_COOKIE_MAX_AGE_SECONDS),
+    }
+}
+
+/// The gradual-rollout schedule an environment stores for `request`: the one it names,
+/// or [`DEFAULT_ROLLOUT_PRESET`] when it names none. Every environment has one, so a
+/// read reports the schedule in force rather than nothing.
+pub fn stored_gradual_rollout(request: Option<GradualRolloutConfig>) -> GradualRolloutConfig {
+    request.unwrap_or_else(|| {
+        GradualRolloutConfig::PresetConfig(PresetConfig {
+            preset: DEFAULT_ROLLOUT_PRESET.to_string(),
+        })
+    })
+}
+
 /// The VPC settings an environment stores for `request`.
+///
+/// ALWAYS present: an environment's build and compute each either reach a VPC through a
+/// network connector or reach none, so the settings exist from the moment the
+/// environment does and name a connector per side only once one is attached. A request
+/// naming neither side leaves both unnamed, which is the network configuration of an
+/// environment with no VPC access.
 pub fn stored_environment_network(
     request: Option<&EnvironmentNetworkConfigRequest>,
-) -> Option<EnvironmentNetworkConfig> {
-    request.map(|network| EnvironmentNetworkConfig {
-        build_network_connector_arn: network.build_network_connector_arn.clone(),
-        compute_network_connector_arn: network.compute_network_connector_arn.clone(),
-    })
+) -> EnvironmentNetworkConfig {
+    EnvironmentNetworkConfig {
+        build_network_connector_arn: request
+            .and_then(|network| network.build_network_connector_arn.clone()),
+        compute_network_connector_arn: request
+            .and_then(|network| network.compute_network_connector_arn.clone()),
+    }
 }
 
 /// The tags a resource stores for `request`: an absent map is no tags.
@@ -683,6 +865,13 @@ pub fn app_exists_message(app_name: &str) -> String {
 /// app already has.
 pub fn environment_exists_message(app_name: &str, environment_name: &str) -> String {
     format!("The app {app_name} already has an environment named {environment_name}.")
+}
+
+/// The `ValidationException` message for a build setting a request leaves with nothing in
+/// it — omitted where it is required, or filled with nothing but whitespace — which
+/// `member` names as the wire carries it.
+pub fn blank_build_setting_message(member: &str) -> String {
+    format!("buildConfig.{member} must not be empty")
 }
 
 /// The `ValidationException` message for a name outside the charset

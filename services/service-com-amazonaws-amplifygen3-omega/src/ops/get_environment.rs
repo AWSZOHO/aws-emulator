@@ -197,12 +197,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // every environment until one is configured — and what keeps the reported
             // list inside `WafLogConfigList`'s own `@length(min: 1, max: 1)`.
             waf_log_configs: None,
-            gradual_rollout_config: environment.gradual_rollout_config.clone(),
+            gradual_rollout_config: Some(environment.gradual_rollout_config.clone()),
             web: Some(environment.web.clone()),
             backend: environment.backend.clone(),
-            network_config: environment.network_config.clone(),
+            network_config: Some(environment.network_config.clone()),
             created_at: crate::state::wire_timestamp(environment.created_at),
-            updated_at: environment.updated_at.map(crate::state::wire_timestamp),
+            updated_at: Some(crate::state::wire_timestamp(environment.updated_at)),
         })
     }
 }

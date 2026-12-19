@@ -248,7 +248,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .unwrap_or_else(|| crate::state::DEFAULT_PERMISSION_MODE.to_string()),
             ),
             source_config: input.source_config.as_ref().map(stored_source),
-            gradual_rollout_config: input.gradual_rollout_config,
+            gradual_rollout_config: crate::state::stored_gradual_rollout(
+                input.gradual_rollout_config,
+            ),
             web: crate::state::stored_environment_web(input.web.as_ref(), access_log_config),
             backend: crate::state::stored_environment_backend(
                 app.backend.is_some(),
@@ -259,7 +261,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             tags: crate::state::stored_tags(input.tags.as_ref()),
             created_at,
-            updated_at: None,
+            // Nothing has changed the environment since this call created it.
+            updated_at: created_at,
         };
 
         app.environments

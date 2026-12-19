@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateApp
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateApp`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateApp::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: merges the members this request names into the app stored under this
+//! name, so the next `GetApp` reports what was set rather than what it was created
+//! with.
 //!
 //! ## Shape of an operation
 //!
@@ -152,18 +147,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateApp` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateAppErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateApp"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // An update that names `Web.BuildConfig` replaces the app's build settings, so
+        // every setting the reported `AppBuildConfig` makes `@required` must arrive with
+        // something in it. The settings are read BEFORE the store is reached, so a
+        // refused update changes nothing.
+        let build_config = match input
+            .web
+            .as_ref()
+            .and_then(|web| web.build_config.as_ref())
+            .map(crate::state::updated_build_config)
+        {
+            Some(Ok(build_config)) => Some(build_config),
+            Some(Err(member)) => {
+                return Err(invalid(crate::state::blank_build_setting_message(member)))
+            }
+            None => None,
+        };
+
+        let now = crate::state::now();
+        let mut store = state.lock();
+        let Some(app) = store.app_mut(&input.app_name) else {
+            return Err(not_found(crate::state::app_not_found_message(
+                &input.app_name,
+            )));
+        };
+
+        // A MERGE: every member the request leaves out keeps the value in force, which
+        // is what makes this a PATCH of the app rather than a replacement of it.
+        if let Some(source_config) = input.source_config.as_ref() {
+            app.source_config = crate::state::updated_app_source(source_config);
+        }
+        if let Some(build_config) = build_config {
+            app.web = Some(AppWebConfig { build_config });
+        }
+        // "Specify this to add a backend to an app that doesn't have one. For an app that
+        // already has a backend, you can change only the migrations directory. Omit this
+        // to leave the backend unchanged." A backend this call ADDS is created exactly
+        // as `CreateApp` creates one, so it reports `CREATING` until the clock makes it
+        // ready.
+        if let Some(backend) = input.backend.as_ref() {
+            match app.backend.as_mut() {
+                Some(held) => {
+                    held.migrations_directory =
+                        crate::state::stored_migrations_directory(backend);
+                }
+                None => app.backend = Some(crate::state::stored_backend(backend, now)),
+            }
+        }
+        // The app changed at this instant, so that is what every read of it reports as
+        // its last update from here on.
+        app.updated_at = now;
+
+        Ok(UpdateAppOutput {})
     }
+}
+
+/// A 400 `ValidationException` carrying `message` — the MODELED error, so a client
+/// deserializes the shape the model gives it.
+fn invalid(message: String) -> UpdateAppError {
+    UpdateAppErrorModeled::ValidationException(ValidationException { message }).into()
+}
+
+/// The 404 for an app name this service holds no app under.
+fn not_found(message: String) -> UpdateAppError {
+    UpdateAppErrorModeled::ResourceNotFoundException(ResourceNotFoundException { message }).into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> UpdateAppError {
+    UpdateAppErrorModeled::InternalServerException(InternalServerException {
+        message: crate::state::state_unavailable_message(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

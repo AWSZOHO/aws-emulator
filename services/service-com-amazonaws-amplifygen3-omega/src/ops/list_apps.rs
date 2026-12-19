@@ -197,7 +197,7 @@ fn summarise(app: &crate::state::App) -> AppSummary {
         app_arn: app.app_arn.clone(),
         source_config: app.source_config.clone(),
         created_at: crate::state::wire_timestamp(app.created_at),
-        updated_at: app.updated_at.map(crate::state::wire_timestamp),
+        updated_at: Some(crate::state::wire_timestamp(app.updated_at)),
     }
 }
 

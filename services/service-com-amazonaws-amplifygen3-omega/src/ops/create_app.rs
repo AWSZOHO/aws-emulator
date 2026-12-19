@@ -171,6 +171,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.app_name,
             )));
         }
+        // A build setting the model gives `@length(min: 1)` may not arrive with nothing
+        // in it. The boundary validator refuses the empty string itself, but a
+        // constraint written on a structure MEMBER cannot say "not just whitespace", so
+        // that refusal is made here, naming the member it is about.
+        if let Some(member) = input
+            .web
+            .as_ref()
+            .and_then(|web| web.build_config.as_ref())
+            .and_then(crate::state::blank_created_build_setting)
+        {
+            return Err(invalid(crate::state::blank_build_setting_message(member)));
+        }
         // "Specify one entry for each environment": the list is two entries long, and
         // the two environments it describes are the two values of `AppEnvironmentType`,
         // so one entry per value is the only list that describes both.
@@ -238,7 +250,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             waf_configs: Vec::new(),
             tags: crate::state::stored_tags(input.tags.as_ref()),
             created_at,
-            updated_at: None,
+            // Nothing has changed the app since this call created it, so it last
+            // changed when it was created.
+            updated_at: created_at,
             environments,
         };
 
@@ -290,10 +304,11 @@ fn default_environments<Eng: ::std::marker::Send + ::std::marker::Sync + 'static
                     input.source_config.as_ref(),
                     &entry.environment_type,
                 ),
-                // Neither a gradual rollout nor web hosting overrides are part of an
-                // app's default environment settings, and this environment's access logs
-                // are delivered as its own type is created delivering them.
-                gradual_rollout_config: None,
+                // The app's default environment settings name no gradual rollout and no
+                // web hosting overrides, so each environment takes this service's own
+                // defaults for both, and this environment's access logs are delivered as
+                // its own type is created delivering them.
+                gradual_rollout_config: crate::state::stored_gradual_rollout(None),
                 web: crate::state::stored_environment_web(
                     None,
                     crate::state::provisioned_access_log_config(
@@ -315,7 +330,7 @@ fn default_environments<Eng: ::std::marker::Send + ::std::marker::Sync + 'static
                 // its own create or `TagResource` gives it.
                 tags: ::std::collections::BTreeMap::new(),
                 created_at,
-                updated_at: None,
+                updated_at: created_at,
             };
             (environment_name, environment)
         })
