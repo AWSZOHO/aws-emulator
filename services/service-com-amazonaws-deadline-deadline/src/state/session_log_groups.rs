@@ -184,24 +184,54 @@ pub fn open_session_log_stream<Eng: Send + Sync + 'static>(
     session_id: &str,
     at: SystemTime,
 ) -> bool {
+    open_log_stream(
+        engine,
+        region,
+        &super::session_log_group_name(farm_id, queue_id),
+        session_id,
+        at,
+    )
+}
+
+/// Open the log STREAM `stream_name` in the log group `group_name` of this emulator's
+/// CloudWatch Logs, in `region`, as of `at`.
+///
+/// The one place a log STREAM this service advertises is created, the way [`open_log_group`]
+/// is the one place a group is: every stream it names — a session's own
+/// ([`open_session_log_stream`]) and a worker's ([`super::open_worker_log_stream`]) — is held
+/// by the service that owns log streams, under that service's own record constructor and its
+/// own per-group ceiling.
+///
+/// `true` once the group holds the stream, and for an emulator with no CloudWatch Logs store
+/// to open one in; `false` when the group itself is not there, or when it already holds as
+/// many streams as that service may hold, in which case nothing is claimed.
+///
+/// Idempotent: a stream already under that name is left exactly as it is, events included, so
+/// a destination opened again is the same destination with the same history.
+pub fn open_log_stream<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    group_name: &str,
+    stream_name: &str,
+    at: SystemTime,
+) -> bool {
     let Some(state) = logs::service_state(engine) else {
         return true;
     };
-    let name = super::session_log_group_name(farm_id, queue_id);
     let created_at = epoch_millis(at);
     let mut store = state.lock();
-    let Some(group) = store.log_groups.get_mut(&name) else {
+    let Some(group) = store.log_groups.get_mut(group_name) else {
         return false;
     };
-    if group.streams.contains_key(session_id) {
+    if group.streams.contains_key(stream_name) {
         return true;
     }
     if group.streams.len() >= logs::MAX_STREAMS_PER_GROUP {
         return false;
     }
     group.streams.insert(
-        session_id.to_string(),
-        logs::LogStreamRecord::new(region, &name, session_id, created_at),
+        stream_name.to_string(),
+        logs::LogStreamRecord::new(region, group_name, stream_name, created_at),
     );
     true
 }

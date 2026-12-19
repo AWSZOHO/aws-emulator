@@ -11,11 +11,13 @@
 //! does ([`super::Session::log_configuration`]).
 //!
 //! The group is opened where CloudWatch Logs holds every log group the moment the fleet
-//! exists, exactly as a queue's session group is (`super::session_log_groups`): a
-//! destination this service advertises and that service does not hold would fail a reader
-//! at the first step of the documented path. Nothing is WRITTEN into it — this emulator
-//! runs no worker agent, so a worker reports where its logs would go and never that any
-//! were collected.
+//! exists, exactly as a queue's session group is (`super::session_log_groups`), and the
+//! worker's own STREAM in it the moment the worker is registered ([`open_worker_log_stream`]):
+//! a destination this service advertises and that service does not hold would fail a reader —
+//! or the worker's own agent, writing with the credentials this service vends it — at the
+//! first step of the documented path. Nothing is WRITTEN into it — this emulator runs no
+//! worker agent, so a worker reports where its logs go and never that any were collected by
+//! anything other than a writer of that stream.
 
 use ::std::time::SystemTime;
 
@@ -46,6 +48,45 @@ pub fn open_fleet_log_group<Eng: Send + Sync + 'static>(
         engine,
         region,
         &worker_log_group_name(farm_id, fleet_id),
+        at,
+    )
+}
+
+/// Open the log STREAM the worker `worker_id` of the fleet `fleet_id` of the farm `farm_id`
+/// writes to, in `region`, as of `at` — the side effect registering that worker owes.
+///
+/// A worker's `log` names a stream a CLIENT then reads, and the worker's own agent writes,
+/// through CloudWatch Logs with the credentials this service vends it
+/// (`AssumeFleetRoleForWorker`), so the stream has to BE there from the moment the worker is
+/// registered, exactly as the group has to be there from the moment the fleet is created
+/// ([`open_fleet_log_group`]) and for the same reason: a destination this service advertises
+/// and CloudWatch Logs does not hold leaves that writer and that reader with
+/// `ResourceNotFoundException` at the first step of the documented path. Nothing is WRITTEN
+/// into it — this emulator runs no worker agent, so the events it holds are what the agent
+/// or a client puts there.
+///
+/// Idempotent, through the one stream opener this service creates every stream with
+/// ([`super::open_log_stream`]): a worker that stopped and started again is still the worker
+/// that was given this destination, so re-opening it keeps the one stream and every event
+/// already in it rather than minting a second.
+///
+/// `true` once the fleet's group holds the stream, including when it already held it, and
+/// for an emulator with no CloudWatch Logs store to open one in; `false` when the group is
+/// not there or holds as many streams as that service may, and nothing is claimed in that
+/// case.
+pub fn open_worker_log_stream<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    farm_id: &str,
+    fleet_id: &str,
+    worker_id: &str,
+    at: SystemTime,
+) -> bool {
+    super::open_log_stream(
+        engine,
+        region,
+        &worker_log_group_name(farm_id, fleet_id),
+        worker_id,
         at,
     )
 }

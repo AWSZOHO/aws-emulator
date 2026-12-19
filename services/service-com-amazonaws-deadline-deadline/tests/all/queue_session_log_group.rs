@@ -44,7 +44,7 @@ pub(crate) const DEADLINE_LOG_GROUP_PREFIX: &str = "/aws/deadline/";
 /// One CloudWatch Logs call through the same router, the way a client makes it: awsJson1_1
 /// over `POST /` with the operation in `x-amz-target`, routed by the `logs` signing name
 /// in the SigV4 credential scope.
-async fn logs_call(emulator: &Emulator, operation: &str, body: &Value) -> (u16, Value) {
+pub(crate) async fn logs_call(emulator: &Emulator, operation: &str, body: &Value) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -97,6 +97,28 @@ pub(crate) async fn group_names(emulator: &Emulator, case: &str, prefix: &str) -
             group["logGroupName"]
                 .as_str()
                 .unwrap_or_else(|| panic!("case {case:?}: a group must be named, got {group}"))
+                .to_string()
+        })
+        .collect()
+}
+
+/// The names of the streams CloudWatch Logs holds in the log group `group`.
+pub(crate) async fn stream_names(emulator: &Emulator, case: &str, group: &str) -> Vec<String> {
+    let answer = logs_ok(
+        emulator,
+        case,
+        "DescribeLogStreams",
+        &json!({"logGroupName": group}),
+    )
+    .await;
+    answer["logStreams"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a logStreams list, got {answer}"))
+        .iter()
+        .map(|stream| {
+            stream["logStreamName"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: a stream must be named, got {stream}"))
                 .to_string()
         })
         .collect()

@@ -25,7 +25,7 @@ use service_com_amazonaws_deadline_deadline::state as deadline_state;
 use crate::farm_queue_job::{string_at, Emulator};
 use crate::fleet::{create_fleet_path, customer_managed, get_fleet_path, ROLE_ARN};
 use crate::queue_session_log_group::{
-    group_names, logs_ok, now_ms, only_group, DEADLINE_LOG_GROUP_PREFIX,
+    group_names, logs_call, logs_ok, now_ms, only_group, DEADLINE_LOG_GROUP_PREFIX,
 };
 use crate::update_worker::capabilities;
 use crate::worker::{create_worker, create_worker_path, expected_worker_log, get_worker_path};
@@ -255,8 +255,10 @@ async fn every_read_of_a_worker_names_the_group_its_fleet_opened() {
              got {listed}"
         );
 
-        // The group this service advertises serves the client path for those logs: create
-        // the stream the destination names, write the agent's events, read them back.
+        // The group this service advertises serves the client path for those logs: the stream
+        // the destination names is already there — the worker's registration opened it, the
+        // rule the `worker_log_stream` suite owns — so the agent's own write needs no create
+        // of its own, and a client creating it again is told it already exists.
         let stream = want["options"]["logStreamName"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: the destination must name a stream"))
@@ -265,13 +267,17 @@ async fn every_read_of_a_worker_names_the_group_its_fleet_opened() {
             stream, worker_id,
             "case {case:?}: expected the stream to be named for the worker"
         );
-        logs_ok(
+        let (status, answer) = logs_call(
             &emulator,
-            case,
             "CreateLogStream",
             &json!({"logGroupName": group, "logStreamName": stream}),
         )
         .await;
+        assert_eq!(
+            (status, answer["__type"].as_str()),
+            (400, Some("ResourceAlreadyExistsException")),
+            "case {case:?}: expected the worker's own stream to be there already, got {answer}"
+        );
         let base = now_ms();
         let events: Vec<Value> = messages
             .iter()

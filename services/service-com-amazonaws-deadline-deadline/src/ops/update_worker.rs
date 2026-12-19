@@ -156,6 +156,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The Region the request was signed for is the Region of the log destination this
+        // answer names (`crate::state::request_region`): a question about the request, so it
+        // is read whichever way this call then goes.
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateWorkerErrorModeled::InternalServerErrorException(
                 crate::state::state_unavailable(),
@@ -285,9 +289,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !bringing_the_worker_up {
             return Ok(UpdateWorkerOutput::default());
         }
+        let log = worker.log_configuration();
+
+        // The destination this answer names is the one the agent then WRITES to, with the
+        // credentials this service vends it, so the stream is opened where CloudWatch Logs
+        // holds it before it is named — a destination this service advertises and that
+        // service does not hold would refuse that agent at the first step of the path. The
+        // open is idempotent (`crate::state::open_worker_log_stream`): a worker that stopped
+        // and started again is still the worker that was given this destination, so it keeps
+        // the one stream and every event already in it. Decided under this store's guard,
+        // beside the start it is recording; the destination's store is the only other one
+        // taken, the way this worker's registration opened the same stream.
+        if !crate::state::open_worker_log_stream(
+            &*self.engine,
+            &region,
+            &input.farm_id,
+            &input.fleet_id,
+            &input.worker_id,
+            ::std::time::SystemTime::now(),
+        ) {
+            ::tracing::warn!(
+                farm_id = %input.farm_id,
+                fleet_id = %input.fleet_id,
+                worker_id = %input.worker_id,
+                "the log stream this worker's agent writes to could not be opened in this \
+                 emulator's CloudWatch Logs"
+            );
+        }
 
         Ok(UpdateWorkerOutput {
-            log: Some(worker.log_configuration()),
+            log: Some(log),
             host_configuration,
         })
     }

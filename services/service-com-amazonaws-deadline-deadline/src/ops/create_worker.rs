@@ -200,6 +200,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this worker is stored under is reached exactly once.
         let worker_id = store.mint_id("worker");
         let created_by = crate::state::caller_principal(&*self.engine, ctx);
+        // One instant for the worker and for the log stream its agent publishes to, so the
+        // registration and the destination it owes are dated together.
+        let created_at = ::std::time::SystemTime::now();
 
         // A worker joins a fleet of a farm, so an unheld farm or an unheld fleet is a 404
         // naming the level that is missing, and nothing is registered.
@@ -258,7 +261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // reports what the host can do, through `UpdateWorker`.
                 capabilities: None,
                 tags: input.tags.unwrap_or_default(),
-                created_at: ::std::time::SystemTime::now(),
+                created_at,
                 created_by,
                 updated_at: None,
                 updated_by: None,
@@ -269,6 +272,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         if let Some(key) = token {
             store.remember_resource(key, &worker_id);
+        }
+
+        // A registered worker's agent publishes to a stream of its own under its fleet's log
+        // group, and that is the destination every read of the worker reports, so the stream
+        // is opened where CloudWatch Logs holds it the moment the worker exists — a
+        // destination this service advertises and that service does not hold would refuse the
+        // worker's own agent, writing with the credentials this service vends it, at the first
+        // step of the path. Decided under this store's guard, beside the worker itself; the
+        // destination's store is the only other one taken, the way the fleet's own group is
+        // opened (`crate::state::open_worker_log_stream`).
+        if !crate::state::open_worker_log_stream(
+            &*self.engine,
+            &region,
+            &input.farm_id,
+            &input.fleet_id,
+            &worker_id,
+            created_at,
+        ) {
+            ::tracing::warn!(
+                farm_id = %input.farm_id,
+                fleet_id = %input.fleet_id,
+                worker_id = %worker_id,
+                "the log stream this worker's agent writes to could not be opened in this \
+                 emulator's CloudWatch Logs"
+            );
         }
 
         // The answer names the worker that was registered and the ARN that addresses it,
