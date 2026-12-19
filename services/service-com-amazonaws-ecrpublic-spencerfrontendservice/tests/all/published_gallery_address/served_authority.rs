@@ -136,7 +136,11 @@ fn emulator_served_at(served: Option<&str>) -> MultiServiceRouter {
 }
 
 /// The string at `path` of `body` — an object member by name, a list element by index.
-fn string_at(case: &str, body: &Value, path: &[&str]) -> String {
+///
+/// `pub(super)` so the sibling module that dials the published authority
+/// (`super::dialled_authority`) reads a response by the same reading rather than keeping a
+/// second copy of it.
+pub(super) fn string_at(case: &str, body: &Value, path: &[&str]) -> String {
     let mut value = body;
     for step in path {
         value = match step.parse::<usize>() {
@@ -154,7 +158,15 @@ fn string_at(case: &str, body: &Value, path: &[&str]) -> String {
 /// carrying nothing of the registry's identity and nothing of AWS's own hosts — that it is
 /// `published`, the address this emulator is served at, and that the path behind it is
 /// `expected_path`.
-fn assert_served_authority_shape(case: &str, uri: &str, published: &str, expected_path: &str) {
+///
+/// `pub(super)` so the sibling module that goes on to DIAL that authority
+/// (`super::dialled_authority`) judges its shape by this one reading.
+pub(super) fn assert_served_authority_shape(
+    case: &str,
+    uri: &str,
+    published: &str,
+    expected_path: &str,
+) {
     let (authority, path) = uri
         .split_once('/')
         .unwrap_or_else(|| panic!("case {case:?}: {uri:?} names no path"));

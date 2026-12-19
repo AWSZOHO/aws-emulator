@@ -56,7 +56,11 @@ fn raw_get(port: u16, path: &str) -> Vec<u8> {
 /// image payload is not text, so the split is over the BYTES: decoding the whole answer as
 /// UTF-8 would rewrite the very bytes this probe is about. The head's own bytes are kept as
 /// received, because the SPELLING of a field name is what half of this probe is about.
-fn head_and_body(answer: &[u8], case: &str) -> (String, Vec<u8>) {
+///
+/// `pub(crate)` so the suite that dials the published gallery authority
+/// (`crate::published_gallery_address::dialled_authority`) reads a socket's answer by this one
+/// reading rather than keeping a second copy of the framing.
+pub(crate) fn head_and_body(answer: &[u8], case: &str) -> (String, Vec<u8>) {
     let separator = b"\r\n\r\n";
     let at = answer
         .windows(separator.len())

@@ -86,6 +86,12 @@ mod served_authority;
 #[path = "published_gallery_address/universal_prefix.rs"]
 mod universal_prefix;
 
+/// The same authority judged the way a CUSTOMER judges it — by resolving the name it was
+/// handed and opening a connection to it, on an emulator served on a real socket: a child
+/// module of this suite for the same reason `served_endpoint` is one.
+#[path = "published_gallery_address/dialled_authority.rs"]
+mod dialled_authority;
+
 /// The address this emulator is SERVED at in most of this suite: the base a call that reached
 /// it on no usable endpoint of its own is told to come back to. What is published follows it —
 /// a separate test serves one emulator per form of that address and asserts so.

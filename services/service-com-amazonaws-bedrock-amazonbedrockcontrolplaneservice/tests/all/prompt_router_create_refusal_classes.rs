@@ -142,8 +142,8 @@ async fn custom_arns(emu: &Emulator) -> Vec<String> {
 #[tokio::test]
 async fn each_refused_create_states_the_sentence_its_fault_belongs_to() {
     // One row per fault the operation refuses a well-formed create for, then one per
-    // combination of a value fault with the collision — the rows that say which class wins
-    // when a request carries both.
+    // combination of a value fault with the collision — the rows that say which fault is
+    // reported when a request carries both.
     let rows = [
         Row {
             case: "a value the step does not admit",
@@ -247,7 +247,7 @@ async fn each_refused_create_states_the_sentence_its_fault_belongs_to() {
             ),
         }
 
-        // Whichever class it was, the refusal wrote nothing: the router holding the name
+        // Whichever fault it reported, the refusal wrote nothing: the router holding the name
         // reports exactly what it was created with, member for member.
         let after = get(&emu, &held_arn).await;
         assert_eq!(
