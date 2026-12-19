@@ -51,3 +51,38 @@ Replay summary for this run: trace_set simparity-wire-aws-v1, emulator_up true, 
 Replay trace set simparity-wire-aws-v1 against the emulator and inspect the two steps below; both must be re-replayed and must pass before this issue is closed.
 (1) glue-data-quality-ruleset-evaluation-run-cancel-and-recancel#task#9 — call StartDataQualityRulesetEvaluationRun with a valid DataSource, Role and RulesetNames, and compare the issued form of $.RunId against the recorded shape (the emulator returns 'dqrun-' + 32 lowercase hex).
 (2) glue-workflow-trigger-lifecycle#task#7 — create a workflow with triggers/jobs, then call GetWorkflow with IncludeGraph=true and compare the issued form of $.Workflow.Graph.Nodes[*].UniqueId and $.Workflow.Graph.Edges[*].SourceId/DestinationId against the recorded shape (the emulator returns bare 32-char lowercase hex digests).
+
+## Resolution
+
+Both causes are DECLINED, and the rule each one is about is now pinned end to end.
+
+Cause 1, the ruleset evaluation `RunId`, and cause 2, the workflow graph `Node$UniqueId` with the
+`Edge$SourceId`/`DestinationId` that reference it, are values the SERVICE generates per creation.
+Neither member's shape fixes a form (`HashString` and `NameString`, length and a printable-character
+class, no pattern), so what is left to require of such a value are its invariants, and the service
+holds all of them: the id is minted when the record is created or the node enters the graph, stored
+with it, reported unchanged by every later read (the single read and the batch read of a run alike),
+unique among the records or nodes of its scope, opaque — nothing of the request that created it can
+be read out of it — and it is the handle every later call addresses that record by. The run id
+additionally carries the one grammar the service's OWN recorded refusal states for it
+(`Invalid RunId: must start with 'dqrun-'`), so a minted id is never one the reads reject.
+
+The recorded assertion accepts no issued form this service composes, which is why neither cause is a
+form this fix could reach: for the run id, `dqrun-` over 32 lowercase hexadecimal characters (in
+place today), over 64, and a v4 UUID were each replayed by the closed report
+20261209T190429Z-glue-mints-pagination-tokens-run-ids-graph-node.md and diverged identically; for
+the graph node ids, ten forms — the component-derived `<type>_<name>`, the bare component name, an
+upper-cased `<TYPE>_<name>`, a 16-, 32- and 64-hex digest, a v4 UUID, the component's Glue ARN, a
+`wnode-`-prefixed digest, a `<workflow>_<name>` composition and a per-graph ordinal — were replayed
+by 20261130T033634Z-glue-3-net-new-causes-read-responses-carry.md and diverged identically. The
+replay withholds the recorded values and compares them literally, so what the fixture pins is one
+environment's generated digits, which no rule reproduces.
+
+Pinned by `tests/all/generated_identifier_form.rs`: the suite already held the graph-node half (a
+node is addressed by the id the workflow assigned it, the edges reference exactly those ids, two
+reads of an unchanged graph agree, and a node placed again is a new node with an id of its own), and
+this round adds the run half — a table of starts differing in which `DataSource` member carries the
+table, how many rulesets the start evaluates and which optional members it names, each asserting the
+minted `RunId`'s grammar, its uniqueness, that both reads of the run report it under that id, that
+nothing of the start can be read out of it, and that the same start made again is another run with
+an id of its own.
