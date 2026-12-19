@@ -181,7 +181,7 @@ pub(super) async fn disassociate_cluster_capacity_providers(
     }
 }
 
-/// Whether Amazon ECS has finished applying the association.
+/// Whether Amazon ECS has finished applying the capacity-provider configuration of a cluster.
 ///
 /// `Cluster$attachmentsStatus` is [`ATTACHMENTS_UPDATE_IN_PROGRESS`] while "the available
 /// capacity or capacity providers are updating", and that service brings the cluster out of it
@@ -190,6 +190,12 @@ pub(super) async fn disassociate_cluster_capacity_providers(
 /// ("cluster attachments must be in UPDATE_COMPLETE or UPDATE_FAILED state before they can be
 /// updated"). [`ATTACHMENTS_UPDATE_FAILED`] is an update nothing will finish, and a cluster that
 /// read no longer holds is one nothing is going to associate anything with.
+///
+/// This is the readiness of the ASSOCIATION and of a CLUSTER that declares its providers itself
+/// alike: `CreateCluster` takes the same two lists and leaves the same update in flight, so both
+/// resources are held open on the same read of the same cluster
+/// ([`Provisioner::readiness`]). A cluster the declaration associated nothing with reports no
+/// attachments status at all, which is an association settled.
 pub(super) async fn cluster_capacity_providers_readiness(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,

@@ -481,6 +481,24 @@ impl Provisioner {
             Self::EcsClusterCapacityProviderAssociations => {
                 cluster_capacity_providers_readiness(ctx, region, physical_resource_id).await
             }
+            // A cluster whose own declaration associates capacity providers starts that very
+            // same update: `CreateCluster` takes `capacityProviders` and
+            // `defaultCapacityProviderStrategy` ([`application_services::ECS_CLUSTER_MEMBERS`]),
+            // and "when using a capacity provider with a cluster, the capacity provider and
+            // associated resources are returned as cluster attachments" — so the create leaves
+            // the cluster's attachments `UPDATE_IN_PROGRESS`, the state in which Amazon ECS
+            // refuses every further mutation of that cluster, its own `DeleteCluster` included
+            // ("cluster attachments must be in UPDATE_COMPLETE or UPDATE_FAILED state before
+            // they can be updated"). The resource is therefore held open until that service
+            // reports the update finished, exactly as the association resource is — the same
+            // read, because it is the same update
+            // ([`ecs_cluster_capacity_providers::cluster_capacity_providers_readiness`]). A
+            // cluster declared with no capacity providers has no such update to wait for and
+            // reports no attachments status at all, which that read answers ready without a
+            // wait.
+            Self::EcsCluster => {
+                cluster_capacity_providers_readiness(ctx, region, physical_resource_id).await
+            }
             // `CreateGraph` answers the graph `CREATING` — a graph serves no query and
             // publishes no endpoint in it — and `CreateGraphSnapshot` answers the snapshot
             // `CREATING`, in which there is nothing to restore from, so each resource is held

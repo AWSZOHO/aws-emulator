@@ -17,6 +17,16 @@
 //! configuration removed as its call answered went on to delete the cluster and had that delete
 //! refused, so the stack's deletion failed on a resource nothing was wrong with.
 //!
+//! The same rule on the CREATE side: **a resource whose create the owning service only STARTS —
+//! leaving a transient state that service's own read reports — is not created until that read
+//! says it is.** That configuration is applied on its own clock whichever resource declares it,
+//! so a cluster whose own properties associate the providers is in that very state when
+//! `CreateCluster` answers; a stack that reported such a cluster created straight away went on
+//! to deploy, be read as complete and then torn down with the update still in flight, and the
+//! `DeleteCluster` of its own teardown was refused as "an update already in flight" — the same
+//! failure, reached by how fast the host paced the walk rather than by anything being wrong.
+//! Both halves are asserted below, for every shape the configuration is declared in.
+//!
 //! Four crates have to agree for the teardown to converge — CloudFormation drives it, Amazon ECS
 //! owns the cluster, the provider, the revision and the service, Amazon EC2 Auto Scaling owns the
 //! group the provider binds onto and Amazon EC2 the network underneath — so this leg lives here,
@@ -250,6 +260,30 @@ fn reported_status(answer: &Value, listed: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// `Cluster$attachmentsStatus` while the cluster's capacity-provider configuration is still
+/// being applied — the member's doc: "UPDATE_IN_PROGRESS: The available capacity providers for
+/// the cluster are updating" — which is the state Amazon ECS refuses every further mutation of
+/// that cluster in, its own `DeleteCluster` included.
+const ATTACHMENTS_UPDATE_IN_PROGRESS: &str = "UPDATE_IN_PROGRESS";
+
+/// How Amazon ECS reports the cluster `cluster`'s capacity-provider configuration right now:
+/// `Cluster$attachmentsStatus`, which `DescribeClusters` reports only for a read that ASKS for
+/// the cluster's attachments (`ClusterField$ATTACHMENTS`), and `None` for a cluster it reports
+/// no such status for at all.
+async fn attachments_status(router: &MultiServiceRouter, cluster: &str) -> Option<String> {
+    let (_, answered) = ecs(
+        router,
+        "DescribeClusters",
+        &json!({ "clusters": [cluster], "include": ["ATTACHMENTS"] }),
+    )
+    .await;
+    answered["clusters"]
+        .as_array()
+        .and_then(|entries| entries.first())
+        .and_then(|entry| entry["attachmentsStatus"].as_str())
+        .map(str::to_string)
+}
+
 /// One row of the table: the shape the estate's capacity-provider configuration takes.
 struct Row {
     case: &'static str,
@@ -449,6 +483,13 @@ async fn an_ecs_on_ec2_estates_teardown_reaches_its_end() {
             default_strategy: false,
             own_resource: false,
         },
+        Row {
+            case: "two providers and a default strategy declared on the cluster itself",
+            stack: "nrt-estate-on-cluster-two",
+            providers: 2,
+            default_strategy: true,
+            own_resource: false,
+        },
     ];
 
     for row in rows {
@@ -499,6 +540,23 @@ async fn an_ecs_on_ec2_estates_teardown_reaches_its_end() {
             .unwrap_or_else(|| {
                 panic!("case {case:?}: no CapacityProviderName output in {described}")
             });
+
+        // THE RULE on the CREATE side: a resource whose create leaves the service that owns it
+        // reporting a transient state — one that service refuses every further mutation of the
+        // resource in — is not reported created until that service's own read says the state is
+        // over. The estate's cluster is created WITH a capacity-provider configuration wherever
+        // the declaration puts it, and Amazon ECS applies that configuration on its own clock
+        // (`Cluster$attachmentsStatus` `UPDATE_IN_PROGRESS`, in which "cluster attachments must
+        // be in UPDATE_COMPLETE or UPDATE_FAILED state before they can be updated"), so a stack
+        // that reports the estate deployed has it applied and nothing of that cluster is refused
+        // as an update already in flight — which is what the teardown below then asks of it.
+        let applied = attachments_status(&router, &cluster).await;
+        assert_ne!(
+            applied.as_deref(),
+            Some(ATTACHMENTS_UPDATE_IN_PROGRESS),
+            "case {case:?}: expected the deployed cluster {cluster} to have its \
+             capacity-provider configuration applied, got attachmentsStatus {applied:?}"
+        );
 
         let (status, body) =
             cloudformation(&router, "DeleteStack", &[("StackName", row.stack)]).await;
