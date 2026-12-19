@@ -174,6 +174,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )?),
                     None => None,
                 },
+                // "Eligible accounts can set the action mode for recommendations":
+                // the account states which mode it wants, so the stored value is the
+                // one the request carried, and an account that has stated none holds
+                // nothing here rather than the documented default of `MANUAL`.
+                action_mode: match guardian.action_mode {
+                    Some(mode) => Some(enum_value(
+                        "ActionMode",
+                        mode,
+                        RECOMMENDATION_ACTION_MODE_VALUES,
+                    )?),
+                    None => None,
+                },
             }),
             None => None,
         };

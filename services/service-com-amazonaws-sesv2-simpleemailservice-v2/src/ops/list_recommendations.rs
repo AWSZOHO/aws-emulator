@@ -267,6 +267,10 @@ const STATUS: &str = "STATUS";
 /// about.
 const RESOURCE_ARN: &str = "RESOURCE_ARN";
 
+/// `ListRecommendationsFilterKey$VITAL`: filter by "the deliverability category that the
+/// recommendation concerns".
+const VITAL: &str = "VITAL";
+
 /// The `ListRecommendationsFilter` a request carried, resolved to the recommendation
 /// members it constrains.
 ///
@@ -289,6 +293,8 @@ struct RecommendationFilter {
     status: Option<String>,
     /// `RESOURCE_ARN`, the ARN of one resource of this service.
     resource_arn: Option<String>,
+    /// `VITAL`, a `HealthVitalName`.
+    vital: Option<String>,
 }
 
 impl RecommendationFilter {
@@ -330,6 +336,10 @@ impl RecommendationFilter {
                     }
                     resolved.resource_arn = Some(value.clone());
                 }
+                VITAL => {
+                    resolved.vital =
+                        Some(filter_value(VITAL, value, HEALTH_VITAL_NAME_VALUES)?);
+                }
                 // The keys are a modelled enum, so a key outside the value set is
                 // refused at the request boundary before this runs; the branch is named
                 // anyway, so a key added to the enum without a branch of its own is
@@ -354,6 +364,7 @@ impl RecommendationFilter {
         member_is(&recommendation.r#type, &self.recommendation_type)
             && member_is(&recommendation.impact, &self.impact)
             && member_is(&recommendation.status, &self.status)
+            && member_is(&recommendation.vital, &self.vital)
             && self.resource_arn.as_deref().is_none_or(|wanted| {
                 // The ARN has to name a resource THIS call can reach before it can name
                 // one of the listing's: an ARN of another account or another Region

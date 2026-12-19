@@ -24,6 +24,7 @@ pub struct CreateConfigurationSetInput {
     pub vdm_options: Option<VdmOptions>,
     pub archiving_options: Option<ArchivingOptions>,
     pub message_security_options: Option<MessageSecurityOptions>,
+    pub contact_list_options: Option<ContactListOptions>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sesv2#CreateConfigurationSetResponse")]

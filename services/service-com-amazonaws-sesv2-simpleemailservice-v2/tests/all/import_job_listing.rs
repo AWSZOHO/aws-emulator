@@ -217,6 +217,9 @@ impl JobRow {
                 contact_list_destination: Some(ContactListDestination {
                     contact_list_name: name.to_string(),
                     contact_list_import_action: self.action.to_string(),
+                    // The create stated no email address validation for the import, so the
+                    // stored destination carries none.
+                    email_address_validation: None,
                 }),
             },
             None => ImportDestination {

@@ -29,5 +29,7 @@ pub struct GetContactOutput {
     pub attributes_data: Option<String>,
     pub created_timestamp: Option<::aws_smithy_types::DateTime>,
     pub last_updated_timestamp: Option<::aws_smithy_types::DateTime>,
+    pub contact_expiry_time: Option<::aws_smithy_types::DateTime>,
+    pub default_subscription_status: Option<String>,
 }
 

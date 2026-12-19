@@ -152,7 +152,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let name = input.contact_list_name;
-        let store = state.lock();
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // A read reports where the list stands, and a contact Amazon SES was to delete at
+        // its `ContactExpiryTime` is part of what it reports: the deletion was owed at this
+        // instant whether or not anybody called.
+        store.settle(now);
         let Some(record) = store.contact_lists.get(&name) else {
             return Err(GetContactListErrorModeled::NotFoundException(NotFoundException {
                 message: Some(crate::state::contact_list_not_found(&name)),
@@ -174,6 +179,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // no tag is read back with an EMPTY `Tags` list rather than no member at all,
             // as every read of a taggable resource of this service reports one.
             tags: Some(record.tag_list()),
+            // The schema the list declares, with each attribute's status as it stands at
+            // this instant: a list that declares none carries no member at all.
+            attributes_schema_details: record.attributes_schema_details(now),
         })
     }
 }

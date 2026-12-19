@@ -35,6 +35,12 @@ pub struct TooManyRequestsException {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.sesv2#InternalServiceErrorException")]
+#[derive(Debug, Clone, Default)]
+pub struct InternalServiceErrorException {
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.sesv2#TrackingOptions")]
 #[derive(Debug, Clone, Default)]
 pub struct TrackingOptions {
@@ -158,6 +164,26 @@ pub struct SmimeSigningScheme {
     pub signature_format: Option<String>,
 }
 
+#[smithy_macros::smithy(union_for = "com.amazonaws.sesv2#ContactListOptions")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum ContactListOptions {
+    NoContactListOptions(NoContactListOptions),
+    ListManagementOptions(ConfigurationSetListManagementOptions),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sesv2#NoContactListOptions")]
+#[derive(Debug, Clone, Default)]
+pub struct NoContactListOptions {
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sesv2#ConfigurationSetListManagementOptions")]
+#[derive(Debug, Clone, Default)]
+pub struct ConfigurationSetListManagementOptions {
+    pub contact_list_name: String,
+    pub topic_name: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.sesv2#ConcurrentModificationException")]
 #[derive(Debug, Clone, Default)]
 pub struct ConcurrentModificationException {
@@ -235,6 +261,7 @@ pub struct Topic {
     pub display_name: String,
     pub description: Option<String>,
     pub default_subscription_status: String,
+    pub subscription_management: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sesv2#EmailContent")]
@@ -429,6 +456,14 @@ pub struct SuppressionListDestination {
 pub struct ContactListDestination {
     pub contact_list_name: String,
     pub contact_list_import_action: String,
+    pub email_address_validation: Option<EmailAddressValidation>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sesv2#EmailAddressValidation")]
+#[derive(Debug, Clone, Default)]
+pub struct EmailAddressValidation {
+    pub status: String,
+    pub confidence_verdict_threshold: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sesv2#ImportDataSource")]
@@ -469,6 +504,7 @@ pub struct DashboardAttributes {
 #[derive(Debug, Clone, Default)]
 pub struct GuardianAttributes {
     pub optimized_shared_delivery: Option<String>,
+    pub action_mode: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sesv2#DedicatedIp")]
@@ -614,6 +650,38 @@ pub const BULK_EMAIL_STATUS_VALUES: &[&str] = &["ACCOUNT_DAILY_QUOTA_EXCEEDED", 
 pub const CONFIGURATION_SET_FILTER_KEY_VALUES: &[&str] = &["CONFIGURATION_SET_NAME_CONTAINS"];
 
 
+/// The values `ContactAttributeBooleanOperator` accepts on the wire.
+pub const CONTACT_ATTRIBUTE_BOOLEAN_OPERATOR_VALUES: &[&str] = &["IS_FALSE", "IS_TRUE"];
+
+
+/// The values `ContactAttributeDateOperator` accepts on the wire.
+pub const CONTACT_ATTRIBUTE_DATE_OPERATOR_VALUES: &[&str] = &["AFTER", "BEFORE"];
+
+
+/// The values `ContactAttributeExistenceOperator` accepts on the wire.
+pub const CONTACT_ATTRIBUTE_EXISTENCE_OPERATOR_VALUES: &[&str] = &["EXISTS", "NOT_EXISTS"];
+
+
+/// The values `ContactAttributeLogicalOperator` accepts on the wire.
+pub const CONTACT_ATTRIBUTE_LOGICAL_OPERATOR_VALUES: &[&str] = &["AND", "OR"];
+
+
+/// The values `ContactAttributeNumberOperator` accepts on the wire.
+pub const CONTACT_ATTRIBUTE_NUMBER_OPERATOR_VALUES: &[&str] = &["EQUALS", "GREATER_THAN", "GREATER_THAN_OR_EQUAL", "LESS_THAN", "LESS_THAN_OR_EQUAL", "NOT_EQUALS"];
+
+
+/// The values `ContactAttributeStringOperator` accepts on the wire.
+pub const CONTACT_ATTRIBUTE_STRING_OPERATOR_VALUES: &[&str] = &["CONTAINS", "EQUALS", "NOT_CONTAINS", "NOT_EQUALS"];
+
+
+/// The values `ContactAttributeType` accepts on the wire.
+pub const CONTACT_ATTRIBUTE_TYPE_VALUES: &[&str] = &["BOOLEAN", "DATE", "NUMBER", "STRING"];
+
+
+/// The values `ContactAttributesSchemaStatus` accepts on the wire.
+pub const CONTACT_ATTRIBUTES_SCHEMA_STATUS_VALUES: &[&str] = &["ACTIVE", "PENDING"];
+
+
 /// The values `ContactLanguage` accepts on the wire.
 pub const CONTACT_LANGUAGE_VALUES: &[&str] = &["EN", "JA"];
 
@@ -624,6 +692,10 @@ pub const CONTACT_LIST_IMPORT_ACTION_VALUES: &[&str] = &["DELETE", "PUT"];
 
 /// The values `DataFormat` accepts on the wire.
 pub const DATA_FORMAT_VALUES: &[&str] = &["CSV", "JSON"];
+
+
+/// The values `DefaultContactSubscriptionStatus` accepts on the wire.
+pub const DEFAULT_CONTACT_SUBSCRIPTION_STATUS_VALUES: &[&str] = &["INHERIT", "OPT_OUT"];
 
 
 /// The values `DeliverabilityDashboardAccountStatus` accepts on the wire.
@@ -654,8 +726,20 @@ pub const DKIM_SIGNING_KEY_LENGTH_VALUES: &[&str] = &["RSA_1024_BIT", "RSA_2048_
 pub const DKIM_STATUS_VALUES: &[&str] = &["FAILED", "NOT_STARTED", "PENDING", "SUCCESS", "TEMPORARY_FAILURE"];
 
 
+/// The values `DnsSetupRecordsOutcome` accepts on the wire.
+pub const DNS_SETUP_RECORDS_OUTCOME_VALUES: &[&str] = &["INCLUDED", "SKIPPED"];
+
+
+/// The values `DnsSetupSkipReason` accepts on the wire.
+pub const DNS_SETUP_SKIP_REASON_VALUES: &[&str] = &["CONFLICT", "EXISTING_RECORD", "EXTERNAL_KEY", "NOT_CONFIGURED"];
+
+
 /// The values `EmailAddressInsightsConfidenceVerdict` accepts on the wire.
 pub const EMAIL_ADDRESS_INSIGHTS_CONFIDENCE_VERDICT_VALUES: &[&str] = &["HIGH", "LOW", "MEDIUM"];
+
+
+/// The values `EmailAddressValidationConfidenceVerdictThreshold` accepts on the wire.
+pub const EMAIL_ADDRESS_VALIDATION_CONFIDENCE_VERDICT_THRESHOLD_VALUES: &[&str] = &["HIGH", "MANAGED", "MEDIUM"];
 
 
 /// The values `EngagementEventType` accepts on the wire.
@@ -672,6 +756,18 @@ pub const EXPORT_SOURCE_TYPE_VALUES: &[&str] = &["MESSAGE_INSIGHTS", "METRICS_DA
 
 /// The values `FeatureStatus` accepts on the wire.
 pub const FEATURE_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `HealthStatus` accepts on the wire.
+pub const HEALTH_STATUS_VALUES: &[&str] = &["DISABLED", "HEALTHY", "INFO", "INSUFFICIENT_DATA", "WARNING"];
+
+
+/// The values `HealthStatusReason` accepts on the wire.
+pub const HEALTH_STATUS_REASON_VALUES: &[&str] = &["NOT_APPLICABLE", "PENDING", "PROBATION", "SHUTDOWN", "STALE"];
+
+
+/// The values `HealthVitalName` accepts on the wire.
+pub const HEALTH_VITAL_NAME_VALUES: &[&str] = &["DELIVERY", "ENGAGEMENT", "READINESS"];
 
 
 /// The values `HttpsPolicy` accepts on the wire.
@@ -699,7 +795,7 @@ pub const JOB_STATUS_VALUES: &[&str] = &["CANCELLED", "COMPLETED", "CREATED", "F
 
 
 /// The values `ListRecommendationsFilterKey` accepts on the wire.
-pub const LIST_RECOMMENDATIONS_FILTER_KEY_VALUES: &[&str] = &["IMPACT", "RESOURCE_ARN", "STATUS", "TYPE"];
+pub const LIST_RECOMMENDATIONS_FILTER_KEY_VALUES: &[&str] = &["IMPACT", "RESOURCE_ARN", "STATUS", "TYPE", "VITAL"];
 
 
 /// The values `ListTenantResourcesFilterKey` accepts on the wire.
@@ -742,12 +838,36 @@ pub const PRICING_PLAN_VALUES: &[&str] = &["ENTERPRISE", "ESSENTIALS", "NONE", "
 pub const QUERY_ERROR_CODE_VALUES: &[&str] = &["ACCESS_DENIED", "INTERNAL_FAILURE"];
 
 
+/// The values `RecommendationActionMode` accepts on the wire.
+pub const RECOMMENDATION_ACTION_MODE_VALUES: &[&str] = &["AUTO", "MANUAL"];
+
+
+/// The values `RecommendationActionReversibility` accepts on the wire.
+pub const RECOMMENDATION_ACTION_REVERSIBILITY_VALUES: &[&str] = &["NOT_REVERSIBLE", "REVERSIBLE"];
+
+
+/// The values `RecommendationActionStatus` accepts on the wire.
+pub const RECOMMENDATION_ACTION_STATUS_VALUES: &[&str] = &["FAILED", "IN_PROGRESS", "PENDING", "SUCCESS"];
+
+
+/// The values `RecommendationActionType` accepts on the wire.
+pub const RECOMMENDATION_ACTION_TYPE_VALUES: &[&str] = &["CUSTOMER_MANAGED", "SES_MANAGED"];
+
+
+/// The values `RecommendationDecision` accepts on the wire.
+pub const RECOMMENDATION_DECISION_VALUES: &[&str] = &["ACCEPTED", "REJECTED", "REVERTED"];
+
+
+/// The values `RecommendationEventType` accepts on the wire.
+pub const RECOMMENDATION_EVENT_TYPE_VALUES: &[&str] = &["ACTION", "EVIDENCE", "OUTCOME"];
+
+
 /// The values `RecommendationImpact` accepts on the wire.
-pub const RECOMMENDATION_IMPACT_VALUES: &[&str] = &["HIGH", "LOW"];
+pub const RECOMMENDATION_IMPACT_VALUES: &[&str] = &["CRITICAL", "HIGH", "LOW", "MEDIUM", "NONE"];
 
 
 /// The values `RecommendationStatus` accepts on the wire.
-pub const RECOMMENDATION_STATUS_VALUES: &[&str] = &["FIXED", "OPEN"];
+pub const RECOMMENDATION_STATUS_VALUES: &[&str] = &["ACCEPTED", "FIXED", "MONITORING", "OPEN", "PENDING_REVIEW", "REJECTED", "REVERTED"];
 
 
 /// The values `RecommendationType` accepts on the wire.
@@ -784,6 +904,10 @@ pub const SHARED_POOL_DELIVERY_MODE_VALUES: &[&str] = &["ACCOUNT", "GLOBAL", "RE
 
 /// The values `SignatureFormat` accepts on the wire.
 pub const SIGNATURE_FORMAT_VALUES: &[&str] = &["DETACHED"];
+
+
+/// The values `SortOrder` accepts on the wire.
+pub const SORT_ORDER_VALUES: &[&str] = &["ASCENDING", "DESCENDING"];
 
 
 /// The values `Status` accepts on the wire.

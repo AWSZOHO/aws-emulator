@@ -65,12 +65,13 @@ type Zones = dns_store::ComAmazonawsRoute53Awsdnsv20130401State;
 pub const DKIM_RECORD_SEARCH_WINDOW: Duration = Duration::from_secs(72 * 60 * 60);
 
 /// The record type an Easy DKIM token is published as: a `CNAME`, as the setup instructions
-/// state ("add the three CNAME records to your domain's DNS configuration").
-const DKIM_RECORD_TYPE: &str = "CNAME";
+/// state ("add the three CNAME records to your domain's DNS configuration"). The type itself
+/// is named once for the whole crate ([`super::CNAME_RECORD_TYPE`]).
+const DKIM_RECORD_TYPE: &str = super::CNAME_RECORD_TYPE;
 
 /// The label the DKIM key records of a domain sit under, from the DKIM standard's
 /// `_domainkey` subdomain, which is where a verifier looks a selector up.
-const DKIM_KEY_LABEL: &str = "_domainkey";
+pub(crate) const DKIM_KEY_LABEL: &str = "_domainkey";
 
 /// The host an Easy DKIM token's CNAME points AT: SES publishes the public key for the
 /// token under this name, so the record's value is `<token>.dkim.amazonses.com`.

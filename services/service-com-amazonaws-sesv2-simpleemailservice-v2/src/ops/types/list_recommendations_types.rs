@@ -36,5 +36,8 @@ pub struct Recommendation {
     pub created_timestamp: Option<::aws_smithy_types::DateTime>,
     pub last_updated_timestamp: Option<::aws_smithy_types::DateTime>,
     pub impact: Option<String>,
+    pub recommendation_id: Option<String>,
+    pub title: Option<String>,
+    pub vital: Option<String>,
 }
 

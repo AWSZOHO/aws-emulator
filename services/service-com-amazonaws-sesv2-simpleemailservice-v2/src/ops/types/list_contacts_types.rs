@@ -18,6 +18,7 @@ pub struct ListContactsInput {
     pub filter: Option<ListContactsFilter>,
     pub page_size: Option<i32>,
     pub next_token: Option<String>,
+    pub attributes_to_get: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sesv2#ListContactsFilter")]
@@ -25,6 +26,7 @@ pub struct ListContactsInput {
 pub struct ListContactsFilter {
     pub filtered_status: Option<String>,
     pub topic_filter: Option<TopicFilter>,
+    pub attribute_filter: Option<ContactAttributeFilter>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sesv2#TopicFilter")]
@@ -32,6 +34,70 @@ pub struct ListContactsFilter {
 pub struct TopicFilter {
     pub topic_name: Option<String>,
     pub use_default_if_preference_unavailable: bool,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sesv2#ContactAttributeFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct ContactAttributeFilter {
+    pub logical_operator: String,
+    pub filter_groups: Vec<ContactAttributeFilterGroup>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sesv2#ContactAttributeFilterGroup")]
+#[derive(Debug, Clone, Default)]
+pub struct ContactAttributeFilterGroup {
+    pub logical_operator: String,
+    pub expressions: Vec<ContactAttributeExpression>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.sesv2#ContactAttributeExpression")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum ContactAttributeExpression {
+    StringExpression(ContactAttributeStringExpression),
+    NumberExpression(ContactAttributeNumberExpression),
+    BooleanExpression(ContactAttributeBooleanExpression),
+    DateExpression(ContactAttributeDateExpression),
+    ExistenceExpression(ContactAttributeExistenceExpression),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sesv2#ContactAttributeStringExpression")]
+#[derive(Debug, Clone, Default)]
+pub struct ContactAttributeStringExpression {
+    pub attribute_name: String,
+    pub operator: String,
+    pub values: Vec<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sesv2#ContactAttributeNumberExpression")]
+#[derive(Debug, Clone, Default)]
+pub struct ContactAttributeNumberExpression {
+    pub attribute_name: String,
+    pub operator: String,
+    pub values: Option<Vec<f64>>,
+    pub value: Option<f64>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sesv2#ContactAttributeBooleanExpression")]
+#[derive(Debug, Clone, Default)]
+pub struct ContactAttributeBooleanExpression {
+    pub attribute_name: String,
+    pub operator: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sesv2#ContactAttributeDateExpression")]
+#[derive(Debug, Clone)]
+pub struct ContactAttributeDateExpression {
+    pub attribute_name: String,
+    pub operator: String,
+    pub value: ::aws_smithy_types::DateTime,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sesv2#ContactAttributeExistenceExpression")]
+#[derive(Debug, Clone, Default)]
+pub struct ContactAttributeExistenceExpression {
+    pub attribute_name: String,
+    pub operator: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sesv2#ListContactsResponse")]
@@ -48,6 +114,9 @@ pub struct Contact {
     pub topic_preferences: Option<Vec<TopicPreference>>,
     pub topic_default_preferences: Option<Vec<TopicPreference>>,
     pub unsubscribe_all: bool,
+    pub attributes_data: Option<String>,
     pub last_updated_timestamp: Option<::aws_smithy_types::DateTime>,
+    pub contact_expiry_time: Option<::aws_smithy_types::DateTime>,
+    pub default_subscription_status: Option<String>,
 }
 

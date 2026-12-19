@@ -24,6 +24,7 @@ pub mod create_contact_types;
 pub mod create_custom_verification_email_template_types;
 pub mod create_dedicated_ip_pool_types;
 pub mod create_deliverability_test_report_types;
+pub mod create_dns_setup_url_types;
 pub mod create_email_identity_policy_types;
 pub mod create_email_identity_types;
 pub mod create_email_template_types;
@@ -65,9 +66,11 @@ pub mod get_email_identity_policies_types;
 pub mod get_email_identity_types;
 pub mod get_email_template_types;
 pub mod get_export_job_types;
+pub mod get_health_types;
 pub mod get_import_job_types;
 pub mod get_message_insights_types;
 pub mod get_multi_region_endpoint_types;
+pub mod get_recommendation_types;
 pub mod get_reputation_entity_types;
 pub mod get_suppressed_destination_types;
 pub mod get_tenant_types;
@@ -84,6 +87,7 @@ pub mod list_email_templates_types;
 pub mod list_export_jobs_types;
 pub mod list_import_jobs_types;
 pub mod list_multi_region_endpoints_types;
+pub mod list_recommendation_events_types;
 pub mod list_recommendations_types;
 pub mod list_reputation_entities_types;
 pub mod list_resource_tenants_types;
@@ -130,6 +134,7 @@ pub mod update_contact_types;
 pub mod update_custom_verification_email_template_types;
 pub mod update_email_identity_policy_types;
 pub mod update_email_template_types;
+pub mod update_recommendation_types;
 pub mod update_reputation_entity_customer_managed_status_types;
 pub mod update_reputation_entity_policy_types;
 
@@ -153,6 +158,8 @@ pub use create_custom_verification_email_template_types::*;
 pub use create_dedicated_ip_pool_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_deliverability_test_report_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_dns_setup_url_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_email_identity_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -236,11 +243,15 @@ pub use get_email_template_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_export_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_health_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_import_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_message_insights_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_multi_region_endpoint_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_recommendation_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_reputation_entity_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -273,6 +284,8 @@ pub use list_export_jobs_types::*;
 pub use list_import_jobs_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_multi_region_endpoints_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_recommendation_events_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_recommendations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -365,6 +378,8 @@ pub use update_custom_verification_email_template_types::*;
 pub use update_email_identity_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_email_template_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_recommendation_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_reputation_entity_customer_managed_status_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

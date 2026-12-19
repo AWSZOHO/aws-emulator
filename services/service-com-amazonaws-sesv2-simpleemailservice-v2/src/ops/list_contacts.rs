@@ -183,7 +183,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let list_name = input.contact_list_name;
-        let store = state.lock();
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // A listing reports where each contact stands, and a deletion Amazon SES owed one
+        // at its `ContactExpiryTime` is part of that.
+        store.settle(now);
         let Some(list) = store.contact_lists.get(&list_name) else {
             return Err(ListContactsErrorModeled::NotFoundException(NotFoundException {
                 message: Some(crate::state::contact_list_not_found(&list_name)),
@@ -191,13 +195,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The attribute filter, where the request carries one: it selects by what the
+        // list's schema declares, so it is read against that schema before any contact is
+        // looked at, and it may not be combined with the subscription filters.
+        let attribute_filter = input
+            .filter
+            .as_ref()
+            .and_then(|filter| filter.attribute_filter.as_ref());
+        if let Some(attribute_filter) = attribute_filter {
+            let combined = input.filter.as_ref().is_some_and(|filter| {
+                filter.filtered_status.is_some() || filter.topic_filter.is_some()
+            });
+            if combined {
+                return Err(bad_request(crate::state::attribute_filter_is_exclusive()));
+            }
+            if let Some(refusal) = crate::state::contact_attribute_filter_refusal(
+                attribute_filter,
+                &list.attributes_schema,
+                now,
+            ) {
+                return Err(bad_request(refusal));
+            }
+        }
+
         // `contacts` is ordered by storage key, so a page is a window over the matching
         // contacts and the resume point is a position in that order — which keeps a token
         // valid even if the contact it names has since been deleted.
         let matching: Vec<(&String, &ContactRecord)> = list
             .contacts
             .iter()
-            .filter(|(_, contact)| matches_filter(list, contact, input.filter.as_ref()))
+            .filter(|(_, contact)| match attribute_filter {
+                Some(attribute_filter) => crate::state::contact_matches_attribute_filter(
+                    attribute_filter,
+                    contact.attributes_data.as_deref(),
+                ),
+                None => matches_filter(list, contact, input.filter.as_ref()),
+            })
             .collect();
         let start = match resume_after.as_deref() {
             None => 0,
@@ -211,7 +244,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let contacts: Vec<Contact> = page
             .iter()
-            .map(|(_, contact)| contact.summary(list))
+            .map(|(_, contact)| contact.summary(list, input.attributes_to_get.as_deref()))
             .collect();
         // A token only when contacts remain behind this page, so a walk terminates.
         let next_token = (page.len() < remaining.len())

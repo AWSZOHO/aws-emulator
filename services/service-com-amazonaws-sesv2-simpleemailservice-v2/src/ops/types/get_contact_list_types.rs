@@ -26,5 +26,13 @@ pub struct GetContactListOutput {
     pub created_timestamp: Option<::aws_smithy_types::DateTime>,
     pub last_updated_timestamp: Option<::aws_smithy_types::DateTime>,
     pub tags: Option<Vec<Tag>>,
+    pub attributes_schema_details: Option<std::collections::HashMap<String, ContactAttributesSchemaDetail>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sesv2#ContactAttributesSchemaDetail")]
+#[derive(Debug, Clone, Default)]
+pub struct ContactAttributesSchemaDetail {
+    pub r#type: String,
+    pub status: String,
 }
 

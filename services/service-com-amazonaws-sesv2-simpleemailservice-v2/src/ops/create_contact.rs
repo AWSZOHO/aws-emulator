@@ -215,11 +215,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
+        // And, for a list that declares a schema, a document that schema admits: the rule
+        // is stated once ([`crate::state::contact_attributes_data_refusal`]) for every
+        // operation that writes attribute data.
+        if let Some(refusal) = input
+            .attributes_data
+            .as_deref()
+            .and_then(|data| crate::state::contact_attributes_data_refusal(data, &list.attributes_schema))
+        {
+            return Err(CreateContactErrorModeled::BadRequestException(BadRequestException {
+                message: Some(refusal),
+            })
+            .into());
+        }
+        // `DefaultSubscriptionStatus` carries a `DefaultContactSubscriptionStatus`, which
+        // the generated input holds as a plain string, so the value set is this handler's
+        // to enforce with the input error the model binds.
+        let default_subscription_status = match input.default_subscription_status {
+            Some(status) => Some(
+                crate::state::modelled_enum_value(
+                    "DefaultSubscriptionStatus",
+                    status,
+                    DEFAULT_CONTACT_SUBSCRIPTION_STATUS_VALUES,
+                )
+                .map_err(|message| {
+                    CreateContactErrorModeled::BadRequestException(BadRequestException {
+                        message: Some(message),
+                    })
+                })?,
+            ),
+            None => None,
+        };
 
         let mut record = ContactRecord::new(&address, now);
         record.topic_preferences = preferences;
         record.unsubscribe_all = input.unsubscribe_all;
         record.attributes_data = input.attributes_data;
+        record.default_subscription_status = default_subscription_status;
+        // What the status and the preferences the contact now carries mean for how long
+        // Amazon SES keeps it.
+        record.refresh_expiry(now);
         list.contacts.insert(key, record);
         // The list itself now holds one more contact, which is a change to the list.
         list.last_updated_at = now;

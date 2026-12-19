@@ -540,6 +540,18 @@ pub struct EmailIdentityRecord {
     /// move to — a verification that failed, was never started, or cannot complete —
     /// so a read of it here does not complete a verification nothing was waiting on.
     pub verification_move_owed: bool,
+    /// The decisions `UpdateRecommendation` recorded on this identity's recommendations,
+    /// keyed by the `RecommendationType` of the finding each was recorded on.
+    ///
+    /// A finding is DERIVED from this record ([`Self::derived_recommendations`]), so the
+    /// decision recorded on it lives on the same record: it is reachable only through the
+    /// finding, and it goes when the identity goes, exactly as the finding does.
+    pub recommendation_decisions: BTreeMap<String, RecommendationDecisionRecord>,
+    /// The DNS setup `CreateDnsSetupUrl` created for this identity, once a request has
+    /// created one: which record sets it asks for and the values the request supplied for
+    /// them ([`DnsSetupRecord`]). The setup URL that call hands out addresses this record,
+    /// so what a caller reviews at its DNS provider is what the request asked for.
+    pub dns_setup: Option<DnsSetupRecord>,
 }
 
 impl EmailIdentityRecord {
@@ -602,6 +614,10 @@ impl EmailIdentityRecord {
             // "Starts the process of verifying an email identity": the move to
             // `SUCCESS` is owed from here.
             verification_move_owed: true,
+            // Nothing has decided anything about this identity's recommendations yet.
+            recommendation_decisions: BTreeMap::new(),
+            // And no request has asked for a DNS setup for it.
+            dns_setup: None,
         }
     }
 
@@ -881,7 +897,7 @@ impl EmailIdentityRecord {
     /// Both mechanisms authenticate a DOMAIN, so an email-address identity yields no
     /// finding: it is the domain identity covering its address that carries the DKIM
     /// and MAIL FROM configuration SES looks at.
-    pub fn recommendations(&self, region: &str) -> Vec<crate::ops::types::Recommendation> {
+    pub fn derived_recommendations(&self, region: &str) -> Vec<DerivedRecommendation> {
         if self.identity_kind != IdentityKind::Domain {
             return Vec::new();
         }
@@ -905,6 +921,15 @@ impl EmailIdentityRecord {
                 DKIM_RECOMMENDATION_DESCRIPTION,
                 self.created_at,
                 dkim_fixed_at,
+                self.recommendation_decisions
+                    .get(RECOMMENDATION_TYPE_DKIM)
+                    .cloned(),
+                // The records this finding asks for are published in the account's own
+                // DNS zone, and "Amazon SES doesn't write any DNS records itself"
+                // (`CreateDnsSetupUrl`), so there is no change Amazon SES can make for
+                // it: `RecommendationActionType` admits only `SES_MANAGED` for "changes
+                // it can make", and the finding therefore proposes none.
+                None,
             ),
             recommendation(
                 &arn,
@@ -912,8 +937,26 @@ impl EmailIdentityRecord {
                 SPF_RECOMMENDATION_DESCRIPTION,
                 self.created_at,
                 spf_fixed_at,
+                self.recommendation_decisions
+                    .get(RECOMMENDATION_TYPE_SPF)
+                    .cloned(),
+                // A custom MAIL FROM domain is part of Amazon SES's OWN configuration of
+                // the identity (`PutEmailIdentityMailFromAttributes` writes it), so
+                // configuring one is a change Amazon SES can make itself: the finding
+                // proposes it, naming the subdomain of this domain that the change would
+                // configure.
+                Some(managed_mail_from_domain(&self.name)),
             ),
         ]
+    }
+
+    /// The modelled `Recommendation` view of every finding this identity's record
+    /// yields; see [`Self::derived_recommendations`].
+    pub fn recommendations(&self, region: &str) -> Vec<crate::ops::types::Recommendation> {
+        self.derived_recommendations(region)
+            .iter()
+            .map(DerivedRecommendation::view)
+            .collect()
     }
 
     /// Configure `domain` as this identity's custom MAIL FROM domain.

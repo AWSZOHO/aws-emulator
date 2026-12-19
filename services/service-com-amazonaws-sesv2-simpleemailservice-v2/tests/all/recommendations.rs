@@ -835,8 +835,10 @@ async fn a_request_this_operation_cannot_read_is_refused() {
             "Invalid recommendation TYPE specified".to_string(),
         ),
         (
+            // `RecommendationImpact` now names `MEDIUM`, so the value outside the set is
+            // one no impact of the model carries at all.
             "an impact outside the modelled value set".to_string(),
-            json!({"Filter": {"IMPACT": "MEDIUM"}}),
+            json!({"Filter": {"IMPACT": "SEVERE"}}),
             "Invalid recommendation IMPACT specified".to_string(),
         ),
         (

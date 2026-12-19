@@ -484,6 +484,9 @@ async fn the_account_report_mirrors_every_persisted_account_attribute() {
                 }),
                 vdm_guardian_attributes: Some(GuardianAttributes {
                     optimized_shared_delivery: Some(FEATURE_DISABLED.to_string()),
+                    // The account has stated no recommendation action mode, so it holds
+                    // none: the member is reported only where a request stated one.
+                    action_mode: None,
                 }),
                 suppressed_reasons: vec![SUPPRESSION_LIST_REASON_VALUES[1].to_string()],
                 ..AccountState::default()

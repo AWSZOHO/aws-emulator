@@ -144,6 +144,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let name = input.contact_list_name;
         let mut store = state.lock();
+        // A list a configuration set still applies to its sends cannot go:
+        // `ContactListOptions` states that "while a configuration set uses a contact list,
+        // a `DeleteContactList` request for that list fails with a `BadRequestException`",
+        // and names what releases it — setting every set that uses it to
+        // `NoContactListOptions`, or deleting the set.
+        if let Some(set_name) = crate::state::configuration_set_using_contact_list(&store, &name) {
+            let refusal = crate::state::contact_list_in_use_by_configuration_set(&name, set_name);
+            return Err(DeleteContactListErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(refusal),
+                },
+            )
+            .into());
+        }
         // "Deletes a contact list and all of the contacts on that list": the contacts are
         // held on the record, so removing it removes them with it.
         if store.contact_lists.remove(&name).is_none() {

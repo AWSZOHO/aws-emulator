@@ -134,7 +134,10 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ExportFileRoute<Eng> {
 }
 
 /// One download response: the bytes, their media type and their length.
-fn file_response(status: u16, media_type: &str, body: Vec<u8>) -> RtResponse {
+///
+/// Shared with the sibling route that serves a document rather than an API envelope
+/// ([`super::dns_setup_page`]), so the header-writing lives in one place.
+pub(super) fn file_response(status: u16, media_type: &str, body: Vec<u8>) -> RtResponse {
     let length = body.len();
     let mut response = RtResponse::new(download_status(status), SdkBody::from(body));
     response
@@ -149,7 +152,7 @@ fn file_response(status: u16, media_type: &str, body: Vec<u8>) -> RtResponse {
 /// A status this route answers with. Every call site passes a constant, so the
 /// conversion cannot fail.
 fn download_status(code: u16) -> StatusCode {
-    StatusCode::try_from(code).expect("an export-file download answers constant statuses")
+    StatusCode::try_from(code).expect("a served document answers constant statuses")
 }
 
 /// Whether `uri` carries the SigV4 query authentication of a pre-signed request: the
@@ -164,7 +167,7 @@ fn download_status(code: u16) -> StatusCode {
 /// `GetExportJob` signs for is re-checked here. What this test adds is that nothing
 /// which is not a pre-signed request is served from this path at all, so the file's only
 /// address is a URL this service signed for that one job's file.
-fn is_presigned(uri: &str) -> bool {
+pub(super) fn is_presigned(uri: &str) -> bool {
     const PRESIGNED_FIELDS: [&str; 2] = ["X-Amz-Credential", "X-Amz-Signature"];
     let query = uri.split_once('?').map(|(_, query)| query).unwrap_or("");
     PRESIGNED_FIELDS.iter().all(|field| {
@@ -177,7 +180,7 @@ fn is_presigned(uri: &str) -> bool {
 
 /// The path segments of `uri`, percent-decoded, empty segments dropped — the same view
 /// of a path the signer built the URL from.
-fn decoded_segments(uri: &str) -> Vec<String> {
+pub(super) fn decoded_segments(uri: &str) -> Vec<String> {
     uri.parse::<http::Uri>()
         .map(|parsed| {
             parsed

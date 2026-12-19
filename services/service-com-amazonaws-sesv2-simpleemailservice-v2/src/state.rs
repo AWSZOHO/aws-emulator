@@ -120,11 +120,33 @@ pub mod template_rendering;
 /// the token the template listing pages it with.
 pub mod templates;
 mod constraint_refusals;
+/// The contact attributes SCHEMA of a contact list: what it declares its contacts' attribute
+/// data may carry, when an attribute's indexing falls due, and what the schema makes of the
+/// document a contact write supplies.
+mod contact_attributes;
+/// The `ContactAttributeFilter` of a `ListContacts` request: what it has to satisfy before it
+/// can select anything, and which contacts it selects.
+mod contact_attribute_filter;
+/// What a contact's default subscription status settles: whether the list's own topic
+/// defaults reach it, and whether Amazon SES keeps the contact at all.
+mod contact_expiry;
+/// The DNS setup a domain identity can be handed to its DNS provider for approval: which
+/// record sets Amazon SES puts in it, which it leaves out and why, and where it is opened.
+mod dns_setup;
 /// ONE email identity of the account and the states it carries: its class, its
 /// verification, its DKIM setup, its custom MAIL FROM configuration and its certificate
 /// associations.
 mod email_identities;
+/// The recommendations the account's own records yield: how one is identified, what it
+/// says, the change Amazon SES proposes for it, the history it carries and the account
+/// health derived from the whole set.
+mod recommendations;
 pub use constraint_refusals::*;
+pub use contact_attributes::*;
+pub use contact_attribute_filter::*;
+pub use contact_expiry::*;
+pub use dns_setup::*;
+pub use recommendations::*;
 
 pub use configuration_sets::*;
 pub use custom_verification_templates::*;
@@ -807,11 +829,16 @@ const RECOMMENDATION_KEY_SEPARATOR: char = '\u{1f}';
 /// reports — a resource carries at most one finding of each type — so that pair orders the
 /// listing deterministically and names a position in it.
 pub fn recommendation_key(recommendation: &crate::ops::types::Recommendation) -> String {
-    format!(
-        "{}{RECOMMENDATION_KEY_SEPARATOR}{}",
+    derived_recommendation_key(
         recommendation.resource_arn.as_deref().unwrap_or_default(),
-        recommendation.r#type.as_deref().unwrap_or_default()
+        recommendation.r#type.as_deref().unwrap_or_default(),
     )
+}
+
+/// [`recommendation_key`] of the finding of type `recommendation_type` about the resource
+/// `resource_arn` names, for a caller that holds the pair rather than the reported shape.
+pub fn derived_recommendation_key(resource_arn: &str, recommendation_type: &str) -> String {
+    format!("{resource_arn}{RECOMMENDATION_KEY_SEPARATOR}{recommendation_type}")
 }
 
 /// The `SendingStatus` in force on an entity whose Amazon-SES-managed status record is
@@ -1565,6 +1592,14 @@ impl ComAmazonawsSesv2SimpleemailserviceV2State {
         // called, so the endpoint it was tearing down — and its name — are gone.
         self.multi_region_endpoints
             .retain(|_, endpoint| !endpoint.deletion_complete(now));
+        // A contact Amazon SES was to delete at its `ContactExpiryTime` is gone for the
+        // same reason; the list it was on is changed by losing it, so the list's own last
+        // change moves with it.
+        for list in self.contact_lists.values_mut() {
+            if list.settle(now) > 0 {
+                list.last_updated_at = now;
+            }
+        }
         // `sent_last_24h` is a view of the log over the trailing window, not an
         // independent tally: recompute it here so it cannot drift as the window
         // moves past entries that no longer count.
@@ -1636,11 +1671,23 @@ impl ComAmazonawsSesv2SimpleemailserviceV2State {
     /// minted in the Region the call executes in. Reporting only: the derivation reads
     /// the records and writes nothing.
     pub fn recommendations(&self, scope: &CallerScope) -> Vec<crate::ops::types::Recommendation> {
-        let mut recommendations: Vec<crate::ops::types::Recommendation> = self
+        self.derived_recommendations(scope)
+            .iter()
+            .map(DerivedRecommendation::view)
+            .collect()
+    }
+
+    /// Every recommendation the account's own records yield, as this service derives one
+    /// before it is reported as any of the shapes that report one; see
+    /// [`Self::recommendations`], which is the modelled view of exactly this set.
+    pub fn derived_recommendations(&self, scope: &CallerScope) -> Vec<DerivedRecommendation> {
+        let mut recommendations: Vec<DerivedRecommendation> = self
             .identities_in(&scope.region)
-            .flat_map(|(_, identity)| identity.recommendations(&scope.region))
+            .flat_map(|(_, identity)| identity.derived_recommendations(&scope.region))
             .collect();
-        recommendations.sort_by_cached_key(recommendation_key);
+        recommendations.sort_by_cached_key(|recommendation| {
+            derived_recommendation_key(&recommendation.resource_arn, &recommendation.r#type)
+        });
         recommendations
     }
 
@@ -2299,35 +2346,38 @@ impl ComAmazonawsSesv2SimpleemailserviceV2State {
 ///
 /// `raised_at` is when the shortcoming the finding reports was first there and
 /// `fixed_at` when the configuration it asks for was in place, or `None` while it is
-/// not: that pair decides both the status and the instant the finding was last updated,
-/// so the two cannot disagree. Stated once here, so every derived finding reports its
-/// state the same way.
+/// not; `decision` is what the account recorded about the change Amazon SES proposed, and
+/// `action_target` the resource member such a change would configure, for a finding
+/// Amazon SES proposes a change for at all. Together they decide the status, the instant
+/// the finding was last updated and its history, so no two reports of one finding can
+/// disagree. Stated once here, so every derived finding reports its state the same way.
 fn recommendation(
     arn: &str,
     recommendation_type: &str,
     description: &str,
     raised_at: SystemTime,
     fixed_at: Option<SystemTime>,
-) -> crate::ops::types::Recommendation {
-    crate::ops::types::Recommendation {
-        resource_arn: Some(arn.to_string()),
-        r#type: Some(recommendation_type.to_string()),
-        description: Some(description.to_string()),
-        status: Some(
-            match fixed_at {
-                Some(_) => RECOMMENDATION_STATUS_FIXED,
-                None => RECOMMENDATION_STATUS_OPEN,
-            }
-            .to_string(),
-        ),
-        created_timestamp: Some(::aws_smithy_types::DateTime::from(raised_at)),
-        // A finding cannot have been updated before it was raised, so the instant it was
-        // resolved is read as no earlier than that.
-        last_updated_timestamp: Some(::aws_smithy_types::DateTime::from(
-            fixed_at.map_or(raised_at, |at| at.max(raised_at)),
-        )),
-        impact: Some(RECOMMENDATION_IMPACT_HIGH.to_string()),
+    decision: Option<RecommendationDecisionRecord>,
+    action_target: Option<String>,
+) -> DerivedRecommendation {
+    DerivedRecommendation {
+        resource_arn: arn.to_string(),
+        r#type: recommendation_type.to_string(),
+        description: description.to_string(),
+        raised_at,
+        fixed_at,
+        decision,
+        action_target,
     }
+}
+
+/// The custom MAIL FROM domain an Amazon-SES-managed change configures for the identity
+/// `identity_name` names: [`MANAGED_MAIL_FROM_LABEL`] under the identity's own domain.
+pub fn managed_mail_from_domain(identity_name: &str) -> String {
+    format!(
+        "{MANAGED_MAIL_FROM_LABEL}.{}",
+        identity_domain(identity_name)
+    )
 }
 
 /// One contact list: the topics it publishes, its description and tags, and the
@@ -2353,6 +2403,12 @@ pub struct ContactListRecord {
     /// The contacts on this list, keyed by [`identity_key`] of their address so a
     /// listing enumerates and pages deterministically.
     pub contacts: BTreeMap<String, ContactRecord>,
+    /// `AttributesSchema`: the contact attributes schema the list declares, keyed by
+    /// attribute name so a read enumerates it deterministically. A list that declares
+    /// none holds an empty schema, which is what makes it store its contacts' attribute
+    /// data without validating or indexing it
+    /// ([`contact_attributes_data_refusal`]).
+    pub attributes_schema: BTreeMap<String, ContactAttributeSchemaEntry>,
 }
 
 impl ContactListRecord {
@@ -2366,6 +2422,9 @@ impl ContactListRecord {
             created_at: now,
             last_updated_at: now,
             contacts: BTreeMap::new(),
+            // A list declares a schema only where a request supplied one, so a newly
+            // created list that supplied none validates and indexes nothing.
+            attributes_schema: BTreeMap::new(),
         }
     }
 
@@ -2389,10 +2448,12 @@ impl ContactListRecord {
         &mut self,
         topics: Vec<crate::ops::types::Topic>,
         description: Option<String>,
+        attributes_schema: BTreeMap<String, ContactAttributeSchemaEntry>,
         now: SystemTime,
     ) {
         self.topics = topics;
         self.description = description;
+        self.attributes_schema = attributes_schema;
         self.last_updated_at = now;
 
         let published: BTreeSet<&str> = self
@@ -2406,7 +2467,11 @@ impl ContactListRecord {
                 .retain(|preference| published.contains(preference.topic_name.as_str()));
             // The contact's own `last_updated_at` stays where its own last write left it:
             // what changed is this list, not the contact, and the dropped preference is
-            // the topic's removal showing through rather than a write to the contact.
+            // the topic's removal showing through rather than a write to the contact. Its
+            // expiry is re-decided all the same: a contact Amazon SES kept because it had
+            // opted in to a topic the replacement drops is no longer opted in to
+            // anything, so what the clock owes it has changed.
+            contact.refresh_expiry(now);
         }
     }
 
@@ -2429,6 +2494,16 @@ impl ContactListRecord {
         &self,
         contact: &ContactRecord,
     ) -> Option<Vec<crate::ops::types::TopicPreference>> {
+        // A contact for which "only explicit opt-ins count" has no default applied to it
+        // at all: `DefaultContactSubscriptionStatus$OPT_OUT` states that "a topic for
+        // which the contact has no explicit preference is treated as `OPT_OUT`" and that
+        // "`TopicDefaultPreferences` is empty", which is reported as no member rather
+        // than as an empty list, exactly as a contact no default reaches is.
+        if contact.default_subscription_status.as_deref()
+            == Some(DEFAULT_SUBSCRIPTION_STATUS_OPT_OUT)
+        {
+            return None;
+        }
         // The contact's own answers are indexed ONCE, the same way `replace_metadata`
         // above indexes the published topics: the work is then the number of topics PLUS
         // the number of preferences, never their product. That matters because a listing
@@ -2471,6 +2546,29 @@ impl ContactListRecord {
             })
             .collect()
     }
+
+    /// The modelled `ContactAttributesSchemaDetailsMap` view of this list's schema at
+    /// `now`, as `GetContactList` reports it.
+    pub fn attributes_schema_details(
+        &self,
+        now: SystemTime,
+    ) -> Option<::std::collections::HashMap<String, crate::ops::types::ContactAttributesSchemaDetail>>
+    {
+        contact_attributes_schema_details(&self.attributes_schema, now)
+    }
+
+    /// Delete every contact of this list whose deletion the clock already owed at `now`,
+    /// and answer how many went.
+    ///
+    /// `Contact$ContactExpiryTime` is "the time at or after which Amazon SES deletes the
+    /// contact", so the deletion was due at `now` whether or not anybody called: applying
+    /// it changes nothing a later caller would otherwise have seen.
+    pub fn settle(&mut self, now: SystemTime) -> usize {
+        let before = self.contacts.len();
+        self.contacts
+            .retain(|_, contact| !contact.expiry_falls_due(now));
+        before - self.contacts.len()
+    }
 }
 
 /// One contact on a contact list.
@@ -2492,6 +2590,16 @@ pub struct ContactRecord {
     pub created_at: SystemTime,
     /// When the contact was last changed.
     pub last_updated_at: SystemTime,
+    /// `DefaultSubscriptionStatus`: one `DefaultContactSubscriptionStatus`, once a
+    /// request has stated one. A contact no request has stated one for holds nothing
+    /// here — "a missing value means that the value isn't known. It doesn't mean
+    /// `INHERIT`".
+    pub default_subscription_status: Option<String>,
+    /// `ContactExpiryTime`: when Amazon SES deletes this contact, for a contact whose
+    /// status leaves it subscribed to nothing ([`contact_expiry_at`]); `None` for one
+    /// Amazon SES keeps. Written by every write of the contact, so the instant is the one
+    /// the contact's own last change owes.
+    pub expires_at: Option<SystemTime>,
 }
 
 /// The `SubscriptionStatus` a contact holds for a topic it is subscribed to, as the
@@ -2510,7 +2618,27 @@ impl ContactRecord {
             attributes_data: None,
             created_at: now,
             last_updated_at: now,
+            // Nothing has stated how this contact treats a topic it has no preference
+            // for, so nothing has decided that only its explicit opt-ins count and
+            // Amazon SES keeps it.
+            default_subscription_status: None,
+            expires_at: None,
         }
+    }
+
+    /// Re-decide when Amazon SES deletes this contact, for a write that landed at `now`.
+    ///
+    /// Every write of the contact calls this AFTER it has applied what it changes, so the
+    /// instant stored follows the status and the preferences the contact now carries:
+    /// stating `INHERIT`, or opting in to a topic, leaves Amazon SES keeping the contact,
+    /// and stating `OPT_OUT` with no opt-in puts it back on the clock.
+    pub fn refresh_expiry(&mut self, now: SystemTime) {
+        self.expires_at = contact_expiry_at(self, now);
+    }
+
+    /// Whether Amazon SES's deletion of this contact had fallen due at `now`.
+    pub fn expiry_falls_due(&self, now: SystemTime) -> bool {
+        self.expires_at.is_some_and(|at| now >= at)
     }
 
     /// Record that this contact is subscribed to `topic_name`.
@@ -2583,14 +2711,27 @@ impl ContactRecord {
     /// a contact that has stated no preference carries no `TopicPreferences` member at
     /// all rather than an empty list, and the defaults are the ones that apply to it —
     /// so one contact cannot read differently in a listing than on its own.
-    pub fn summary(&self, list: &ContactListRecord) -> crate::ops::types::Contact {
+    ///
+    /// `requested` is the request's `AttributesToGet`, which decides how much of the
+    /// contact's attribute data the listing reports ([`requested_attributes_data`]).
+    pub fn summary(
+        &self,
+        list: &ContactListRecord,
+        requested: Option<&[String]>,
+    ) -> crate::ops::types::Contact {
         crate::ops::types::Contact {
             email_address: Some(self.email_address.clone()),
             topic_preferences: (!self.topic_preferences.is_empty())
                 .then(|| self.topic_preferences.clone()),
             topic_default_preferences: list.topic_default_preferences(self),
             unsubscribe_all: self.unsubscribe_all,
+            attributes_data: requested_attributes_data(self.attributes_data.as_deref(), requested),
             last_updated_timestamp: Some(::aws_smithy_types::DateTime::from(self.last_updated_at)),
+            // The two members below are the ones `GetContact` reports for the same
+            // contact, so a listing cannot disagree with a read of one contact about
+            // when Amazon SES deletes it or about what it treats an unstated topic as.
+            contact_expiry_time: self.expires_at.map(::aws_smithy_types::DateTime::from),
+            default_subscription_status: self.default_subscription_status.clone(),
         }
     }
 }
@@ -4320,6 +4461,9 @@ pub const IMPORT_JOBS_PAGE_TOKEN_TAG: &str = "sesv2:import-jobs:";
 
 /// The tag `ListRecommendations`'s own tokens carry.
 pub const RECOMMENDATIONS_PAGE_TOKEN_TAG: &str = "sesv2:recommendations:";
+
+/// The tag `ListRecommendationEvents`'s own tokens carry.
+pub const RECOMMENDATION_EVENTS_PAGE_TOKEN_TAG: &str = "sesv2:recommendation-events:";
 
 /// Encode a `NextToken` that resumes the listing tagged `tag` after `last_returned`.
 ///

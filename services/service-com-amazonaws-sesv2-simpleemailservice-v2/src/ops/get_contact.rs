@@ -159,7 +159,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let list_name = input.contact_list_name;
         let address = input.email_address;
-        let store = state.lock();
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // A read reports where the contact stands, and a deletion Amazon SES owed it at
+        // its `ContactExpiryTime` is part of that: the deletion was due at this instant
+        // whether or not anybody called.
+        store.settle(now);
         let Some(list) = store.contact_lists.get(&list_name) else {
             return Err(GetContactErrorModeled::NotFoundException(NotFoundException {
                 message: Some(crate::state::contact_list_not_found(&list_name)),
@@ -190,6 +195,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             last_updated_timestamp: Some(::aws_smithy_types::DateTime::from(
                 record.last_updated_at,
             )),
+            // "The time at or after which Amazon SES deletes the contact": reported only
+            // for a contact Amazon SES has something to delete it at, and absent for one
+            // it keeps.
+            contact_expiry_time: record.expires_at.map(::aws_smithy_types::DateTime::from),
+            // Reported only where a request has stated one: "a missing value means that
+            // the value isn't known. It doesn't mean `INHERIT`."
+            default_subscription_status: record.default_subscription_status.clone(),
         })
     }
 }

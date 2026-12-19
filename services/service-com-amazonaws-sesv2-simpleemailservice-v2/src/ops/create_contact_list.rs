@@ -179,6 +179,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // contact's default preferences are reported in the order the list declares.
         record.topics = input.topics.unwrap_or_default();
         record.description = input.description;
+        // The schema the list declares its contacts' attribute data against, through the
+        // one shared resolution every write of it goes through, so a create and a later
+        // replacement cannot read the member differently. The list declares nothing where
+        // the request stated nothing, which is what makes it store attribute data without
+        // validating or indexing it.
+        record.attributes_schema = crate::state::resolved_contact_attributes_schema(
+            input.attributes_schema.unwrap_or_default(),
+            &record.attributes_schema,
+            now,
+        )
+        .map_err(|message| {
+            CreateContactListErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+            })
+        })?;
         record.tags = input
             .tags
             .unwrap_or_default()

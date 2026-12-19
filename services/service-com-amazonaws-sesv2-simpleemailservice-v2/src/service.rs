@@ -99,6 +99,9 @@ pub mod authorization;
 /// `GetExportJob` hands out for it — a path the model binds no operation to, so it is
 /// claimed on the same seam the SDK collection listings are.
 pub mod export_download;
+/// Serves the DNS setup page of a domain identity at the signed URL `CreateDnsSetupUrl`
+/// hands out for it.
+pub mod dns_setup_page;
 
 /// The ONE input refusal this service words per operation rather than per member, stated
 /// in front of the framework's own constraint walk.
@@ -503,6 +506,8 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// Serves a download of an export job's file; [`Service::override_operation`]
     /// hands it the requests it claims. Held in a field for the same reason.
     export_file: export_download::ExportFileRoute<Eng>,
+    /// Serves the DNS setup page of a domain identity; held for the same reason.
+    dns_setup: dns_setup_page::DnsSetupRoute<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -514,7 +519,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             protocol: wire::MessagePresentRestJson::new(),
             authorized: AuthorizedRoute::new(Arc::clone(&engine)),
-            export_file: export_download::ExportFileRoute::new(engine),
+            export_file: export_download::ExportFileRoute::new(Arc::clone(&engine)),
+            dns_setup: dns_setup_page::DnsSetupRoute::new(engine),
         }
     }
 }
@@ -571,9 +577,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // Not an API call at all: the download of an export job's export file is the artifact
         // `GetExportJob` hands out a pre-signed URL for, served by the route that owns it (see
         // [`export_download`]) and authorized by that URL's own signature.
-        self.export_file
+        if self.export_file.claims(req).is_some() {
+            return Some(&self.export_file as &dyn ErasedOperation);
+        }
+        // Nor is the DNS setup page a domain identity's setup URL opens: the records a caller
+        // reviews and approves at its DNS provider, served by the route that owns it (see
+        // [`dns_setup_page`]) and authorized by that URL's own signature.
+        self.dns_setup
             .claims(req)
-            .map(|_| &self.export_file as &dyn ErasedOperation)
+            .map(|_| &self.dns_setup as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

@@ -199,6 +199,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
+        // And, for a list that declares a schema, a document that schema admits: the rule
+        // is stated once ([`crate::state::contact_attributes_data_refusal`]) for every
+        // operation that writes attribute data.
+        if let Some(refusal) = input
+            .attributes_data
+            .as_deref()
+            .and_then(|data| crate::state::contact_attributes_data_refusal(data, &list.attributes_schema))
+        {
+            return Err(UpdateContactErrorModeled::BadRequestException(BadRequestException {
+                message: Some(refusal),
+            })
+            .into());
+        }
+        // `DefaultSubscriptionStatus` carries a `DefaultContactSubscriptionStatus`, which
+        // the generated input holds as a plain string, so the value set is this handler's
+        // to enforce — the same check `CreateContact` makes on the way in.
+        let default_subscription_status = match input.default_subscription_status {
+            Some(status) => Some(
+                crate::state::modelled_enum_value(
+                    "DefaultSubscriptionStatus",
+                    status,
+                    DEFAULT_CONTACT_SUBSCRIPTION_STATUS_VALUES,
+                )
+                .map_err(|message| {
+                    UpdateContactErrorModeled::BadRequestException(BadRequestException {
+                        message: Some(message),
+                    })
+                })?,
+            ),
+            None => None,
+        };
 
         // The record the checks above were made against. It is reached again here
         // because those checks read the list itself, which cannot be borrowed while the
@@ -223,7 +254,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(attributes_data) = input.attributes_data {
             record.attributes_data = Some(attributes_data);
         }
+        if let Some(status) = default_subscription_status {
+            record.default_subscription_status = Some(status);
+        }
         record.last_updated_at = now;
+        // What the status and the preferences the contact now carries mean for how long
+        // Amazon SES keeps it: stating `INHERIT`, or opting in to a topic, leaves Amazon
+        // SES keeping it.
+        record.refresh_expiry(now);
 
         // `UpdateContactResponse` carries no members: the stored contact is read back
         // with `GetContact`.

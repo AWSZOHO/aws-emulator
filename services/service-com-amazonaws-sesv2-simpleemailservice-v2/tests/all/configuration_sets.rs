@@ -37,6 +37,10 @@ pub(crate) struct Reply {
     pub(crate) status: u16,
     error_type: Option<String>,
     body: Value,
+    /// The body as the service answered it, before it was read as JSON: what a route
+    /// answering a document rather than an API envelope serves (the export file, the DNS
+    /// setup page) is read from here.
+    text: String,
 }
 
 impl Reply {
@@ -101,6 +105,11 @@ impl Reply {
             Value::Object(members) => members.is_empty(),
             _ => false,
         }
+    }
+
+    /// The body as text, for an answer that is a document rather than an API envelope.
+    pub(crate) fn text_body(&self) -> &str {
+        &self.text
     }
 }
 
@@ -179,6 +188,22 @@ impl Ses {
         state.lock().account.production_access_enabled = true;
     }
 
+    /// Reach the stored state of this service, the one every operation reads and writes.
+    ///
+    /// Shared with the sibling suites of this test target: a suite that needs the account
+    /// in a state no wire call can reach in one step — a transition the clock owes moved
+    /// into the past, so nothing sleeps a span out — changes it through this one seam.
+    pub(crate) fn with_store(
+        &self,
+        change: impl FnOnce(&mut ComAmazonawsSesv2SimpleemailserviceV2State),
+    ) {
+        let state = self
+            .engine
+            .state::<ComAmazonawsSesv2SimpleemailserviceV2State>();
+        let mut store = state.lock();
+        change(&mut store);
+    }
+
     pub(crate) async fn call(&self, method: &str, path: &str, body: Option<Value>) -> Reply {
         self.call_in("us-east-1", method, path, body).await
     }
@@ -223,10 +248,12 @@ impl Ses {
         } else {
             serde_json::from_slice(&bytes).unwrap_or(Value::Null)
         };
+        let text = String::from_utf8_lossy(&bytes).to_string();
         Reply {
             status,
             error_type,
             body,
+            text,
         }
     }
 

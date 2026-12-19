@@ -51,9 +51,3 @@ pub struct MetricDataError {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.sesv2#InternalServiceErrorException")]
-#[derive(Debug, Clone, Default)]
-pub struct InternalServiceErrorException {
-    pub message: Option<String>,
-}
-

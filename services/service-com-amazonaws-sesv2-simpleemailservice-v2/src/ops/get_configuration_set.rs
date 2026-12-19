@@ -220,6 +220,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // of the member goes through.
             archiving_options: record.archiving_options(),
             message_security_options: record.message_security_options.clone(),
+            // The contact list the set applies to the emails sent through it, reported
+            // only where a caller stated the member: a set that stated none applies
+            // whatever each send's own list-management options carry.
+            contact_list_options: record.contact_list_options.clone(),
         })
     }
 }

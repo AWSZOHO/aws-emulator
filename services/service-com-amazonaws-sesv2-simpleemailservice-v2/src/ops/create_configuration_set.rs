@@ -250,6 +250,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .archiving_options
             .and_then(|options| options.archive_arn);
         record.message_security_options = input.message_security_options;
+        // Resolved against the account's own contact lists below, once the store is
+        // locked: what the request stated is kept here so every member of it is read
+        // before anything is stored.
+        let stated_contact_list_options = input.contact_list_options;
         record.tags = input
             .tags
             .unwrap_or_default()
@@ -323,6 +327,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &domain,
                 )));
             }
+        }
+        // `ContactListOptions` names a contact list of the account, and optionally a topic
+        // that list publishes, that every send through this set applies: neither can be
+        // applied before it exists, so the pair is resolved against the account's own lists
+        // ([`crate::state::resolved_contact_list_options`]) and refused with the error the
+        // condition calls for. Read like the sending pool above — the list is a PARAMETER of
+        // this request rather than the resource it addresses — so nothing is stored under
+        // this set's name when it refuses.
+        if let Some(options) = stated_contact_list_options {
+            record.contact_list_options = Some(
+                crate::state::resolved_contact_list_options(&store, options).map_err(
+                    |refusal| match refusal {
+                        crate::state::ContactListBindingRefusal::NoSuchList(message) => {
+                            CreateConfigurationSetErrorModeled::NotFoundException(
+                                NotFoundException {
+                                    message: Some(message),
+                                },
+                            )
+                            .into()
+                        }
+                        crate::state::ContactListBindingRefusal::NoSuchTopic(message) => {
+                            bad_request(message)
+                        }
+                    },
+                )?,
+            );
         }
         if store.configuration_sets.len() >= crate::state::MAX_CONFIGURATION_SETS {
             return Err(CreateConfigurationSetErrorModeled::LimitExceededException(

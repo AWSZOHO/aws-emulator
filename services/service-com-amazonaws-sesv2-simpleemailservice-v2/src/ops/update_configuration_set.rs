@@ -172,6 +172,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = state.lock();
+        // `ContactListOptions` names a contact list of the account, and optionally a topic
+        // that list publishes: resolved before the set is reached, since neither depends on
+        // which set the request addressed, and through the same shared resolution the create
+        // goes through, so the two cannot read the member differently.
+        let stated_contact_list_options = match input.contact_list_options {
+            Some(options) => Some(
+                crate::state::resolved_contact_list_options(&store, options).map_err(
+                    |refusal| match refusal {
+                        crate::state::ContactListBindingRefusal::NoSuchList(message) => {
+                            UpdateConfigurationSetErrorModeled::NotFoundException(
+                                NotFoundException {
+                                    message: Some(message),
+                                },
+                            )
+                            .into()
+                        }
+                        crate::state::ContactListBindingRefusal::NoSuchTopic(message) => {
+                            bad_request(message)
+                        }
+                    },
+                )?,
+            ),
+            None => None,
+        };
         let Some(record) = store.configuration_sets.get_mut(&name) else {
             // This operation updates a configuration set and creates none, so a name the
             // account holds no set under is refused and nothing is stored under it.
@@ -191,6 +215,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reaches here is one the model declares.
         if let Some(options) = input.message_security_options {
             record.message_security_options = Some(options);
+        }
+
+        // The contact list this set applies to its sends, where the request stated one:
+        // "to release the list, set each configuration set that uses it to
+        // `NoContactListOptions`", so the stated member — whichever of the union's two
+        // members it is — replaces what the set held.
+        if let Some(options) = stated_contact_list_options {
+            record.contact_list_options = Some(options);
         }
 
         // Of a set's tracking options this operation writes the MESSAGE-THREADING ones:

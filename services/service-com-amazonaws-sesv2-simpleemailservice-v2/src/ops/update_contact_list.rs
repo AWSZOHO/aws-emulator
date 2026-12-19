@@ -146,6 +146,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let name = input.contact_list_name;
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+        // Which configuration set, if any, still uses a topic this replacement would drop:
+        // `ContactListOptions` states that "while a configuration set uses a topic, an
+        // `UpdateContactList` request that removes that topic fails with a
+        // `BadRequestException`", so the topics the request supplies are compared against
+        // the ones the list publishes before anything is replaced.
+        let stated_topics = input.topics.unwrap_or_default();
+        let dropped_topic_in_use = store.contact_lists.get(&name).and_then(|held| {
+            held.topics
+                .iter()
+                .map(|topic| topic.topic_name.as_str())
+                .filter(|held_topic| {
+                    !stated_topics
+                        .iter()
+                        .any(|topic| topic.topic_name == *held_topic)
+                })
+                .find_map(|dropped| {
+                    crate::state::configuration_set_using_topic(&store, &name, dropped).map(
+                        |set_name| {
+                            crate::state::contact_list_topic_in_use_by_configuration_set(
+                                &name, dropped, set_name,
+                            )
+                        },
+                    )
+                })
+        });
+        if let Some(refusal) = dropped_topic_in_use {
+            return Err(UpdateContactListErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(refusal),
+                },
+            )
+            .into());
+        }
         let Some(record) = store.contact_lists.get_mut(&name) else {
             return Err(UpdateContactListErrorModeled::NotFoundException(NotFoundException {
                 message: Some(crate::state::contact_list_not_found(&name)),
@@ -153,13 +186,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The schema the list declares its contacts' attribute data against, through the
+        // one shared resolution every write of it goes through: an attribute the list
+        // already declares with the same type keeps the instant its indexing fell due, so
+        // re-declaring it does not put it back into `PENDING`.
+        let attributes_schema = crate::state::resolved_contact_attributes_schema(
+            input.attributes_schema.unwrap_or_default(),
+            &record.attributes_schema,
+            now,
+        )
+        .map_err(|message| {
+            UpdateContactListErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+            })
+        })?;
+
         // A complete replacement of the list's metadata, and of what that means for the
         // contacts on it: the rule is stated once, on
-        // [`crate::state::ContactListRecord::replace_metadata`]. `Topics` and
-        // `Description` are the only metadata this input binds, so an omitted member
+        // [`crate::state::ContactListRecord::replace_metadata`]. `Topics`, `Description`
+        // and `AttributesSchema` are the metadata this input binds, so an omitted member
         // arrives here as `None` and clears the stored one; the tags, the creation time
         // and the contacts themselves are not bound by this input and are left alone.
-        record.replace_metadata(input.topics.unwrap_or_default(), input.description, now);
+        record.replace_metadata(stated_topics, input.description, attributes_schema, now);
 
         // `UpdateContactListResponse` carries no members: the replaced metadata is read
         // back with `GetContactList`.

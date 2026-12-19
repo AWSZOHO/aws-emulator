@@ -47,6 +47,25 @@ const TOPICS: [&str; 3] = ["offers", "weekly", "deals"];
 const INVALID_ATTRIBUTES: &str =
     "Attributes must be valid JSON and it can contain up to 1000 characters.";
 
+/// The longest `AttributesData` the model admits: the member carries `@length(max: 1000)`
+/// (`smithy_query(query="shape",shape="AttributesData")`), so a longer document is refused
+/// on the request boundary, before any handler of this service reads it.
+const MAX_ATTRIBUTES_CHARACTERS: usize = 1000;
+
+/// The sentence SES refuses `document` with: the boundary's own, stating the modelled
+/// bound, for a document longer than the member admits, and the service's for one that is
+/// within the bound and is no JSON document.
+fn refusal_for(document: &str) -> String {
+    match document.chars().count() > MAX_ATTRIBUTES_CHARACTERS {
+        true => format!(
+            "1 validation error detected: Value at 'attributesData' failed to satisfy \
+             constraint: Member must have length less than or equal to \
+             {MAX_ATTRIBUTES_CHARACTERS}"
+        ),
+        false => INVALID_ATTRIBUTES.to_string(),
+    }
+}
+
 /// A `TopicPreferences` body member from (topic, status) pairs.
 fn preferences(pairs: &[(&str, &str)]) -> Value {
     Value::Array(
@@ -328,8 +347,9 @@ async fn attribute_data_is_accepted_only_as_a_bounded_json_document_and_replaces
             );
             assert_eq!(
                 updated.message(),
-                INVALID_ATTRIBUTES,
-                "case {case:?}: expected the refusal {INVALID_ATTRIBUTES:?}, got {:?}",
+                refusal_for(document),
+                "case {case:?}: expected the refusal {:?}, got {:?}",
+                refusal_for(document),
                 updated.message()
             );
             // A refusal writes NOTHING: neither the document nor the preferences the

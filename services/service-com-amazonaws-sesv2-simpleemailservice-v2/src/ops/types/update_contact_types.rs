@@ -19,6 +19,7 @@ pub struct UpdateContactInput {
     pub topic_preferences: Option<Vec<TopicPreference>>,
     pub unsubscribe_all: bool,
     pub attributes_data: Option<String>,
+    pub default_subscription_status: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sesv2#UpdateContactResponse")]

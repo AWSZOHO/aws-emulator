@@ -377,6 +377,12 @@ pub struct ConfigurationSetRecord {
     pub archive_arn: Option<String>,
     /// `MessageSecurityOptions`, as supplied.
     pub message_security_options: Option<crate::ops::types::MessageSecurityOptions>,
+    /// `ContactListOptions`, as supplied: "the contact list, and optionally the topic,
+    /// that Amazon SES applies to emails that you send using a configuration set". A set
+    /// no caller has stated them for holds nothing here, which is neither of the union's
+    /// members — the set states nothing about list management, and a send through it is
+    /// subject to whatever its own `ListManagementOptions` carry.
+    pub contact_list_options: Option<crate::ops::types::ContactListOptions>,
     /// Tags, in the order they were supplied.
     pub tags: Vec<(String, String)>,
     /// The event destinations this set publishes its events to, keyed by the
@@ -431,6 +437,9 @@ impl ConfigurationSetRecord {
             // newly created set that named none deposits nowhere.
             archive_arn: None,
             message_security_options: None,
+            // A set applies a contact list only where a caller stated one, so a newly
+            // created set that stated none applies none.
+            contact_list_options: None,
             tags: Vec::new(),
             // A set publishes events only where a caller attaches a destination to
             // it, so a newly created set has none.
@@ -484,6 +493,128 @@ impl ConfigurationSetRecord {
             })
             .collect()
     }
+
+    /// The contact list, and the topic of it, this set applies to the emails sent through
+    /// it — or `None` where it applies none.
+    ///
+    /// `ContactListOptions` is a union of "no contact list or topic" and the list the set
+    /// uses, so only the second member names anything: a set holding the first USES no
+    /// list, which is what releases a list a set held before.
+    pub fn applied_contact_list(&self) -> Option<(&str, Option<&str>)> {
+        match self.contact_list_options.as_ref()? {
+            crate::ops::types::ContactListOptions::NoContactListOptions(_) => None,
+            crate::ops::types::ContactListOptions::ListManagementOptions(options) => Some((
+                options.contact_list_name.as_str(),
+                options.topic_name.as_deref(),
+            )),
+        }
+    }
+}
+
+/// The name of one configuration set that uses the contact list `contact_list_name`
+/// names, when any does.
+///
+/// `ContactListOptions` states what that costs the list: "while a configuration set uses a
+/// contact list, a `DeleteContactList` request for that list fails with a
+/// `BadRequestException`", so a delete asks this first and refuses while a set holds the
+/// list. The sets are read in name order, so the same store answers with the same set
+/// whichever call asks.
+pub fn configuration_set_using_contact_list<'store>(
+    store: &'store ComAmazonawsSesv2SimpleemailserviceV2State,
+    contact_list_name: &str,
+) -> Option<&'store str> {
+    store.configuration_sets.values().find_map(|set| {
+        let (list_name, _) = set.applied_contact_list()?;
+        (list_name == contact_list_name).then_some(set.name.as_str())
+    })
+}
+
+/// The name of one configuration set that uses the topic `topic_name` of the contact list
+/// `contact_list_name` names, when any does.
+///
+/// The other half of what `ContactListOptions` states: "while a configuration set uses a
+/// topic, an `UpdateContactList` request that removes that topic fails with a
+/// `BadRequestException`".
+pub fn configuration_set_using_topic<'store>(
+    store: &'store ComAmazonawsSesv2SimpleemailserviceV2State,
+    contact_list_name: &str,
+    topic_name: &str,
+) -> Option<&'store str> {
+    store.configuration_sets.values().find_map(|set| {
+        let (list_name, topic) = set.applied_contact_list()?;
+        (list_name == contact_list_name && topic == Some(topic_name)).then_some(set.name.as_str())
+    })
+}
+
+/// Why a configuration set cannot be bound to the contact list a request named: the list
+/// is not there at all, or it is there and does not publish the topic the request named.
+///
+/// The two conditions are reported by different errors — both `CreateConfigurationSet` and
+/// `UpdateConfigurationSet` bind `NotFoundException` for a resource that does not exist and
+/// `BadRequestException` for input that is invalid — so the caller that resolves the
+/// binding lifts each into its own error channel.
+#[derive(Debug, Clone)]
+pub enum ContactListBindingRefusal {
+    /// No contact list of that name exists.
+    NoSuchList(String),
+    /// The list exists and publishes no such topic.
+    NoSuchTopic(String),
+}
+
+/// The `ContactListOptions` a request stated, resolved against the account's own contact
+/// lists — or why the set cannot be bound to what the request named.
+///
+/// The member names a contact list "and optionally the topic … that Amazon SES applies to
+/// emails that you send using the configuration set", so both have to be there before a
+/// send through the set could apply them: the list is looked up by name and the topic has to
+/// be one that list publishes, which is the same pair every other operation that names a
+/// topic within a list resolves ([`contact_list_topic_not_found`]). Stating the union's
+/// other member names nothing and so resolves to itself.
+pub fn resolved_contact_list_options(
+    store: &ComAmazonawsSesv2SimpleemailserviceV2State,
+    options: crate::ops::types::ContactListOptions,
+) -> Result<crate::ops::types::ContactListOptions, ContactListBindingRefusal> {
+    let crate::ops::types::ContactListOptions::ListManagementOptions(stated) = &options else {
+        return Ok(options);
+    };
+    let Some(list) = store.contact_lists.get(&stated.contact_list_name) else {
+        return Err(ContactListBindingRefusal::NoSuchList(
+            crate::state::contact_list_not_found(&stated.contact_list_name),
+        ));
+    };
+    if let Some(topic_name) = stated.topic_name.as_deref() {
+        if !list.publishes_topic(topic_name) {
+            return Err(ContactListBindingRefusal::NoSuchTopic(
+                crate::state::contact_list_topic_not_found(&stated.contact_list_name, topic_name),
+            ));
+        }
+    }
+    Ok(options)
+}
+
+/// How this service words `BadRequestException` for a contact list a configuration set
+/// still uses.
+pub fn contact_list_in_use_by_configuration_set(
+    contact_list_name: &str,
+    configuration_set_name: &str,
+) -> String {
+    format!(
+        "List with name: {contact_list_name} is used by configuration set: \
+         {configuration_set_name}."
+    )
+}
+
+/// How this service words `BadRequestException` for a topic a configuration set still
+/// uses, which is why the replacement that would drop it is refused.
+pub fn contact_list_topic_in_use_by_configuration_set(
+    contact_list_name: &str,
+    topic_name: &str,
+    configuration_set_name: &str,
+) -> String {
+    format!(
+        "List: {contact_list_name} Topic: {topic_name} is used by configuration set: \
+         {configuration_set_name}."
+    )
 }
 
 /// One event destination of a configuration set: where the events a send through

@@ -17,6 +17,7 @@ pub struct UpdateContactListInput {
     pub contact_list_name: String,
     pub topics: Option<Vec<Topic>>,
     pub description: Option<String>,
+    pub attributes_schema: Option<std::collections::HashMap<String, String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sesv2#UpdateContactListResponse")]
