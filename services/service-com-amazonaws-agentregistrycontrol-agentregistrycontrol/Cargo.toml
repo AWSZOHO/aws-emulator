@@ -28,6 +28,8 @@ tracing = { workspace = true }
 hex = { workspace = true }
 # The SHA-256 checksum of a stored skill package, which every read of the package reports.
 sha2 = { workspace = true }
+# Encodes the token a publisher's DNS-01 domain challenge carries, in base64url.
+base64 = "0.22"
 # Applies a registry's custom-metadata JSON Schema to a record's metadata.
 boon = "0.6"
 # The claim rule for a service under a signing name it shares with a peer; the ONE ARN

@@ -130,12 +130,25 @@ fn is_alnum_within(value: &str, min: usize, max: usize) -> bool {
 }
 
 /// A sortable key for a modelled timestamp, whichever wire form the protocol renders it
-/// in: epoch seconds (zero-padded so the keys sort numerically) or an RFC-3339 string
-/// (which sorts lexicographically). Empty for anything that is not a timestamp at all.
+/// in: epoch seconds (zero-padded so the keys sort numerically) or an RFC-3339 string.
+/// Empty for anything that is not a timestamp at all.
+///
+/// RFC 3339 leaves the WIDTH of the fractional-seconds component to the writer, so two
+/// instants one service rendered can carry different widths and their text order is then not
+/// their instant order (`…:47.7Z` against `…:47.714Z`). The fraction is padded to a fixed
+/// width here, after which the text sorts lexicographically.
 fn timestamp_key(value: &Value) -> String {
     match value {
         Value::Number(number) => format!("{:020.3}", number.as_f64().unwrap_or_default()),
-        Value::String(text) => text.clone(),
+        Value::String(text) => {
+            match text
+                .strip_suffix('Z')
+                .and_then(|civil| civil.split_once('.'))
+            {
+                Some((whole, fraction)) => format!("{whole}.{fraction:0<9}Z"),
+                None => text.clone(),
+            }
+        }
         _ => String::new(),
     }
 }
@@ -2713,9 +2726,21 @@ async fn get_registry_reports_the_effective_discovery_and_approval_configuration
 const CHALLENGE_LABEL: &str = "_acme-challenge";
 
 /// The ARN of a publisher: `PublisherIdentifierArn` is the ARN of a GLOBAL resource, so the
-/// region field is empty and the resource segment carries the domain.
-fn publisher_arn(domain: &str) -> String {
-    engine::emulator_arn("agent-registry", "", domain)
+/// region field is empty and the resource part names the publisher resource — the resource
+/// type, the kind of identifier it is named by, the identifier value (a DNS name being
+/// case-insensitive, in its folded form) and the publisher's own minted id.
+fn publisher_arn(domain: &str, publisher_id: &str) -> String {
+    engine::emulator_arn(
+        "agent-registry",
+        "",
+        &format!("publisher/domain/{}/{publisher_id}", domain.to_lowercase()),
+    )
+}
+
+/// A publisher ARN of that layout naming no publisher this account holds, for the cases that
+/// address one.
+fn unknown_publisher_arn(domain: &str) -> String {
+    publisher_arn(domain, "0123456789ab")
 }
 
 async fn create_publisher(router: &MultiServiceRouter, body: Value) -> Reply {
@@ -2916,8 +2941,9 @@ async fn create_publisher_persists_the_domain_and_its_challenge_and_the_reads_re
         let arn = created.str_field("publisherArn").to_string();
         assert_eq!(
             arn,
-            publisher_arn(domain),
-            "case {case:?}: a publisher's ARN is region-less and carries the domain, got {arn:?}"
+            publisher_arn(domain, id_of(&arn)),
+            "case {case:?}: a publisher's ARN is region-less and names the publisher resource, \
+             got {arn:?}"
         );
 
         let got = get_publisher(&router, &arn).await;
@@ -3257,7 +3283,7 @@ async fn an_association_is_refused_unless_the_record_and_its_identifier_are_free
         ),
         (
             "a publisher ARN that names nothing",
-            json!({ "recordArn": free, "publisherArn": publisher_arn("nowhere.example") }),
+            json!({ "recordArn": free, "publisherArn": unknown_publisher_arn("nowhere.example") }),
             400,
             "ValidationException",
         ),
@@ -3439,7 +3465,7 @@ async fn a_curators_decision_is_what_the_association_reports() {
         ),
         (
             "an ARN that names no publisher",
-            publisher_arn("nowhere.example"),
+            unknown_publisher_arn("nowhere.example"),
             400,
             "ValidationException",
         ),

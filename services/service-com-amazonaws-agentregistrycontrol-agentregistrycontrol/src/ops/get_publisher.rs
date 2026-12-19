@@ -197,14 +197,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request fails with ResourceNotFoundException" — which is also the answer for an
         // ARN that names no publisher this account could hold at all, since this emulator
         // serves one account and holds no publisher shared with it.
-        let Some(publisher) = crate::state::publisher_domain_of_arn(&input.publisher_arn)
-            .and_then(|domain| state.publishers.get(&crate::state::publisher_key(&domain)))
-        else {
+        let Some(publisher) = state.publisher_by_arn(&input.publisher_arn) else {
             return Err(GetPublisherErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::publisher_not_found_message(
-                        &input.publisher_arn,
-                    )),
+                    message: Some(crate::state::PUBLISHER_NOT_FOUND.to_string()),
                 },
             )
             .into());

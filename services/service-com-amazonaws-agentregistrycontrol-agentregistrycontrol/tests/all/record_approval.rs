@@ -142,12 +142,25 @@ fn id_of(arn: &str) -> &str {
 }
 
 /// A sortable key for a modelled timestamp, whichever wire form the protocol renders it
-/// in: epoch seconds (zero-padded so the keys sort numerically) or an RFC-3339 string
-/// (which sorts lexicographically). Empty for anything that is not a timestamp at all.
+/// in: epoch seconds (zero-padded so the keys sort numerically) or an RFC-3339 string.
+/// Empty for anything that is not a timestamp at all.
+///
+/// RFC 3339 leaves the WIDTH of the fractional-seconds component to the writer, so two
+/// instants one service rendered can carry different widths and their text order is then not
+/// their instant order (`…:47.7Z` against `…:47.714Z`). The fraction is padded to a fixed
+/// width here, after which the text sorts lexicographically.
 fn timestamp_key(value: &Value) -> String {
     match value {
         Value::Number(number) => format!("{:020.3}", number.as_f64().unwrap_or_default()),
-        Value::String(text) => text.clone(),
+        Value::String(text) => {
+            match text
+                .strip_suffix('Z')
+                .and_then(|civil| civil.split_once('.'))
+            {
+                Some((whole, fraction)) => format!("{whole}.{fraction:0<9}Z"),
+                None => text.clone(),
+            }
+        }
         _ => String::new(),
     }
 }

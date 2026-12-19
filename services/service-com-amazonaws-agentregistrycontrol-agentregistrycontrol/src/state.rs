@@ -526,7 +526,9 @@ impl<T> DueTransition<T> {
     pub fn after_async_span(to: T) -> Self {
         Self {
             due_at: Instant::now() + ASYNC_TRANSITION,
-            at: DateTime::from_secs_f64(unix_secs() + ASYNC_TRANSITION.as_secs_f64()),
+            at: DateTime::from_millis(
+                unix_millis().saturating_add(ASYNC_TRANSITION.as_millis() as i64),
+            ),
             to,
         }
     }
@@ -1117,6 +1119,10 @@ impl ComAmazonawsAgentregistrycontrolAgentregistrycontrolState {
                     .get(record_id)?
                     .tags,
             ),
+            TaggableResource::Publisher {
+                domain,
+                publisher_id,
+            } => Some(&self.publisher_of(domain, publisher_id)?.tags),
         }
     }
 
@@ -1144,6 +1150,61 @@ impl ComAmazonawsAgentregistrycontrolAgentregistrycontrolState {
                     .get_mut(record_id)?
                     .tags,
             ),
+            TaggableResource::Publisher {
+                domain,
+                publisher_id,
+            } => {
+                let key = publisher_key(domain);
+                let publisher = self.publishers.get_mut(&key)?;
+                (publisher.publisher_id == *publisher_id).then_some(&mut publisher.tags)
+            }
+        }
+    }
+
+    /// The publisher of `domain` this state holds, when the one it holds is the publisher
+    /// `publisher_id` names.
+    ///
+    /// The store keys a publisher by its domain and the ARN carries the id as well, so both
+    /// are checked: a publisher deleted and created again for the same domain holds a new
+    /// id, and the ARN the first create handed out then names nothing.
+    pub fn publisher_of(&self, domain: &str, publisher_id: &str) -> Option<&Publisher> {
+        self.publishers
+            .get(&publisher_key(domain))
+            .filter(|publisher| publisher.publisher_id == publisher_id)
+    }
+
+    /// The key the publisher `publisher_arn` names is stored under, or `None` when this
+    /// account holds no publisher that ARN names. The ONE resolution of a
+    /// `PublisherIdentifierArn` to a stored publisher, so every operation that addresses a
+    /// publisher by its ARN resolves the same values.
+    pub fn publisher_key_of_arn(&self, publisher_arn: &str) -> Option<String> {
+        let named = publisher_named_by_arn(publisher_arn)?;
+        let key = publisher_key(&named.domain);
+        self.publishers
+            .get(&key)
+            .filter(|publisher| publisher.publisher_id == named.publisher_id)?;
+        Some(key)
+    }
+
+    /// The publisher `publisher_arn` names, to read. The reading half of
+    /// [`Self::publisher_key_of_arn`].
+    pub fn publisher_by_arn(&self, publisher_arn: &str) -> Option<&Publisher> {
+        let named = publisher_named_by_arn(publisher_arn)?;
+        self.publisher_of(&named.domain, &named.publisher_id)
+    }
+
+    /// A publisher id no publisher of this account holds: 12 characters of `[0-9a-f]`,
+    /// re-minted on a collision so the store guarantees uniqueness.
+    pub fn mint_publisher_id(&self) -> String {
+        loop {
+            let candidate = mint_id();
+            let taken = self
+                .publishers
+                .values()
+                .any(|publisher| publisher.publisher_id == candidate);
+            if !taken {
+                return candidate;
+            }
         }
     }
 }
@@ -1209,7 +1270,7 @@ fn with_sorted_members(value: ::serde_json::Value) -> ::serde_json::Value {
 }
 
 /// A resource of this service an ARN names: what the tagging operations' `resourceArn`
-/// addresses, which the model documents as "registries and registry records".
+/// addresses, which the model documents as a "taggable Agent Registry resource".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaggableResource {
     /// `arn:<partition>:agent-registry:<region>:<account>:registry/<registryId>`.
@@ -1219,19 +1280,35 @@ pub enum TaggableResource {
         registry_id: String,
         record_id: String,
     },
+    /// A publisher, whose ARN carries no region: it is a GLOBAL resource
+    /// ([`publisher_arn`]).
+    Publisher {
+        domain: String,
+        publisher_id: String,
+    },
 }
 
 /// The resource of this service `arn` names, or `None` when `arn` is not the ARN of one.
 ///
-/// Recognised exactly where the model's two ARN shapes are: `RegistryArn`
-/// (`^arn:aws(-[^:]+)?:agent-registry:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}$`)
-/// and `RegistryRecordArn` (the same, continued with `/record/[a-zA-Z0-9]{12}`). The
-/// `ResourceArn` the tagging operations bind declares no pattern at all — any string of
-/// 1..1011 characters reaches the handler — so this is the one place an ARN of another
-/// vendor, of a resource type this service does not hold, or with an identifier outside
-/// those classes is told apart from a resource it could hold. Splitting the value into its
-/// ARN fields is `service-common`'s single ARN parse.
+/// Recognised exactly where the model's ARN shapes are: `RegistryArn`
+/// (`^arn:aws(-[^:]+)?:agent-registry:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}$`),
+/// `RegistryRecordArn` (the same, continued with `/record/[a-zA-Z0-9]{12}`), and
+/// `PublisherIdentifierArn`, whose resource is the publisher resource path
+/// ([`publisher_named_by_arn`]) and whose region field is EMPTY, a publisher being a global
+/// resource. The `ResourceArn` the tagging operations bind declares no pattern at all — any
+/// string of 1..1011 characters reaches the handler — so this is the one place an ARN of
+/// another vendor, of a resource type this service does not hold, or with an identifier
+/// outside those classes is told apart from a resource it could hold. Splitting the value
+/// into its ARN fields is `service-common`'s single ARN parse.
 pub fn taggable_resource(arn: &str) -> Option<TaggableResource> {
+    // A publisher's ARN is region-less, so it is resolved through the publisher surface's
+    // own parse rather than through the regional check the other classes share.
+    if let Some(named) = publisher_named_by_arn(arn) {
+        return Some(TaggableResource::Publisher {
+            domain: named.domain,
+            publisher_id: named.publisher_id,
+        });
+    }
     let parsed = ::service_common::arn::parse(arn)?;
     let partitioned = parsed.partition == "aws" || parsed.partition.starts_with("aws-");
     let regional = !parsed.region.is_empty()
@@ -1274,13 +1351,15 @@ fn is_record_id(id: &str) -> bool {
 }
 
 impl TaggableResource {
-    /// How this service states that the resource an ARN named is not there: the same two
-    /// sentences every other operation of this service states that error class in — a
-    /// registry by the identifier the request supplied (here its ARN), a record by its id.
+    /// How this service states that the resource an ARN named is not there: the same
+    /// sentence every other operation of this service states that error class in — a
+    /// registry by the identifier the request supplied (here its ARN), a record by its id,
+    /// a publisher by neither ([`PUBLISHER_NOT_FOUND`]).
     pub fn not_found_message(&self, resource_arn: &str) -> String {
         match self {
             Self::Registry { .. } => registry_not_found_message(resource_arn),
             Self::Record { record_id, .. } => record_not_found_message(record_id),
+            Self::Publisher { .. } => PUBLISHER_NOT_FOUND.to_string(),
         }
     }
 }
@@ -1288,16 +1367,13 @@ impl TaggableResource {
 /// A process-wide mint counter, so two ids minted in the same nanosecond still differ.
 static MINT_SEQUENCE: ::std::sync::atomic::AtomicU64 = ::std::sync::atomic::AtomicU64::new(0);
 
-/// An identifier of 12 characters drawn from `[0-9a-f]`, which is 48 bits of the value
-/// below — enough for `RegistryId`'s `^[a-zA-Z0-9]{12,16}$` and `RegistryRecordId`'s
-/// `^[a-zA-Z0-9]{12}$`, and the caller re-mints on a collision with a stored id, so
-/// uniqueness is guaranteed by the store rather than by the draw.
+/// 64 bits no earlier draw of this process produced.
 ///
 /// The bits come from the standard library's
 /// [`std::collections::hash_map::RandomState`], whose SipHash keys the host seeds from
 /// the operating system when it is constructed, mixed with the wall clock and a
 /// process-wide counter so two draws in the same instant cannot coincide.
-fn mint_id() -> String {
+fn drawn_bits() -> u64 {
     use ::std::hash::BuildHasher;
 
     let sequence = MINT_SEQUENCE.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed);
@@ -1305,18 +1381,44 @@ fn mint_id() -> String {
         .duration_since(::std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos() as u64;
-    let drawn = ::std::collections::hash_map::RandomState::new().hash_one((sequence, nanos));
-    format!("{:012x}", drawn & 0x0000_ffff_ffff_ffff)
+    ::std::collections::hash_map::RandomState::new().hash_one((sequence, nanos))
 }
 
-/// The value of a DNS-01 challenge: 48 characters of `[0-9a-f]`, which satisfies
-/// `ChallengeRecordValue`'s `@length(1, 1024)`.
+/// An identifier of 12 characters drawn from `[0-9a-f]`, which is 48 bits of
+/// [`drawn_bits`] — enough for `RegistryId`'s `^[a-zA-Z0-9]{12,16}$` and
+/// `RegistryRecordId`'s `^[a-zA-Z0-9]{12}$`, and the caller re-mints on a collision with a
+/// stored id, so uniqueness is guaranteed by the store rather than by the draw.
+fn mint_id() -> String {
+    format!("{:012x}", drawn_bits() & 0x0000_ffff_ffff_ffff)
+}
+
+/// The fixed prefix every DNS-01 challenge value this registry issues carries: the scheme
+/// that tells a resolver which service's challenge the TXT record answers. Fixed text, so
+/// the token that follows it is all a challenge differs by.
+pub const CHALLENGE_VALUE_SCHEME: &str = "aws-ard:";
+
+/// How many bytes of the drawn token a challenge value carries: 256 bits, the width a
+/// challenge token is drawn at so two challenges cannot collide.
+const CHALLENGE_TOKEN_BYTES: usize = 32;
+
+/// The value of a DNS-01 challenge: the [`CHALLENGE_VALUE_SCHEME`] prefix followed by a
+/// 256-bit token in unpadded base64url, which together satisfy `ChallengeRecordValue`'s
+/// `@length(1, 1024)`.
 ///
 /// A new value is issued every time domain verification starts and the earlier one stops
-/// verifying the domain, so what matters is that two draws differ. The bits come from the
-/// same source as [`mint_id`], drawn four times over.
+/// verifying the domain, so what matters is that two draws differ: the token's bits come
+/// from [`drawn_bits`], drawn until the width is filled. base64url is the coding a DNS TXT
+/// record carries a token in — it holds no character a TXT value has to quote or escape.
 pub fn mint_challenge_value() -> String {
-    (0..4).map(|_| mint_id()).collect::<String>()
+    let mut token = [0_u8; CHALLENGE_TOKEN_BYTES];
+    for chunk in token.chunks_mut(8) {
+        let bits = drawn_bits().to_le_bytes();
+        chunk.copy_from_slice(&bits[..chunk.len()]);
+    }
+    format!(
+        "{CHALLENGE_VALUE_SCHEME}{}",
+        ::base64::Engine::encode(&::base64::engine::general_purpose::URL_SAFE_NO_PAD, token)
+    )
 }
 
 /// The id named by a `RegistryIdentifier` / `RecordIdentifier` label, which the model
@@ -1345,19 +1447,26 @@ pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> Stri
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
-/// The current wall-clock instant, as the `DateTimestamp` the model binds to
-/// `createdAt` / `updatedAt`.
+/// The current wall-clock instant, as the timestamp the model binds to `createdAt` /
+/// `updatedAt`.
+///
+/// At MILLISECOND resolution: that is the resolution this service publishes its instants
+/// at, and a stored instant is what every rendering of it is read from — the epoch-seconds
+/// number a format-less timestamp member goes out as, and the date-time text a member that
+/// declares `date-time` goes out as, carry the same instant to the same digit.
 pub fn now() -> DateTime {
-    DateTime::from_secs_f64(unix_secs())
+    DateTime::from_millis(unix_millis())
 }
 
-/// Seconds since the Unix epoch, as a float, so a timestamp and a timestamp offset
-/// by a span are built the same way.
-fn unix_secs() -> f64 {
+/// Milliseconds since the Unix epoch, so an instant and an instant offset by a span are
+/// built the same way, at the one resolution [`now`] states.
+fn unix_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs_f64()
+        .as_millis()
+        .try_into()
+        .unwrap_or(i64::MAX)
 }
 
 /// The ARN of a registry: `arn:aws:agent-registry:<region>:<account>:registry/<id>`.

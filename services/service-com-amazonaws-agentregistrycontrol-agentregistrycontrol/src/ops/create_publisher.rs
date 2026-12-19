@@ -266,7 +266,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Your account can have one publisher per domain."
         if state.publishers.contains_key(&key) {
             return Err(CreatePublisherErrorModeled::ConflictException(ConflictException {
-                message: Some(crate::state::duplicate_publisher_message(&domain)),
+                message: Some(crate::state::DUPLICATE_PUBLISHER.to_string()),
             })
             .into());
         }
@@ -284,7 +284,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let publisher_arn = crate::state::publisher_arn(&domain);
+        let publisher_id = state.mint_publisher_id();
+        let publisher_arn = crate::state::publisher_arn(&domain, &publisher_id);
         let created_at = crate::state::now();
         // The publisher "starts in ACTION_REQUIRED" while the registry looks for the
         // challenge record, so the verification outcome is owed by the clock.
@@ -297,6 +298,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let domain_challenge = crate::state::domain_challenge_for(&domain);
         let publisher = crate::state::Publisher {
             domain,
+            publisher_id,
             publisher_arn: publisher_arn.clone(),
             status: crate::state::PUBLISHER_ACTION_REQUIRED.to_string(),
             status_reason: None,

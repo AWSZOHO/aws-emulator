@@ -255,13 +255,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // This operation models no `ResourceNotFoundException`, so an ARN that names no
         // resource of this account is refused as what it is: a field whose value resolves to
         // nothing, stated at the member that carried it.
-        let Some(publisher_key) = crate::state::publisher_domain_of_arn(&input.publisher_arn)
-            .map(|domain| crate::state::publisher_key(&domain))
-            .filter(|key| state.publishers.contains_key(key))
-        else {
+        let Some(publisher_key) = state.publisher_key_of_arn(&input.publisher_arn) else {
             return Err(AssociatePublisherErrorModeled::ValidationException(
                 ValidationException {
-                    message: crate::state::publisher_not_found_message(&input.publisher_arn),
+                    message: crate::state::PUBLISHER_NOT_FOUND.to_string(),
                     reason: crate::state::FIELD_VALIDATION_FAILED.to_string(),
                     field_list: Some(vec![ValidationExceptionField {
                         name: "publisherArn".to_string(),

@@ -158,9 +158,21 @@ fn registry_arn(registry_id: &str) -> String {
 }
 
 /// The ARN of a publisher: `PublisherIdentifierArn` is the ARN of a GLOBAL resource, so the
-/// region field is empty and the resource segment carries the domain.
-fn publisher_arn(domain: &str) -> String {
-    ::engine::emulator_arn(ARN_NAMESPACE, "", domain)
+/// region field is empty and the resource part names the publisher resource — the resource
+/// type, the kind of identifier it is named by, the identifier value (a DNS name being
+/// case-insensitive, in its folded form) and the publisher's own minted id.
+fn publisher_arn(domain: &str, publisher_id: &str) -> String {
+    ::engine::emulator_arn(
+        ARN_NAMESPACE,
+        "",
+        &format!("publisher/domain/{}/{publisher_id}", domain.to_lowercase()),
+    )
+}
+
+/// A publisher ARN of that layout naming no publisher this account holds, for the cases that
+/// address one.
+fn unknown_publisher_arn(domain: &str) -> String {
+    publisher_arn(domain, "0123456789ab")
 }
 
 /// A `clientToken` of `ClientToken`'s shape (len 33..256, `^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}$`).
@@ -350,8 +362,9 @@ async fn active_publisher(router: &MultiServiceRouter, case: &str, domain: &str)
     let arn = created.str_field("publisherArn").to_string();
     assert_eq!(
         arn,
-        publisher_arn(domain),
-        "case {case:?}: CreatePublisher mints a region-less ARN carrying the domain, got {arn:?}"
+        publisher_arn(domain, id_of(&arn)),
+        "case {case:?}: CreatePublisher mints a region-less ARN naming the publisher resource, \
+         got {arn:?}"
     );
 
     let started = std::time::Instant::now();
@@ -460,8 +473,9 @@ async fn a_created_publisher_is_reported_as_the_create_stored_it() {
         let arn = created.str_field("publisherArn").to_string();
         assert_eq!(
             arn,
-            publisher_arn(domain),
-            "case {case:?}: a publisher's ARN is region-less and carries the domain, got {arn:?}"
+            publisher_arn(domain, id_of(&arn)),
+            "case {case:?}: a publisher's ARN is region-less and names the publisher resource, \
+             got {arn:?}"
         );
 
         // The read reports what the create stored, member for member.
@@ -934,7 +948,7 @@ async fn an_association_is_refused_unless_the_record_and_its_identifier_are_free
         ),
         (
             "a publisher ARN that names nothing",
-            json!({ "recordArn": free, "publisherArn": publisher_arn("nowhere.example") }),
+            json!({ "recordArn": free, "publisherArn": unknown_publisher_arn("nowhere.example") }),
             400,
             "ValidationException",
         ),
@@ -1364,7 +1378,7 @@ async fn verification_restarts_only_for_a_publisher_whose_verification_settled()
         ),
         (
             "an ARN that names no publisher",
-            publisher_arn("nowhere.example"),
+            unknown_publisher_arn("nowhere.example"),
             400,
             "ValidationException",
         ),

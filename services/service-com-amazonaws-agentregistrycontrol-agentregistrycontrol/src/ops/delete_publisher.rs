@@ -189,15 +189,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.materialise_due_transitions();
 
-        let Some(key) = crate::state::publisher_domain_of_arn(&input.publisher_arn)
-            .map(|domain| crate::state::publisher_key(&domain))
-            .filter(|key| state.publishers.contains_key(key))
-        else {
+        let Some(key) = state.publisher_key_of_arn(&input.publisher_arn) else {
             return Err(DeletePublisherErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::publisher_not_found_message(
-                        &input.publisher_arn,
-                    )),
+                    message: Some(crate::state::PUBLISHER_NOT_FOUND.to_string()),
                 },
             )
             .into());

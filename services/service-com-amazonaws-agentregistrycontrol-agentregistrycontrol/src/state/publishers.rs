@@ -94,11 +94,15 @@ pub const MAX_ASSOCIATIONS_PER_PUBLISHER: usize = 1_000;
 /// A publisher of a domain, exactly as `CreatePublisher` stored it.
 ///
 /// A publisher is a GLOBAL resource: its ARN carries no region, and the account holds one
-/// publisher per domain, so the store keys it by the domain rather than by a minted id.
+/// publisher per domain, so the store keys it by the domain rather than by its minted id.
 #[derive(Debug)]
 pub struct Publisher {
     /// The domain the publisher publishes under, as the create supplied it.
     pub domain: String,
+    /// The id this publisher was minted with, the last segment of its ARN. A publisher
+    /// deleted and created again for the same domain gets a NEW one, so the ARN the first
+    /// create handed out never names the second publisher.
+    pub publisher_id: String,
     pub publisher_arn: String,
     pub status: String,
     pub status_reason: Option<String>,
@@ -145,17 +149,58 @@ pub fn publisher_key(domain: &str) -> String {
     domain.to_lowercase()
 }
 
-/// The ARN of a publisher: `arn:aws:agent-registry::<account>:<domain>`.
+/// The first segment of a publisher ARN's resource part: the resource type the ARN names.
 ///
-/// `PublisherIdentifierArn` is the ARN of a GLOBAL resource, so the region field is empty,
-/// and "the resource segment carries the identifier value, which may contain dots".
-pub fn publisher_arn(domain: &str) -> String {
-    ::engine::emulator_arn(ARN_SERVICE, "", domain)
+/// `PublisherIdentifierArn` is "the ARN of a publisher", and an AWS resource ARN names the
+/// resource TYPE before the identifier of the resource, so nothing that parses the ARN —
+/// IAM resource matching, ARN-to-resource routing, a physical id — can take a publisher for
+/// another resource of this namespace.
+const PUBLISHER_RESOURCE_TYPE: &str = "publisher";
+
+/// The resource part of a publisher's ARN: the resource type, the kind of identifier the
+/// publisher is named by, the identifier value, and the publisher's own minted id.
+///
+/// The identifier kind is the `IdentifierType` the publisher carries, folded to lower case
+/// the way an ARN resource path spells a type — `DOMAIN` is the only one the model declares
+/// ([`IDENTIFIER_TYPE_DOMAIN`]), so the segment reads `domain`.
+///
+/// The identifier value is the domain in its canonical form ([`publisher_key`]): a DNS name
+/// is case-insensitive, so two spellings that differ only in case name one domain and one
+/// publisher, and an identity cannot depend on which of them a create was written with. The
+/// `value` member a read reports still carries the domain exactly as the create supplied it.
+fn publisher_resource(domain: &str, publisher_id: &str) -> String {
+    format!(
+        "{PUBLISHER_RESOURCE_TYPE}/{}/{}/{publisher_id}",
+        IDENTIFIER_TYPE_DOMAIN.to_lowercase(),
+        publisher_key(domain)
+    )
 }
 
-/// The domain a `PublisherIdentifierArn` names, or `None` when the value is not the ARN of a
-/// publisher this account could hold: the resource segment of a region-less ARN of this
-/// service's namespace in the account the emulator serves.
+/// The ARN of a publisher:
+/// `arn:aws:agent-registry::<account>:publisher/domain/<domain>/<publisherId>`.
+///
+/// `PublisherIdentifierArn` is the ARN of a GLOBAL resource, so the region field is empty;
+/// the resource part names the publisher resource ([`publisher_resource`]). The ONE builder
+/// for it: every operation that reports a publisher's ARN reports the one its create stored,
+/// which this built.
+pub fn publisher_arn(domain: &str, publisher_id: &str) -> String {
+    ::engine::emulator_arn(ARN_SERVICE, "", &publisher_resource(domain, publisher_id))
+}
+
+/// The publisher a `PublisherIdentifierArn` names: the domain it publishes under and the id
+/// it was minted with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublisherName {
+    /// The domain the ARN's identifier segment carries, as the ARN spells it.
+    pub domain: String,
+    /// The publisher id the ARN's last segment carries.
+    pub publisher_id: String,
+}
+
+/// The publisher a `PublisherIdentifierArn` names, or `None` when the value is not the ARN of
+/// a publisher this account could hold: a region-less ARN of this service's namespace, in the
+/// account the emulator serves, whose resource part is the publisher resource path
+/// ([`publisher_resource`]).
 ///
 /// The account is part of what is resolved because a publisher is a global resource whose
 /// ARN carries one: an ARN of ANOTHER account names a publisher shared with this account,
@@ -164,18 +209,28 @@ pub fn publisher_arn(domain: &str) -> String {
 ///
 /// Splitting the value into its ARN fields is `service-common`'s single ARN parse, the same
 /// one the tagging surface resolves its `resourceArn` through.
-pub fn publisher_domain_of_arn(arn: &str) -> Option<String> {
+pub fn publisher_named_by_arn(arn: &str) -> Option<PublisherName> {
     let parsed = ::service_common::arn::parse(arn)?;
     let partitioned = parsed.partition == "aws" || parsed.partition.starts_with("aws-");
     if parsed.vendor != ARN_SERVICE
         || !partitioned
         || parsed.account != ::engine::emulator_account_id()
         || !parsed.region.is_empty()
-        || parsed.resource.is_empty()
     {
         return None;
     }
-    Some(parsed.resource.to_string())
+    let identifier_kind = IDENTIFIER_TYPE_DOMAIN.to_lowercase();
+    match parsed.resource.split('/').collect::<Vec<&str>>().as_slice() {
+        [PUBLISHER_RESOURCE_TYPE, kind, domain, publisher_id]
+            if *kind == identifier_kind && !domain.is_empty() && !publisher_id.is_empty() =>
+        {
+            Some(PublisherName {
+                domain: (*domain).to_string(),
+                publisher_id: (*publisher_id).to_string(),
+            })
+        }
+        _ => None,
+    }
 }
 
 /// The DNS-01 challenge a caller publishes to prove ownership of `domain`: the name of the
@@ -183,7 +238,8 @@ pub fn publisher_domain_of_arn(arn: &str) -> Option<String> {
 ///
 /// The record name is the challenge label on the domain itself, as the member documents
 /// (`_acme-challenge.example.com`). The value is server-generated and a NEW one is issued
-/// every time verification starts, so two challenges for one domain never share it.
+/// every time verification starts ([`super::mint_challenge_value`]), so two challenges for
+/// one domain never share it.
 pub fn domain_challenge_for(domain: &str) -> DomainChallenge {
     DomainChallenge {
         record_name: format!("{CHALLENGE_LABEL}.{domain}"),
@@ -269,19 +325,22 @@ pub fn record_publisher_association(
 /// How this service states that the PUBLISHER an ARN named is not there.
 ///
 /// The ONE place this sentence is written, so no two operations of this surface word the
-/// same error class differently. Its fixed text names the resource class and the kind of
-/// identifier a publisher is addressed by; the one variable part is the ARN exactly as the
-/// request supplied it.
-pub fn publisher_not_found_message(publisher_arn: &str) -> String {
-    format!("Publisher with ARN {publisher_arn} not found.")
-}
+/// same error class differently. Recorded behaviour: the whole sentence is FIXED text that
+/// names the resource class and nothing else — a not-found answer discloses neither what was
+/// looked up nor whether another account holds it, so the ARN the request supplied is not
+/// echoed back into it.
+pub const PUBLISHER_NOT_FOUND: &str = "Publisher not found.";
 
-/// How this service states that a publisher already exists for a domain a create asked for:
-/// "your account can have one publisher per domain". The variable part is the domain as the
-/// request supplied it.
-pub fn duplicate_publisher_message(domain: &str) -> String {
-    format!("A publisher for domain '{domain}' already exists in this account")
-}
+/// How this service states that the account already holds a publisher for the identifier a
+/// create asked for: "your account can have one publisher per domain".
+///
+/// Recorded behaviour, from the wire replay of this surface's own create: the whole sentence
+/// is FIXED text — it names the identifier the request carried no more than the not-found
+/// sentence names the ARN that was looked up, and it is worded for the `Identifier` union
+/// (an identifier "for this value") rather than for the one member GA supports. What the
+/// caller asked for is in its own request, so the refusal reports the state of the account
+/// and nothing of the value.
+pub const DUPLICATE_PUBLISHER: &str = "This account already has an identifier for this value.";
 
 /// How this service refuses an association for a publisher that is not verified yet: the
 /// publisher's ARN, the status it is in, and the status it has to be in. "Only an `ACTIVE`

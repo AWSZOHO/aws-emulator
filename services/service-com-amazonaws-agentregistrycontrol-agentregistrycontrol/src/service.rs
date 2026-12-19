@@ -60,6 +60,43 @@ pub mod skill_package_download;
 /// that carries no credential scope resolves to. See [`EmulatedService::can_handle`].
 const ENDPOINT_PREFIX: &str = "agent-registry-control";
 
+/// The timestamp members of this model that declare the `date-time` form, by the absolute
+/// member id (`"ns#Shape$member"`) the generated member schema carries.
+///
+/// This model declares BOTH timestamp forms. The registry and record surfaces target
+/// `DateTimestamp`, which carries `@timestampFormat("date-time")`, so each of those members
+/// is an RFC 3339 date-time STRING; the publisher surface targets the prelude
+/// `smithy.api#Timestamp`, which declares no format, so each of ITS members takes the form
+/// `restJson1` itself gives a format-less timestamp — epoch seconds. The list is therefore a
+/// transcription of the model, and `tests/all/timestamp_member_forms.rs` re-derives it from
+/// the model file so a member added there cannot silently travel in the other form.
+pub const DATE_TIME_MEMBERS: &[&str] = &[
+    "com.amazonaws.agentregistrycontrol#DevOpsAgentAgentSpaceSourceDetails$createdAt",
+    "com.amazonaws.agentregistrycontrol#DevOpsAgentAgentSpaceSourceDetails$updatedAt",
+    "com.amazonaws.agentregistrycontrol#GetRegistryRecordResponse$createdAt",
+    "com.amazonaws.agentregistrycontrol#GetRegistryRecordResponse$quarantinedAt",
+    "com.amazonaws.agentregistrycontrol#GetRegistryRecordResponse$updatedAt",
+    "com.amazonaws.agentregistrycontrol#GetRegistryResponse$createdAt",
+    "com.amazonaws.agentregistrycontrol#GetRegistryResponse$updatedAt",
+    "com.amazonaws.agentregistrycontrol#GitHubSynchronizedSource$synchronizedAt",
+    "com.amazonaws.agentregistrycontrol#OAuth2AuthorizationData$expiresAt",
+    "com.amazonaws.agentregistrycontrol#QuarantineRegisteredWorkloadResponse$quarantineRequestedAt",
+    "com.amazonaws.agentregistrycontrol#QuickAgentSourceDetails$createdAt",
+    "com.amazonaws.agentregistrycontrol#QuickAgentSourceDetails$updatedAt",
+    "com.amazonaws.agentregistrycontrol#RegistryRecordSummary$createdAt",
+    "com.amazonaws.agentregistrycontrol#RegistryRecordSummary$updatedAt",
+    "com.amazonaws.agentregistrycontrol#RegistrySummary$createdAt",
+    "com.amazonaws.agentregistrycontrol#RegistrySummary$updatedAt",
+    "com.amazonaws.agentregistrycontrol#S3SynchronizedSource$synchronizedAt",
+    "com.amazonaws.agentregistrycontrol#SubmitRegistryRecordForApprovalResponse$updatedAt",
+    "com.amazonaws.agentregistrycontrol#UpdateRegistryRecordResponse$createdAt",
+    "com.amazonaws.agentregistrycontrol#UpdateRegistryRecordResponse$quarantinedAt",
+    "com.amazonaws.agentregistrycontrol#UpdateRegistryRecordResponse$updatedAt",
+    "com.amazonaws.agentregistrycontrol#UpdateRegistryRecordStatusResponse$updatedAt",
+    "com.amazonaws.agentregistrycontrol#UpdateRegistryResponse$createdAt",
+    "com.amazonaws.agentregistrycontrol#UpdateRegistryResponse$updatedAt",
+];
+
 /// The `com-amazonaws-agentregistrycontrol-agentregistrycontrol` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -86,7 +123,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
-            body_codec: service_common::date_time_json::DateTimeRestJson::new(),
+            body_codec: service_common::date_time_json::DateTimeRestJson::for_members(
+                DATE_TIME_MEMBERS,
+            ),
             skill_packages: skill_package_download::SkillPackageDownload::new(engine),
         }
     }
@@ -95,11 +134,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// The protocol this service answers modelled requests in: the model's own `restJson1`,
 /// with the two corrections `service-common` states for every service of this class.
 ///
-/// * A timestamp goes onto the wire in the form its target timestamp shape declares. Every
-///   timestamp member of this model targets `DateTimestamp`, which carries
-///   `@timestampFormat("date-time")`, so each one is an RFC 3339 date-time STRING and not
-///   the epoch-seconds number `restJson1` defaults to — `service_common::date_time_json`
-///   holds that rule, and why a generated member schema cannot carry the format itself.
+/// * A timestamp goes onto the wire in the form its target timestamp shape declares. The
+///   members of this model that target `DateTimestamp`, which carries
+///   `@timestampFormat("date-time")`, are each an RFC 3339 date-time STRING and not the
+///   epoch-seconds number `restJson1` defaults to — `service_common::date_time_json` holds
+///   that rule, [`DATE_TIME_MEMBERS`] names the members it is supplied for, and every other
+///   timestamp member of this model (the publisher surface's, which target the format-less
+///   prelude timestamp) keeps the protocol's own form.
 /// * An answer at HTTP 204 carries no body, where the serializer renders the empty JSON
 ///   object for an output structure that declares no member.
 ///
@@ -212,11 +253,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
         // Every modelled request this service reads, and every answer it produces, goes
         // through the protocol returned here: the model's own, with the two corrections the
-        // `ServerProtocol` impl above states — every timestamp in the `date-time` form this
-        // model's one timestamp shape declares, and no body on an answer at a no-content
-        // status. (`TagResource` and `UntagResource` both declare `http { code: 204 }` over
-        // an output structure with no members, which the serializer would otherwise render
-        // as the empty JSON object.)
+        // `ServerProtocol` impl above states — every timestamp member this model declares the
+        // `date-time` form for ([`DATE_TIME_MEMBERS`]) in that form, and no body on an answer
+        // at a no-content status. (`TagResource` and `UntagResource` both declare
+        // `http { code: 204 }` over an output structure with no members, which the serializer
+        // would otherwise render as the empty JSON object.)
         Some(self)
     }
 
