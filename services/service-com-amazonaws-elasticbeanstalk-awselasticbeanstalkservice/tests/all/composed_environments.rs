@@ -24,9 +24,10 @@
 //! call names, whether a label is repeated, whether the request names a group and
 //! whether the manifest's own name is a group template the group completes, which
 //! tier the manifests of one call declare (and whether they declare one), and
-//! whether a manifest declares links to the other environments of its group. A
-//! call whose manifests span SEVERAL tiers composes no environment at all, which
-//! the `composed_group_tiers` suite holds in place.
+//! whether a manifest declares links to the other environments of its group. The
+//! tier each composed environment runs in — the one its own manifest declares,
+//! whether the call's manifests name one tier or several — is what the
+//! `composed_group_tiers` suite holds in place.
 //!
 //! This file owns the manifest writer, the version upload and the composition call
 //! the other `composed_*` suites share. The harness (the router, the form encoder,

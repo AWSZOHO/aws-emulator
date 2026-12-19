@@ -21,10 +21,11 @@
 //! operation can take an environment out of. A version whose pre-processing has not
 //! succeeded carries no validated manifest either, and is refused as the
 //! configuration failure it is. Nothing is composed before every label has
-//! resolved, and a label set whose manifests span SEVERAL environment tiers is
-//! composed in no part: a group is composed only while its components all run in
-//! one tier (`crate::state::spans_several_environment_tiers`), so such a request
-//! is accepted, launches and updates nothing, and answers an empty list.
+//! resolved, and then EVERY label is composed: the tier a component runs in is read
+//! out of its own manifest's `EnvironmentTier` and is a property of that one
+//! environment, so a group whose manifests span several tiers — a web server
+//! component beside a worker component — is composed in full, one environment per
+//! label, each in the tier its own manifest declares.
 //! A manifest whose environment does not exist yet is LAUNCHED, through the one
 //! launch this service performs (`crate::state::EnvironmentLaunch`), so a composed
 //! environment carries the same status, address, resources and move to `Ready` a
@@ -484,21 +485,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
         }
 
         // The GROUP the call composes is the set of manifests its labels
-        // resolved to, and a group is composed only while its components all run
-        // in ONE environment tier. A set spanning several tiers — a web server
-        // component beside a worker component — is accepted and composed in no
-        // part: no environment of it is launched, updated or recorded, and the
-        // call answers the empty list of environments it composed
-        // ([`crate::state::spans_several_environment_tiers`]). Taken after every
-        // label has resolved, so a request whose labels name no version of the
-        // application, or a version nothing pre-processed, is still refused for
-        // that rather than answered as a composition of nothing.
-        if crate::state::spans_several_environment_tiers(
-            resolved.iter().map(|component| &component.manifest),
-        ) {
-            return Ok(Composed::default());
-        }
-
+        // resolved to, and every one of them is composed: "a group of
+        // environments that each run a SEPARATE COMPONENT of a single
+        // application", so the tier a component runs in is a property of that
+        // one environment — read out of its own manifest's `EnvironmentTier` —
+        // and never a precondition on the set. A web server component composed
+        // beside a worker component is the group this operation exists for.
         let mut composed = Composed::default();
         for component in resolved {
             // The environment the manifest names, where the account already
@@ -659,9 +651,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
             description: None,
             // The tier the manifest declares, with every member it left out
             // filled in from the defaults the model documents.
-            tier: Some(crate::state::environment_tier_with_defaults(
-                manifest.tier.as_ref(),
-            )),
+            tier: Some(crate::state::manifest_environment_tier(manifest)),
             option_settings,
             // An operations role is handed over by the request that launches an
             // environment, and a manifest declares none.
