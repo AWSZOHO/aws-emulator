@@ -75,17 +75,9 @@
 use super::types::*;
 
 use crate::state::{
-    change_guardrails, no_such_hosted_zone, normalize_zone_id, HOSTED_ZONE_TIER_ADVANCED,
-    HOSTED_ZONE_TIER_STANDARD,
+    change_guardrails, change_history, no_such_hosted_zone, normalize_zone_id, now_millis,
+    tier_features, HOSTED_ZONE_TIER_ADVANCED, HOSTED_ZONE_TIER_STANDARD,
 };
-
-/// How the service words the refusal of a tier change for a PRIVATE hosted zone.
-///
-/// A tier is a property of a zone answered on the public internet — a private hosted zone is
-/// "visible only in the VPCs that you specify" (`HostedZoneConfig$PrivateZone`), which is
-/// why a projection of one reports no `HostedZoneTier` at all — so there is no tier for this
-/// operation to move it between.
-const PRIVATE_ZONE_REFUSAL: &str = "Private hosted zones are not in a hosted zone tier";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -189,9 +181,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
-        if zone.private_zone {
+        // EVERY hosted zone is in a tier and every projection reports it — "Route 53 always
+        // returns this value" (`HostedZoneConfig$HostedZoneTier`), for a private hosted zone
+        // as for a public one — so this operation moves either kind between tiers.
+        //
+        // WHAT THE ZONE'S OWN FEATURE STATE STANDS IN THE WAY OF: the tier decides which
+        // features a zone can have, so a zone cannot be put in a tier that does not offer a
+        // feature it still has ON. The move is refused naming the first such feature, and
+        // the zone is left exactly as it was, so the posture a client reads back is always
+        // one its tier can support.
+        if let Some(blocking) = tier_features::enabled_outside_tier(zone, requested_tier)
+            .first()
+        {
             return Err(UpdateHostedZoneTierErrorModeled::InvalidInput(InvalidInput {
-                message: Some(PRIVATE_ZONE_REFUSAL.to_string()),
+                message: Some(change_guardrails::disable_before_tier_change_message(
+                    &zone.id, blocking,
+                )),
             })
             .into());
         }
@@ -210,13 +215,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if zone.tier != requested_tier {
             zone.tier = requested_tier.to_string();
             // "When the hosted zone moves to a new tier, Route 53 turns on the features
-            // that the new tier includes. Route 53 also disables any enabled features that
-            // the new tier doesn't include." Change History is one such feature, and the
-            // zone's own tier decides it (`crate::state::change_history`), so it follows
-            // this write by itself: the zone's whole retained history becomes readable,
-            // from the instant `RetentionStartsAt` reports. The Change Guardrails the new
-            // tier does not offer are the other, and they are held ON the zone, so moving
-            // to a tier without one turns it off here.
+            // that the new tier includes." Change History is one such feature, and it is
+            // turned on or off "when the hosted zone moves to or from a tier that includes
+            // it" (`ChangeHistoryFeature$Status`) — so the history a read may report begins
+            // HERE, at the move, and a zone that leaves the tier loses what was readable
+            // before it (`crate::state::change_history`). The Change Guardrails the new tier
+            // does not offer are the other feature, and the move above was refused while the
+            // zone held one of them, so the call below is the backstop that keeps the stored
+            // set within the stored tier.
+            zone.change_history_since_millis =
+                change_history::retention_from(requested_tier, now_millis());
             change_guardrails::retain_available_in_tier(
                 &mut zone.enabled_change_guardrails,
                 requested_tier,

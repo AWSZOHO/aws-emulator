@@ -254,7 +254,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         if !change_history::is_enabled(zone) {
             return Err(ListHostedZoneChangeBatchesErrorModeled::FeatureNotEnabled(
-                change_history::feature_not_enabled(&input.hosted_zone_id),
+                change_history::feature_not_enabled(),
+            )
+            .into());
+        }
+
+        // A window that opens before the zone's history began asks about a stretch of time
+        // the history does not cover: `RetentionStartsAt` is "the earliest date and time from
+        // which you can read the change history".
+        if let Some((member, earliest)) =
+            change_history::bound_before_retention_start(zone, submitted_after, submitted_before)
+        {
+            return Err(ListHostedZoneChangeBatchesErrorModeled::InvalidInput(
+                InvalidInput {
+                    message: Some(change_history::before_retention_start_message(
+                        member, earliest,
+                    )),
+                },
             )
             .into());
         }
@@ -287,8 +303,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut change_batch_summaries = Vec::new();
         let mut next_token = None;
         for batch in change_history::readable(
-            &zone.change_batches,
-            change_history::is_descending(input.sort_order.as_deref()),
+            zone,
+            change_history::batches_are_descending(input.sort_order.as_deref()),
         ) {
             if !change_history::within_window(
                 batch.submitted_at_millis,
@@ -317,13 +333,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             change_batch_summaries.push(batch.to_summary());
         }
         if !started {
-            let requested = start_after.unwrap_or_default();
             return Err(ListHostedZoneChangeBatchesErrorModeled::InvalidInput(
                 InvalidInput {
-                    message: Some(format!(
-                        "Invalid request: StartAfterChangeId {requested} names no change batch \
-                         of this hosted zone's readable change history"
-                    )),
+                    // A change id the zone's RETAINED history does not hold stands at no
+                    // position in the listing, so there is nothing to resume after: the
+                    // refusal states exactly that, in the one sentence this service words it
+                    // in ([`change_history::NOT_RETAINED_MESSAGE`]).
+                    message: Some(change_history::NOT_RETAINED_MESSAGE.to_string()),
                 },
             )
             .into());

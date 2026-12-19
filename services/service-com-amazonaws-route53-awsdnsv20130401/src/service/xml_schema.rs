@@ -426,6 +426,11 @@ fn position_of(body: &str, offset: usize) -> Option<Position> {
 /// deserializes the request answers that, in its own words.
 pub fn violation_in(body: &str) -> Option<String> {
     let mut reader = Reader::from_str(body);
+    // The elements the request schema of the API version this request was sent at does not
+    // define at all: an element published after that version is no element of its schema, so
+    // a document carrying one is not a document that version can read (see
+    // [`crate::service::api_version`]).
+    let undefined = crate::service::api_version::elements_not_defined_here();
     // The request document this body is, as the catalog names it: read off the ROOT
     // element, once, and `None` for a document no row of the catalog belongs to.
     let mut request: Option<&'static str> = None;
@@ -440,6 +445,16 @@ pub fn violation_in(body: &str) -> Option<String> {
             Ok(Event::Start(start)) => {
                 let local = start.local_name();
                 let name = local.as_ref();
+                if let Some(element) = undefined
+                    .iter()
+                    .find(|element| element.as_bytes() == name)
+                {
+                    let ends_at = usize::try_from(reader.buffer_position()).ok()?;
+                    return Some(frame(
+                        &position_of(body, ends_at)?,
+                        &undefined_element_violated(element),
+                    ));
+                }
                 if !root_read {
                     root_read = true;
                     request = FACETED_ELEMENTS.iter().find_map(|faceted| {
@@ -523,6 +538,12 @@ fn frame(position: &Position, violated: &str) -> String {
          org.xml.sax.SAXParseException; lineNumber: {}; columnNumber: {}; {violated}",
         position.line, position.column
     )
+}
+
+/// The violation an element the request's API version does not define at all is stated as:
+/// the standard schema-validator clause for content found where the schema declares none.
+fn undefined_element_violated(element: &str) -> String {
+    format!("cvc-complex-type.2.4.a: Invalid content was found starting with element '{element}'.")
 }
 
 /// The refusal `req` earns from the request schema, or `None` when its body

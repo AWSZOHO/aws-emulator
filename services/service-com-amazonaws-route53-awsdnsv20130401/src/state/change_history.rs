@@ -75,6 +75,13 @@ pub struct StoredChangeBatch {
     pub submitted_by: Option<String>,
     /// The `ChangeBatch` comment, when the submitter gave one.
     pub comment: Option<String>,
+    /// The id of the REQUEST that submitted it — the same id the response to that request
+    /// named itself with
+    /// (`::service_common::query_error_envelope::answered_under_one_request_id`).
+    ///
+    /// `None` for a batch recorded outside a request, which the model's own wording covers:
+    /// `ChangeBatchSummary$RequestId` "is absent when there was no request".
+    pub request_id: Option<String>,
     /// The changes the batch carried, in the order it carried them. Empty for a batch an
     /// operation that changes no record set submitted — `CreateHostedZone`, for which
     /// "the value is 0" (`ChangeBatchSummary$ChangeCount`).
@@ -84,18 +91,16 @@ pub struct StoredChangeBatch {
 impl StoredChangeBatch {
     /// The modelled `ChangeBatchSummary` for this batch.
     ///
-    /// `RequestId` is absent: it is "the request ID of the call that submitted the change
-    /// batch", the id CloudTrail records for that call, and this emulator answers a
-    /// successful call with no such id — so there is no request id to report, and the
-    /// member is "absent when there was no request" rather than filled with a value no
-    /// caller can correlate with anything.
+    /// `RequestId` is "the request ID of the call that submitted the change batch", the id
+    /// CloudTrail records for that call — so it is the id the response to that call named
+    /// itself with, recorded on the batch when it was submitted.
     pub fn to_summary(&self) -> ChangeBatchSummary {
         ChangeBatchSummary {
             change_id: self.change_id.clone(),
             operation: self.operation.clone(),
             submitted_at: ::aws_smithy_types::DateTime::from_millis(self.submitted_at_millis),
             submitted_by: self.submitted_by.clone(),
-            request_id: None,
+            request_id: self.request_id.clone(),
             comment: self.comment.clone(),
             change_count: count_as_i64(self.changes.len()),
         }
@@ -126,7 +131,7 @@ impl StoredChangeBatch {
             operation: self.operation.clone(),
             submitted_at: ::aws_smithy_types::DateTime::from_millis(self.submitted_at_millis),
             submitted_by: self.submitted_by.clone(),
-            request_id: None,
+            request_id: self.request_id.clone(),
             action: change.action.clone(),
             resource_record_set: change.record.clone(),
         }
@@ -145,8 +150,25 @@ impl StoredChangeBatch {
     }
 }
 
-/// The batches of a zone's history a read walks: see [`super::change_ledger::readable`].
-pub use super::change_ledger::readable;
+/// The batches of a zone's history a read may report: the retained ones submitted at or
+/// after the instant the history BEGAN ([`StoredZone::change_history_since_millis`]), in the
+/// order the read asks for.
+///
+/// A LAZY walk over the ledger ([`super::change_ledger::readable`]), so a reader holds only
+/// what it keeps. A batch submitted before the feature was turned on is no part of the
+/// history a read may report: `RetentionStartsAt` is "the earliest date and time from which
+/// you can read the change history", so the ledger is reported from there on, and a zone
+/// whose tier does not include the feature reports none of it at all.
+pub fn readable(
+    zone: &StoredZone,
+    descending: bool,
+) -> Box<dyn Iterator<Item = &StoredChangeBatch> + '_> {
+    let since = zone.change_history_since_millis;
+    Box::new(
+        super::change_ledger::readable(&zone.change_batches, descending)
+            .filter(move |batch| since.is_some_and(|from| batch.submitted_at_millis >= from)),
+    )
+}
 
 /// Whether a zone's change history can be read: the zone is in a tier that includes it.
 ///
@@ -154,6 +176,15 @@ pub use super::change_ledger::readable;
 /// the zone between tiers moves what the history reads report by itself.
 pub fn is_enabled(zone: &StoredZone) -> bool {
     zone.hosted_zone_tier() == HOSTED_ZONE_TIER_ADVANCED
+}
+
+/// The instant a zone's change history begins for a zone put in the tier `tier` at `at`, and
+/// `None` for a tier that does not include the feature.
+///
+/// The ONE place the retention instant is decided, so a zone created in a tier that includes
+/// Change History and a zone moved into one begin their readable history the same way.
+pub fn retention_from(tier: &str, at: i64) -> Option<i64> {
+    (tier == HOSTED_ZONE_TIER_ADVANCED).then_some(at)
 }
 
 /// The `ChangeHistoryFeature` a hosted-zone projection reports for this zone: whether the
@@ -170,28 +201,89 @@ pub fn feature(zone: &StoredZone) -> ChangeHistoryFeature {
             }
             .to_string(),
         ),
-        // "Route 53 returns this value only when Status is ENABLED."
+        // "Route 53 returns this value only when Status is ENABLED" — and the instant it
+        // reports is where the feature BEGAN for this zone
+        // ([`StoredZone::change_history_since_millis`]), which is also where a read starts
+        // reporting the ledger ([`readable`]).
         retention_starts_at: enabled
-            .then(|| ::aws_smithy_types::DateTime::from_millis(zone.created_at_millis)),
+            .then_some(zone.change_history_since_millis)
+            .flatten()
+            .map(::aws_smithy_types::DateTime::from_millis),
     }
 }
+
+/// The refusal text a change-history read asking about a window that opens before the zone's
+/// history began is answered with (`InvalidInput`, HTTP 400).
+///
+/// `RetentionStartsAt` is "the earliest date and time from which you can read the change
+/// history", so a bound before it asks about a stretch of time the history does not cover,
+/// and the refusal names that instant so the caller knows where to ask from. The ONE place
+/// the two change-history listings word it, so neither can drift from the other; `member` is
+/// the member the bound arrived in, taken from the request, and `earliest_millis` is the
+/// instant the zone's history begins, read off the zone.
+pub fn before_retention_start_message(member: &str, earliest_millis: i64) -> String {
+    format!(
+        "{member} is earlier than the earliest retained change history ({}).",
+        retention_instant(earliest_millis)
+    )
+}
+
+/// The instant a refusal spells the start of a zone's retained history as: the ISO 8601
+/// instant `RetentionStartsAt` itself reports, so the sentence quotes the value the caller
+/// read off the zone.
+fn retention_instant(millis: i64) -> String {
+    ::aws_smithy_types::DateTime::from_millis(millis)
+        .fmt(::aws_smithy_types::date_time::Format::DateTime)
+        .unwrap_or_default()
+}
+
+/// Which bound of the window `submitted_after`/`submitted_before` asks about lies before the
+/// instant `zone`'s history began, if either does — by the member name a refusal states it
+/// at, beside that instant.
+pub fn bound_before_retention_start(
+    zone: &StoredZone,
+    submitted_after: Option<i64>,
+    submitted_before: Option<i64>,
+) -> Option<(&'static str, i64)> {
+    let since = zone.change_history_since_millis?;
+    [
+        ("SubmittedAfter", submitted_after),
+        ("SubmittedBefore", submitted_before),
+    ]
+    .into_iter()
+    .find(|(_, bound)| bound.is_some_and(|at| at < since))
+    .map(|(member, _)| (member, since))
+}
+
+/// The sentence a change-history read of a zone whose tier does not include the feature is
+/// refused with.
+///
+/// WHOLLY FIXED text: the message "explains which feature isn't turned on"
+/// (`FeatureNotEnabled$message`), and which feature that is does not depend on the request —
+/// so nothing of the request, the zone it addressed included, is interpolated into it.
+pub const CHANGE_HISTORY_NOT_ENABLED_MESSAGE: &str =
+    "Change History is not enabled for the specified hosted zone.";
 
 /// The modelled `FeatureNotEnabled` (HTTP 403) for a change-history read of a zone whose
 /// tier does not include the feature.
 ///
 /// The ONE place this service words that refusal, so the three change-history reads answer
-/// it identically. The message "explains which feature isn't turned on"
-/// (`FeatureNotEnabled$message`) and names the zone the request asked about, as the request
-/// wrote it.
-pub fn feature_not_enabled(requested_zone_id: &str) -> FeatureNotEnabled {
+/// it identically ([`CHANGE_HISTORY_NOT_ENABLED_MESSAGE`]).
+pub fn feature_not_enabled() -> FeatureNotEnabled {
     FeatureNotEnabled {
-        message: Some(format!(
-            "Change History is not turned on for hosted zone {}: move the hosted zone to a \
-             tier that includes it",
-            crate::state::normalize_zone_id(requested_zone_id)
-        )),
+        message: Some(CHANGE_HISTORY_NOT_ENABLED_MESSAGE.to_string()),
     }
 }
+
+/// The refusal text a change-history read naming a change the zone's retained history does
+/// not hold is answered with (`NoSuchChange`, HTTP 404).
+///
+/// WHOLLY FIXED text: it says that the change is not in this hosted zone's retained change
+/// history, which is the one fact the refusal states — so a change another zone submitted,
+/// one submitted before this zone's history began, one the retention evicted and one nothing
+/// ever created are all refused alike, and nothing of the request is interpolated into it.
+pub const NOT_RETAINED_MESSAGE: &str =
+    "The specified change is not in this hosted zone's retained change history.";
 
 /// The refusal text a `ChangeHistoryTimeBound` that is not an instant is answered with
 /// (`InvalidInput`, HTTP 400).
@@ -210,6 +302,16 @@ pub fn unreadable_time_bound_message(member: &str, value: &str) -> String {
 /// the history is recorded in.
 pub fn is_descending(sort_order: Option<&str>) -> bool {
     sort_order == Some(SORT_ORDER_DESCENDING)
+}
+
+/// Whether a change-BATCH listing reports the newest batch first.
+///
+/// The batch listing's own default is the opposite of the change listing's: a request that
+/// names no order is served NEWEST first, read off what `ListHostedZoneChangeBatches`
+/// answers a request carrying no `SortOrder`, so only a request asking for the submission
+/// order gets it.
+pub fn batches_are_descending(sort_order: Option<&str>) -> bool {
+    sort_order != Some(SORT_ORDER_ASCENDING)
 }
 
 /// The instant one `ChangeHistoryTimeBound` names, in milliseconds since the Unix epoch, or

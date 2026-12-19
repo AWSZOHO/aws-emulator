@@ -78,7 +78,7 @@ use super::types::*;
 use std::time::Instant;
 
 use crate::state::{
-    change_guardrails, no_such_hosted_zone, normalize_zone_id, AcceleratedRecovery,
+    change_guardrails, no_such_hosted_zone, normalize_zone_id, tier_features, AcceleratedRecovery,
     ACCELERATED_RECOVERY_PROPAGATION,
 };
 
@@ -246,6 +246,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+        }
+
+        // Public DNS fallback is a feature only the richer tier offers, so it can be turned
+        // on only for a zone in a tier that offers it — the same rule the guardrail list is
+        // held to below, applied to the other tier-restricted feature this operation
+        // configures. Turning it OFF is always available: a zone never has to stay on a
+        // feature its tier does not offer.
+        if input.enable_public_dns_fallback == Some(true)
+            && !tier_features::public_dns_fallback_available_in_tier(zone.hosted_zone_tier())
+        {
+            return Err(UpdateHostedZoneFeaturesErrorModeled::InvalidInput(
+                InvalidInput {
+                    message: Some(tier_features::not_available_for_tier_message(
+                        tier_features::PUBLIC_DNS_FALLBACK,
+                        zone.hosted_zone_tier(),
+                    )),
+                },
+            )
+            .into());
         }
 
         // The guardrail statuses the request asks for, applied to the set the zone holds

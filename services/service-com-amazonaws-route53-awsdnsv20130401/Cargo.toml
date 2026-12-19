@@ -25,10 +25,8 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-# `state::new_request_id`'s mixing function: a maintained digest, so the request
-# id the error envelope carries is mixed by a reviewed implementation rather than
-# a hand-written one. `state::signing_key` computes a delegation signer digest
-# (SHA-256) with the same one.
+# `state::signing_key` computes a delegation signer digest (SHA-256) with a
+# maintained implementation rather than a hand-written one.
 sha2 = { workspace = true }
 # `state::signing_key` presents that digest as the upper-case hexadecimal a DS
 # record carries, through the maintained codec rather than a hand-written one.

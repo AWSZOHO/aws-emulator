@@ -39,10 +39,12 @@
 
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::CHANGE_HISTORY_DISABLED;
+use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::{
+    CHANGE_HISTORY_DISABLED, CHANGE_HISTORY_ENABLED,
+};
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
     ACCELERATED_RECOVERY_DISABLED, CHANGE_GUARDRAIL_DISABLED, CHANGE_GUARDRAIL_ENABLED,
-    PUBLIC_DNS_FALLBACK_DISABLED, PUBLIC_DNS_FALLBACK_ENABLED,
+    HOSTED_ZONE_TIER_ADVANCED, PUBLIC_DNS_FALLBACK_DISABLED, PUBLIC_DNS_FALLBACK_ENABLED,
 };
 
 // The published guardrail set, the set a new zone of each kind starts in, the request
@@ -118,6 +120,18 @@ impl Row {
         (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED)
     }
 
+    /// The Change History status every single-zone projection of this zone must report:
+    /// the feature belongs to the richer tier ("`ADVANCED` is a tier that includes Change
+    /// History", `HostedZoneTier`), so a zone created in that tier reports it on and a zone
+    /// created in the default one reports it off.
+    fn expected_change_history(&self) -> &'static str {
+        if self.config.contains(HOSTED_ZONE_TIER_ADVANCED) {
+            CHANGE_HISTORY_ENABLED
+        } else {
+            CHANGE_HISTORY_DISABLED
+        }
+    }
+
     /// The guardrail set every projection of this zone must report: one entry per published
     /// guardrail that applies to a zone of its kind, carrying the status the zone holds it
     /// in — the set Route 53 turns on for a new zone of this kind, with the create's own
@@ -160,12 +174,12 @@ fn rows() -> [Row; 6] {
             turned_on: &[CONFIGURABLE_GUARDRAIL],
         },
         Row {
-            case: "a public zone named with a trailing dot, the public-only guardrail asked off",
+            case: "a public zone named with a trailing dot, an opt-in guardrail asked off",
             name: "kind-public-dotted.example.org.",
             config: "",
             private: false,
             fallback: false,
-            requested: &[(PUBLIC_ZONE_ONLY_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED)],
+            requested: &[(CONFIGURABLE_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED)],
             turned_on: &[],
         },
         Row {
@@ -178,10 +192,12 @@ fn rows() -> [Row; 6] {
             turned_on: &[],
         },
         Row {
-            case: "a private zone with a comment, created with public DNS fallback on",
+            case: "a private zone with a comment, created in the richer tier with public DNS \
+                   fallback on",
             name: "kind-private-fallback.example.co.uk",
             config: "<HostedZoneConfig><Comment>private</Comment>\
-                     <PrivateZone>true</PrivateZone></HostedZoneConfig>",
+                     <PrivateZone>true</PrivateZone>\
+                     <HostedZoneTier>ADVANCED</HostedZoneTier></HostedZoneConfig>",
             private: true,
             fallback: true,
             requested: &[],
@@ -235,9 +251,10 @@ fn assert_features(row: &Row, reader: &str, reply: &Reply) {
     let change_history = reply.first("ChangeHistory/Status");
     assert_eq!(
         change_history,
-        Some(CHANGE_HISTORY_DISABLED),
-        "case {case:?}: expected the Change History status \
-         {CHANGE_HISTORY_DISABLED:?}, got {change_history:?} with body {}",
+        Some(row.expected_change_history()),
+        "case {case:?}: expected the Change History status {:?}, got {change_history:?} with \
+         body {}",
+        row.expected_change_history(),
         reply.body
     );
     let reported: Vec<(String, String)> = reported_set(reply)
@@ -353,16 +370,45 @@ async fn a_private_zone_create_naming_a_public_only_guardrail_is_refused() {
         listed.body
     );
 
-    // The same list against a PUBLIC zone, which the guardrail applies to, is served and
-    // read back.
-    let public = Row {
+    // The same list against a PUBLIC zone is refused too, but by the OTHER rule and in the
+    // other sentence: the guardrail applies to a public zone, and Route 53 manages it for
+    // every hosted zone, so it is not that zone's to configure either.
+    let public_named = Row {
         case: "a public zone asked for the same guardrail",
         name: "kind-public-guardrail.example.com",
         config: "",
         private: false,
         fallback: false,
         requested: &[(PUBLIC_ZONE_ONLY_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED)],
-        turned_on: &[PUBLIC_ZONE_ONLY_GUARDRAIL],
+        turned_on: &[],
+    };
+    let refused_public = create_zone(&router, &public_named, "features-kind-public-named").await;
+    assert_eq!(
+        refused_public.status, 400,
+        "case {:?}: expected 400 from CreateHostedZone, got {} with body {}",
+        public_named.case, refused_public.status, refused_public.body
+    );
+    let message = refused_public.first("Error/Message").unwrap_or_default();
+    assert!(
+        message.contains(PUBLIC_ZONE_ONLY_GUARDRAIL)
+            && message.ends_with("is managed by Route 53 and cannot be enabled or disabled for a \
+                                  hosted zone"),
+        "case {:?}: the refusal names the guardrail it is about and why, got {message:?} with \
+         body {}",
+        public_named.case,
+        refused_public.body
+    );
+
+    // A guardrail that IS the zone's to configure, against the same public zone, is served
+    // and read back — so what the two refusals above rest on is the guardrail, not the create.
+    let public = Row {
+        case: "a public zone asked for a guardrail it configures",
+        name: "kind-public-guardrail.example.com",
+        config: "",
+        private: false,
+        fallback: false,
+        requested: &[(CONFIGURABLE_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED)],
+        turned_on: &[CONFIGURABLE_GUARDRAIL],
     };
     let created = create_zone(&router, &public, "features-kind-public-guardrail").await;
     assert_eq!(

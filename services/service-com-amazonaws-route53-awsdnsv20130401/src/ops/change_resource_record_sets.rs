@@ -108,6 +108,7 @@ use super::types::*;
 
 use crate::state::geo_location::{self, Location};
 use crate::state::vpc_association_authority::caller_arn;
+use crate::state::zone_tree::RECORD_TYPE_NS;
 use crate::state::{
     alias_target_not_found, alias_target_served_by, alias_target_zone_problem, canonical_dns_name,
     change_guardrails, change_history,
@@ -148,6 +149,15 @@ const MAX_RECORD_ELEMENTS_PER_BATCH: usize = 1_000;
 /// `UPSERT` both removes what is there and writes what the change carries, so
 /// each of its elements is counted twice.
 const UPSERT_ELEMENT_WEIGHT: usize = 2;
+
+/// The most characters the `Value` elements of one change batch may carry TOGETHER.
+///
+/// Route 53's documented limit on this request ("Maximum number of characters in all
+/// `Value` elements in a request"): the budget is spent by the record DATA the batch
+/// carries, and an `UPSERT`'s characters count twice for the same reason its elements do
+/// ([`UPSERT_ELEMENT_WEIGHT`]) — it removes what is there and writes what the change
+/// carries.
+const MAX_VALUE_CHARACTERS_PER_BATCH: usize = 32_000;
 
 /// The most record data values one record set may carry.
 ///
@@ -1472,6 +1482,24 @@ fn record_elements_of(action: &str, record: &ResourceRecordSet) -> usize {
     }
 }
 
+/// How much of the batch's VALUE-CHARACTER budget one change spends.
+///
+/// The budget is spent by the characters the change's `Value` elements carry, with an
+/// `UPSERT`'s counted [`UPSERT_ELEMENT_WEIGHT`] times
+/// ([`MAX_VALUE_CHARACTERS_PER_BATCH`]).
+fn value_characters_of(action: &str, record: &ResourceRecordSet) -> usize {
+    let characters: usize = record
+        .resource_records
+        .iter()
+        .flatten()
+        .map(|resource_record| resource_record.value.chars().count())
+        .sum();
+    match action {
+        CHANGE_ACTION_UPSERT => characters * UPSERT_ELEMENT_WEIGHT,
+        _ => characters,
+    }
+}
+
 /// What a DELETE that does not restate the stored record set's values is
 /// refused with.
 ///
@@ -1627,6 +1655,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(ChangeResourceRecordSetsErrorModeled::InvalidChangeBatch(
                 invalid_change_batch(vec![format!(
                     "Number of records limit of {MAX_RECORD_ELEMENTS_PER_BATCH} exceeded."
+                )]),
+            )
+            .into());
+        }
+
+        // THE BATCH'S VALUE-CHARACTER BUDGET, the second thing the record DATA a
+        // batch carries spends: the characters of all its `Value` elements
+        // together are capped, and an `UPSERT`'s count twice for the same reason
+        // its elements do. Decided from the request alone, so it is settled with
+        // the two bounds above, and a batch over the budget changes nothing.
+        let value_characters: usize = input
+            .change_batch
+            .changes
+            .iter()
+            .map(|change| value_characters_of(&change.action, &change.resource_record_set))
+            .sum();
+        if value_characters > MAX_VALUE_CHARACTERS_PER_BATCH {
+            return Err(ChangeResourceRecordSetsErrorModeled::InvalidChangeBatch(
+                invalid_change_batch(vec![format!(
+                    "RDATA character limit of {MAX_VALUE_CHARACTERS_PER_BATCH} exceeded."
                 )]),
             )
             .into());
@@ -1794,6 +1842,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some((id, name))
             })
             .collect();
+
+        // WHICH NAME SERVERS A HOSTED ZONE OF THIS ACCOUNT SERVES each name the
+        // batch DELEGATES: a delegation to Route 53's own name servers resolves
+        // only if one of the hosted zones those servers are the delegation set of
+        // IS the delegated name, which is the one fact the delegation-authority
+        // guardrail needs and no record set of this zone can supply. The names are
+        // read off the (bounded) batch and the zones are walked ONCE, so the work
+        // is one pass over the account's zones rather than one per change.
+        let delegated_names: BTreeSet<String> = input
+            .change_batch
+            .changes
+            .iter()
+            .map(|change| &change.resource_record_set)
+            .filter(|record| record.r#type == RECORD_TYPE_NS)
+            .map(|record| canonical_dns_name(&record.name))
+            .collect();
+        let mut name_servers_hosting: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        if !delegated_names.is_empty() {
+            for hosting in store
+                .zones
+                .values()
+                .filter(|hosting| delegated_names.contains(&hosting.name))
+            {
+                name_servers_hosting
+                    .entry(hosting.name.clone())
+                    .or_default()
+                    .extend(hosting.name_servers.iter().map(|name| canonical_dns_name(name)));
+            }
+        }
 
         for change in &input.change_batch.changes {
             let mut record = change.resource_record_set.clone();
@@ -2139,7 +2216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // are on is the ZONE's own state, so the same batch is refused on a zone
         // that has armed the guardrail and accepted on one that has not
         // ([`change_guardrails::change_problems`]).
-        for problem in change_guardrails::change_problems(zone, &staged) {
+        for problem in change_guardrails::change_problems(zone, &staged, &name_servers_hosting) {
             problems.push(problem);
         }
 

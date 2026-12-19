@@ -56,13 +56,18 @@ struct PostureRow {
     private: bool,
     /// The `ChangeGuardrails` entries the create carries, in the order it carries them.
     requested: &'static [(&'static str, &'static str)],
+    /// The HTTP status the create must answer: 201 for a list the zone's tier and the
+    /// service's own catalog admit, 400 for one they do not.
+    created: u16,
     /// The guardrails every projection of the zone must then report ON — written out per
     /// row, so the table pins the posture rather than agreeing with the service's own set.
+    /// Empty for a row whose create is refused, which leaves no zone to project.
     on: &'static [&'static str],
 }
 
 /// The zones the table spans: both kinds, a create that names no guardrail, one that turns a
-/// further guardrail on, and one that turns a guardrail Route 53 armed back off.
+/// further guardrail on, and one that names a guardrail Route 53 manages for every zone —
+/// which is refused, and so leaves no zone to report a posture.
 fn posture_rows() -> [PostureRow; 5] {
     [
         PostureRow {
@@ -70,6 +75,7 @@ fn posture_rows() -> [PostureRow; 5] {
             name: "posture-public.example.com",
             private: false,
             requested: &[],
+            created: 201,
             on: &["NS_DELEGATION_AUTHORITY_CHECK", "NS_FORMAT_CHECK"],
         },
         PostureRow {
@@ -77,6 +83,7 @@ fn posture_rows() -> [PostureRow; 5] {
             name: "posture-private.example.com",
             private: true,
             requested: &[],
+            created: 201,
             on: &["NS_FORMAT_CHECK"],
         },
         PostureRow {
@@ -84,6 +91,7 @@ fn posture_rows() -> [PostureRow; 5] {
             name: "posture-public-extra.example.net",
             private: false,
             requested: &[("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_ENABLED)],
+            created: 201,
             on: &[
                 "NS_OCCLUSION_CHECK",
                 "NS_DELEGATION_AUTHORITY_CHECK",
@@ -91,17 +99,19 @@ fn posture_rows() -> [PostureRow; 5] {
             ],
         },
         PostureRow {
-            case: "a public zone whose create turns an armed guardrail off",
+            case: "a public zone whose create names a guardrail Route 53 manages",
             name: "posture-public-off.example.org",
             private: false,
             requested: &[("NS_DELEGATION_AUTHORITY_CHECK", CHANGE_GUARDRAIL_DISABLED)],
-            on: &["NS_FORMAT_CHECK"],
+            created: 400,
+            on: &[],
         },
         PostureRow {
             case: "a private zone whose create turns a further guardrail on",
             name: "posture-private-extra.example.com",
             private: true,
             requested: &[("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_ENABLED)],
+            created: 201,
             on: &["NS_OCCLUSION_CHECK", "NS_FORMAT_CHECK"],
         },
     ]
@@ -140,15 +150,19 @@ async fn a_new_zone_is_armed_with_the_guardrails_route53_turns_on_for_a_zone_of_
     // The rule: the posture a create leaves is the set Route 53 arms for a zone of that KIND
     // with the create's own list applied over it, and every projection of the zone reports
     // that set. The rows span both kinds of zone and the three shapes a create's list can
-    // take (absent, turning a further guardrail on, turning an armed one off).
+    // take (absent, turning a further guardrail on, asking an always-on one off — which is
+    // refused and creates no zone at all).
     let router = router();
     for (index, row) in posture_rows().iter().enumerate() {
         let created = create_row(&router, row, &format!("posture-{index}")).await;
         assert_eq!(
-            created.status, 201,
-            "case {:?}: expected 201 from CreateHostedZone, got {} with body {}",
-            row.case, created.status, created.body
+            created.status, row.created,
+            "case {:?}: expected {} from CreateHostedZone, got {} with body {}",
+            row.case, row.created, created.status, created.body
         );
+        if row.on.is_empty() {
+            continue;
+        }
         assert_set(row.case, "CreateHostedZone", &created, row.private, row.on);
 
         let zone_id = bare_zone_id(&created);
@@ -186,9 +200,8 @@ async fn a_new_zone_is_armed_with_the_guardrails_route53_turns_on_for_a_zone_of_
 #[tokio::test]
 async fn a_features_update_moves_the_posture_a_new_zone_was_armed_with() {
     // The same rule along the axis it generalises over: the armed set is per-zone STATE, so a
-    // features update that turns a guardrail Route 53 armed off, and another on, leaves the
-    // posture every later read reports — the zone beside it in the same account keeping the
-    // set it was created with.
+    // features update that turns a further guardrail on leaves the posture every later read
+    // reports — the zone beside it in the same account keeping the set it was created with.
     let router = router();
     let row = &posture_rows()[0];
     let created = create_row(&router, row, "posture-update").await;
@@ -206,6 +219,7 @@ async fn a_features_update_moves_the_posture_a_new_zone_was_armed_with() {
             name: "posture-untouched.example.net",
             private: false,
             requested: &[],
+            created: 201,
             on: row.on,
         },
         "posture-untouched",
@@ -221,10 +235,7 @@ async fn a_features_update_moves_the_posture_a_new_zone_was_armed_with() {
     let updated = update_guardrails(
         &router,
         &zone_id,
-        &[
-            ("NS_DELEGATION_AUTHORITY_CHECK", CHANGE_GUARDRAIL_DISABLED),
-            ("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_ENABLED),
-        ],
+        &[("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_ENABLED)],
     )
     .await;
     assert_eq!(
@@ -238,7 +249,11 @@ async fn a_features_update_moves_the_posture_a_new_zone_was_armed_with() {
         "GetHostedZone",
         &get_zone(&router, &zone_id).await,
         false,
-        &["NS_OCCLUSION_CHECK", "NS_FORMAT_CHECK"],
+        &[
+            "NS_OCCLUSION_CHECK",
+            "NS_DELEGATION_AUTHORITY_CHECK",
+            "NS_FORMAT_CHECK",
+        ],
     );
     assert_set(
         "the zone beside the updated one",

@@ -79,9 +79,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::{
-    change_history, no_such_change, no_such_hosted_zone, normalize_change_id, normalize_zone_id,
-};
+use crate::state::{change_history, no_such_hosted_zone, normalize_change_id, normalize_zone_id};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -180,7 +178,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Change History".
         if !change_history::is_enabled(zone) {
             return Err(GetHostedZoneChangeBatchErrorModeled::FeatureNotEnabled(
-                change_history::feature_not_enabled(&input.hosted_zone_id),
+                change_history::feature_not_enabled(),
             )
             .into());
         }
@@ -188,10 +186,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The batch the request names, among the ones this zone's history retains. A LAZY
         // walk that stops at the batch it was asked for, so the read holds one batch rather
         // than the history.
-        let batch = change_history::readable(&zone.change_batches, false)
+        //
+        // A change id the zone's RETAINED history does not hold names no change batch of this
+        // zone, whichever zone submitted it and whether it was evicted, submitted before the
+        // history began, or never existed: the refusal states exactly that and carries no
+        // per-request value ([`change_history::NOT_RETAINED_MESSAGE`]).
+        let batch = change_history::readable(zone, false)
             .find(|batch| batch.change_id == change_id)
             .ok_or_else(|| {
-                GetHostedZoneChangeBatchErrorModeled::NoSuchChange(no_such_change(&input.change_id))
+                GetHostedZoneChangeBatchErrorModeled::NoSuchChange(NoSuchChange {
+                    message: Some(change_history::NOT_RETAINED_MESSAGE.to_string()),
+                })
             })?;
 
         Ok(GetHostedZoneChangeBatchOutput {

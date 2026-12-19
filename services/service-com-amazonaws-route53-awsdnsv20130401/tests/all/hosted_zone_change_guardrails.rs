@@ -50,11 +50,13 @@ use crate::vpc_associations::{bare_zone_id, get_zone, vpc_block, HOME_REGION};
 /// resolves the VPC a private-zone create names against the account's own inventory.
 const PRIVATE_ZONE_VPC: &str = "vpc-1a2b3c4d";
 
-/// A guardrail the SERVICE manages, which no request may turn on or off.
+/// A guardrail Route 53 MANAGES for every hosted zone, which no request may turn on or off.
 ///
-/// Source: the refusal Route 53 answers a request naming it with, quoted in
-/// [`managed_refusal`] below.
-const MANAGED_GUARDRAIL: &str = "NS_FORMAT_CHECK";
+/// Source: `ChangeGuardrail$Name`, whose text for it is that it "rejects an NS record whose
+/// value looks like a Route 53 name server but isn't one" — a check over Route 53's own
+/// name-server namespace rather than over anything about the zone — and the refusal Route 53
+/// answers a request naming it with, quoted in [`always_on_refusal`] below.
+const ALWAYS_ON_GUARDRAIL: &str = "NS_FORMAT_CHECK";
 
 /// A guardrail only the richer tier carries, which a request against a zone in the entry
 /// tier may not name.
@@ -71,9 +73,10 @@ const ENTRY_TIER_GUARDRAIL: &str = "NS_OCCLUSION_CHECK";
 /// to public hosted zones".
 const PUBLIC_ZONE_ONLY_GUARDRAIL: &str = "NS_DELEGATION_AUTHORITY_CHECK";
 
-/// How the service words the refusal of a request naming a guardrail it manages itself:
-/// fixed text with the hosted zone the request addressed and the guardrail it named.
-fn managed_refusal(zone_id: &str, guardrail: &str) -> String {
+/// How the service words the refusal of a request naming a guardrail Route 53 manages for
+/// every hosted zone: fixed text with the hosted zone the request addressed and the guardrail
+/// it named.
+fn always_on_refusal(zone_id: &str, guardrail: &str) -> String {
     format!(
         "Invalid features for hosted zone {zone_id}: {guardrail} is managed by Route 53 and \
          cannot be enabled or disabled for a hosted zone"
@@ -220,10 +223,16 @@ struct SetRow {
     on: &'static [&'static str],
 }
 
-/// The requests a zone in the ENTRY tier can carry: one entry, two, a guardrail turned off,
-/// and entries in the published order and against it. Each row's `on` is the set the request
-/// leaves over the set Route 53 turns on for a new zone of that kind.
-fn entry_tier_rows() -> [SetRow; 4] {
+/// The requests a zone in the ENTRY tier can carry: the one guardrail that tier leaves to the
+/// caller, asked on and asked off. Each row's `on` is the set the request leaves over the set
+/// Route 53 turns on for a new zone of that kind.
+///
+/// Only ONE published guardrail is both inside the entry tier and the zone's to configure:
+/// the other two that tier carries are the delegation checks Route 53 manages for every zone
+/// ([`ALWAYS_ON_GUARDRAIL`] and [`PUBLIC_ZONE_ONLY_GUARDRAIL`]), which no request may name at
+/// all. The subsets a request can name over SEVERAL guardrails are spanned by the
+/// richer-tier table below.
+fn entry_tier_rows() -> [SetRow; 2] {
     [
         SetRow {
             case: "one guardrail turned on",
@@ -237,47 +246,19 @@ fn entry_tier_rows() -> [SetRow; 4] {
             ],
         },
         SetRow {
-            case: "a guardrail the new zone starts on turned off",
+            case: "a guardrail the new zone does not start on, asked off",
             name: "guardrail-off.example.net",
             advanced: false,
-            requested: &[(PUBLIC_ZONE_ONLY_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED)],
-            on: &["NS_FORMAT_CHECK"],
-        },
-        SetRow {
-            case: "one guardrail on and another off in the same request",
-            name: "guardrail-mixed.example.org",
-            advanced: false,
-            requested: &[
-                (ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED),
-                (PUBLIC_ZONE_ONLY_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED),
-            ],
-            on: &["NS_OCCLUSION_CHECK", "NS_FORMAT_CHECK"],
-        },
-        SetRow {
-            case: "two guardrails turned on, against the published order",
-            name: "guardrail-reversed.example.com",
-            advanced: false,
-            requested: &[
-                (PUBLIC_ZONE_ONLY_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED),
-                (ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED),
-            ],
-            on: &[
-                "NS_DELEGATION_AUTHORITY_CHECK",
-                "NS_OCCLUSION_CHECK",
-                "NS_FORMAT_CHECK",
-            ],
+            requested: &[(ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED)],
+            on: &["NS_DELEGATION_AUTHORITY_CHECK", "NS_FORMAT_CHECK"],
         },
     ]
 }
 
 /// The requests a zone in the RICHER tier can carry, which the entry tier cannot: the
 /// guardrails only that tier carries, one at a time and all of them at once. A row's `on`
-/// carries the format check beside them, which Route 53 arms itself for every zone and no
-/// request turns off.
-///
-/// The "already-off" row of the entry-tier table names the delegation-authority check, which
-/// a new public zone starts ON, so the row asking it off is what pins that a request can take
-/// a guardrail Route 53 armed back off again.
+/// carries the two checks beside them that Route 53 arms for every zone and no request turns
+/// off.
 fn advanced_tier_rows() -> [SetRow; 3] {
     [
         SetRow {
@@ -297,7 +278,6 @@ fn advanced_tier_rows() -> [SetRow; 3] {
             advanced: true,
             requested: &[
                 ("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_ENABLED),
-                ("NS_DELEGATION_AUTHORITY_CHECK", CHANGE_GUARDRAIL_ENABLED),
                 ("ALIAS_TARGET_CHECK", CHANGE_GUARDRAIL_ENABLED),
                 ("ACTIVE_RECORD_CHECK", CHANGE_GUARDRAIL_ENABLED),
                 ("ACTIVE_DELEGATION_CHECK", CHANGE_GUARDRAIL_ENABLED),
@@ -317,9 +297,13 @@ fn advanced_tier_rows() -> [SetRow; 3] {
             advanced: true,
             requested: &[
                 ("ACTIVE_RECORD_CHECK", CHANGE_GUARDRAIL_ENABLED),
-                (PUBLIC_ZONE_ONLY_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED),
+                (ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED),
             ],
-            on: &["ACTIVE_RECORD_CHECK", "NS_FORMAT_CHECK"],
+            on: &[
+                "ACTIVE_RECORD_CHECK",
+                "NS_DELEGATION_AUTHORITY_CHECK",
+                "NS_FORMAT_CHECK",
+            ],
         },
     ]
 }
@@ -500,9 +484,10 @@ async fn a_features_update_applies_its_list_and_leaves_the_guardrails_it_does_no
 async fn a_list_naming_an_unusable_entry_is_refused_and_leaves_the_set_as_it_was() {
     // The rule's boundary: the names are the SERVICE's published set and the statuses are
     // the modelled pair, so an entry outside either names no guardrail status; a guardrail
-    // Route 53 manages is not one a request may name at all; and a guardrail outside the
-    // zone's tier is not a feature of that zone. Each is refused as invalid input, leaving
-    // the posture the zone already held. The rows span the ways an entry can be unusable.
+    // Route 53 manages for every zone is not one a request may name at all; and a guardrail
+    // outside the zone's tier is not a feature of that zone. Each is refused as invalid input,
+    // leaving the posture the zone already held. The rows span the ways an entry can be
+    // unusable.
     let router = router();
     for (index, (case, entries)) in [
         (
@@ -529,11 +514,11 @@ async fn a_list_naming_an_unusable_entry_is_refused_and_leaves_the_set_as_it_was
         ),
         (
             "a guardrail Route 53 manages, asked ON",
-            &[(MANAGED_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED)][..],
+            &[(ALWAYS_ON_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED)][..],
         ),
         (
             "a guardrail Route 53 manages, asked OFF",
-            &[(MANAGED_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED)][..],
+            &[(ALWAYS_ON_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED)][..],
         ),
         (
             "a guardrail the zone's tier does not carry, asked ON",
@@ -579,7 +564,7 @@ async fn a_list_naming_an_unusable_entry_is_refused_and_leaves_the_set_as_it_was
         // The two refusals the service words for a guardrail that is not the zone's to
         // configure name the guardrail — and, for the managed one, the zone addressed.
         let expected_message = match entries[0].0 {
-            MANAGED_GUARDRAIL => Some(managed_refusal(&zone_id, MANAGED_GUARDRAIL)),
+            ALWAYS_ON_GUARDRAIL => Some(always_on_refusal(&zone_id, ALWAYS_ON_GUARDRAIL)),
             ADVANCED_TIER_GUARDRAIL => Some(unavailable_refusal(
                 ADVANCED_TIER_GUARDRAIL,
                 HOSTED_ZONE_TIER_STANDARD,

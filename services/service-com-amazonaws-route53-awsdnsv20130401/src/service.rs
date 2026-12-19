@@ -54,6 +54,14 @@
 
 pub mod envelope;
 
+/// WHERE this service reaches the ONE id a request is answered under — the shared facility
+/// that decides it, the reader a handler takes it from and the reporters that state it.
+pub mod request_correlation;
+
+/// WHICH published API version a request was sent at, and how a request sent at an earlier
+/// one reaches the operation that serves it.
+pub mod api_version;
+
 /// The codes this endpoint names the failures of request authentication — which its model
 /// declares no shape for — handed to the shared restatement of them.
 pub mod authentication_refusal;

@@ -28,7 +28,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The periodic assessment of a health check, and the CloudWatch series Route 53
@@ -154,6 +153,14 @@ pub mod page_marker;
 /// What a CIDR block a collection is asked to hold must be, and the sentence an entry that
 /// spells no block at all is refused with.
 pub mod cidr_prefix;
+
+/// The FORM of a Route 53 name server's host name: which names claim that namespace, and
+/// which of them Route 53 publishes.
+pub mod name_server_form;
+
+/// Which features of a hosted zone its TIER decides, besides the change guardrails: which
+/// tier a feature can be turned on in, and what stands in the way of leaving that tier.
+pub mod tier_features;
 
 pub use alias_target_planes::{alias_target_served_by, ServedPlanes};
 pub use announced_resource_location::resource_location;
@@ -1168,6 +1175,20 @@ pub struct StoredZone {
     /// `ChangeBatchSummary$Operation` can report that operation — and the tier decides only
     /// whether a READ may report them ([`change_history`]).
     pub created_at_millis: i64,
+    /// The instant from which this zone's change history can be READ, in milliseconds since
+    /// the Unix epoch, for a zone whose tier includes Change History — the instant
+    /// `RetentionStartsAt` reports.
+    ///
+    /// "Route 53 turns Change History on or off when the hosted zone moves to or from a tier
+    /// that includes it" (`ChangeHistoryFeature$Status`), and `RetentionStartsAt` is "the
+    /// earliest date and time from which you can read the change history": the history a read
+    /// may report therefore begins where the FEATURE began, so it is stamped when the zone
+    /// enters a tier that includes it — at creation for a zone created in that tier, and at
+    /// the move for a zone put there afterwards — and cleared when the zone leaves it. A zone
+    /// that comes back loses what was readable before, which is why the instant is held here
+    /// rather than derived from the zone's own creation. `None` for a zone in no tier that
+    /// includes the feature ([`change_history::feature`]).
+    pub change_history_since_millis: Option<i64>,
     /// The protections this zone holds, keyed — and therefore ordered — by the (record name,
     /// record type) pair each one protects (see [`record_set_protection`]).
     ///
@@ -2853,6 +2874,10 @@ impl ComAmazonawsRoute53Awsdnsv20130401State {
                     operation: operation.to_string(),
                     submitted_at_millis: change.submitted_at_millis,
                     submitted_by,
+                    // The id of the REQUEST this batch was submitted by, the one the
+                    // response to it names itself with: "the request ID of the call that
+                    // submitted the change batch" (`ChangeBatchSummary$RequestId`).
+                    request_id: ::service_common::query_error_envelope::served_request_id(),
                     comment,
                     changes,
                 },
@@ -3331,11 +3356,12 @@ impl ComAmazonawsRoute53Awsdnsv20130401State {
     ///
     /// The Route 53 Developer Guide ("NS and SOA Records that Route 53 Creates
     /// for a Hosted Zone") describes the delegation set as four name servers,
-    /// one in each of the `com`, `net`, `org` and `co.uk` top-level domains, so
-    /// a resolver failure in one TLD cannot take all four out.
+    /// one in each of the top-level domains Route 53 publishes them in
+    /// ([`name_server_form::TLDS`], the one place that form is stated), so a
+    /// resolver failure in one TLD cannot take all four out.
     pub fn mint_name_servers(&mut self) -> Vec<String> {
-        const TLDS: [&str; 4] = ["com", "net", "org", "co.uk"];
-        TLDS.iter()
+        name_server_form::TLDS
+            .iter()
             .map(|tld| {
                 let host = self.ids.next_u64() % 2048 + 1;
                 let set = self.ids.next_u64() % 64;
@@ -4776,48 +4802,6 @@ pub fn no_such_health_check(requested_id: &str) -> NoSuchHealthCheck {
             "A health check with id {requested_id} does not exist."
         )),
     }
-}
-
-/// Mint the request id ONE response names the request it answers with — the
-/// `RequestId` element of this service's `<ErrorResponse>` envelope (see
-/// [`crate::service::envelope`]).
-///
-/// 8-4-4-4-12 lowercase hex, the form an AWS request id takes. The VALUE is
-/// per-response and is not a requirement: nothing can predict it and no caller
-/// may depend on a particular one. What it must do is name ONE response, so it
-/// is drawn from a per-process counter mixed with the instant the response was
-/// answered through the maintained `sha2` digest — the counter is what makes two
-/// ids minted in the same nanosecond differ, and the instant is what keeps two
-/// runs of this emulator from minting the same sequence. It is an identifier for
-/// correlation, never a secret: nothing authenticates with it.
-///
-/// A free function rather than a mint on the store: a failure the request
-/// boundary refused never reaches a handler, so the envelope that answers it has
-/// no state to reach.
-pub fn new_request_id() -> String {
-    use sha2::{Digest, Sha256};
-
-    static MINTED: AtomicU64 = AtomicU64::new(0);
-
-    let counter = MINTED.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since_epoch| since_epoch.as_nanos());
-    let mut digest = Sha256::new();
-    digest.update(counter.to_be_bytes());
-    digest.update(nanos.to_be_bytes());
-    let hex: String = digest.finalize()[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
 }
 
 /// Whether `vpc_id` has the form of an Amazon VPC id.

@@ -163,9 +163,9 @@ use crate::state::{
     account_vpcs, canonical_dns_name, change_guardrails, change_history, change_ledger,
     conflicting_domain_exists, delegation_set_zone_names, invalid_domain_name_message,
     no_such_delegation_set, normalize_delegation_set_id, now_millis, resource_location,
-    vpc_id_is_well_formed, vpc_region_is_modelled, RecordKey, StoredZone,
-    HOSTED_ZONE_ALREADY_EXISTS_MESSAGE, HOSTED_ZONE_TIER_STANDARD, MAX_HOSTED_ZONES,
-    MAX_HOSTED_ZONES_PER_DELEGATION_SET,
+    tier_features, vpc_id_is_well_formed, vpc_region_is_modelled, RecordKey, StoredZone,
+    HOSTED_ZONE_ALREADY_EXISTS_MESSAGE, HOSTED_ZONE_TIER_ADVANCED, HOSTED_ZONE_TIER_STANDARD,
+    MAX_HOSTED_ZONES, MAX_HOSTED_ZONES_PER_DELEGATION_SET,
 };
 use std::collections::{BTreeMap, VecDeque};
 
@@ -347,6 +347,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .hosted_zone_config
             .as_ref()
             .and_then(|config| config.comment.clone());
+
+        // THE TIER THE ZONE IS CREATED IN, which the create's own `HostedZoneConfig` names:
+        // "The tier of the hosted zone. The tier controls which features you get and which
+        // optional features you can turn on … If you don't specify a tier when you create a
+        // hosted zone, Route 53 uses STANDARD" (`HostedZoneConfig$HostedZoneTier`). So the
+        // tier a request asks for is the tier the zone is created in, and a request that
+        // names none creates it in the default one — the tier every feature this zone has is
+        // then decided from (`change_history::is_enabled`,
+        // `change_guardrails::available_in_tier`), exactly as it is after
+        // `UpdateHostedZoneTier` moves it.
+        //
+        // `HostedZoneTier` is a modelled enum, so the request boundary refuses a value
+        // outside it with its own 400 before this runs; the guard is here so the write below
+        // can only ever store a tier this service reports.
+        let tier = match input
+            .hosted_zone_config
+            .as_ref()
+            .and_then(|config| config.hosted_zone_tier.as_deref())
+        {
+            None => HOSTED_ZONE_TIER_STANDARD,
+            Some(HOSTED_ZONE_TIER_STANDARD) => HOSTED_ZONE_TIER_STANDARD,
+            Some(HOSTED_ZONE_TIER_ADVANCED) => HOSTED_ZONE_TIER_ADVANCED,
+            Some(other) => {
+                return Err(CreateHostedZoneErrorModeled::InvalidInput(InvalidInput {
+                    message: Some(format!("Invalid request: {other} is not a hosted zone tier")),
+                })
+                .into());
+            }
+        };
+
+        // Public DNS fallback is a feature only the richer tier offers, so a create can ask
+        // for it on only while it creates the zone in a tier that offers it — the same rule
+        // the create's own guardrail list is held to below, applied to the other
+        // tier-restricted feature a create can ask for.
+        if input.enable_public_dns_fallback == Some(true)
+            && !tier_features::public_dns_fallback_available_in_tier(tier)
+        {
+            return Err(CreateHostedZoneErrorModeled::InvalidInput(InvalidInput {
+                message: Some(tier_features::not_available_for_tier_message(
+                    tier_features::PUBLIC_DNS_FALLBACK,
+                    tier,
+                )),
+            })
+            .into());
+        }
 
         // Naming a VPC is itself what makes the new zone PRIVATE. `VPC` is
         // "(Private hosted zones only) A complex type that contains information
@@ -575,6 +620,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         let id = store.mint_zone_id();
+        let created_at_millis = now_millis();
         // The guardrail statuses the create asks for, applied to the set Route 53 turns on
         // for a NEW zone of this kind (`change_guardrails::on_a_new_zone`). Held against the
         // tier every new zone is created in, the kind of zone it is and the id the zone would
@@ -585,7 +631,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             change_guardrails::apply(
                 &mut enabled_change_guardrails,
                 requested,
-                HOSTED_ZONE_TIER_STANDARD,
+                tier,
                 &id,
                 private_zone,
             )
@@ -641,12 +687,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `CreateHostedZone` carries no deletion-protection input, so a zone is
             // created with the protection off.
             deletion_protection_enabled: false,
-            // `CreateHostedZone` names no tier, so a zone is created in the one every new
-            // zone is in: "If you don't specify a tier when you create a hosted zone,
-            // Route 53 uses STANDARD" (`HostedZoneConfig$HostedZoneTier`).
+            // The tier the create asked the zone to be created in, and the default one for a
+            // request that named none: "If you don't specify a tier when you create a hosted
+            // zone, Route 53 uses STANDARD" (`HostedZoneConfig$HostedZoneTier`).
             // `UpdateHostedZoneTier` is what moves it afterwards.
-            tier: HOSTED_ZONE_TIER_STANDARD.to_string(),
-            created_at_millis: now_millis(),
+            tier: tier.to_string(),
+            created_at_millis,
+            // The instant the zone's change history begins, for a zone created in a tier that
+            // includes the feature: the create's own instant, so the batch this create
+            // submits is the first the history reports.
+            change_history_since_millis: change_history::retention_from(tier, created_at_millis),
             // The guardrail statuses the create asks for, over the set Route 53 turns on for
             // a new zone of this kind.
             enabled_change_guardrails,

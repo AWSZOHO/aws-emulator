@@ -26,8 +26,8 @@
 //!   KIND, over which the create's own list is applied;
 //! * which guardrails apply to a zone of that kind at all ([`applies_to_zone`]) — a check
 //!   documented as applying only to public hosted zones is no guardrail of a private one;
-//! * which guardrails the SERVICE manages itself ([`MANAGED_BY_ROUTE53`]) — a check Route 53
-//!   applies for its own sake is not one a request can turn on or off for a zone;
+//! * which guardrails the SERVICE keeps armed ([`ALWAYS_ON`]) — a check Route 53 arms for
+//!   every hosted zone is one no request may turn off;
 //! * which guardrails the zone's TIER lets a request turn on or off ([`available_in_tier`]) —
 //!   "The tier of the hosted zone determines which guardrails it includes and which ones you
 //!   can turn on" (`ChangeGuardrail$Name`).
@@ -37,23 +37,25 @@
 //! status it had. The whole request is validated before anything is committed, so a request
 //! naming one unusable entry leaves the zone exactly as it was.
 //!
-//! Of the guardrails a zone can turn on, [`change_problems`] evaluates `NS_OCCLUSION_CHECK`:
-//! it is the one whose refusal this emulator has observed Route 53 word, and the one whose
-//! subject — where a record set STANDS in the zone's own name tree — is state this store
-//! holds. Each of the other five waits on the same evidence, and on state the emulator does
-//! not hold: whether an NS value really names a Route 53 name server and whether the
-//! delegation target hosts the subdomain are facts about ANOTHER zone's name servers, and
-//! whether a record still answers queries is a fact about live traffic — so a zone that has
-//! turned one of those on reports it on and still sees its changes applied. Every guardrail
-//! this module DOES evaluate is evaluated for every zone that has turned it on.
+//! [`change_problems`] evaluates the four guardrails whose subject is state this store holds:
+//! `NS_FORMAT_CHECK` and `NS_DELEGATION_AUTHORITY_CHECK` judge the NS values a change
+//! CARRIES against Route 53's own name-server namespace and the hosted zones those name
+//! servers serve, `NS_OCCLUSION_CHECK` judges where a record set STANDS in the zone's name
+//! tree, and `ALIAS_TARGET_CHECK` judges what an alias of the zone still routes to. The
+//! remaining two reject a DELETE because of LIVE TRAFFIC — whether a record still receives
+//! queries, and whether resolvers are still referred to a delegation — which no state this
+//! emulator holds records, so a zone that has turned one of those on reports it on and still
+//! sees its changes applied. Every guardrail this module DOES evaluate is evaluated for every
+//! zone that has turned it on.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ops::types::{ChangeGuardrail, ResourceRecordSet};
 use crate::state::zone_tree::{self, RECORD_TYPE_NS};
 use crate::state::{
-    dns_sort_key, DnsNameKey, RecordKey, StoredZone, CHANGE_GUARDRAILS,
-    CHANGE_GUARDRAIL_DISABLED, CHANGE_GUARDRAIL_ENABLED, HOSTED_ZONE_TIER_ADVANCED,
+    canonical_dns_name, dns_sort_key, name_server_form, normalize_zone_id, DnsNameKey, RecordKey,
+    StoredZone, CHANGE_GUARDRAILS, CHANGE_GUARDRAIL_DISABLED, CHANGE_GUARDRAIL_ENABLED,
+    HOSTED_ZONE_TIER_ADVANCED,
 };
 
 /// The guardrail that "rejects an NS record whose value looks like a Route 53 name server
@@ -93,30 +95,27 @@ pub fn public_zone_only_message(zone_id: &str, guardrail: &str) -> String {
     )
 }
 
-/// The guardrails ROUTE 53 manages itself, which no request can turn on or off for a hosted
-/// zone.
+/// The guardrails Route 53 MANAGES for every hosted zone, which no request may turn on or
+/// off.
 ///
-/// The format check "rejects an NS record whose value looks like a Route 53 name server but
-/// isn't one" (`ChangeGuardrail$Name`): what it guards is Route 53's OWN name-server
-/// namespace rather than anything about the zone, so the service applies it to every hosted
-/// zone and keeps it — a request naming it asks to configure a check that is not the zone's
-/// to configure, and is refused ([`managed_guardrail_message`]).
-pub const MANAGED_BY_ROUTE53: &[&str] = &[NS_FORMAT_CHECK];
+/// These are the two checks over the DELEGATION data Route 53 is authoritative for: the
+/// format check "rejects an NS record whose value looks like a Route 53 name server but
+/// isn't one" and the delegation-authority check "rejects an NS record that delegates a
+/// subdomain to Route 53 name servers that don't host it" (`ChangeGuardrail$Name`). What
+/// each of them guards is Route 53's OWN name-server namespace rather than anything about
+/// the zone, so the service arms them for every hosted zone it creates
+/// ([`ENABLED_ON_A_NEW_ZONE`]) and keeps them armed: a request naming either, whichever
+/// status it asks for, asks to configure a check that is not the zone's to configure and is
+/// refused ([`always_on_message`]) with the zone's whole guardrail set left as it was.
+pub const ALWAYS_ON: &[&str] = &[NS_DELEGATION_AUTHORITY_CHECK, NS_FORMAT_CHECK];
 
 /// The guardrails Route 53 turns on ITSELF for a hosted zone it creates, before the create's
-/// own list is applied over them: the two checks over the DELEGATION data Route 53 is
-/// authoritative for.
+/// own list is applied over them: the ones it keeps armed for every zone ([`ALWAYS_ON`]).
 ///
 /// Which guardrails a new zone starts with is not in the model —
 /// `CreateHostedZone$ChangeGuardrails` says only that "Route 53 turns on the guardrails that
 /// the tier of the hosted zone includes, so you don't need to specify them", leaving the set
-/// itself to be read off what Route 53 answers a newly created zone's projection with. The
-/// two it turns on are the ones whose subject is Route 53's OWN name-server namespace rather
-/// than how the zone's records are used: the format check "rejects an NS record whose value
-/// looks like a Route 53 name server but isn't one" and the delegation-authority check
-/// "rejects an NS record that delegates a subdomain to Route 53 name servers that don't host
-/// it" (`ChangeGuardrail$Name`) — so the service arms them for every zone it creates and the
-/// format check is the one no request may turn off again ([`MANAGED_BY_ROUTE53`]). Every
+/// itself to be read off what Route 53 answers a newly created zone's projection with. Every
 /// other published guardrail judges what a change does to the zone's own records, and is the
 /// caller's to turn on ("the optional Change Guardrails to turn on for the hosted zone",
 /// `CreateHostedZone$ChangeGuardrails`).
@@ -125,11 +124,11 @@ pub const MANAGED_BY_ROUTE53: &[&str] = &[NS_FORMAT_CHECK];
 /// turned on for it ([`applies_to_zone`]): a private zone starts with the format check alone,
 /// because the delegation-authority check "applies only to public hosted zones" and no
 /// projection of a private zone reports an entry for it at all.
-pub const ENABLED_ON_A_NEW_ZONE: &[&str] = &[NS_DELEGATION_AUTHORITY_CHECK, NS_FORMAT_CHECK];
+pub const ENABLED_ON_A_NEW_ZONE: &[&str] = ALWAYS_ON;
 
-/// Whether `guardrail` is one Route 53 manages itself ([`MANAGED_BY_ROUTE53`]).
-pub fn is_managed(guardrail: &str) -> bool {
-    MANAGED_BY_ROUTE53.contains(&guardrail)
+/// Whether `guardrail` is one Route 53 keeps armed for every zone ([`ALWAYS_ON`]).
+pub fn is_always_on(guardrail: &str) -> bool {
+    ALWAYS_ON.contains(&guardrail)
 }
 
 /// The set of guardrails a NEW hosted zone of this kind has turned on: the ones Route 53
@@ -149,7 +148,7 @@ pub fn on_a_new_zone(private_zone: bool) -> BTreeSet<String> {
 /// The ONE place that refusal is worded, so the create and the features update state it
 /// identically. Both variable parts are read from the request: the hosted zone it addressed
 /// and the guardrail it named.
-pub fn managed_guardrail_message(zone_id: &str, guardrail: &str) -> String {
+pub fn always_on_message(zone_id: &str, guardrail: &str) -> String {
     format!(
         "Invalid features for hosted zone {zone_id}: {guardrail} is managed by Route 53 and \
          cannot be enabled or disabled for a hosted zone"
@@ -170,7 +169,7 @@ pub fn managed_guardrail_message(zone_id: &str, guardrail: &str) -> String {
 /// which is the kind of per-zone usage knowledge the `ADVANCED` tier is the tier of
 /// ("`ADVANCED` is a tier that includes Change History and offers more optional features").
 pub const ADVANCED_TIER_GUARDRAILS: &[&str] = &[
-    "ALIAS_TARGET_CHECK",
+    ALIAS_TARGET_CHECK,
     "ACTIVE_RECORD_CHECK",
     "ACTIVE_DELEGATION_CHECK",
 ];
@@ -181,6 +180,10 @@ pub const ADVANCED_TIER_GUARDRAILS: &[&str] = &[
 /// leaves records under a delegated subdomain, where resolvers never use them."
 pub const NS_OCCLUSION_CHECK: &str = "NS_OCCLUSION_CHECK";
 
+/// The guardrail that "rejects deleting a record that an alias record in the same hosted
+/// zone points to" (`ChangeGuardrail$Name`).
+pub const ALIAS_TARGET_CHECK: &str = "ALIAS_TARGET_CHECK";
+
 /// Whether the tier `tier` offers the guardrail `name`.
 pub fn available_in_tier(name: &str, tier: &str) -> bool {
     tier == HOSTED_ZONE_TIER_ADVANCED || !ADVANCED_TIER_GUARDRAILS.contains(&name)
@@ -188,18 +191,47 @@ pub fn available_in_tier(name: &str, tier: &str) -> bool {
 
 /// How the service words the refusal of a request asking for a feature the zone's tier does
 /// not offer: the feature's name and the tier the zone is in are the variable parts.
+///
+/// A change guardrail is named in that sentence as `Feature <NAME>`; the shape of the
+/// sentence itself is the one every tier-restricted feature is refused with
+/// ([`super::tier_features::not_available_for_tier_message`]).
 pub fn feature_not_available_message(feature: &str, tier: &str) -> String {
-    format!("Feature {feature} is not available for tier {tier}")
+    super::tier_features::not_available_for_tier_message(&format!("Feature {feature}"), tier)
 }
 
 /// Drop from `enabled` every guardrail the tier `tier` does not offer.
 ///
-/// `UpdateHostedZoneTier`'s own documentation: "When the hosted zone moves to a new tier …
-/// Route 53 also disables any enabled features that the new tier doesn't include." A
-/// guardrail outside the new tier is such a feature, so a zone that moves down to a tier
-/// without it comes out with it off rather than holding a guardrail its tier does not offer.
+/// A zone only ever reaches a tier that offers every guardrail it has on — the tier update
+/// refuses a move that would leave one behind ([`enabled_outside_tier`]) — so this is the
+/// backstop that keeps the stored set within the stored tier whatever puts a zone in one.
 pub fn retain_available_in_tier(enabled: &mut BTreeSet<String>, tier: &str) {
     enabled.retain(|name| available_in_tier(name, tier));
+}
+
+/// The guardrails `enabled` holds that the tier `tier` does NOT offer, in the order the
+/// service publishes them ([`CHANGE_GUARDRAILS`]).
+///
+/// A guardrail is a feature of the tiers that offer it, so a zone cannot be in a tier
+/// without one while it has that one on: the move is refused and the caller is told which
+/// guardrail stands in its way ([`disable_before_tier_change_message`]).
+pub fn enabled_outside_tier(enabled: &BTreeSet<String>, tier: &str) -> Vec<String> {
+    CHANGE_GUARDRAILS
+        .iter()
+        .filter(|name| enabled.contains(**name) && !available_in_tier(name, tier))
+        .map(|name| (*name).to_string())
+        .collect()
+}
+
+/// How the service words the refusal of a tier change the zone's own feature state stands in
+/// the way of: the hosted zone the request addressed, and the feature that is still on.
+///
+/// The ONE place that refusal is worded, so every tier-restricted feature is reported the
+/// same way. Both variable parts are read from the request and the zone.
+pub fn disable_before_tier_change_message(zone_id: &str, feature: &str) -> String {
+    format!(
+        "Hosted zone {zone_id} cannot change tier while {feature} is still enabled. Disable it \
+         before changing the tier."
+    )
 }
 
 /// Apply the guardrail statuses `requested` asks for to the set of guardrails the zone
@@ -217,7 +249,7 @@ pub fn retain_available_in_tier(enabled: &mut BTreeSet<String>, tier: &str) {
 /// service's catalog names no guardrail, a guardrail outside the zone's tier is no feature
 /// of that zone ([`feature_not_available_message`]), a guardrail that applies only to public
 /// hosted zones is no guardrail of a private one ([`public_zone_only_message`]), a guardrail
-/// Route 53 manages itself is not the zone's to configure ([`managed_guardrail_message`]), a
+/// Route 53 keeps armed cannot be turned off ([`always_on_message`]), a
 /// status outside the modelled pair is no status for one, and naming the same guardrail
 /// twice asks for two statuses at once.
 pub fn apply(
@@ -254,10 +286,10 @@ pub fn apply(
             ));
         }
         named.push(guardrail.name.as_str());
-        // A guardrail the SERVICE manages is on for every zone and stays on, so neither
+        // A guardrail Route 53 keeps armed for every zone is on and stays on, so neither
         // status can be asked for it.
-        if is_managed(&guardrail.name) {
-            return Err(managed_guardrail_message(zone_id, &guardrail.name));
+        if is_always_on(&guardrail.name) {
+            return Err(always_on_message(zone_id, &guardrail.name));
         }
         match guardrail.status.as_str() {
             CHANGE_GUARDRAIL_ENABLED => {
@@ -279,31 +311,88 @@ pub fn apply(
 }
 
 /// The problems the guardrails `zone` has turned ON find in a change batch, one per RRSet
-/// the batch writes that a guardrail refuses — empty when no armed guardrail refuses
-/// anything, and empty for a zone with no guardrail on.
+/// the batch writes or removes that a guardrail refuses — empty when no armed guardrail
+/// refuses anything, and empty for a zone with no guardrail on.
 ///
 /// `staged` is the batch as an OVERLAY on the zone's record sets (`Some` to write, `None` to
 /// remove), so every check is judged over the state the batch would LEAVE: a record set the
 /// same batch removes is not there to be occluded, and a delegation the same batch removes
 /// does not occlude.
+///
+/// `name_servers_hosting` answers, for each name the batch DELEGATES, which name servers a
+/// hosted zone of this account serves that name with — the fact the delegation-authority
+/// check needs and the only one no record set of this zone can supply. It is resolved by the
+/// caller, from the store, for the names the (bounded) batch names.
 pub fn change_problems(
     zone: &StoredZone,
     staged: &BTreeMap<RecordKey, Option<ResourceRecordSet>>,
+    name_servers_hosting: &BTreeMap<String, BTreeSet<String>>,
 ) -> Vec<String> {
     let mut problems = Vec::new();
+    if zone.enabled_change_guardrails.contains(NS_FORMAT_CHECK) {
+        problems.extend(ns_format_problems(staged));
+    }
+    if zone
+        .enabled_change_guardrails
+        .contains(NS_DELEGATION_AUTHORITY_CHECK)
+    {
+        problems.extend(delegation_authority_problems(
+            zone,
+            staged,
+            name_servers_hosting,
+        ));
+    }
     if zone.enabled_change_guardrails.contains(NS_OCCLUSION_CHECK) {
         problems.extend(occlusion_problems(zone, staged));
+    }
+    if zone.enabled_change_guardrails.contains(ALIAS_TARGET_CHECK) {
+        problems.extend(alias_target_problems(zone, staged));
     }
     problems
 }
 
+/// The `RRType` of the DNSSEC delegation signer, which stands AT a delegated name in the
+/// PARENT zone: it is what lets a resolver that follows the delegation authenticate the
+/// child, so it is published beside the `NS` record set rather than below it.
+const RECORD_TYPE_DS: &str = "DS";
+
+/// The `RRType`s a GLUE record carries: the address a resolver needs to reach a delegation's
+/// own name server, which can only be published in the parent zone when that name server
+/// stands inside the delegated name.
+const GLUE_RR_TYPES: &[&str] = &["A", "AAAA"];
+
+/// The record sets a delegation ADMITS at or under the delegated name: the delegation's own
+/// `NS`, the `DS` that authenticates the child, and the glue addresses of the delegation's
+/// OWN name servers.
+///
+/// These three are what makes a delegation publishable at all. The `NS` set IS the
+/// delegation; the `DS` "at the delegated name" is the parent's signed pointer to the child's
+/// key; and a name server named INSIDE the delegated name can be reached in no other way
+/// than from the parent — a resolver asking the child for that address would have to reach
+/// the child first — so the parent publishes its address. Every other record set at or under
+/// the delegated name is served by the delegated name servers and never by this zone, which
+/// is the change the occlusion guardrail rejects.
+fn admitted_by_the_delegation(
+    record: &ResourceRecordSet,
+    delegation: &str,
+    name_servers: &BTreeSet<String>,
+) -> bool {
+    let at_the_delegation = canonical_dns_name(&record.name) == *delegation;
+    let is_the_delegation_or_its_signer =
+        at_the_delegation && matches!(record.r#type.as_str(), RECORD_TYPE_NS | RECORD_TYPE_DS);
+    let is_glue = GLUE_RR_TYPES.contains(&record.r#type.as_str())
+        && name_servers.contains(&canonical_dns_name(&record.name));
+    is_the_delegation_or_its_signer || is_glue
+}
+
 /// What `NS_OCCLUSION_CHECK` refuses: one message per RRSet the batch WRITES that would
 /// stand on either side of an occlusion — the NS record set that delegates a name away from
-/// this zone, and a record set under such a delegation.
+/// this zone, and a record set at or under such a delegation that the delegation does not
+/// admit ([`admitted_by_the_delegation`]).
 ///
 /// An NS record set at a name other than the zone's apex hands that name and everything
 /// below it to another zone's name servers ([`crate::state::zone_tree::delegation_cut`]), so
-/// a record set below it is never reached: a resolver follows the delegation instead. That is
+/// a record set there is never reached: a resolver follows the delegation instead. That is
 /// the change this guardrail rejects — "a change that leaves records under a delegated
 /// subdomain, where resolvers never use them" — and it is judged from the changes the batch
 /// WRITES, because a batch that removes one of the two sides leaves no occlusion behind.
@@ -317,23 +406,231 @@ fn occlusion_problems(
         .iter()
         .filter_map(|(key, pending)| pending.as_ref().map(|record| (key, record)))
     {
-        // The written record set IS a delegation: everything the batch would leave below it
-        // becomes unreachable. The zone's own apex NS record set is not a delegation — it is
-        // the zone's own authority — so it occludes nothing.
+        // The written record set IS a delegation: everything the batch would leave at or
+        // below it, bar what the delegation itself admits, becomes unreachable. The zone's
+        // own apex NS record set is not a delegation — it is the zone's own authority — so it
+        // occludes nothing.
         if record.r#type == RECORD_TYPE_NS && key.name_sort_key != apex {
-            if let Some(occluded) = first_surviving_below(&zone.records, staged, &key.name_sort_key)
+            let delegated = canonical_dns_name(&record.name);
+            let name_servers = surviving_name_servers(zone, staged, &key.name_sort_key);
+            if let Some(occluded) =
+                first_surviving_below(&zone.records, staged, &key.name_sort_key, |below| {
+                    !admitted_by_the_delegation(below, &delegated, &name_servers)
+                })
             {
                 problems.push(occluding_delegation_message(record, occluded));
                 continue;
             }
         }
-        // The written record set stands UNDER a delegation the batch would leave: the
-        // closest one above it is the delegation that would occlude it.
-        if let Some(delegation) = delegation_above(zone, staged, &record.name) {
-            problems.push(occluded_record_message(record, &delegation));
+        // The written record set stands AT or UNDER a delegation the batch would leave: the
+        // closest one at or above it is the delegation that would occlude it, unless that
+        // delegation admits this record set.
+        if let Some(delegation) = delegation_at_or_above(zone, staged, &record.name) {
+            let name_servers =
+                surviving_name_servers(zone, staged, &dns_sort_key(&delegation));
+            if !admitted_by_the_delegation(record, &delegation, &name_servers) {
+                problems.push(occluded_record_message(record, &delegation));
+            }
         }
     }
     problems
+}
+
+/// What `NS_FORMAT_CHECK` refuses: one message per `NS` RRSet the batch WRITES that carries a
+/// value standing in Route 53's own name-server namespace without being one of the names
+/// Route 53 publishes.
+///
+/// "This guardrail rejects an NS record whose value looks like a Route 53 name server but
+/// isn't one" (`ChangeGuardrail$Name`). Which names claim that namespace and which of them
+/// Route 53 publishes is read through the one statement of that form
+/// ([`crate::state::name_server_form`]), so the check and the name servers a zone is created
+/// with cannot disagree about it. A value naming some other operator's name server claims
+/// nothing about Route 53 and is no subject of this check.
+fn ns_format_problems(staged: &BTreeMap<RecordKey, Option<ResourceRecordSet>>) -> Vec<String> {
+    written_delegations(staged)
+        .filter_map(|record| {
+            let offending = record_values(record).find(|value| {
+                name_server_form::in_the_namespace(value) && !name_server_form::is_well_formed(value)
+            })?;
+            Some(guardrail_message(
+                record,
+                NS_FORMAT_CHECK,
+                // `ChangeGuardrail$Name` states the rule this sentence is: the guardrail
+                // "rejects an NS record whose value looks like a Route 53 name server but
+                // isn't one".
+                &format!(
+                    "The {RECORD_TYPE_NS} record value '{offending}' looks like a Route 53 \
+                     nameserver name but is not one."
+                ),
+            ))
+        })
+        .collect()
+}
+
+/// What `NS_DELEGATION_AUTHORITY_CHECK` refuses: one message per `NS` RRSet the batch WRITES
+/// that delegates a name to a Route 53 name server which hosts no hosted zone for that name.
+///
+/// "This guardrail rejects an NS record that delegates a subdomain to Route 53 name servers
+/// that don't host it" (`ChangeGuardrail$Name`). A delegation to Route 53's own name servers
+/// resolves only if one of the hosted zones those servers are the delegation set of IS the
+/// delegated name, so the check is the zone lookup `name_servers_hosting` answers — and a
+/// value naming some other operator's name server is outside Route 53's authority and outside
+/// this check.
+///
+/// The zone's own apex `NS` record set is the zone's own authority rather than a delegation,
+/// so it is no subject of the check either.
+fn delegation_authority_problems(
+    zone: &StoredZone,
+    staged: &BTreeMap<RecordKey, Option<ResourceRecordSet>>,
+    name_servers_hosting: &BTreeMap<String, BTreeSet<String>>,
+) -> Vec<String> {
+    let apex = dns_sort_key(&zone.name);
+    written_delegations(staged)
+        .filter(|record| dns_sort_key(&record.name) != apex)
+        .filter_map(|record| {
+            let delegated = canonical_dns_name(&record.name);
+            let hosting = name_servers_hosting.get(&delegated);
+            record_values(record)
+                .filter(|value| name_server_form::is_well_formed(value))
+                .any(|value| {
+                    hosting.is_none_or(|servers| !servers.contains(&canonical_dns_name(value)))
+                })
+                .then(|| {
+                    guardrail_message(
+                        record,
+                        NS_DELEGATION_AUTHORITY_CHECK,
+                        // `ChangeGuardrail$Name` states the rule this sentence is: the
+                        // guardrail "rejects an NS record that delegates a subdomain to
+                        // Route 53 name servers that don't host it".
+                        &format!(
+                            "The {RECORD_TYPE_NS} record delegates to Route 53 nameservers that \
+                             don't host it."
+                        ),
+                    )
+                })
+        })
+        .collect()
+}
+
+/// What `ALIAS_TARGET_CHECK` refuses: one message per RRSet the batch REMOVES that an alias
+/// record of the same hosted zone would still route to.
+///
+/// "This guardrail rejects deleting a record that an alias record in the same hosted zone
+/// points to" (`ChangeGuardrail$Name`): an alias routes to "the value of the `Name` element
+/// for a resource record set in the current hosted zone" of the alias's own type, so removing
+/// that record set leaves the alias routing nowhere. Judged over the state the batch would
+/// LEAVE, so a batch that removes the alias as well removes nothing an alias still names.
+///
+/// The surviving record sets are walked ONCE per batch, whatever the batch removes, so the
+/// work is one pass over the zone rather than one per removed record set.
+fn alias_target_problems(
+    zone: &StoredZone,
+    staged: &BTreeMap<RecordKey, Option<ResourceRecordSet>>,
+) -> Vec<String> {
+    let removed: BTreeMap<(String, String), &ResourceRecordSet> = staged
+        .iter()
+        .filter(|(_, pending)| pending.is_none())
+        .filter_map(|(key, _)| zone.records.get(key))
+        .map(|record| {
+            (
+                (canonical_dns_name(&record.name), record.r#type.clone()),
+                record,
+            )
+        })
+        .collect();
+    if removed.is_empty() {
+        return Vec::new();
+    }
+    let still_pointed_at: BTreeSet<(String, String)> = surviving_records(zone, staged)
+        .filter_map(|record| {
+            let alias = record.alias_target.as_ref()?;
+            // An alias names the hosted zone its target stands in; one naming another zone
+            // routes to that zone's record set, not to this one's.
+            (normalize_zone_id(&alias.hosted_zone_id) == zone.id).then(|| {
+                (
+                    canonical_dns_name(&alias.dns_name),
+                    record.r#type.clone(),
+                )
+            })
+        })
+        .collect();
+    removed
+        .into_iter()
+        .filter(|(address, _)| still_pointed_at.contains(address))
+        .map(|(_, record)| {
+            guardrail_message(
+                record,
+                ALIAS_TARGET_CHECK,
+                // `ChangeGuardrail$Name` states the rule this sentence is: the guardrail
+                // "rejects deleting a record that an alias record in the same hosted zone
+                // points to".
+                "The requested change cannot be completed because it would delete a record that \
+                 is still referenced by an alias record in the same hosted zone.",
+            )
+        })
+        .collect()
+}
+
+/// The record sets the state the batch would LEAVE holds: every stored one the overlay does
+/// not touch, and every one the overlay writes.
+fn surviving_records<'a>(
+    zone: &'a StoredZone,
+    staged: &'a BTreeMap<RecordKey, Option<ResourceRecordSet>>,
+) -> impl Iterator<Item = &'a ResourceRecordSet> {
+    zone.records
+        .iter()
+        .filter(|(key, _)| !staged.contains_key(*key))
+        .map(|(_, record)| record)
+        .chain(staged.values().flatten())
+}
+
+/// The `NS` record sets the batch WRITES, in the order it staged them.
+fn written_delegations(
+    staged: &BTreeMap<RecordKey, Option<ResourceRecordSet>>,
+) -> impl Iterator<Item = &ResourceRecordSet> {
+    staged
+        .values()
+        .flatten()
+        .filter(|record| record.r#type == RECORD_TYPE_NS)
+}
+
+/// The record data values one record set carries.
+fn record_values(record: &ResourceRecordSet) -> impl Iterator<Item = &str> {
+    record
+        .resource_records
+        .iter()
+        .flatten()
+        .map(|resource_record| resource_record.value.as_str())
+}
+
+/// The name servers the state the batch would leave delegates `delegation` to: the values of
+/// the `NS` record sets standing at that name, in the ONE canonical form every name of this
+/// store is held in.
+fn surviving_name_servers(
+    zone: &StoredZone,
+    staged: &BTreeMap<RecordKey, Option<ResourceRecordSet>>,
+    delegation: &DnsNameKey,
+) -> BTreeSet<String> {
+    let from = RecordKey {
+        name_sort_key: delegation.clone(),
+        rr_type: RECORD_TYPE_NS.to_string(),
+        set_identifier: None,
+    };
+    let is_group =
+        |key: &RecordKey| key.name_sort_key == *delegation && key.rr_type == RECORD_TYPE_NS;
+    zone.records
+        .range(from.clone()..)
+        .take_while(|(key, _)| is_group(key))
+        .filter(|(key, _)| !staged.contains_key(*key))
+        .map(|(_, record)| record)
+        .chain(
+            staged
+                .range(from..)
+                .take_while(|(key, _)| is_group(key))
+                .filter_map(|(_, pending)| pending.as_ref()),
+        )
+        .flat_map(|record| record_values(record).map(canonical_dns_name).collect::<Vec<_>>())
+        .collect()
 }
 
 /// How a guardrail words one refused RRSet: the RRSet it is about, the guardrail that refused
@@ -380,18 +677,20 @@ fn occluded_record_message(record: &ResourceRecordSet, delegation: &str) -> Stri
     )
 }
 
-/// The DELEGATION `name` would stand under in the state the batch would leave: the name of
-/// the closest `NS` record set above it, other than the zone's own apex.
+/// The DELEGATION `name` would stand at or under in the state the batch would leave: the name
+/// of the closest `NS` record set at or above it, other than the zone's own apex.
 ///
 /// Walked through the ONE reading of the delegation tree every caller takes
-/// ([`zone_tree::nearest_delegation`]), with this caller's two differences: the record sets
-/// are read through the batch's overlay, and a delegation AT the name is not one above it.
-fn delegation_above(
+/// ([`zone_tree::nearest_delegation`]), with this caller's difference: the record sets are
+/// read through the batch's overlay. A delegation AT the name counts, because the delegated
+/// name itself is served by the delegated name servers — bar the record sets the delegation
+/// admits there ([`admitted_by_the_delegation`]).
+fn delegation_at_or_above(
     zone: &StoredZone,
     staged: &BTreeMap<RecordKey, Option<ResourceRecordSet>>,
     name: &str,
 ) -> Option<String> {
-    zone_tree::nearest_delegation(&zone.name, name, false, |ancestor| {
+    zone_tree::nearest_delegation(&zone.name, name, true, |ancestor| {
         surviving_group_exists(
             &zone.records,
             staged,
@@ -426,7 +725,12 @@ fn surviving_group_exists(
 }
 
 /// The record set the state the batch would leave holds at the first name strictly BELOW
-/// `delegation`, in the order `ListResourceRecordSets` reports names in.
+/// `delegation` that `refused` holds against the delegation, in the order
+/// `ListResourceRecordSets` reports names in.
+///
+/// `refused` is what the delegation does NOT admit below itself
+/// ([`admitted_by_the_delegation`]), so a delegation whose only records below it are its own
+/// glue occludes nothing.
 ///
 /// Both walks are a CONTIGUOUS `BTreeMap` range: a name's whole subtree shares its sort
 /// position's prefix ([`DnsNameKey`] opens with the reversed labels), so the work is bounded
@@ -435,6 +739,7 @@ fn first_surviving_below<'a>(
     stored: &'a BTreeMap<RecordKey, ResourceRecordSet>,
     staged: &'a BTreeMap<RecordKey, Option<ResourceRecordSet>>,
     delegation: &DnsNameKey,
+    refused: impl Fn(&ResourceRecordSet) -> bool,
 ) -> Option<&'a ResourceRecordSet> {
     // The subtree opens at the delegation's own sort position, since every name below it
     // sorts after that: the delegation's own record sets are in the range and are dropped by
@@ -451,11 +756,13 @@ fn first_surviving_below<'a>(
         .range(from.clone()..)
         .take_while(|(key, _)| in_subtree(key))
         .filter(|(key, _)| !staged.contains_key(*key))
+        .filter(|(_, record)| refused(record))
         .find(|(key, _)| key.name_sort_key.is_below(delegation));
     let staged_first = staged
         .range(from..)
         .take_while(|(key, _)| in_subtree(key))
         .filter_map(|(key, pending)| pending.as_ref().map(|record| (key, record)))
+        .filter(|(_, record)| refused(record))
         .find(|(key, _)| key.name_sort_key.is_below(delegation));
     match (stored_first, staged_first) {
         (Some(stored_hit), Some(staged_hit)) => Some(if stored_hit.0 <= staged_hit.0 {

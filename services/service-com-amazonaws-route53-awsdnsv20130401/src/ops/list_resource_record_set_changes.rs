@@ -278,7 +278,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         if !change_history::is_enabled(zone) {
             return Err(ListResourceRecordSetChangesErrorModeled::FeatureNotEnabled(
-                change_history::feature_not_enabled(&input.hosted_zone_id),
+                change_history::feature_not_enabled(),
+            )
+            .into());
+        }
+
+        // A window that opens before the zone's history began asks about a stretch of time
+        // the history does not cover: `RetentionStartsAt` is "the earliest date and time from
+        // which you can read the change history".
+        if let Some((member, earliest)) =
+            change_history::bound_before_retention_start(zone, submitted_after, submitted_before)
+        {
+            return Err(ListResourceRecordSetChangesErrorModeled::InvalidInput(
+                InvalidInput {
+                    message: Some(change_history::before_retention_start_message(
+                        member, earliest,
+                    )),
+                },
             )
             .into());
         }
@@ -301,7 +317,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut resumed = resume_at.is_none();
         let mut resource_record_set_changes = Vec::new();
         let mut next_token = None;
-        'listing: for batch in change_history::readable(&zone.change_batches, descending) {
+        'listing: for batch in change_history::readable(zone, descending) {
             if !change_history::within_window(
                 batch.submitted_at_millis,
                 submitted_after,

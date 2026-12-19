@@ -33,9 +33,9 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::{
 };
 
 use crate::hosted_zone_records::{
-    call, change_batch_body, create_zone_ok, router, router_holding_vpcs, Reply,
+    call, change_batch_body, create_zone_body, create_zone_ok, router, router_holding_vpcs, Reply,
 };
-use crate::vpc_associations::{create_private_zone, HOME_REGION};
+use crate::vpc_associations::{bare_zone_id, create_private_zone, HOME_REGION};
 
 /// The zone every test below reads the history of.
 const APEX: &str = "history.example.com";
@@ -271,9 +271,9 @@ async fn a_zones_change_history_is_readable_only_in_a_tier_that_includes_it() {
         read.body
     );
 
-    // The batch submitted BEFORE the feature was turned on is retained from the zone's
-    // creation on, so turning the feature on makes it readable — together with the batch the
-    // zone's own CREATE submitted, which carried no change at all.
+    // The batch submitted BEFORE the feature was turned on is no part of the history a read
+    // may report: `RetentionStartsAt` is "the earliest date and time from which you can read
+    // the change history", and the feature — and so the retention — began at the move above.
     let listed = list_batches(&router, &zone, "").await;
     assert_eq!(
         listed.status, 200,
@@ -281,34 +281,21 @@ async fn a_zones_change_history_is_readable_only_in_a_tier_that_includes_it() {
         listed.status, listed.body
     );
     assert_eq!(
-        listed.all("ChangeBatchSummary/Operation"),
-        vec![
-            OPERATION_CREATE_HOSTED_ZONE,
-            OPERATION_CHANGE_RESOURCE_RECORD_SETS
-        ],
-        "the readable history holds every batch the zone retained, oldest first; body {}",
-        listed.body
-    );
-    assert_eq!(
-        listed.all("ChangeBatchSummary/ChangeCount"),
-        vec!["0", "1"],
-        "the batch a create submits changes no record set; body {}",
+        listed_ids(&listed),
+        Vec::<&str>::new(),
+        "the readable history begins where the feature did, so a batch submitted before the \
+         move is no part of it; body {}",
         listed.body
     );
     let batch = get_batch(&router, &zone, &before).await;
     assert_eq!(
-        batch.status, 200,
-        "a batch of the readable history is read back by its own id, got {} with body {}",
-        batch.status, batch.body
-    );
-    assert_eq!(
-        batch.first("ChangeBatchSummary/Comment"),
-        Some("submitted before the tier moved"),
-        "the batch read reports the comment the batch was submitted with; body {}",
+        (batch.status, batch.error_code()),
+        (404, "NoSuchChange"),
+        "a batch outside the readable history is not read back by its own id either; body {}",
         batch.body
     );
 
-    // A change submitted from now on joins the same history.
+    // A change submitted from now on joins the readable history.
     let after = submit_change(
         &router,
         &zone,
@@ -321,10 +308,17 @@ async fn a_zones_change_history_is_readable_only_in_a_tier_that_includes_it() {
     .await;
     let listed = list_batches(&router, &zone, "").await;
     assert_eq!(
-        listed_ids(&listed).last(),
-        Some(&after.as_str()),
+        listed_ids(&listed),
+        vec![after.as_str()],
         "a batch submitted while the feature is on joins the readable history; body {}",
         listed.body
+    );
+    let read_back = get_batch(&router, &zone, &after).await;
+    assert_eq!(
+        read_back.first("ChangeBatchSummary/Comment"),
+        Some("submitted after the tier moved"),
+        "the batch read reports the comment the batch was submitted with; body {}",
+        read_back.body
     );
     let readable = listed_ids(&listed).len();
 
@@ -373,8 +367,34 @@ async fn a_zones_change_history_is_readable_only_in_a_tier_that_includes_it() {
 #[tokio::test]
 async fn every_change_batch_is_reported_with_what_it_did() {
     let router = router();
-    let zone = create_zone_ok(&router, APEX, "history-batches").await;
-    update_tier_ok(&router, "the move to ADVANCED", &zone, HOSTED_ZONE_TIER_ADVANCED).await;
+    // Created IN the tier that includes Change History, so the zone's history begins at the
+    // create and EVERY batch of this zone — the one the create itself submitted included — is
+    // inside it, whatever instant each landed on.
+    let created = call(
+        &router,
+        "POST",
+        "/2013-04-01/hostedzone",
+        &create_zone_body(
+            APEX,
+            "history-batches",
+            &format!(
+                "<HostedZoneConfig><HostedZoneTier>{HOSTED_ZONE_TIER_ADVANCED}</HostedZoneTier>\
+                 </HostedZoneConfig>"
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        created.status, 201,
+        "expected 201 from CreateHostedZone, got {} with body {}",
+        created.status, created.body
+    );
+    let zone = bare_zone_id(&created);
+    let create_batch = created
+        .first("ChangeInfo/Id")
+        .unwrap_or_else(|| panic!("the create answers with its change; body {}", created.body))
+        .trim_start_matches("/change/")
+        .to_string();
 
     // Three batches, each doing something different to the zone's record sets.
     let first = submit_change(
@@ -408,40 +428,51 @@ async fn every_change_batch_is_reported_with_what_it_did() {
     )
     .await;
 
-    // The listing reports one summary per batch, oldest first by default — the order the
-    // batches were submitted in, the zone's own CREATE first.
+    // The listing reports one summary per batch of the READABLE history, newest first by
+    // default — the zone's own create last, because its history begins where the zone does.
     let listed = list_batches(&router, &zone, "").await;
     let ids = listed_ids(&listed);
     assert_eq!(
-        ids.get(1..),
-        Some([first.as_str(), second.as_str(), third.as_str()].as_slice()),
-        "the listing reports every batch, oldest first; body {}",
+        ids,
+        vec![
+            third.as_str(),
+            second.as_str(),
+            first.as_str(),
+            create_batch.as_str()
+        ],
+        "the listing reports every readable batch, newest first; body {}",
         listed.body
     );
     assert_eq!(
         listed.all("ChangeBatchSummary/Operation"),
         vec![
-            OPERATION_CREATE_HOSTED_ZONE,
             OPERATION_CHANGE_RESOURCE_RECORD_SETS,
             OPERATION_CHANGE_RESOURCE_RECORD_SETS,
-            OPERATION_CHANGE_RESOURCE_RECORD_SETS
+            OPERATION_CHANGE_RESOURCE_RECORD_SETS,
+            OPERATION_CREATE_HOSTED_ZONE
         ],
         "each summary names the operation that submitted the batch; body {}",
         listed.body
     );
     assert_eq!(
         listed.all("ChangeBatchSummary/ChangeCount"),
-        vec!["0", "1", "1", "1"],
+        vec!["1", "1", "1", "0"],
         "each summary counts the changes its batch carried; body {}",
         listed.body
     );
     assert_eq!(
         listed.all("ChangeBatchSummary/Comment"),
-        vec!["the first batch", "the third batch"],
+        vec!["the third batch", "the first batch"],
         "a summary carries the comment its batch was submitted with, and none where the \
          batch had none; body {}",
         listed.body
     );
+    for request_id in listed.all("ChangeBatchSummary/RequestId") {
+        assert!(
+            !request_id.is_empty(),
+            "a summary names the request that submitted the batch, got {request_id:?}"
+        );
+    }
     for principal in listed.all("ChangeBatchSummary/SubmittedBy") {
         assert!(
             principal.starts_with("arn:"),
@@ -462,19 +493,20 @@ async fn every_change_batch_is_reported_with_what_it_did() {
         &format!("sortorder={SORT_ORDER_DESCENDING}"),
     )
     .await;
-    let mut reversed = ids.clone();
-    reversed.reverse();
     assert_eq!(
         listed_ids(&descending),
-        reversed,
-        "the listing reports the newest batch first where the request asks for it; body {}",
+        ids,
+        "the listing reports the newest batch first where the request asks for it, which is \
+         also the order it reports with no order asked for; body {}",
         descending.body
     );
+    let mut reversed = ids.clone();
+    reversed.reverse();
     let ascending = list_batches(&router, &zone, &format!("sortorder={SORT_ORDER_ASCENDING}")).await;
     assert_eq!(
         listed_ids(&ascending),
-        ids,
-        "the default order is the oldest first; body {}",
+        reversed,
+        "the listing reports the oldest batch first where the request asks for it; body {}",
         ascending.body
     );
 
@@ -549,14 +581,26 @@ async fn every_change_batch_is_reported_with_what_it_did() {
     );
 
     // The zone's own CREATE is a batch of its history: a batch that changed no record set.
-    let other = create_zone_ok(&router, "created.example.com", "history-create-batch").await;
-    update_tier_ok(
+    // The zone is created IN the tier that includes the feature, so its history begins at the
+    // create and that batch is inside it.
+    let created_advanced = call(
         &router,
-        "the move of the second zone",
-        &other,
-        HOSTED_ZONE_TIER_ADVANCED,
+        "POST",
+        "/2013-04-01/hostedzone",
+        &create_zone_body(
+            "created.example.com",
+            "history-create-batch",
+            &format!("<HostedZoneConfig><HostedZoneTier>{HOSTED_ZONE_TIER_ADVANCED}\
+                      </HostedZoneTier></HostedZoneConfig>"),
+        ),
     )
     .await;
+    assert_eq!(
+        created_advanced.status, 201,
+        "expected 201 from CreateHostedZone, got {} with body {}",
+        created_advanced.status, created_advanced.body
+    );
+    let other = bare_zone_id(&created_advanced);
     let created = list_batches(&router, &other, "").await;
     assert_eq!(
         created.all("ChangeBatchSummary/Operation"),
@@ -739,35 +783,43 @@ async fn the_record_set_changes_of_a_zone_are_reported_change_by_change() {
         "a time bound that is not an instant is refused, got {} with body {}",
         refused.status, refused.body
     );
-    // A window that ends before the history began reports nothing of it.
-    let empty = list_changes(&router, &zone, "submittedbefore=2000-01-01T00:00:00Z").await;
-    assert_eq!(
-        empty.status, 200,
-        "a window the history lies outside is served empty, got {} with body {}",
-        empty.status, empty.body
-    );
-    assert!(
-        empty.all("ResourceRecordSetChange/ChangeId").is_empty(),
-        "a window the history lies outside reports nothing; body {}",
-        empty.body
-    );
-    // And a window that opens before it reports all of it.
-    let whole = list_changes(&router, &zone, "submittedafter=2000-01-01T00:00:00Z").await;
+    // A bound that lies before the instant the history BEGAN asks about a stretch of time the
+    // history does not cover, so it is refused rather than served empty — whichever bound of
+    // the window carries it.
+    for member in ["submittedbefore", "submittedafter"] {
+        let refused = list_changes(&router, &zone, &format!("{member}=2000-01-01T00:00:00Z")).await;
+        assert_eq!(
+            (refused.status, refused.error_code()),
+            (400, "InvalidInput"),
+            "case {member:?}: a bound before the retained history is refused; body {}",
+            refused.body
+        );
+        assert!(
+            refused
+                .first("Error/Message")
+                .unwrap_or("")
+                .contains("earliest retained change history"),
+            "case {member:?}: the refusal says the bound lies before the retained history; \
+             body {}",
+            refused.body
+        );
+    }
+    // A window INSIDE the retained history reports the changes it covers.
+    let whole = list_changes(&router, &zone, "submittedbefore=2999-01-01T00:00:00Z").await;
     assert_eq!(
         whole.all("ResourceRecordSetChange/ChangeId").len(),
         3,
-        "a window the whole history lies inside reports all of it; body {}",
+        "a window the whole retained history lies inside reports all of it; body {}",
         whole.body
     );
 }
 
 #[tokio::test]
-async fn a_private_zone_is_not_moved_between_tiers() {
-    // A PRIVATE zone is "visible only in the VPCs that you specify", so it is not a zone
-    // whose tier a caller moves — while it IS in a tier, the one every zone is created in,
-    // which its projections report like any other zone's ("Route 53 always returns this
-    // value", `HostedZoneConfig$HostedZoneTier`). So its change history stays off: the
-    // feature belongs to the tier a move would have put it in.
+async fn a_private_zone_is_moved_between_tiers_like_any_other_zone() {
+    // EVERY hosted zone is in a tier and every projection reports it — "Route 53 always
+    // returns this value" (`HostedZoneConfig$HostedZoneTier`) — for a private zone as for a
+    // public one, so a private zone is moved between tiers like any other and its change
+    // history follows the tier it is in.
     let vpc = "vpc-0a1b2c3d";
     let router = router_holding_vpcs(&[(vpc, HOME_REGION)]);
     let private = create_private_zone(&router, "private.example.com", "history-private", vpc).await;
@@ -778,18 +830,41 @@ async fn a_private_zone_is_not_moved_between_tiers() {
         "a private zone reports the tier it is in; body {}",
         read.body
     );
-    let refused = update_tier(&router, &private, HOSTED_ZONE_TIER_ADVANCED, false).await;
+    // The history of a zone in the entry tier is not readable, whatever kind of zone it is.
+    let refused = list_batches(&router, &private, "").await;
     assert_eq!(
         (refused.status, refused.error_code()),
-        (400, "InvalidInput"),
-        "a private zone cannot be moved between tiers; body {}",
+        (403, "FeatureNotEnabled"),
+        "the entry tier does not include Change History; body {}",
         refused.body
     );
-    let refused = update_tier(&router, &private, HOSTED_ZONE_TIER_ADVANCED, true).await;
+    // A dry run changes nothing, so the zone is still in the tier it was in.
+    let dry = update_tier(&router, &private, HOSTED_ZONE_TIER_ADVANCED, true).await;
     assert_eq!(
-        refused.status, 400,
-        "a dry run \"returns the same errors as for a real request\", got {} with body {}",
-        refused.status, refused.body
+        dry.status, 200,
+        "expected 200 from a dry-run UpdateHostedZoneTier, got {} with body {}",
+        dry.status, dry.body
+    );
+    assert_eq!(
+        get_zone(&router, &private)
+            .await
+            .first("Config/HostedZoneTier"),
+        Some(HOSTED_ZONE_TIER_STANDARD),
+        "a dry run \"doesn't change the hosted zone\""
+    );
+    update_tier_ok(&router, "a private zone", &private, HOSTED_ZONE_TIER_ADVANCED).await;
+    let moved = get_zone(&router, &private).await;
+    assert_eq!(
+        moved.first("Config/HostedZoneTier"),
+        Some(HOSTED_ZONE_TIER_ADVANCED),
+        "the move puts the private zone in the tier it asked for; body {}",
+        moved.body
+    );
+    let listed = list_batches(&router, &private, "").await;
+    assert_eq!(
+        listed.status, 200,
+        "the richer tier includes Change History, so the listing is served, got {} with body {}",
+        listed.status, listed.body
     );
 
     // A zone id nothing created is a not-found, on the tier move and on each history read.

@@ -38,8 +38,11 @@
 //! transport-level failure, and a refusal the router makes before any operation runs —
 //! reach [`Route53Definition`], which wraps the generated definition's own renderers.
 //!
-//! Two things are finished on every response, together ([`finished`]): the envelope's
-//! `RequestId` above, and the MEDIA TYPE the document is announced under — Route 53 answers
+//! Two things are finished on every response, together ([`finished`]): the ID THAT NAMES THE
+//! REQUEST it answers — the `x-amzn-RequestId` header every response carries and the
+//! envelope's `RequestId` above, both read from the ONE id the request is being served under
+//! ([`super::request_correlation`], the name this crate reaches the tree's owner of that rule
+//! by) — and the MEDIA TYPE the document is announced under — Route 53 answers
 //! XML under `text/xml`, where the framework's renderers stamp the type the protocol trait
 //! implies ([`STATED_MEDIA_TYPE`], the shared pair that owns that rule). A client of an
 //! XML-protocol service reads the error code out of the body it is handed, so the label and
@@ -82,7 +85,7 @@ fn body_text(resp: &RtResponse) -> Option<&str> {
 /// The body `resp` should carry so its error envelope names the request, or `None` when
 /// it is not an envelope that is missing one (a success, an empty body, an envelope that
 /// already carries the element).
-fn request_id_insertion(resp: &RtResponse) -> Option<String> {
+fn request_id_insertion(resp: &RtResponse, request_id: &str) -> Option<String> {
     // A success is never an error envelope, whatever its document happens to contain:
     // the status is what says this response states a failure.
     if resp.status().as_u16() < 400 {
@@ -96,23 +99,38 @@ fn request_id_insertion(resp: &RtResponse) -> Option<String> {
     let mut rewritten = String::with_capacity(body.len() + 64);
     rewritten.push_str(&body[..close_at]);
     rewritten.push_str(&format!(
-        "<{REQUEST_ID_ELEMENT}>{}</{REQUEST_ID_ELEMENT}>",
-        crate::state::new_request_id()
+        "<{REQUEST_ID_ELEMENT}>{request_id}</{REQUEST_ID_ELEMENT}>"
     ));
     rewritten.push_str(&body[close_at..]);
     Some(rewritten)
 }
 
-/// `resp` with its error envelope naming the request it answers.
+/// `resp` naming the request it answers: the header EVERY response carries, which the shared
+/// reporter states ([`super::request_correlation::with_stated_request_id_header`], idempotent,
+/// so an id a renderer already stated is kept), and — for a restXml error envelope that is
+/// missing it — the envelope element beside `Error`.
 ///
-/// A response that is not a restXml error envelope, or one that already names the
-/// request, is handed back untouched — so this is applied to EVERY response without
-/// having to know which ones are errors.
-fn with_request_id(resp: RtResponse) -> RtResponse {
-    match request_id_insertion(&resp) {
+/// Both halves name the SAME request, so a caller reading the header and a caller reading
+/// the document read one id. A response that is not an error envelope, or one that already
+/// names the request in its document, keeps its document byte for byte — so this is applied
+/// to EVERY response without having to know which ones are errors.
+///
+/// A stated report: the shared scope that decides one id per request hands the answer and that
+/// id to it.
+fn with_request_id(resp: RtResponse, request_id: &str) -> RtResponse {
+    let resp = match request_id_insertion(&resp, request_id) {
         Some(body) => with_body(resp, body),
         None => resp,
-    }
+    };
+    super::request_correlation::with_stated_request_id_header(resp, request_id)
+}
+
+/// The id a response names the request it answers by: the one the request is being SERVED
+/// under, and a freshly minted one for a response answered outside a request's scope — a
+/// failure a router renderer answered before any dispatch was opened.
+fn answering_request_id() -> String {
+    super::request_correlation::served_request_id()
+        .unwrap_or_else(super::request_correlation::new_request_id)
 }
 
 /// Every response this service answers, finished: its error envelope names the request it
@@ -122,7 +140,7 @@ fn with_request_id(resp: RtResponse) -> RtResponse {
 /// The ONE exit this crate's seams hand a rendered response to, so a document and its media
 /// type can never come from two different layers.
 pub fn finished(resp: RtResponse) -> RtResponse {
-    STATED_MEDIA_TYPE.announce(with_request_id(resp))
+    STATED_MEDIA_TYPE.announce(with_request_id(resp, &answering_request_id()))
 }
 
 /// `resp` carrying `body` instead of the document the renderer wrote, with the framing it
@@ -191,7 +209,14 @@ impl<Eng: Send + Sync + 'static> Route53Definition<Eng> {
 
     /// Whether the generated routing table can serve this request — the condition under
     /// which this service claims it for [`ErrorEnvelope`].
+    ///
+    /// A request addressed at an EARLIER published API version is judged at its modelled
+    /// path ([`super::api_version`]), which is the path the dispatch seam routes: the
+    /// generated table knows the modelled prefix alone, so without this a request a client
+    /// pinned to an older version sent would name no operation at all.
     pub fn routes(&self, req: &RtRequest) -> bool {
+        let readdressed = super::api_version::at_modelled_version(req);
+        let req = readdressed.as_ref().unwrap_or(req);
         self.entry
             .protocol()
             .routing_key(req)
@@ -323,7 +348,16 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ErrorEnvelope<Eng> {
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
+        // Two facts about THIS request are put in scope around its whole dispatch, because
+        // the seams that need them are handed no request: the ONE id every response names the
+        // request it answers with — which the handler that records a change batch and
+        // [`finished`] must agree on, so it is decided by the tree's owner of that rule before
+        // the walk begins and reported on the way out — and the API version the request was
+        // sent at, which decides what its document may carry (see `super::api_version`).
+        Box::pin(crate::service::api_version::serving(
+            req,
+            super::request_correlation::answered_under_one_request_id(
+                async move {
             // The admission decision has been taken by the time an operation runs: the
             // framework read it before it dispatched. So the verdict this service recorded
             // about the request's own signature is FORGOTTEN here, at the far end of the one
@@ -331,6 +365,13 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ErrorEnvelope<Eng> {
             // modelled operation below is read from the generated routing table rather than
             // from the table that names none ([`Route53Definition::routing_table`]).
             crate::service::sigv4_verification::forget();
+            // A request sent at an EARLIER published API version is dispatched at its
+            // MODELLED path, so the one operation that serves it reads its path labels and
+            // its body exactly as it does for the modelled version; which version it was
+            // sent at stays readable through the scope above. Every other request is
+            // dispatched exactly as it arrived.
+            let readdressed = crate::service::api_version::at_modelled_version(req);
+            let req = readdressed.as_ref().unwrap_or(req);
             // The generated deserialize -> validate -> handle -> serialize walk, run
             // exactly as the router would have run it. A request that names no modelled
             // operation never reaches here: the service claims only the ones its routing
@@ -400,7 +441,10 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ErrorEnvelope<Eng> {
                 req,
                 served,
             ))
-        })
+                },
+                with_request_id,
+            ),
+        ))
     }
 
     /// NO scheme for a request whose signature THIS ENDPOINT verified itself, and the modelled
@@ -426,6 +470,13 @@ mod tests {
 
     use super::*;
     use aws_smithy_runtime_api::http::StatusCode;
+
+    /// The header every Route 53 response names the request it answers in, which an SDK
+    /// surfaces as `ResponseMetadata.RequestId`.
+    ///
+    /// Written out here rather than read off the shared reporter, so these tests pin the
+    /// header instead of agreeing with whatever it states.
+    const REQUEST_ID_HEADER: &str = "x-amzn-requestid";
 
     /// One response with `status` and `body`.
     fn response(status: u16, body: &str) -> RtResponse {
@@ -493,7 +544,17 @@ mod tests {
         let body = "<?xml version=\"1.0\"?><ErrorResponse xmlns=\"ns\"><Error><Type>Sender</Type>\
              <Code>NoSuchHostedZone</Code><Message>m</Message></Error></ErrorResponse>";
         for status in [400u16, 404, 409, 500] {
-            let answered = with_request_id(response(status, body));
+            let minted = crate::service::request_correlation::new_request_id();
+            let answered = with_request_id(response(status, body), &minted);
+            let header = answered
+                .headers()
+                .get(REQUEST_ID_HEADER)
+                .map(str::to_string);
+            assert_eq!(
+                header.as_deref(),
+                Some(minted.as_str()),
+                "case {status}: expected the response header to name the request"
+            );
             let answered = body_text(&answered)
                 .unwrap_or_else(|| panic!("case {status}: the body must still be readable"))
                 .to_string();
@@ -510,14 +571,20 @@ mod tests {
                 "case {status}: expected RequestId as the envelope's last child, got \
                  {answered:?}"
             );
+            assert_eq!(
+                id,
+                header.as_deref(),
+                "case {status}: the header and the document must name the same request"
+            );
         }
     }
 
-    /// A document that is not an error envelope this service is missing an id on is
-    /// handed back byte for byte: a success (whatever it contains), an envelope that
-    /// already names the request, and a failure rendered in some other document.
+    /// A document that is not an error envelope this service is missing an id on keeps its
+    /// document byte for byte — a success (whatever it contains), an envelope that already
+    /// names the request, and a failure rendered in some other document — while the response
+    /// still names the request in its header.
     #[test]
-    fn a_response_that_needs_no_request_id_is_unchanged() {
+    fn a_response_that_needs_no_request_id_keeps_its_document() {
         let cases = [
             (
                 "a success",
@@ -533,11 +600,17 @@ mod tests {
             ("an empty body", 400, ""),
         ];
         for (case, status, body) in cases {
-            let answered = with_request_id(response(status, body));
+            let minted = crate::service::request_correlation::new_request_id();
+            let answered = with_request_id(response(status, body), &minted);
             assert_eq!(
                 body_text(&answered),
                 Some(body),
                 "case {case:?}: the document must be handed back unchanged"
+            );
+            assert_eq!(
+                answered.headers().get(REQUEST_ID_HEADER),
+                Some(minted.as_str()),
+                "case {case:?}: every response names the request it answers"
             );
         }
     }
@@ -546,8 +619,14 @@ mod tests {
     #[test]
     fn two_responses_name_two_requests() {
         let envelope = "<ErrorResponse><Error/></ErrorResponse>";
-        let first = with_request_id(response(404, envelope));
-        let second = with_request_id(response(404, envelope));
+        let first = with_request_id(
+            response(404, envelope),
+            &crate::service::request_correlation::new_request_id(),
+        );
+        let second = with_request_id(
+            response(404, envelope),
+            &crate::service::request_correlation::new_request_id(),
+        );
         let first = body_text(&first).map(str::to_string).unwrap_or_default();
         let second = body_text(&second).map(str::to_string).unwrap_or_default();
         assert_ne!(
