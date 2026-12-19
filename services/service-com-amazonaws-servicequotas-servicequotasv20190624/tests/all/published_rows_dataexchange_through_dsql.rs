@@ -16,8 +16,8 @@
 //! The table spans the class rather than one recorded row: seven `ServiceCode` values;
 //! units `Gigabits`, `Gigabytes` and the unitless `None`; values from 1 to 25 000 000;
 //! rows published both ways round on `Adjustable`; rows whose sentence is a full
-//! paragraph, rows whose sentence is the quota's own name again, and a row AWS publishes
-//! no citable sentence for; rows with no window beside rows measured over a one-second
+//! paragraph, rows whose sentence is the quota's own name again, and rows whose own
+//! sentence no source available here states, which carry their class's wording; rows with no window beside rows measured over a one-second
 //! rate window, over the five-minute window a rate of instantiation is published over and
 //! over the window a resource count is published at; rows metered through three different
 //! `AWS/Usage` series and rows metered through none; and rows counted on a RESOURCE plane
@@ -233,10 +233,25 @@ const ROWS: &[Row] = &[
         "None",
         false,
         Some(
-            "The maximum number of concurrently running jobs (i.e jobs IN_PROGRESS) to \
-             export assets to a signed URL.",
+            "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
+             state) to export assets to a signed URL.",
         ),
     ),
+    row(
+        "dataexchange",
+        "L-A1C96D1F",
+        "Concurrent in progress jobs to import assets from Amazon API Gateway",
+        10.0,
+        "None",
+        false,
+        Some(
+            "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
+             state) to import assets from Amazon API Gateway.",
+        ),
+    ),
+    // The asset plane of ONE JOB, published in both directions — the assets one import job
+    // takes from Amazon S3 and the assets one export job puts there — beside the asset plane
+    // of ONE REVISION, a plane of the container rather than of the job.
     row(
         "dataexchange",
         "L-694A226E",
@@ -244,8 +259,42 @@ const ROWS: &[Row] = &[
         100.0,
         "None",
         false,
-        None,
+        Some("The maximum number of assets you can import from Amazon S3 in a single job."),
     ),
+    row(
+        "dataexchange",
+        "L-B13AFAD0",
+        "Asset per export job from Amazon S3",
+        100.0,
+        "None",
+        false,
+        Some("The maximum number of assets you can export to Amazon S3 in a single job."),
+    ),
+    row(
+        "dataexchange",
+        "L-92FCD39C",
+        "Assets per revision",
+        10_000.0,
+        "None",
+        true,
+        Some("The maximum number of assets that a single revision can contain."),
+    ),
+    // The revision plane of the AWS Lake Formation data permission data-set kind: only this
+    // row's adjustability and the opening of its sentence are among the data available here,
+    // so it carries the rest from the revisions-per-data-set-kind class its sourced sibling
+    // publishes, and only the bound is asserted on its sentence.
+    Row {
+        catalog_worded: true,
+        ..row(
+            "dataexchange",
+            "L-A15CB065",
+            "Revisions per AWS Lake Formation data permission data set",
+            5.0,
+            "None",
+            true,
+            None,
+        )
+    },
     // Data Pipeline publishes the same measure — UTF-8 bytes — on a field's VALUE and on
     // its NAME, each under its own code with its own limit, beside the retry and
     // scheduling floors of a pipeline activity. All of them are published as fixed; only

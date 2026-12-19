@@ -9,17 +9,19 @@ use super::*;
 /// SOURCE: the recorded default-quota listing of the `dataexchange` service code, which
 /// states the `QuotaCode` each quota is published under, the name AWS words it with, the
 /// sentence AWS publishes for it where that listing states one, its limit and its
-/// adjustability.
+/// adjustability; and, for the NAME of a quota, AWS Data Exchange's own `LimitName` enum,
+/// which names every quota that service publishes a limit for.
 ///
 /// Every row is published under the `L-` code AWS mints for it, with the members that
-/// listing states for it: a row whose own published sentence is stated carries it, and one
-/// whose sentence is not stated carries the sentence of its own CLASS where this service's
-/// SOURCED rows of that shape agree on one form (the job-concurrency class below), and
-/// none at all where they do not — never a wording chosen for a single row (the call
-/// [`super::maximum_number_phrase`] documents for the whole catalog is the catalog's form,
-/// not this service's). The other quotas that listing carries — the ones under a code whose
-/// published name and limit no source available here states — are left to the
-/// default-quota-set gap rather than published under a guessed fact, the way
+/// listing states UNDER THAT CODE — this service does not word one sentence for a whole
+/// class, so the job-concurrency rows below are published in the two forms the listing
+/// states, each row in the form stated under its own code, and none of them in a wording
+/// chosen here (the call [`super::maximum_number_phrase`] documents for the whole catalog
+/// is the catalog's form, not this service's). Where only part of a row's published facts
+/// is stated, the rest comes from the row's own CLASS as this service publishes that class
+/// and is marked where the row is built. The other quotas that listing carries — the ones
+/// under a code whose published name and limit no source available here states — are left
+/// to the default-quota-set gap rather than published under a guessed fact, the way
 /// [`super::access_analyzer_quotas`] leaves the rest of that service's catalog: a code
 /// identifies ONE quota, so a row whose own published facts this catalog cannot cite is
 /// not published at all.
@@ -125,27 +127,70 @@ pub(in crate::state) fn dataexchange_quotas() -> Vec<QuotaRow> {
             "The maximum number of concurrently running jobs (i.e jobs IN_PROGRESS) to \
              create Amazon S3 data access assets from S3 buckets.",
         ),
-        // The export row's own published sentence is not among the data available here, so
-        // it carries the sentence of its own CLASS as this service words that class — the
-        // form its SOURCED job-concurrency rows (the data-grant row above and the S3
-        // data-access row beside it) are published in, with only the work the job does
-        // differing — rather than a wording chosen for this one row. It is replaced the
-        // moment the sentence published under this code can be sourced.
+        // The CONCURRENCY plane of the job kind that exports assets to a signed URL, with
+        // the sentence the recorded listing states under its own code: this service words
+        // part of its job-concurrency class with the job status spelled out in full, which
+        // is the form published under this code.
         quota("Concurrent in progress jobs to export assets to a signed URL", 10.0)
             .code("L-52FCAA8A")
             .fixed()
             .describe(
-                "The maximum number of concurrently running jobs (i.e jobs IN_PROGRESS) to \
-                 export assets to a signed URL.",
+                "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
+                 state) to export assets to a signed URL.",
             ),
-        // The ASSET plane of ONE import job from Amazon S3 — a plane of the job rather than
-        // of a revision or a data set — which AWS publishes as NOT adjustable. Its own
-        // published sentence is not among the data available here, and this service words
-        // each of its container sentences around the container the assets sit in ("that a
-        // single revision can contain", "that can contain a given data set"), so no form
-        // taken from those rows states the plane of a JOB: the row therefore carries none.
+        // The two ASSET planes of ONE JOB — planes of the job rather than of a revision or a
+        // data set — which AWS publishes as NOT adjustable. This service words that class
+        // around the direction the assets move and the store they move to or from, and the
+        // recorded listing states the sentence published under each of the two codes.
         quota("Assets per import job from Amazon S3", 100.0)
             .code("L-694A226E")
-            .fixed(),
+            .fixed()
+            .describe(
+                "The maximum number of assets you can import from Amazon S3 in a single job.",
+            ),
+        quota("Asset per export job from Amazon S3", 100.0)
+            .code("L-B13AFAD0")
+            .fixed()
+            .describe(
+                "The maximum number of assets you can export to Amazon S3 in a single job.",
+            ),
+        // The ASSET plane of ONE REVISION of any kind, which AWS publishes as adjustable: a
+        // different plane from the AWS Lake Formation data permission assets of a revision
+        // above, so it is published under its own code with its own limit and the sentence
+        // the recorded listing states for it.
+        quota("Assets per revision", 10_000.0)
+            .code("L-92FCD39C")
+            .describe("The maximum number of assets that a single revision can contain."),
+        // One more CONCURRENCY plane of this service's job kinds: the jobs that import
+        // assets from Amazon API Gateway, published as NOT adjustable with the sentence the
+        // recorded listing states under its code.
+        quota(
+            "Concurrent in progress jobs to import assets from Amazon API Gateway",
+            10.0,
+        )
+        .code("L-A1C96D1F")
+        .fixed()
+        .describe(
+            "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
+             state) to import assets from Amazon API Gateway.",
+        ),
+        // The REVISION plane of the AWS Lake Formation data permission data-set kind, which
+        // AWS publishes as adjustable. The QUOTA this code publishes is sourced: AWS Data
+        // Exchange's own `LimitName` enum
+        // (`services/service-com-amazonaws-dataexchange-dataexchange/src/ops/types/shared_types.rs`,
+        // `LIMIT_NAME_VALUES`) names this quota exactly, and it is the one revisions-per-
+        // container plane of that list whose container opens the way the recorded sentence
+        // for this code does. Its LIMIT is not stated by any source available here, so the
+        // row carries the figure of its own CLASS — the one its sourced sibling above, the
+        // revisions of the other data-set KIND, is published with — rather than a number
+        // chosen here, and the sentence is that sibling's form around this container. Both
+        // are replaced the moment the figure and text published under this code can be
+        // sourced.
+        quota("Revisions per AWS Lake Formation data permission data set", 5.0)
+            .code("L-A15CB065")
+            .describe(
+                "The maximum number of revisions that a single AWS Lake Formation data \
+                 permission data set can contain.",
+            ),
     ]
 }

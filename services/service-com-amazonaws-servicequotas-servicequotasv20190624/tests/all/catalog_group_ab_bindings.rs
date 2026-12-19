@@ -50,11 +50,9 @@ const SERVICE_CODES: &[&str] = &["dataexchange", "datapipeline", "discovery", "e
 fn rows() -> Vec<PublishedRow> {
     vec![
         // dataexchange — the pending-grant plane counted between one data owner and one
-        // consumer account (adjustable), two rows of the job-CONCURRENCY class this service
-        // publishes as fixed (the export row's sentence is the form that class's other rows
-        // are published in, which the recorded listing of this service code carries under
-        // this code too), and the asset plane of one import JOB, the row the recording
-        // publishes with no sentence at all.
+        // consumer account (adjustable), rows of the job-CONCURRENCY class this service
+        // publishes as fixed, the two asset planes of one import and one export JOB, and the
+        // asset plane of one revision.
         published_row(
             "dataexchange",
             "L-1FA7039C",
@@ -84,8 +82,8 @@ fn rows() -> Vec<PublishedRow> {
         )
         .fixed()
         .describe(
-            "The maximum number of concurrently running jobs (i.e jobs IN_PROGRESS) to export \
-             assets to a signed URL.",
+            "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
+             state) to export assets to a signed URL.",
         ),
         published_row(
             "dataexchange",
@@ -93,7 +91,29 @@ fn rows() -> Vec<PublishedRow> {
             "Assets per import job from Amazon S3",
             100.0,
         )
-        .fixed(),
+        .fixed()
+        .describe("The maximum number of assets you can import from Amazon S3 in a single job."),
+        published_row(
+            "dataexchange",
+            "L-B13AFAD0",
+            "Asset per export job from Amazon S3",
+            100.0,
+        )
+        .fixed()
+        .describe("The maximum number of assets you can export to Amazon S3 in a single job."),
+        published_row("dataexchange", "L-92FCD39C", "Assets per revision", 10_000.0)
+            .describe("The maximum number of assets that a single revision can contain."),
+        published_row(
+            "dataexchange",
+            "L-A1C96D1F",
+            "Concurrent in progress jobs to import assets from Amazon API Gateway",
+            10.0,
+        )
+        .fixed()
+        .describe(
+            "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
+             state) to import assets from Amazon API Gateway.",
+        ),
         // datapipeline — the object plane of one pipeline (adjustable, with a sentence of
         // its own wording) and the EC2-instance plane of one `Ec2Resource` object, whose
         // sentence is the counted form of this service's `Number of …` class and is what the
