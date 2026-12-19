@@ -25,13 +25,15 @@
 //! PROVISIONAL ENTRIES: the attribute lists of `AWS:AWSComponent`, `AWS:Application`,
 //! `AWS:ComplianceItem`, `AWS:File`, `AWS:InstanceDetailedInformation`,
 //! `AWS:InstanceInformation` and `AWS:PatchCompliance` are the published ones, confirmed
-//! against a recorded schema read.
-//! The lists of `AWS:ComplianceSummary`, `AWS:Network`, `AWS:PatchSummary` and
-//! `AWS:WindowsRole` are reconstructed from the same published documentation and are NOT
+//! against a recorded schema read. `AWS:PatchSummary`'s is the published one too: the roll-up
+//! reports the node's patch state, so its attributes are that state's own members
+//! ([`PATCH_SUMMARY_ATTRIBUTES`]).
+//! The lists of `AWS:ComplianceSummary`, `AWS:Network` and `AWS:WindowsRole` are
+//! reconstructed from the same published documentation and are NOT
 //! confirmed against a recorded read, so each of their consts says so: a later correction is a
 //! one-line change to the list it names, and nothing else here depends on their contents.
-//! (Recorded schema reads report the values of the four entries they diverge on as withheld,
-//! so what each of those four publishes is not readable from a replay either.)
+//! (Recorded schema reads report the values of the entries they diverge on as withheld,
+//! so what each of those publishes is not readable from a replay either.)
 //!
 //! The NAMING rule is this module's other half, because the catalog is what makes it decidable:
 //! a type name is either one of the published names, spelled exactly — "Type name is case
@@ -268,30 +270,40 @@ const PATCH_COMPLIANCE_ATTRIBUTES: &[&str] = &[
 
 /// The attributes of `AWS:PatchSummary`: the result of the last patch operation on the node —
 /// the baseline and snapshot it ran against, the counts in each patch state, and when it ran.
-/// PROVISIONAL (see the module docs).
+///
+/// The roll-up type REPORTS that patch state, so its published attributes are the members of
+/// the state itself (`smithy_query(query="shape", shape="InstancePatchState")`, every member
+/// but the node id the item is already about, with the operation reported under the
+/// `OperationType` attribute name), beside the two the baseline's own run adds: the execution
+/// that produced the roll-up and the severity the baseline treats as non-compliant
+/// (`PatchRule$ComplianceLevel`). The patch state's own members are what a client composes a
+/// patch-summary inventory query from, so a member of it missing here is an attribute no such
+/// query can name.
 const PATCH_SUMMARY_ATTRIBUTES: &[&str] = &[
     "PatchGroup",
     "BaselineId",
     "SnapshotId",
     "OwnerInformation",
     "InstalledCount",
-    "InstalledOtherCount",
     "InstalledPendingRebootCount",
+    "InstalledOtherCount",
     "InstalledRejectedCount",
+    "NotApplicableCount",
+    "UnreportedNotApplicableCount",
     "MissingCount",
     "FailedCount",
-    "UnreportedNotApplicableCount",
-    "NotApplicableCount",
+    "AvailableSecurityUpdateCount",
+    "OperationType",
     "OperationStartTime",
     "OperationEndTime",
-    "OperationType",
+    "InstallOverrideList",
     "RebootOption",
-    "CriticalNonCompliantCount",
-    "SecurityNonCompliantCount",
-    "OtherNonCompliantCount",
+    "LastNoRebootInstallOperationTime",
     "ExecutionId",
-    "ExecutionType",
-    "ExecutionTime",
+    "NonCompliantSeverity",
+    "SecurityNonCompliantCount",
+    "CriticalNonCompliantCount",
+    "OtherNonCompliantCount",
 ];
 
 /// The attributes of `AWS:ResourceGroup`: the resource group the node belongs to.
@@ -347,7 +359,9 @@ const WINDOWS_UPDATE_ATTRIBUTES: &[&str] = &[
 const COMPLIANCE_SUMMARY_COUNTS: &[&str] = NO_NUMBERS;
 
 /// The attributes of `AWS:PatchSummary` whose values are numbers: how many patches the last
-/// patch operation left in each state.
+/// patch operation left in each state, and how many security updates it found available —
+/// every member of the patch state the roll-up reports that the model declares an integer
+/// (`smithy_query(query="shape", shape="InstancePatchState")`).
 ///
 /// The published schema reports these with the NUMBER data type (RECORDED BEHAVIOUR: corpus
 /// `simparity-wire-aws-v1`, fixture `ssm-catalog-get-inventory-schema` step `task#1`, whose
@@ -362,6 +376,7 @@ const PATCH_SUMMARY_COUNTS: &[&str] = &[
     "FailedCount",
     "UnreportedNotApplicableCount",
     "NotApplicableCount",
+    "AvailableSecurityUpdateCount",
     "CriticalNonCompliantCount",
     "SecurityNonCompliantCount",
     "OtherNonCompliantCount",

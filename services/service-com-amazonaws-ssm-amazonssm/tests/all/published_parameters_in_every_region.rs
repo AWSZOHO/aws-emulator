@@ -5,7 +5,8 @@
 //!
 //! RULE under test: AWS publishes its own parameters in the `/aws` hierarchy of every
 //! commercial Region alike, so `GetParameter` ANSWERS a name that hierarchy holds — HTTP 200
-//! carrying `Parameter`, with `Name` echoing the request, `Type` `String`, `DataType` `text`,
+//! carrying `Parameter`, with `Name` echoing the request, `Type` `String`, the `DataType` of
+//! what its value IS (`aws:ec2:image` for the id of an image, `text` for a published fact),
 //! a server-assigned `Version`, a `LastModifiedDate` and the ARN of a parameter that belongs
 //! to no account, `arn:aws:ssm:<region>::parameter<name>`, whose Region is the one the call
 //! was signed for — and reserves the modelled `ParameterNotFound` for a name neither that
@@ -21,7 +22,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::parameter_store::{call_in_region, error_code};
-use super::public_parameter_catalog::{emulator, is_ami_id, names_an_image};
+use super::public_parameter_catalog::{emulator, is_ami_id, names_an_image, published_data_type};
 
 /// The Regions the rows are read in. Commercial Region codes spanning the geographies an
 /// endpoint is addressed by, including the one the Amazon Linux lookup idiom is most often
@@ -66,11 +67,6 @@ const UNPUBLISHED_NAMES: &[&str] = &[
 /// (`smithy_query(query="shape", shape="ParameterType")`).
 const PUBLISHED_TYPE: &str = "String";
 
-/// The `ParameterDataType` it carries (`smithy_query(query="doc",
-/// shape="PutParameterRequest", member="DataType")`: "text aws:ec2:image
-/// aws:ssm:integration").
-const PUBLISHED_DATA_TYPE: &str = "text";
-
 /// One `GetParameter` call for `name`, signed for `region`.
 async fn read(router: &MultiServiceRouter, region: &str, name: &str) -> (u16, Value) {
     call_in_region(router, region, "GetParameter", &json!({ "Name": name })).await
@@ -107,8 +103,10 @@ async fn a_published_name_resolves_in_every_region() {
             );
             assert_eq!(
                 parameter["DataType"].as_str(),
-                Some(PUBLISHED_DATA_TYPE),
-                "case {case:?}: expected DataType {PUBLISHED_DATA_TYPE}, got {parameter}"
+                Some(published_data_type(
+                    parameter["Value"].as_str().unwrap_or_default()
+                )),
+                "case {case:?}: expected the data type of the value, got {parameter}"
             );
             assert!(
                 parameter["Version"].as_i64().unwrap_or_default() >= 1,

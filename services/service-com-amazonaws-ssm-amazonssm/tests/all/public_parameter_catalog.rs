@@ -61,10 +61,27 @@ const MAX_PAGE_SIZE: i64 = 10;
 /// (`smithy_query(query="shape", shape="ParameterType")`).
 pub(super) const PUBLISHED_TYPE: &str = "String";
 
-/// The `ParameterDataType` it carries (`smithy_query(query="doc",
-/// shape="PutParameterRequest", member="DataType")`: "text aws:ec2:image
-/// aws:ssm:integration").
+/// The `ParameterDataType` of a published parameter whose value is a FACT rather than the id
+/// of a resource (`smithy_query(query="doc", shape="PutParameterRequest", member="DataType")`:
+/// "text aws:ec2:image aws:ssm:integration").
 pub(super) const PUBLISHED_DATA_TYPE: &str = "text";
+
+/// The `ParameterDataType` of a published parameter whose value is the id of an image (the
+/// same doc), which is what a client branches on to decide a value has to be revalidated
+/// against the image catalog.
+pub(super) const PUBLISHED_IMAGE_DATA_TYPE: &str = "aws:ec2:image";
+
+/// The `DataType` the catalog publishes a parameter carrying `value` under: "the data type of
+/// the parameter, such as `text`, `aws:ec2:image`, or `json`. The default is `text`"
+/// (`smithy_query(query="doc", shape="Parameter", member="DataType")`) — the image data type
+/// for a value that is an image id, and the default for a published fact.
+pub(super) fn published_data_type(value: &str) -> &'static str {
+    if is_ami_id(value) {
+        PUBLISHED_IMAGE_DATA_TYPE
+    } else {
+        PUBLISHED_DATA_TYPE
+    }
+}
 
 /// The EC2 API version an ec2Query body carries.
 const EC2_API_VERSION: &str = "2016-11-15";
@@ -377,8 +394,9 @@ async fn a_published_name_resolves_through_every_read() {
         );
         assert_eq!(
             single["DataType"].as_str(),
-            Some(PUBLISHED_DATA_TYPE),
-            "case {case}: expected DataType {PUBLISHED_DATA_TYPE}, got {single}"
+            Some(published_data_type(&value)),
+            "case {case}: expected DataType {}, got {single}",
+            published_data_type(&value)
         );
         assert!(
             version >= 1,

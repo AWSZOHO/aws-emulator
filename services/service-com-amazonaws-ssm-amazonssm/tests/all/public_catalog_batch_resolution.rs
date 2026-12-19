@@ -34,7 +34,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::parameter_store::{call, ACCOUNT, REGION};
 use super::public_parameter_catalog::{
-    emulator, listing, names, recursive_listing, PUBLISHED_DATA_TYPE, PUBLISHED_TYPE,
+    emulator, listing, names, published_data_type, recursive_listing, PUBLISHED_TYPE,
 };
 
 /// How many names ONE batch read carries (`smithy_query(query="shape",
@@ -159,8 +159,10 @@ fn assert_published_shape(case: &str, parameter: &Value) {
     );
     assert_eq!(
         parameter["DataType"].as_str(),
-        Some(PUBLISHED_DATA_TYPE),
-        "case {case:?}: expected DataType {PUBLISHED_DATA_TYPE}, got {parameter}"
+        Some(published_data_type(
+            parameter["Value"].as_str().unwrap_or_default()
+        )),
+        "case {case:?}: expected the data type of the value, got {parameter}"
     );
     assert!(
         parameter["Version"].as_i64().unwrap_or_default() >= 1,

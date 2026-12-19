@@ -27,7 +27,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::parameter_store::call;
 use super::public_parameter_catalog::{
     emulator, listing, names, recursive_listing, AMAZON_LINUX_NAMESPACE, PUBLISHED_DATA_TYPE,
-    PUBLISHED_TYPE,
+    PUBLISHED_IMAGE_DATA_TYPE, PUBLISHED_TYPE,
 };
 
 /// The hierarchy AWS publishes its own parameters in, as a client writes it — the one
@@ -255,8 +255,11 @@ async fn the_remaining_filters_narrow_the_published_catalog_as_well() {
         ("Tier", PUBLISHED_TIER, true),
         ("Tier", "Advanced", false),
         ("Tier", "Intelligent-Tiering", false),
-        ("DataType", PUBLISHED_DATA_TYPE, true),
-        ("DataType", "aws:ec2:image", false),
+        // Every name of this namespace resolves to the id of an image, so the data type AWS
+        // publishes them with is the image one and `text` is the other value of that
+        // attribute.
+        ("DataType", PUBLISHED_IMAGE_DATA_TYPE, true),
+        ("DataType", PUBLISHED_DATA_TYPE, false),
     ];
 
     for (key, value, matches) in rows {

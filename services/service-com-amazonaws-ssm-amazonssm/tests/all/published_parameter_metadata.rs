@@ -10,7 +10,8 @@
 //! a name in it) resolves the published catalogue beside the store, and one that is not
 //! confined to it reports the account's own parameters alone, no account owning any of what
 //! AWS publishes. A published entry carries the projection the whole service gives it: the
-//! `String` type, the standard tier, `text` data, no policy, a version, and an ARN whose
+//! `String` type, the standard tier, the data type of what its value IS, no policy, a version,
+//! and an ARN whose
 //! ACCOUNT field is empty, because no account owns it.
 //!
 //! Every call goes through the wire a client uses: `POST /` with
@@ -29,7 +30,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::parameter_store::{call, ACCOUNT, REGION};
-use crate::public_parameter_catalog::emulator;
+use crate::public_parameter_catalog::{emulator, PUBLISHED_DATA_TYPE, PUBLISHED_IMAGE_DATA_TYPE};
 
 /// The namespace the published Amazon Linux AMI aliases live in — the one the issue's client
 /// asks for explicitly.
@@ -50,9 +51,22 @@ const PUBLISHED_TYPE: &str = "String";
 /// The tier it carries, from the modelled `ParameterTier` enum.
 const PUBLISHED_TIER: &str = "Standard";
 
-/// The data type it carries
-/// (`smithy_query(query="doc",shape="PutParameterRequest",member="DataType")`).
-const PUBLISHED_DATA_TYPE: &str = "text";
+/// The data type the catalogue publishes the entry `name` under: the image data type for a
+/// name of an AMI alias namespace, whose value is an image id, and the default for a published
+/// fact. The two data types are the ones every suite of this binary shares
+/// ([`crate::public_parameter_catalog`]); a metadata read reports no value, so the namespace
+/// the name lies in is what says which of them the entry carries.
+fn expected_data_type(name: &str) -> &'static str {
+    let inside = |namespace: &str| {
+        name.strip_prefix(namespace)
+            .is_some_and(|rest| rest.starts_with('/'))
+    };
+    if inside(AMAZON_LINUX_NAMESPACE) || inside(WINDOWS_NAMESPACE) {
+        PUBLISHED_IMAGE_DATA_TYPE
+    } else {
+        PUBLISHED_DATA_TYPE
+    }
+}
 
 /// The published bound of `MaxResults` for this read
 /// (`smithy_query(query="shape",shape="MaxResults")`: range 1..50).
@@ -152,8 +166,9 @@ fn published_projection(case: &str, name: &str, entry: &Value) {
     );
     assert_eq!(
         entry["DataType"].as_str(),
-        Some(PUBLISHED_DATA_TYPE),
-        "case {case:?}: {name} carries {PUBLISHED_DATA_TYPE} data, got {entry}"
+        Some(expected_data_type(name)),
+        "case {case:?}: {name} carries {} data, got {entry}",
+        expected_data_type(name)
     );
     assert_eq!(
         entry["Policies"].as_array().map(Vec::len),

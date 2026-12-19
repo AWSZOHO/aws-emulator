@@ -542,10 +542,10 @@ async fn the_inventory_catalog_publishes_the_patch_types() {
         numeric: &'static [&'static str],
     }
 
-    // Source: the "Metadata collected by Systems Manager Inventory" tables of the AWS
-    // Systems Manager User Guide — the patch compliance type, one record per patch the last
-    // patch operation reported on, and the patch roll-up of that operation, whose counters
-    // are numbers.
+    // Source: the patch state the roll-up type REPORTS
+    // (`smithy_query(query="shape", shape="InstancePatchState")`), whose members are the
+    // roll-up's attributes, beside the patch compliance type, one record per patch the last
+    // patch operation reported on. The roll-up's counters are numbers.
     let rows = &[
         Row {
             type_name: "AWS:PatchCompliance",
@@ -569,35 +569,38 @@ async fn the_inventory_catalog_publishes_the_patch_types() {
                 "SnapshotId",
                 "OwnerInformation",
                 "InstalledCount",
-                "InstalledOtherCount",
                 "InstalledPendingRebootCount",
+                "InstalledOtherCount",
                 "InstalledRejectedCount",
+                "NotApplicableCount",
+                "UnreportedNotApplicableCount",
                 "MissingCount",
                 "FailedCount",
-                "UnreportedNotApplicableCount",
-                "NotApplicableCount",
+                "AvailableSecurityUpdateCount",
+                "OperationType",
                 "OperationStartTime",
                 "OperationEndTime",
-                "OperationType",
+                "InstallOverrideList",
                 "RebootOption",
-                "CriticalNonCompliantCount",
-                "SecurityNonCompliantCount",
-                "OtherNonCompliantCount",
+                "LastNoRebootInstallOperationTime",
                 "ExecutionId",
-                "ExecutionType",
-                "ExecutionTime",
+                "NonCompliantSeverity",
+                "SecurityNonCompliantCount",
+                "CriticalNonCompliantCount",
+                "OtherNonCompliantCount",
             ],
             numeric: &[
                 "InstalledCount",
-                "InstalledOtherCount",
                 "InstalledPendingRebootCount",
+                "InstalledOtherCount",
                 "InstalledRejectedCount",
+                "NotApplicableCount",
+                "UnreportedNotApplicableCount",
                 "MissingCount",
                 "FailedCount",
-                "UnreportedNotApplicableCount",
-                "NotApplicableCount",
-                "CriticalNonCompliantCount",
+                "AvailableSecurityUpdateCount",
                 "SecurityNonCompliantCount",
+                "CriticalNonCompliantCount",
                 "OtherNonCompliantCount",
             ],
         },

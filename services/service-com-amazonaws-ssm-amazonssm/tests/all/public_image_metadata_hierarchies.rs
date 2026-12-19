@@ -31,8 +31,8 @@
 
 use super::parameter_store::REGION;
 use super::public_parameter_catalog::{
-    describe_image, element, emulator, is_ami_id, listing, names, read_published,
-    recursive_listing, PUBLISHED_DATA_TYPE, PUBLISHED_TYPE,
+    describe_image, element, emulator, is_ami_id, listing, names, published_data_type,
+    read_published, recursive_listing, PUBLISHED_TYPE,
 };
 
 /// One published image-metadata hierarchy: the path, and every leaf it publishes.
@@ -140,7 +140,9 @@ async fn every_metadata_hierarchy_enumerates_the_facts_published_under_it() {
     }
 }
 
-/// RULE: each leaf is reported as a published parameter — a `String` carrying `text`, a
+/// RULE: each leaf is reported as a published parameter — a `String` carrying the data type of
+/// what its value IS (the image data type for the id of an image, `text` for a fact published
+/// beside it), a
 /// server-assigned version, a last-modified instant and the ARN of a parameter that belongs
 /// to no account — and carries a value.
 #[tokio::test]
@@ -158,8 +160,10 @@ async fn every_leaf_is_shaped_as_a_published_parameter() {
             );
             assert_eq!(
                 parameter["DataType"].as_str(),
-                Some(PUBLISHED_DATA_TYPE),
-                "case {case:?}: expected DataType {PUBLISHED_DATA_TYPE}, got {parameter}"
+                Some(published_data_type(
+                    parameter["Value"].as_str().unwrap_or_default()
+                )),
+                "case {case:?}: expected the data type of the value, got {parameter}"
             );
             assert!(
                 parameter["Version"].as_i64().unwrap_or_default() >= 1,
