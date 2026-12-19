@@ -50,6 +50,9 @@ struct Read {
     connect_strings: Vec<String>,
 }
 
+/// The reads of one round, each tagged with the reader that took it.
+type Round<'a> = Vec<(&'a str, Read)>;
+
 /// What `reply` reports for the cluster at `at`, with the state read off the shared
 /// identity members (`DescribeClusterV2` reports the state beside the per-kind
 /// detail rather than inside it).
@@ -149,7 +152,27 @@ async fn the_zookeeper_connect_strings_appear_only_once_the_cluster_is_active() 
                 Instant::now() < deadline,
                 "case {case}: the cluster never reported ACTIVE, last reads {reads:?}"
             );
-            before.extend(reads);
+            // The two readers are two calls, so one round can STRADDLE the instant the clock
+            // owes the cluster its `ACTIVE`: the later read reports the cluster active while
+            // the earlier one still reported it provisioning. A read that itself reports
+            // `ACTIVE` is not a read taken BEFORE `ACTIVE` — it is an `ACTIVE` read, and it is
+            // judged as one right here, so no read of a straddling round escapes the rule —
+            // and only the reads reporting a state short of `ACTIVE` are kept for the
+            // before-`ACTIVE` half below. Without that split, WHICH half of the rule a
+            // straddling round is judged by would depend on how fast this host interleaves the
+            // two calls.
+            let (reached, provisioning): (Round<'_>, Round<'_>) = reads
+                .into_iter()
+                .partition(|(_, read)| read.state == "ACTIVE");
+            for (reader, read) in &reached {
+                assert_eq!(
+                    read.connect_strings.len(),
+                    2,
+                    "case {case}/{reader}: an ACTIVE cluster publishes both connect strings, got \
+                     {read:?}"
+                );
+            }
+            before.extend(provisioning);
             std::thread::sleep(POLL_INTERVAL);
         };
         assert!(

@@ -326,7 +326,10 @@ async fn health(router: &MultiServiceRouter, case: &str, arn: &str) -> Vec<Strin
 /// ([`make_checks_due`]): the verdict is a RUN of the group's own checks and those checks are the
 /// clock's to make, so what this waits for is the checks rather than a cadence passing on this
 /// host.
-async fn healthy(
+///
+/// `pub(crate)` so every suite that dials a published address in front of an `ip` registration
+/// waits for that registration the same way, rather than keeping a second copy of this loop.
+pub(crate) async fn healthy(
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
     case: &str,
@@ -352,7 +355,10 @@ async fn healthy(
 /// NAME Elastic Load Balancing's own form gives the load balancer — which is kept beside the
 /// address, is answered by this emulator's own resolvers alone, and is therefore no value a client
 /// outside this process can reach, not even with the socket's port written into it.
-fn is_an_address_of_this_emulator(
+///
+/// `pub(crate)` so every suite that holds a published value to being an address of this emulator
+/// asks that question the same way.
+pub(crate) fn is_an_address_of_this_emulator(
     case: &str,
     engine: &Arc<engine::InMemoryEngine>,
     published: &str,
