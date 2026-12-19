@@ -58,7 +58,8 @@ pub struct MeetingCreate {
     /// `MeetingFeatures` as supplied. NOT filled in with the resolution defaults the model
     /// documents — those are what an ABSENT member MEANS (see [`video_max_resolution`]),
     /// and echoing a configuration the caller never sent would claim the meeting carries
-    /// one.
+    /// one. By the same reading, a structure that names none of its settings is no
+    /// configuration, and the record stores none ([`configured_meeting_features`]).
     pub meeting_features: Option<MeetingFeaturesConfiguration>,
     /// `PrimaryMeetingId`, when this meeting replicates another's media.
     pub primary_meeting_id: Option<String>,
@@ -113,7 +114,10 @@ pub fn create_meeting(
         meeting_host_id: request.meeting_host_id,
         external_meeting_id: Some(request.external_meeting_id),
         media_region: Some(request.media_region),
-        meeting_features: request.meeting_features,
+        // The settings the request NAMED: a feature structure carrying none of its own
+        // settings states nothing about the meeting, so it is stored as no configuration
+        // rather than as a present, empty one ([`configured_meeting_features`]).
+        meeting_features: configured_meeting_features(request.meeting_features),
         primary_meeting_id: request.primary_meeting_id,
         // `TenantIds` is stored exactly as supplied; a create that named none stores no
         // list, which every reader projects as the empty list

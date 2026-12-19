@@ -77,6 +77,11 @@ pub use meeting_creation::*;
 mod media_region;
 pub use media_region::*;
 
+/// WHICH `MeetingFeatures` a created meeting carries: the settings its create named, and no
+/// configuration at all when it named none.
+mod meeting_features;
+pub use meeting_features::*;
+
 /// WHEN a meeting must name its own `MeetingFeatures.Attendee.MaxCount` — the
 /// co-requirement the model documents on the top value of each maximum-resolution axis,
 /// which the two operations that create a meeting share.
