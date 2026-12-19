@@ -4727,6 +4727,11 @@ fn user_context_of(identity: crate::service::authorization::SigningIdentity) -> 
 /// answers with — whatever resolution the clock itself was read at.
 const WIRE_TIMESTAMP_RESOLUTION_NANOS: u32 = 1_000_000;
 
+/// The nanoseconds one whole second holds, i.e. the value a sub-second remainder carries
+/// into the seconds beside it at. Stated beside the resolution above so the two readings of
+/// a sub-second part are read together.
+const NANOS_PER_SECOND: u32 = 1_000_000_000;
+
 /// A stored `SystemTime` as the modelled `Timestamp` the wire carries: the instant at the
 /// resolution a timestamp member is serialized with ([`WIRE_TIMESTAMP_RESOLUTION_NANOS`]).
 ///
@@ -4761,7 +4766,7 @@ fn epoch_offset(at: SystemTime) -> (i64, u32) {
             let secs = i64::try_from(magnitude.as_secs()).unwrap_or(i64::MAX);
             match magnitude.subsec_nanos() {
                 0 => (-secs, 0),
-                nanos => (-secs - 1, 1_000_000_000 - nanos),
+                nanos => (-secs - 1, NANOS_PER_SECOND - nanos),
             }
         }
     }
@@ -4769,8 +4774,31 @@ fn epoch_offset(at: SystemTime) -> (i64, u32) {
 
 /// A modelled `Timestamp` as a comparable key, so a stored time and a filter bound
 /// order against each other without going through a lossy float.
+///
+/// Both sides are read at the resolution this service REPORTS timestamps at
+/// ([`WIRE_TIMESTAMP_RESOLUTION_NANOS`], the resolution [`timestamp`] renders a stored
+/// instant to), and a remainder finer than one step is taken to the NEAREST step: a request
+/// carries an epoch-seconds number whose decimal a binary float cannot name exactly, so the
+/// instant the caller named is the reported step closest to it. That is what makes a bound
+/// copied out of a prior response — `1700000000.467`, which the wire actually carries as
+/// `1700000000.46700000762939453125` — compare EQUAL to the `.467` the response reported,
+/// so an inclusive bound still selects the resource that reported it.
 pub fn timestamp_key(at: ::aws_smithy_types::DateTime) -> (i64, u32) {
-    (at.secs(), at.subsec_nanos())
+    let (secs, nanos) = (at.secs(), at.subsec_nanos());
+    let remainder = nanos % WIRE_TIMESTAMP_RESOLUTION_NANOS;
+    // Half a step up rounds away from zero, the way a decimal rendered at this resolution
+    // is read back, so the step chosen is the one the reported value would carry.
+    let on_a_step = if remainder * 2 >= WIRE_TIMESTAMP_RESOLUTION_NANOS {
+        nanos - remainder + WIRE_TIMESTAMP_RESOLUTION_NANOS
+    } else {
+        nanos - remainder
+    };
+    // Rounding up from the last step of a second lands on the next second, which is the
+    // same instant written the only way a (seconds, remainder) pair can hold it.
+    match on_a_step {
+        NANOS_PER_SECOND.. => (secs.saturating_add(1), on_a_step - NANOS_PER_SECOND),
+        _ => (secs, on_a_step),
+    }
 }
 
 // ---------------------------------------------------------------------------

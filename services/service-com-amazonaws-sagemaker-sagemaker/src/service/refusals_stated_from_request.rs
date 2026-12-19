@@ -104,9 +104,31 @@ use ::smithy_server_runtime::{
 };
 
 /// How one operation's refusing violations and submitted collections are collected: the
-/// framework's own walk over that operation's input schema, which is why a collector is
+/// framework's own walk over that operation's input type, which is why a collector is
 /// needed per operation rather than one for the service.
-type Collect = fn(&dyn ServerHttpProtocol, &RtRequest) -> Option<(Vec<Violation>, Refused)>;
+///
+/// The WALK is the only thing about the operation, so it is the only thing this points at:
+/// everything the collected violations are then judged by reads values — the operation's own
+/// input SCHEMA and the walk's results — through [`stated_from_request`], which is compiled
+/// once for this service instead of once per operation. A binary linking every service crate
+/// of this workspace unoptimised pays for each body this table names as many times as the
+/// service has operations, so each hop left in it costs that binary a body per operation.
+type Collect = fn(
+    &dyn ServerHttpProtocol,
+    &RtRequest,
+) -> (Vec<(Violation, SubmittedEcho)>, HashMap<String, String>);
+
+/// What one operation contributes to the refusals this module states: its own input schema,
+/// and the walk of its own input type ([`Collect`]). Both are read by the one non-generic
+/// [`stated_from_request`] below.
+#[derive(Clone, Copy)]
+struct Collected {
+    /// The operation's own input schema, which the element and map constraint sets are read
+    /// off and which decides whether the request is read a second time at all.
+    input: &'static Schema,
+    /// The walk over that operation's input type.
+    collect: Collect,
+}
 
 /// The collector for each operation of this service, resolved by the operation's own wire
 /// name ([`Operation::NAME`], so no name is spelled twice).
@@ -118,10 +140,15 @@ macro_rules! collected_per_operation {
     ( $( $module:ident :: $operation:ident ),* $(,)? ) => {
         /// The collector for the operation `key` names, or `None` when the key names no
         /// operation of this service.
-        fn collector(key: &str) -> Option<Collect> {
+        fn collector(key: &str) -> Option<Collected> {
             $(
                 if key == <crate::ops::$module::$operation<()> as Operation>::NAME {
-                    return Some(stated_from_request::<crate::ops::$module::$operation<()>>);
+                    return Some(Collected {
+                        input: <crate::ops::$module::$operation<()> as Operation>::INPUT_SCHEMA,
+                        collect: refusing_violations_with_mapped_echoes::<
+                            crate::ops::$module::$operation<()>,
+                        >,
+                    });
                 }
             )*
             None
@@ -159,28 +186,31 @@ fn declares_a_collection(input: &Schema) -> bool {
     })
 }
 
-/// The refusal this service states for `req` under the operation `O`, or `None` when the
-/// request breaks no constraint this module words from the request — which leaves the
-/// framework's own answer, and this service's other wording of it, exactly as they are.
-fn stated_from_request<O: Operation>(
+/// The refusal this service states for `req` under the operation `collected` was resolved
+/// for, or `None` when the request breaks no constraint this module words from the request —
+/// which leaves the framework's own answer, and this service's other wording of it, exactly
+/// as they are.
+///
+/// Nothing here is about the operation's input TYPE: the walk that is reaches this body as
+/// the function pointer `collected` carries, and the schema beside it is a value, so this is
+/// ONE body for every operation of this service rather than one per operation — the same
+/// reason `::service_common::validation` hands its own walk over as a pointer.
+fn stated_from_request(
+    collected: Collected,
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Refused)> {
     // An operation whose input declares no collection member at all has nothing either
     // clause can be about, so its request is not read a second time.
-    if !declares_a_collection(O::INPUT_SCHEMA) {
+    if !declares_a_collection(collected.input) {
         return None;
     }
     // The violations, the RENDERINGS of the values they are about and the lists the request
     // carried, out of ONE walk: the value half of a clause stated at a list member is that
     // member's own value, and the value half of a clause about a collection member is that
     // collection, neither of which a violation carries.
-    let (refusing, submitted) = refusing_violations_with_mapped_echoes::<O>(protocol, req);
-    // Only the WALK above is about the operation's input type. What follows reads the
-    // violations it found and the operation's own input SCHEMA, both of which are values, so
-    // it is compiled once for this service rather than once per operation — the same reason
-    // `::service_common::validation` splits its own walk that way.
-    stated_from_collected(O::INPUT_SCHEMA, refusing, submitted, req)
+    let (refusing, submitted) = (collected.collect)(protocol, req);
+    stated_from_collected(collected.input, refusing, submitted, req)
 }
 
 /// The tail of [`stated_from_request`]: the refusal this service states from the violations
@@ -283,7 +313,7 @@ fn stated(
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Refused)> {
     let key = protocol.routing_key(req).ok()?;
-    collector(key)?(protocol, req)
+    stated_from_request(collector(key)?, protocol, req)
 }
 
 /// The modelled operation this service's routing table names for this request, or `None`
