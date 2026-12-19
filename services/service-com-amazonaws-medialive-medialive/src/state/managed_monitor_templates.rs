@@ -279,12 +279,12 @@ pub struct PublishedGroup {
     /// absolute instant it is rather than as a distance from another group's:
     /// each published group was published at its own instant, so each reports
     /// its own, and a client that orders or filters the catalog by `CreatedAt`
-    /// tells the groups apart. The instants the recordings of this catalog
-    /// disclose are those groups' published instants; the rest are CHOSEN, as
-    /// this catalog's alarm settings are — no recording discloses them — each a
-    /// fixed instant inside the publication window the disclosed ones evidence,
-    /// which spans the months the catalog was published over rather than one
-    /// minute, and no two groups share one.
+    /// tells the groups apart. Every instant below is the one the recordings of
+    /// this catalog report that group's `createdAt` as — catalog data, like the
+    /// ids and names beside it, and not a value this emulator chose: the groups
+    /// the catalog was first seeded with were published within a couple of
+    /// minutes of each other on one day, and a group the catalog gained later
+    /// carries its own later instant.
     pub published_at_millis: u64,
     pub templates: &'static [PublishedTemplate],
 }
@@ -461,7 +461,9 @@ pub const CATALOG: &[PublishedGroup] = &[
     PublishedGroup {
         id: "aws-4336130",
         name: "AWS-MediaConnectArqProtocolWorkflows",
-        published_at_millis: 1_724_173_552_311,
+        // 2024-04-09T16:14:38.003Z, the instant the recordings of this catalog
+        // report this group's `createdAt` as.
+        published_at_millis: 1_712_679_278_003,
         templates: &[
             PublishedTemplate {
                 id: "aws-1006000",
@@ -528,7 +530,9 @@ pub const CATALOG: &[PublishedGroup] = &[
     PublishedGroup {
         id: "aws-2587288",
         name: "AWS-MediaConnectCdiJpegxsWorkflows",
-        published_at_millis: 1_727_884_099_620,
+        // 2024-04-09T16:14:51.413Z, the instant the recordings of this catalog
+        // report this group's `createdAt` as.
+        published_at_millis: 1_712_679_291_413,
         templates: &[
             PublishedTemplate {
                 id: "aws-1914959",
@@ -571,7 +575,9 @@ pub const CATALOG: &[PublishedGroup] = &[
     PublishedGroup {
         id: "aws-5128237",
         name: "AWS-MediaConnectInputFailoverWorkflows",
-        published_at_millis: 1_731_611_578_443,
+        // 2024-04-09T16:15:00.425Z, the instant the recordings of this catalog
+        // report this group's `createdAt` as.
+        published_at_millis: 1_712_679_300_425,
         templates: &[
             PublishedTemplate {
                 id: "aws-2603472",
@@ -650,7 +656,9 @@ pub const CATALOG: &[PublishedGroup] = &[
     PublishedGroup {
         id: "aws-3414886",
         name: "AWS-MediaConnectRtpWorkflows",
-        published_at_millis: 1_724_173_594_078,
+        // 2024-04-09T16:14:26.701Z, the instant the recordings of this catalog
+        // report this group's `createdAt` as.
+        published_at_millis: 1_712_679_266_701,
         templates: &[
             PublishedTemplate {
                 id: "aws-4376304",
@@ -705,7 +713,9 @@ pub const CATALOG: &[PublishedGroup] = &[
     PublishedGroup {
         id: "aws-4237617",
         name: "AWS-MediaLiveMultiplexWorkflows",
-        published_at_millis: 1_736_268_011_236,
+        // 2024-04-09T16:14:06.146Z, the instant the recordings of this catalog
+        // report this group's `createdAt` as.
+        published_at_millis: 1_712_679_246_146,
         templates: &[
             PublishedTemplate {
                 id: "aws-4769925",
@@ -808,7 +818,9 @@ pub const CATALOG: &[PublishedGroup] = &[
     PublishedGroup {
         id: "aws-5775786",
         name: "AWS-MediaLiveToMediaPackageWorkflows",
-        published_at_millis: 1_712_679_281_905,
+        // 2024-04-09T16:13:38.831Z, the instant the recordings of this catalog
+        // report this group's `createdAt` as.
+        published_at_millis: 1_712_679_218_831,
         templates: &[
             PublishedTemplate {
                 id: "aws-6316420",
@@ -1070,7 +1082,9 @@ pub const CATALOG: &[PublishedGroup] = &[
     PublishedGroup {
         id: "aws-2520023",
         name: "AWS-MediaPackageGeneralWorkflows",
-        published_at_millis: 1_718_115_727_864,
+        // 2024-04-09T16:15:16.296Z, the instant the recordings of this catalog
+        // report this group's `createdAt` as.
+        published_at_millis: 1_712_679_316_296,
         templates: &[
             PublishedTemplate {
                 id: "aws-8755167",

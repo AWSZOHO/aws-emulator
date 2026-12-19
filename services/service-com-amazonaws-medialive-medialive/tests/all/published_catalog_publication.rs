@@ -35,11 +35,42 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::support::{is_aws_provided, list_entries, percent_encoded, reported, timestamp, GROUPS, TEMPLATES};
 use crate::wire::{call_in_region, medialive, DEFAULT_REGION};
 
-/// The instant the catalog publishes `AWS-CloudFrontGeneralWorkflows` at, as the
-/// recordings of this catalog report that group's `createdAt`. Published data,
-/// not a per-run value: it is the same on every call, so it is spelled here to
-/// pin both the instant and the sub-second precision it travels at.
-const PUBLISHED_INSTANT_OF_THE_CLOUDFRONT_GROUP: &str = "2024-04-09T16:15:25.342Z";
+/// The instant the catalog publishes each group at, as the recordings of this
+/// catalog report that group's `createdAt`. Published data, not a per-run value:
+/// every account in every region reads the same instant on every call, so the
+/// table is spelled here to pin the instants AND the sub-second precision they
+/// travel at, rather than echoing the table the service builds them from.
+///
+/// The nine groups the catalog was seeded with were published within two minutes
+/// of each other on one day; the group the catalog gained afterwards carries its
+/// own, later instant.
+const PUBLISHED_INSTANTS: [(&str, &str); 10] = [
+    ("AWS-CloudFrontGeneralWorkflows", "2024-04-09T16:15:25.342Z"),
+    (
+        "AWS-MediaConnectArqProtocolWorkflows",
+        "2024-04-09T16:14:38.003Z",
+    ),
+    (
+        "AWS-MediaConnectCdiJpegxsWorkflows",
+        "2024-04-09T16:14:51.413Z",
+    ),
+    (
+        "AWS-MediaConnectInputFailoverWorkflows",
+        "2024-04-09T16:15:00.425Z",
+    ),
+    ("AWS-MediaConnectRtpWorkflows", "2024-04-09T16:14:26.701Z"),
+    ("AWS-MediaLiveMultiplexWorkflows", "2024-04-09T16:14:06.146Z"),
+    (
+        "AWS-MediaLiveToMediaPackageWorkflows",
+        "2024-04-09T16:13:38.831Z",
+    ),
+    ("AWS-MediaLiveUdpAndRtmpWorkflows", "2024-04-09T16:13:16.138Z"),
+    ("AWS-MediaPackageGeneralWorkflows", "2024-04-09T16:15:16.296Z"),
+    (
+        "AWS-MediaTailorAdInsertionWorkflows",
+        "2025-02-18T18:31:29.397Z",
+    ),
+];
 
 /// How many templates the catalog publishes in each published group, as that
 /// group's `templateCount` reports it in the recordings of this catalog. The
@@ -110,7 +141,7 @@ async fn each_published_group_reports_its_own_publication_instant() {
     // One reading of the clock for every row: a published instant is in the past
     // of the call whichever row reports it.
     let now = crate::support::unix_seconds(std::time::SystemTime::now());
-    for (name, _) in PUBLISHED_TEMPLATE_COUNTS {
+    for (name, published) in PUBLISHED_INSTANTS {
         let case = name;
         let group = here
             .get(name)
@@ -121,6 +152,16 @@ async fn each_published_group_reports_its_own_publication_instant() {
         // reader so the FORM is pinned as well as the value.
         let created = timestamp(case, "createdAt", group);
         let modified = timestamp(case, "modifiedAt", group);
+
+        // The instant is the CATALOG's, carried with the entry: the one the
+        // catalog publishes this group at, to the precision a `date-time`
+        // reports, and not one minted when this store came up.
+        assert_eq!(
+            reported(group, "createdAt"),
+            published,
+            "case {case:?}: expected the instant the catalog publishes the group at, got {:?}",
+            reported(group, "createdAt")
+        );
         assert_eq!(
             created, modified,
             "case {case:?}: expected a published group's modifiedAt to be its publication \
@@ -158,17 +199,6 @@ async fn each_published_group_reports_its_own_publication_instant() {
             reported(group, "createdAt")
         );
     }
-
-    // The group whose publication instant the catalog discloses reports it, to
-    // the sub-second precision a `date-time` carries.
-    let cloudfront = &here[PUBLISHED_TEMPLATE_COUNTS[0].0];
-    assert_eq!(
-        reported(cloudfront, "createdAt"),
-        PUBLISHED_INSTANT_OF_THE_CLOUDFRONT_GROUP,
-        "case {:?}: expected the published instant of the catalog's first group, got {:?}",
-        PUBLISHED_TEMPLATE_COUNTS[0].0,
-        reported(cloudfront, "createdAt")
-    );
 }
 
 /// Rule: a published group's `TemplateCount` is the number of templates the
