@@ -27,13 +27,9 @@
 //! decision reads what those calls stored.
 
 use super::sts_sessions::{
-    call, denial_sentence_alone, element, emulator_account, emulator_with_iam, member, query,
-    LONG_TERM_KEY,
+    call, denial_sentence_alone, element, emulator_account, emulator_with_iam, member,
+    trust_policy_for, LONG_TERM_KEY,
 };
-
-/// IAM's awsQuery API version and signing name, for the setup calls.
-const IAM_API_VERSION: &str = "2010-05-08";
-const IAM_SIGNING_NAME: &str = "iam";
 
 /// The access key id the setup calls are made with: the account's own credential, which no
 /// identity-based document bounds.
@@ -56,32 +52,12 @@ async fn iam_fixture(
     action: &str,
     params: &[(&str, String)],
 ) -> String {
-    let (status, body) = query(
-        router,
-        ACCOUNT_KEY,
-        IAM_SIGNING_NAME,
-        IAM_API_VERSION,
-        action,
-        params,
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: the fixture {action} must succeed, got {status}: {body}"
-    );
-    body
+    super::sts_sessions::iam_fixture(router, ACCOUNT_KEY, case, action, params).await
 }
 
 /// A trust policy admitting `principal` to perform `actions` on the role it is attached to.
 fn trust(principal: &str, actions: &[&str]) -> String {
-    let actions = actions
-        .iter()
-        .map(|action| format!("\"{action}\""))
-        .collect::<Vec<_>>()
-        .join(",");
-    format!(
-        r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow","Principal":{{"AWS":"{principal}"}},"Action":[{actions}]}}]}}"#
-    )
+    trust_policy_for(principal, actions)
 }
 
 /// One `AssumeRole` of `role_arn`, signed with `access_key_id`.

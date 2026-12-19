@@ -27,6 +27,13 @@ pub(crate) fn emulator_account() -> String {
 /// A role trust policy that lets this account's own principals perform `actions` on the
 /// role it is attached to, written as `iam:CreateRole` stores one.
 pub(crate) fn trust_policy(actions: &[&str]) -> String {
+    trust_policy_for(&format!("arn:aws:iam::{}:root", emulator_account()), actions)
+}
+
+/// The same document for ANY principal: the one trust-policy builder these suites write
+/// their fixtures with, so a suite whose role admits another principal — a user of the
+/// account, a service — states its document the same way [`trust_policy`] does.
+pub(crate) fn trust_policy_for(principal: &str, actions: &[&str]) -> String {
     let actions = actions
         .iter()
         .map(|action| format!("\"{action}\""))
@@ -34,8 +41,7 @@ pub(crate) fn trust_policy(actions: &[&str]) -> String {
         .join(",");
     format!(
         "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Allow\",\
-         \"Principal\":{{\"AWS\":\"arn:aws:iam::{}:root\"}},\"Action\":[{actions}]}}]}}",
-        emulator_account()
+         \"Principal\":{{\"AWS\":\"{principal}\"}},\"Action\":[{actions}]}}]}}"
     )
 }
 
@@ -178,6 +184,38 @@ pub(crate) const STS_SIGNING_NAME: &str = "sts";
 
 /// This service's awsQuery API version, the `Version` every call carries.
 pub(crate) const STS_API_VERSION: &str = "2011-06-15";
+
+/// IAM's awsQuery signing name and API version, for a suite that writes its roles, users and
+/// documents through IAM's own operations beside this service.
+pub(crate) const IAM_SIGNING_NAME: &str = "iam";
+pub(crate) const IAM_API_VERSION: &str = "2010-05-08";
+
+/// One IAM awsQuery call signed (in the routing sense) with `access_key_id`, which MUST
+/// succeed: the fixture helper of every suite that mounts IAM beside this service
+/// ([`emulator_with_iam`]), so a setup call that failed is reported as the fixture it is
+/// rather than as the rule under test.
+pub(crate) async fn iam_fixture(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
+    case: &str,
+    action: &str,
+    params: &[(&str, String)],
+) -> String {
+    let (status, body) = query(
+        router,
+        access_key_id,
+        IAM_SIGNING_NAME,
+        IAM_API_VERSION,
+        action,
+        params,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the fixture {action} must succeed, got {status}: {body}"
+    );
+    body
+}
 
 /// One awsQuery call against `signing_name`, signed (in the routing sense) with
 /// `access_key_id`.
