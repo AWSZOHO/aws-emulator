@@ -39,6 +39,7 @@ use crate::bedrock_knowledge_base_identity::{
 use crate::harness::{call, create_stack, member, settled_stack_status, xml_text, REGION};
 use crate::stack_lifecycle::{acknowledging_iam, list_members};
 use service_com_amazonaws_cloudformation_cloudformation::state::{
+    drift::{difference_type, supports_drift_detection},
     drift_detection_status, resource_drift_status, DRIFT_STATUS_DRIFTED, DRIFT_STATUS_IN_SYNC,
 };
 
@@ -171,13 +172,9 @@ async fn detect_whole_stack(
     }
 }
 
-/// The `(logical id, StackResourceDriftStatus)` of every record
-/// `DescribeStackResourceDrifts` reports for a stack, in wire order.
-async fn reported_drifts(
-    router: &MultiServiceRouter,
-    case: &str,
-    stack: &str,
-) -> Vec<(String, String)> {
+/// Every `StackResourceDrift` record `DescribeStackResourceDrifts` reports for a stack, each
+/// as the XML it holds, in wire order.
+async fn reported_records(router: &MultiServiceRouter, case: &str, stack: &str) -> Vec<String> {
     let (status, body) = call(
         router,
         "DescribeStackResourceDrifts",
@@ -189,6 +186,17 @@ async fn reported_drifts(
         "case {case:?}: DescribeStackResourceDrifts({stack}) answered {status} with {body}"
     );
     list_members(&body, "StackResourceDrifts")
+}
+
+/// The `(logical id, StackResourceDriftStatus)` of every record
+/// `DescribeStackResourceDrifts` reports for a stack, in wire order.
+async fn reported_drifts(
+    router: &MultiServiceRouter,
+    case: &str,
+    stack: &str,
+) -> Vec<(String, String)> {
+    reported_records(router, case, stack)
+        .await
         .into_iter()
         .map(|block| {
             (
@@ -578,6 +586,163 @@ async fn a_mapping_stays_out_of_the_report_a_changed_queue_is_in() {
             got.as_deref(),
             Some(wanted.as_str()),
             "case {case:?}: expected {tag} to be {wanted:?}, got {body}"
+        );
+    }
+}
+
+/// One side of a record's comparison as the document it carries: "a JSON structure that
+/// contains the … property values of the stack resource", or `Null` where the record carries
+/// that member not at all.
+fn properties_blob(case: &str, record: &str, tag: &str) -> Value {
+    match xml_text(record, tag) {
+        None => Value::Null,
+        Some(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
+            panic!("case {case:?}: expected {tag} to be a JSON structure, got {text:?} ({error})")
+        }),
+    }
+}
+
+/// Whether two SCALARS the two sides of a comparison carry are the same value, with each
+/// side's rendering normalised: a declaration and the API member it travels to may each spell
+/// one number or flag their own way (an integer declaration, the string an attribute carries
+/// it in), and a drift report is about values rather than spellings.
+fn same_scalar(expected: &Value, actual: &Value) -> bool {
+    fn text(value: &Value) -> Option<String> {
+        match value {
+            Value::String(held) => Some(held.clone()),
+            Value::Number(number) => Some(number.to_string()),
+            Value::Bool(flag) => Some(flag.to_string()),
+            _ => None,
+        }
+    }
+    match (text(expected), text(actual)) {
+        (Some(left), Some(right)) => left == right,
+        _ => true,
+    }
+}
+
+/// Every record a drift read reports agrees with ITSELF: it is of a type the published
+/// support covers — so no record carries the mapping's `ResourceType`, not merely none
+/// carries its logical id — it carries one of the statuses the operation returns, and the
+/// status it carries is the one its two property structures bear out. `IN_SYNC` is "the
+/// resource's actual configuration matches its expected template configuration", so such a
+/// record names no property difference and no declared scalar the owning service reports
+/// under another value; a resource that does differ is `MODIFIED` and carries the differing
+/// properties themselves, each at a fully-qualified path with a modelled difference kind.
+///
+/// Driven over a report that has to hold both: the queue changed outside the stack, and the
+/// untouched role and function beside it.
+#[tokio::test]
+async fn every_reported_record_agrees_with_the_status_it_carries() {
+    let case = "a queue changed outside the stack that wires it to a worker";
+    let stack = "drift-support-record-consistency";
+    let router = drift_estate_router();
+    deploy(&router, case, stack, &queue_worker_template(stack)).await;
+
+    let queue_url = physical_id(&router, case, stack, "Source").await;
+    sqs(
+        &router,
+        case,
+        "SetQueueAttributes",
+        &json!({
+            "QueueUrl": queue_url,
+            "Attributes": {
+                "MessageRetentionPeriod": RETENTION_SET_OUTSIDE_THE_STACK.to_string(),
+            },
+        }),
+    )
+    .await;
+    detect_whole_stack(&router, case, stack).await;
+
+    let records = reported_records(&router, case, stack).await;
+    let mut statuses: Vec<String> = Vec::new();
+    for record in &records {
+        let logical_id = xml_text(record, "LogicalResourceId").unwrap_or_default();
+        let resource_type = xml_text(record, "ResourceType").unwrap_or_default();
+        let status = xml_text(record, "StackResourceDriftStatus").unwrap_or_default();
+        let case = format!("{case}: the record of {logical_id}");
+
+        assert!(
+            supports_drift_detection(&resource_type),
+            "case {case:?}: a resource of a type outside the published drift support is in no \
+             drift result, got a record of {resource_type:?}: {record}"
+        );
+        // "NOT_CHECKED: CloudFormation doesn't currently return this value."
+        assert!(
+            [
+                resource_drift_status::IN_SYNC,
+                resource_drift_status::MODIFIED,
+                resource_drift_status::DELETED,
+                resource_drift_status::UNKNOWN,
+            ]
+            .contains(&status.as_str()),
+            "case {case:?}: expected one of the statuses this read returns, got {status:?}"
+        );
+
+        let expected = properties_blob(&case, record, "ExpectedProperties");
+        let actual = properties_blob(&case, record, "ActualProperties");
+        let differences = list_members(record, "PropertyDifferences");
+        if status == resource_drift_status::IN_SYNC {
+            assert!(
+                differences.is_empty(),
+                "case {case:?}: an in-sync record names no property difference, got \
+                 {differences:?}"
+            );
+            for (property, declared) in expected.as_object().into_iter().flatten() {
+                let Some(reported) = actual.get(property) else {
+                    continue;
+                };
+                assert!(
+                    same_scalar(declared, reported),
+                    "case {case:?}: expected the in-sync record to report {property} as \
+                     {declared}, got {reported}"
+                );
+            }
+        }
+        if status == resource_drift_status::MODIFIED {
+            assert!(
+                !differences.is_empty(),
+                "case {case:?}: a modified record carries the properties it differs in, got \
+                 {record}"
+            );
+            for difference in &differences {
+                let path = xml_text(difference, "PropertyPath").unwrap_or_default();
+                let kind = xml_text(difference, "DifferenceType").unwrap_or_default();
+                assert!(
+                    path.starts_with('/'),
+                    "case {case:?}: expected a fully-qualified property path, got {path:?}"
+                );
+                assert!(
+                    [
+                        difference_type::ADD,
+                        difference_type::REMOVE,
+                        difference_type::NOT_EQUAL,
+                    ]
+                    .contains(&kind.as_str()),
+                    "case {case:?}: expected a modelled difference kind, got {kind:?}"
+                );
+                if kind == difference_type::NOT_EQUAL {
+                    let declared = xml_text(difference, "ExpectedValue").unwrap_or_default();
+                    let reported = xml_text(difference, "ActualValue").unwrap_or_default();
+                    assert!(
+                        declared != reported,
+                        "case {case:?}: expected the two values of {path} to differ, got \
+                         {declared:?} on both sides"
+                    );
+                }
+            }
+        }
+        statuses.push(status);
+    }
+
+    // The report really did hold both kinds of record, so the assertions above ran over both.
+    for wanted in [
+        resource_drift_status::MODIFIED,
+        resource_drift_status::IN_SYNC,
+    ] {
+        assert!(
+            statuses.iter().any(|status| status == wanted),
+            "case {case:?}: expected the report to hold a {wanted} record, got {statuses:?}"
         );
     }
 }

@@ -1341,4 +1341,41 @@ mod tests {
             );
         }
     }
+
+    /// Whether a resource can be drift-checked is decided by its TYPE, against
+    /// CloudFormation's own published resource-type support for imports and drift detection —
+    /// not by whether the service that owns it happens to serve a configuration read.
+    ///
+    /// The rows are every type this emulator provisions that the published support leaves out
+    /// ([`DRIFT_DETECTION_UNSUPPORTED_TYPES`]), beside types the support COVERS from the same
+    /// namespaces and the same owning services, including ones no recorded case named: all of
+    /// AWS Lambda's other types, so the mapping being out is not AWS Lambda being out, and the
+    /// user-pool resource server, so a pool being out is not its children being out.
+    #[test]
+    fn drift_support_is_decided_by_the_published_resource_type_support() {
+        for (resource_type, supported) in [
+            // Outside the published support.
+            ("AWS::Lambda::EventSourceMapping", false),
+            ("AWS::Bedrock::KnowledgeBase", false),
+            ("AWS::Cognito::UserPool", false),
+            ("AWS::Cognito::UserPoolUser", false),
+            // Inside it.
+            ("AWS::Lambda::Function", true),
+            ("AWS::Lambda::Version", true),
+            ("AWS::Lambda::Alias", true),
+            ("AWS::Lambda::Permission", true),
+            ("AWS::Lambda::LayerVersion", true),
+            ("AWS::Lambda::EventInvokeConfig", true),
+            ("AWS::Cognito::UserPoolResourceServer", true),
+            ("AWS::SQS::Queue", true),
+            ("AWS::SSM::Parameter", true),
+            ("AWS::IAM::Role", true),
+        ] {
+            let got = supports_drift_detection(resource_type);
+            assert!(
+                got == supported,
+                "case {resource_type:?}: expected drift support {supported}, got {got}"
+            );
+        }
+    }
 }
