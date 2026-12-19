@@ -58,3 +58,19 @@ pub(crate) async fn refusal_coded(
 pub(crate) async fn probe_table(router: &MultiServiceRouter, name: &str) -> Value {
     create_active_table(router, name, &[("pk", "HASH", "S")]).await
 }
+
+/// The clause a value outside an enumerated member's set earns in the form that NAMES the
+/// member and ECHOES the value it refused: the member path the request validator reports it
+/// under, that value, and the admissible set as the refusal states it.
+///
+/// Here rather than in one suite because several of them read that clause back on different
+/// members: the sentence is one, and what differs between them is the member, the value and
+/// the set. The form that states the requirement ALONE — no path, no value — is the other
+/// one this service words, and a suite about that form spells it itself.
+pub(crate) fn enum_value_set_clause(value: &str, path: &str, declared: &[&str]) -> String {
+    format!(
+        "Value '{value}' at '{path}' failed to satisfy constraint: Member must satisfy enum \
+         value set: [{}]",
+        declared.join(", ")
+    )
+}

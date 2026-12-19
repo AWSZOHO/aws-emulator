@@ -30,10 +30,15 @@
 //! over ONE shared engine, so what is asserted is what each service persisted, read back
 //! through `DescribeTasks`.
 //!
-//! The second test is the same rule under a load-balanced service, where the container's own
-//! verdict and the load balancer's verdict of the same task have to converge: `DescribeTasks`
-//! reports `containers[].healthStatus` `HEALTHY` from the container's own probe while
-//! `DescribeTargetHealth` reports the registration of that task's address `healthy`.
+//! What this suite does NOT hold: the CONVERGENCE of a load-balanced task's two health
+//! verdicts — the container's own and the load balancer's — which is the second rule of
+//! `ecs_container_probe_reaches_its_own_server.rs` and is stated there, over a probe written
+//! the documented way. A second driving of it here read the same two verdicts of the same
+//! estate through the same operations, so it is not repeated: this crate's one
+//! integration-test target links every service crate of the workspace, and its compiled code
+//! has to stay inside the link budget the merge gate measures — a binary that does not link
+//! blocks every release, and a rule driven twice is where that reach is bought without losing
+//! anything that was asserted.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,14 +49,13 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The ONE percent-encoder and element readers this test crate keeps for awsQuery suites
 // (`all/query_wire.rs`: "Nothing new should write another one — call this module").
-use crate::query_wire::{element, elements, form_encode, items_of, members_of, opt_element};
+use crate::query_wire::{element, elements, form_encode, items_of};
 
 /// The region every request below is signed for.
 const REGION: &str = "us-east-1";
 
-/// The API versions an ec2Query and an awsQuery request carry.
+/// The API version an ec2Query request carries.
 const EC2_API_VERSION: &str = "2016-11-15";
-const ELB_VERSION: &str = "2015-12-01";
 
 /// The cluster and the container name every task below runs.
 const CLUSTER: &str = "pipedprobes";
@@ -93,17 +97,14 @@ const PROBE_RETRIES: i64 = 1;
 const HEALTHY: &str = "HEALTHY";
 const UNHEALTHY: &str = "UNHEALTHY";
 
-/// The `TargetHealthStateEnum` value of a registration the load balancer may route to.
-const TARGET_HEALTHY: &str = "healthy";
-
 /// How long a wait below keeps looking, and how often it looks. Generous on purpose: what is
 /// under test is WHICH reading each probe reaches, not how fast — the deadline is only here so a
 /// failure is a failure rather than a hang. Every wait stops the instant its condition holds.
 const DEADLINE: Duration = Duration::from_secs(180);
 const POLL: Duration = Duration::from_millis(100);
 
-/// One emulator carrying Amazon EC2, Elastic Load Balancing v2 and Amazon ECS over ONE shared
-/// engine, exactly as the production router builds them.
+/// One emulator carrying Amazon EC2 and Amazon ECS over ONE shared engine, exactly as the
+/// production router builds them.
 fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -111,11 +112,6 @@ fn emulator() -> MultiServiceRouter {
     router.register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(
         Arc::clone(&engine),
     ));
-    router.register_service(
-        service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::EmulatedService::new(
-            Arc::clone(&engine),
-        ),
-    );
     router.register_service(
         service_com_amazonaws_ecs_amazonec2containerservicev20141113::EmulatedService::new(engine),
     );
@@ -172,22 +168,6 @@ async fn ec2(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)])
     body
 }
 
-/// Drive one awsQuery action against the Elastic Load Balancing v2 model that must succeed, and
-/// answer its body.
-async fn elbv2(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)]) -> String {
-    let (status, body) = send(
-        router,
-        "elasticloadbalancingv2",
-        form(action, ELB_VERSION, params),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "setup: ELBv2 {action} must succeed, got {status} with body {body}"
-    );
-    body
-}
-
 /// One `awsJson1_1` call to Amazon ECS that must succeed, answered with its parsed body.
 async fn ecs(router: &MultiServiceRouter, operation: &str, body: Value) -> Value {
     let request = http::Request::builder()
@@ -222,9 +202,9 @@ async fn ecs(router: &MultiServiceRouter, operation: &str, body: Value) -> Value
 
 /// The network every task below runs in: a VPC with an internet gateway and a default route
 /// through it — the path the image fetch of a placement takes — two subnets, and one
-/// self-referencing security group the tasks and the load balancer share.
+/// self-referencing security group the tasks share. The VPC's own id is not carried: what the
+/// rows below address is the placement, which names the subnets and the group.
 struct Network {
-    vpc: String,
     subnets: Vec<String>,
     group: String,
 }
@@ -320,11 +300,7 @@ async fn seed_network(router: &MultiServiceRouter) -> Network {
         ],
     )
     .await;
-    Network {
-        vpc,
-        subnets,
-        group,
-    }
+    Network { subnets, group }
 }
 
 /// Register one `awsvpc`, Fargate-compatible revision of `family` whose container serves the
@@ -419,19 +395,6 @@ fn container_health(task: &Value) -> Vec<String> {
                 .to_string()
         })
         .collect()
-}
-
-/// The `privateIPv4Address` the attachments of `task` report, and `None` for a task holding no
-/// interface yet.
-fn private_address(task: &Value) -> Option<String> {
-    task["attachments"]
-        .as_array()?
-        .iter()
-        .filter_map(|attachment| attachment["details"].as_array())
-        .flatten()
-        .find(|detail| detail["name"].as_str() == Some("privateIPv4Address"))
-        .and_then(|detail| detail["value"].as_str())
-        .map(str::to_string)
 }
 
 /// Keep reading `task_arn` until its containers report `expected`, and answer the last reading
@@ -572,217 +535,4 @@ async fn a_probe_reads_the_document_its_client_fetched() {
             row.expected
         );
     }
-}
-
-/// Keep reading the service `service` until it reports `desired` tasks running, and answer the
-/// last count either way.
-async fn running_count_reaching(
-    router: &MultiServiceRouter,
-    service: &str,
-    desired: i64,
-) -> i64 {
-    let deadline = Instant::now() + DEADLINE;
-    loop {
-        let described = ecs(
-            router,
-            "DescribeServices",
-            json!({ "cluster": CLUSTER, "services": [service] }),
-        )
-        .await;
-        let reported = described["services"][0]["runningCount"]
-            .as_i64()
-            .unwrap_or(-1);
-        if reported == desired || Instant::now() >= deadline {
-            return reported;
-        }
-        ::tokio::time::sleep(POLL).await;
-    }
-}
-
-/// The `TargetHealth.State` the group `arn` reports for the registration of `address`, and
-/// `None` while it holds none.
-async fn target_state(
-    router: &MultiServiceRouter,
-    arn: &str,
-    address: &str,
-) -> Option<String> {
-    let body = elbv2(router, "DescribeTargetHealth", &[("TargetGroupArn", arn)]).await;
-    members_of(&body).into_iter().find_map(|description| {
-        let id = elements(description, "Id").into_iter().next()?;
-        (id == address)
-            .then(|| elements(description, "State").into_iter().next())
-            .flatten()
-    })
-}
-
-/// Keep reading the group `arn` until the registration of `address` reports `expected`, and
-/// answer the last state either way.
-async fn target_state_reaching(
-    router: &MultiServiceRouter,
-    arn: &str,
-    address: &str,
-    expected: &str,
-) -> Option<String> {
-    let deadline = Instant::now() + DEADLINE;
-    loop {
-        let reported = target_state(router, arn, address).await;
-        if reported.as_deref() == Some(expected) || Instant::now() >= deadline {
-            return reported;
-        }
-        ::tokio::time::sleep(POLL).await;
-    }
-}
-
-/// The ARN of one task of `service`, waited for while the service places it.
-async fn service_task(router: &MultiServiceRouter, service: &str) -> String {
-    let deadline = Instant::now() + DEADLINE;
-    loop {
-        let listed = ecs(
-            router,
-            "ListTasks",
-            json!({
-                "cluster": CLUSTER,
-                "serviceName": service,
-                "desiredStatus": "RUNNING",
-            }),
-        )
-        .await;
-        let first = listed["taskArns"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|arn| arn.as_str())
-            .next()
-            .map(str::to_string);
-        if let Some(first) = first {
-            return first;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case \"the load-balanced service\": expected it to place a task, got {listed}"
-        );
-        ::tokio::time::sleep(POLL).await;
-    }
-}
-
-/// RULE: the container's own verdict and the load balancer's verdict of the same task are
-/// computed independently and CONVERGE for a task that is serving — `DescribeTasks` reports
-/// `containers[].healthStatus` `HEALTHY` from the probe the container ran, while
-/// `DescribeTargetHealth` reports the registration of that task's address `healthy`.
-#[tokio::test]
-async fn a_served_tasks_two_health_verdicts_converge() {
-    const FAMILY: &str = "pipedservice";
-    const SERVICE: &str = "pipedservicesvc";
-    const GROUP: &str = "pipedprobes-group";
-
-    let router = emulator();
-    let network = seed_network(&router).await;
-    ecs(&router, "CreateCluster", json!({ "clusterName": CLUSTER })).await;
-    // The members a deployment behind a load balancer declares: a grace period the probe's
-    // first execution falls inside, and the spacing and tolerance of the executions after it.
-    register_revision(
-        &router,
-        FAMILY,
-        "wget -q -O- http://localhost:80/ | grep -q OK || exit 1",
-        &json!({ "interval": 15, "timeout": 5, "retries": 3, "startPeriod": 10 }),
-    )
-    .await;
-
-    let created = elbv2(
-        &router,
-        "CreateTargetGroup",
-        &[
-            ("Name", GROUP),
-            ("Protocol", "HTTP"),
-            ("Port", &CONTAINER_PORT.to_string()),
-            ("TargetType", "ip"),
-            ("VpcId", network.vpc.as_str()),
-            ("HealthCheckProtocol", "HTTP"),
-            ("HealthCheckPath", "/"),
-            // The shortest interval the member admits ("the range is 5-300") and the fewest
-            // checks a threshold may ask for ("the range is 2-10").
-            ("HealthCheckIntervalSeconds", "5"),
-            ("HealthyThresholdCount", "2"),
-        ],
-    )
-    .await;
-    let group = opt_element(&created, "TargetGroupArn")
-        .unwrap_or_else(|| panic!("CreateTargetGroup must report an ARN, got {created}"));
-    let load_balancer = element(
-        &elbv2(
-            &router,
-            "CreateLoadBalancer",
-            &[
-                ("Name", "pipedprobes-alb"),
-                ("Subnets.member.1", network.subnets[0].as_str()),
-                ("Subnets.member.2", network.subnets[1].as_str()),
-                ("SecurityGroups.member.1", network.group.as_str()),
-                ("Scheme", "internet-facing"),
-            ],
-        )
-        .await,
-        "LoadBalancerArn",
-    );
-    // A listener forwarding to the group is what makes it one the load balancer forwards to —
-    // and what lets an ECS service bind it at all.
-    elbv2(
-        &router,
-        "CreateListener",
-        &[
-            ("LoadBalancerArn", load_balancer.as_str()),
-            ("Protocol", "HTTP"),
-            ("Port", "80"),
-            ("DefaultActions.member.1.Type", "forward"),
-            ("DefaultActions.member.1.TargetGroupArn", group.as_str()),
-        ],
-    )
-    .await;
-
-    ecs(
-        &router,
-        "CreateService",
-        json!({
-            "cluster": CLUSTER,
-            "serviceName": SERVICE,
-            "taskDefinition": FAMILY,
-            "desiredCount": 1,
-            "launchType": "FARGATE",
-            "networkConfiguration": { "awsvpcConfiguration": {
-                "subnets": network.subnets,
-                "securityGroups": [network.group],
-                "assignPublicIp": "ENABLED",
-            }},
-            "loadBalancers": [{
-                "targetGroupArn": group,
-                "containerName": CONTAINER,
-                "containerPort": CONTAINER_PORT,
-            }],
-        }),
-    )
-    .await;
-
-    let running = running_count_reaching(&router, SERVICE, 1).await;
-    assert_eq!(
-        running, 1,
-        "case \"the load-balanced service\": expected one running task, got {running}"
-    );
-    let task_arn = service_task(&router, SERVICE).await;
-    let reported = health_reaching(&router, &task_arn, HEALTHY).await;
-    assert_eq!(
-        reported,
-        vec![HEALTHY.to_string()],
-        "case \"the load-balanced service\": expected the container's probe to report \
-         {HEALTHY:?}, got {reported:?}"
-    );
-    let task = describe_task(&router, &task_arn).await;
-    let address = private_address(&task).unwrap_or_else(|| {
-        panic!("case \"the load-balanced service\": expected one private address, got {task}")
-    });
-    let state = target_state_reaching(&router, &group, &address, TARGET_HEALTHY).await;
-    assert_eq!(
-        state.as_deref(),
-        Some(TARGET_HEALTHY),
-        "case \"the load-balanced service\": expected the registration of {address} to report \
-         {TARGET_HEALTHY:?}, got {state:?}"
-    );
 }
