@@ -1135,6 +1135,16 @@ impl ::service_common::posix_shell_session::EnvironmentPrograms for GuestNetwork
         }
         self.connected(invocation.arguments)
     }
+
+    /// The names this machine HAS that program under, answered without performing anything: a
+    /// program running inside the guest starts the machine's programs as CHILDREN of its own,
+    /// and a child is a command SEARCH before it is a run, so a guest that cannot say it has
+    /// this program reports it as one that is not there
+    /// ([`::service_common::posix_shell_session::EnvironmentPrograms::provides`]).
+    fn provides(&self, name: &str) -> bool {
+        let name = ::service_common::posix_shell_session::command_base_name(name);
+        CONNECT_PROGRAMS.contains(&name)
+    }
 }
 
 /// The addresses of the hosts a view holds, for a caller that reports what one machine can

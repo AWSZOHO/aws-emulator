@@ -47,8 +47,8 @@ use ::std::sync::atomic::{AtomicUsize, Ordering};
 use ::std::sync::{Arc, Mutex, PoisonError};
 
 use ::service_common::posix_shell_session::{
-    EnvironmentPrograms, ProgramFiles, ProgramInvocation, ProgramOutcome, ProgramStreams,
-    ServedProgram, ServedProgramRequest,
+    command_base_name as program_name, EnvironmentPrograms, ProgramFiles, ProgramInvocation,
+    ProgramOutcome, ProgramStreams, ServedProgram, ServedProgramRequest,
 };
 // The ONE reading this workspace has of which web server an invocation names, what its shipped
 // configuration serves, and what an interpreter's own HTTP server module was invoked for —
@@ -1610,7 +1610,7 @@ impl EnvironmentPrograms for GuestEnvironment {
         arguments: &[String],
         files: &mut dyn ProgramFiles,
     ) -> Option<ProgramOutcome> {
-        if let Some(outcome) = self.metadata.run(name, arguments, files) {
+        if let Some(outcome) = self.metadata.run(program_name(name), arguments, files) {
             return Some(outcome);
         }
         // What this form of the seam reports is the program's standard OUTPUT alone, which is
@@ -1629,9 +1629,9 @@ impl EnvironmentPrograms for GuestEnvironment {
         standard_input: Option<&str>,
         files: &mut dyn ProgramFiles,
     ) -> Option<ProgramOutcome> {
-        if let Some(outcome) = self
-            .metadata
-            .run_with_input(name, arguments, standard_input, files)
+        if let Some(outcome) =
+            self.metadata
+                .run_with_input(program_name(name), arguments, standard_input, files)
         {
             return Some(outcome);
         }
@@ -1657,7 +1657,11 @@ impl EnvironmentPrograms for GuestEnvironment {
         invocation: &ProgramInvocation<'_>,
         files: &mut dyn ProgramFiles,
     ) -> Option<ProgramStreams> {
-        if let Some(outcome) = self.metadata.run_invocation(invocation, files) {
+        let under_its_own_name = ProgramInvocation {
+            name: program_name(invocation.name),
+            ..*invocation
+        };
+        if let Some(outcome) = self.metadata.run_invocation(&under_its_own_name, files) {
             return Some(outcome);
         }
         self.service_program(
@@ -1668,6 +1672,32 @@ impl EnvironmentPrograms for GuestEnvironment {
             invocation.error_stream_file,
             files,
         )
+    }
+
+    /// The programs THIS MACHINE HAS, answered without performing anything: every name
+    /// [`Self::service_program`] performs an invocation of, and the ones the metadata client
+    /// below it answers for.
+    ///
+    /// A program running inside the guest starts the machine's own programs as CHILDREN of its
+    /// own — `subprocess.run(["curl", …])` in an in-guest program is the very HTTP client the
+    /// line `curl …` of the script around it reaches — and a child is a command SEARCH before it
+    /// is a run, so a machine that cannot say which programs it has reports every one of them as
+    /// a program that is not there
+    /// ([`::service_common::posix_shell_session::EnvironmentPrograms::provides`]).
+    fn provides(&self, name: &str) -> bool {
+        // A program named by its absolute path is the same program, as a shell resolving a name
+        // on `PATH` finds — the reading [`Self::service_program`] performs the invocation by.
+        let base = program_name(name);
+        self.metadata.provides(name)
+            || PACKAGE_MANAGERS.contains(&base)
+            || base == super::guest_agents::DOWNLOAD_PROGRAM
+            || base == super::guest_agents::TRANSFER_PROGRAM
+            || base == super::guest_agents::MODE_PROGRAM
+            || matches!(base, INIT_CONTROL | SERVICE_CONTROL | APACHE_CONTROL)
+            || base == super::guest_cloudwatch_agent::AGENT_CONTROL_PROGRAM
+            || DATAGRAM_PROGRAMS.contains(&base)
+            || ::service_common::static_web_servers::INTERPRETERS.contains(&base)
+            || package_named(base).is_some()
     }
 }
 
@@ -2611,5 +2641,156 @@ mod tests {
             "expected the package's own document root, got {:?}",
             server.document_root
         );
+    }
+
+    /// A machine of the shape a launch stores, for the catalog below.
+    fn catalogued_machine() -> super::super::guest_console::GuestMachine {
+        super::super::guest_console::GuestMachine {
+            instance_id: "i-0123456789abcdef0".to_string(),
+            instance_type: "t3.micro".to_string(),
+            image_id: Some("ami-0123456789abcdef0".to_string()),
+            architecture: "x86_64".to_string(),
+            availability_zone: "us-west-2a".to_string(),
+            private_ip: "10.0.1.23".to_string(),
+            private_dns_name: "ip-10-0-1-23.us-west-2.compute.internal".to_string(),
+            public_ip: None,
+            launch_time: ::std::time::SystemTime::UNIX_EPOCH
+                + ::std::time::Duration::from_secs(1_800_000_000),
+            kernel_release: "6.1.0".to_string(),
+            os_release: None,
+            root_device: Some(("/dev/xvda".to_string(), 8)),
+            processor: Some((2, 1024)),
+            cpu: None,
+            kernel_id: None,
+            ramdisk_id: None,
+            metadata_endpoint_enabled: true,
+            metadata_token_required: false,
+            instance_profile: None,
+            block_devices: Vec::new(),
+            network_devices: Vec::new(),
+            managed_ssh_keys: Vec::new(),
+            user_data: None,
+            placement_group_name: None,
+            placement_partition_number: None,
+            instance_lifecycle: "on-demand".to_string(),
+        }
+    }
+
+    /// Everything that machine has installed, as one environment — the catalog
+    /// [`installed_programs`] puts at the front of a guest's session.
+    fn catalogue(machine: &super::super::guest_console::GuestMachine) -> GuestEnvironment {
+        GuestEnvironment {
+            metadata: super::super::guest_metadata::guest_programs(machine),
+            services: GuestServices::starting_from(&GuestRuntime::default()),
+            agent_host: super::super::guest_cloudwatch_agent::AgentHost {
+                instance_id: machine.instance_id.clone(),
+                image_id: machine.image_id.clone(),
+                instance_type: machine.instance_type.clone(),
+            },
+            network: super::super::guest_network_paths::GuestNetworkView::default(),
+        }
+    }
+
+    /// RULE: a guest's catalog ANSWERS WHICH PROGRAMS THE MACHINE HAS without performing any
+    /// of them, for every program it performs an invocation of and under an absolute path
+    /// exactly as under the bare name — which is what a caller that has to resolve a program
+    /// before running it asks, so a CHILD a program inside the guest starts reaches the same
+    /// program a line of the script around it reaches.
+    ///
+    /// The rows differ along what the rule generalises over: which program of the machine is
+    /// named (its HTTP client, its downloader, its package managers, its init control, its
+    /// datagram sender, its interpreter, a server package, the monitoring agent's control
+    /// program), how the name is written (bare, and as a path of a system directory), and the
+    /// names this machine has no program under.
+    #[test]
+    fn the_catalog_says_which_programs_the_machine_has() {
+        let machine = catalogued_machine();
+        let programs = catalogue(&machine);
+        // (the name a program is reached by, whether this machine has a program under it)
+        let rows: &[(&str, bool)] = &[
+            (super::super::guest_agents::TRANSFER_PROGRAM, true),
+            ("/usr/bin/curl", true),
+            ("/usr/local/bin/curl", true),
+            (super::super::guest_agents::DOWNLOAD_PROGRAM, true),
+            (super::super::guest_agents::MODE_PROGRAM, true),
+            (INIT_CONTROL, true),
+            ("/usr/bin/systemctl", true),
+            (SERVICE_CONTROL, true),
+            (APACHE_CONTROL, true),
+            ("yum", true),
+            ("dnf", true),
+            ("apt-get", true),
+            ("nc", true),
+            ("ncat", true),
+            ("python3", true),
+            ("httpd", true),
+            ("nginx", true),
+            (
+                super::super::guest_cloudwatch_agent::AGENT_CONTROL_PROGRAM,
+                true,
+            ),
+            (super::super::guest_cloudwatch_agent::AGENT_CONTROL_PATH, true),
+            ("definitely-not-a-program", false),
+            ("mysqld", false),
+            ("", false),
+        ];
+        for (name, expected) in rows {
+            let answered = programs.provides(name);
+            assert_eq!(
+                answered, *expected,
+                "case {name:?}: expected provides {expected}, got {answered}"
+            );
+        }
+    }
+
+    /// RULE: a program of the guest named by an ABSOLUTE PATH is the same program, as a shell
+    /// resolving a name on `PATH` finds — so the machine's own metadata client answers the
+    /// machine's own facts under every path a system directory holds it at, exactly as it does
+    /// under its bare name.
+    ///
+    /// The rows differ along how the invocation names the program: the bare name, and the
+    /// paths of the directories a sandbox's own utilities are installed in.
+    #[test]
+    fn the_metadata_client_answers_under_every_name_it_is_reached_by() {
+        let machine = catalogued_machine();
+        let programs = catalogue(&machine);
+        let held: BTreeMap<String, String> = BTreeMap::new();
+        let arguments = vec![
+            "-s".to_string(),
+            format!(
+                "http://{}/latest/meta-data/instance-id",
+                ::service_common::instance_metadata_service::metadata_address()
+            ),
+        ];
+        let names = [
+            ::service_common::instance_metadata_service::METADATA_CLIENT,
+            "/usr/bin/curl",
+            "/usr/local/bin/curl",
+            "/bin/curl",
+        ];
+        for name in names {
+            let mut files = HeldFiles(&held);
+            let answered = programs
+                .run_invocation(
+                    &ProgramInvocation {
+                        name,
+                        arguments: &arguments,
+                        standard_input: None,
+                        working_directory: SESSION_WORKING_DIRECTORY,
+                        environment: &BTreeMap::new(),
+                        error_stream_file: None,
+                    },
+                    &mut files,
+                )
+                .unwrap_or_else(|| {
+                    panic!("case {name:?}: the machine has this program installed")
+                });
+            assert_eq!(
+                (answered.status, answered.output.as_slice()),
+                (SUCCESS, [machine.instance_id.clone()].as_slice()),
+                "case {name:?}: expected the machine's own id off its metadata service, got \
+                 {answered:?}"
+            );
+        }
     }
 }

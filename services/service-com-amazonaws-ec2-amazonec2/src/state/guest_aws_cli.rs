@@ -187,6 +187,14 @@ impl EnvironmentPrograms for GuestAwsCli {
         }
         self.performed(invocation.arguments)
     }
+
+    /// The program this guest HAS, answered without performing anything (see
+    /// [`::service_common::posix_shell_session::EnvironmentPrograms::provides`]): a program
+    /// running inside the guest starts it as a child of its own, and a child is a command SEARCH
+    /// before it is a run.
+    fn provides(&self, name: &str) -> bool {
+        name == CLI_PROGRAM
+    }
 }
 
 /// The AWS CLI a guest holding `holds_credential` provides, recording its calls in `writes`.

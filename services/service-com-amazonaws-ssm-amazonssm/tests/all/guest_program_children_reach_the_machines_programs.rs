@@ -206,6 +206,31 @@ async fn a_guest_programs_child_runs_the_machines_own_programs() {
             expected: json!({"status": 0, "out": "42\n", "err": ""}),
         },
         ChildCase {
+            case: "the HTTP client the machine has, against a port nothing listens on",
+            program: "done = started(args=['curl', '-s', '-m', '8', '-o', '/tmp/body', '-w', \
+                      '%{http_code}', 'http://127.0.0.1:8081/probe'])\n\
+                      print(json.dumps({'status': done.get('status'), 'out': \
+                      done.get('out', '').strip()}))\n"
+                .to_string(),
+            key: None,
+            expected: json!({"status": 7, "out": "000"}),
+        },
+        ChildCase {
+            case: "the metadata client the machine reads its own facts with",
+            program: "minted = started(args=['curl', '-s', '-X', 'PUT', \
+                      'http://169.254.169.254/latest/api/token', '-H', \
+                      'X-aws-ec2-metadata-token-ttl-seconds: 21600'])\n\
+                      token = minted.get('out', '').strip()\n\
+                      done = started(args=['curl', '-s', '-H', \
+                      'X-aws-ec2-metadata-token: ' + token, \
+                      'http://169.254.169.254/latest/meta-data/instance-id'])\n\
+                      print(json.dumps({'status': done.get('status'), 'id': \
+                      done.get('out', '').strip()}))\n"
+                .to_string(),
+            key: None,
+            expected: json!({"status": 0, "id": instance}),
+        },
+        ChildCase {
             case: "a name the machine has no program for",
             program: "print(json.dumps(started(args=['definitely-not-a-program'])))\n"
                 .to_string(),

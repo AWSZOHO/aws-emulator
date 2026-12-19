@@ -447,6 +447,16 @@ impl EnvironmentPrograms for BenchmarkPrograms {
             errors: Vec::new(),
         })
     }
+
+    /// The program this guest HAS, answered without performing anything (see
+    /// [`::service_common::posix_shell_session::EnvironmentPrograms::provides`]): a program
+    /// running inside the guest starts it as a child of its own, and a child is a command SEARCH
+    /// before it is a run. A machine that never installed the package has no such program at
+    /// all, which is the same reading the invocation above performs.
+    fn provides(&self, name: &str) -> bool {
+        ::service_common::posix_shell_session::command_base_name(name) == BENCHMARK_PACKAGE
+            && self.services.taken().installed.contains(BENCHMARK_PACKAGE)
+    }
 }
 
 /// The version line the program writes for [`VERSION_OPTIONS`].

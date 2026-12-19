@@ -789,7 +789,11 @@ fn form_encode(value: &str) -> String {
 }
 
 /// The text of every `<tag>` element of an XML body, in document order.
-fn elements(body: &str, tag: &str) -> Vec<String> {
+///
+/// `pub(crate)`: a suite that reads a launched instance's own address and security group off an
+/// `ec2Query` response reads it the same way, and one reading of an XML element belongs in one
+/// place.
+pub(crate) fn elements(body: &str, tag: &str) -> Vec<String> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let mut found = Vec::new();

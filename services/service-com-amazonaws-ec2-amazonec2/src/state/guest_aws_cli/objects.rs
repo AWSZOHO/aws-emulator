@@ -307,6 +307,14 @@ impl EnvironmentPrograms for GuestObjectCli {
         let requested = cli::requested(invocation.arguments)?;
         Some(self.performed_transfer(&requested, invocation.standard_input, files))
     }
+
+    /// The program this guest HAS, answered without performing anything (see
+    /// [`::service_common::posix_shell_session::EnvironmentPrograms::provides`]): a program
+    /// running inside the guest starts it as a child of its own, and a child is a command SEARCH
+    /// before it is a run.
+    fn provides(&self, name: &str) -> bool {
+        ::service_common::posix_shell_session::command_base_name(name) == CLI_PROGRAM
+    }
 }
 
 impl GuestObjectCli {

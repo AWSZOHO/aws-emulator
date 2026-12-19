@@ -315,6 +315,15 @@ impl EnvironmentPrograms for CpuPrograms {
             _ => None,
         }
     }
+
+    /// The two programs this guest HAS, answered without performing anything (see
+    /// [`::service_common::posix_shell_session::EnvironmentPrograms::provides`]): a program
+    /// running inside the guest starts them as children of its own, and a child is a command
+    /// SEARCH before it is a run.
+    fn provides(&self, name: &str) -> bool {
+        let name = ::service_common::posix_shell_session::command_base_name(name);
+        matches!(name, CPU_COUNT_PROGRAM | CPU_LAYOUT_PROGRAM)
+    }
 }
 
 #[cfg(test)]

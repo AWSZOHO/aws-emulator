@@ -147,6 +147,23 @@ impl EnvironmentPrograms for PowerPrograms {
             output: Vec::new(),
         })
     }
+
+    /// The programs this machine HAS, answered without performing anything (see
+    /// [`::service_common::posix_shell_session::EnvironmentPrograms::provides`]): a program
+    /// running inside the guest starts them as children of its own, and a child is a command
+    /// SEARCH before it is a run.
+    fn provides(&self, name: &str) -> bool {
+        matches!(
+            program_name(name),
+            SHUTDOWN_PROGRAM
+                | POWER_OFF_PROGRAM
+                | HALT_PROGRAM
+                | RESTART_PROGRAM
+                | INIT_PROGRAM
+                | INIT_TELL_PROGRAM
+                | INIT_CONTROL_PROGRAM
+        )
+    }
 }
 
 /// The sink [`power_write_sink`] hands over.

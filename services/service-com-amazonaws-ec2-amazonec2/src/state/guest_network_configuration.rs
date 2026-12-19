@@ -127,6 +127,14 @@ impl EnvironmentPrograms for NetworkConfigurationPrograms {
         let _ = files;
         self.performed(invocation.name, invocation.arguments)
     }
+
+    /// The program this guest HAS, answered without performing anything (see
+    /// [`::service_common::posix_shell_session::EnvironmentPrograms::provides`]): a program
+    /// running inside the guest starts it as a child of its own, and a child is a command SEARCH
+    /// before it is a run.
+    fn provides(&self, name: &str) -> bool {
+        ::service_common::posix_shell_session::command_base_name(name) == GUEST_IP_PROGRAM
+    }
 }
 
 impl NetworkConfigurationPrograms {

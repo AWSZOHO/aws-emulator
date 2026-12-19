@@ -73,6 +73,14 @@ impl EnvironmentPrograms for ClockPrograms {
             output: vec![posix_shell_clock::written(arguments, SystemTime::now())?],
         })
     }
+
+    /// The program this guest HAS, answered without performing anything (see
+    /// [`::service_common::posix_shell_session::EnvironmentPrograms::provides`]): a program
+    /// running inside the guest starts it as a child of its own, and a child is a command SEARCH
+    /// before it is a run.
+    fn provides(&self, name: &str) -> bool {
+        posix_shell_clock::is_clock_program(name)
+    }
 }
 
 #[cfg(test)]
