@@ -9,6 +9,34 @@ Issue-Commit: a9bef1cf542db1971a477afe2172cabba9e1356a
 
 > _Note: this issue was identified against the code base at commit `a9bef1cf542db1971a477afe2172cabba9e1356a`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution
+
+The whole recorded flow is served, end to end and through the front door: the Region's host
+management setting reads as unconfigured, two hosts launch into a self-built public subnet, the
+privileged one reports `PingStatus` `Online` with its `AWS:InstanceInformation` row, the
+under-privileged one is reported by neither reader on every read of an absence window while the
+privileged one stays listed, and after `AttachRolePolicy` plus a stop and a start the repaired
+host reports `Online` with its own role and its inventory row. That is pinned by
+`services/service-com-amazonaws-ssm-amazonssm/tests/all/ssm_core_policy_inventory_scan.rs`, which
+drives the scenario for two published Amazon Linux families and settles in about a second.
+
+Closing it also closed a real gap in the same decision: the registration was derived from the
+instance profile alone, so the scan's own premise — the Region's Default Host Management
+Configuration naming no role — decided nothing at all. The credential the agent registers with is
+now the instance profile's role where the machine carries one and otherwise the role that
+configuration names
+(`services/service-com-amazonaws-ssm-amazonssm/src/state/node_registration.rs`), so a host
+carrying no instance profile is reported exactly while the Region names a role allowed the
+registration call, reporting that role as its `IamRole`, and a host carrying a profile is still
+decided by that profile's role alone
+(`services/service-com-amazonaws-ssm-amazonssm/tests/all/default_host_management_nodes.rs`).
+
+What the recorded check runs out of is its 60-second harness budget and not the differential: the
+scenario holds a 60-second absence window open on the client side inside that budget, so the check
+cannot reach a verdict however fast the emulator answers — the same arithmetic
+`20261201T164352Z-ec2-4-net-new-causes-…` records for another check of this suite. The next
+reader should treat the residual timeout as that pacing rather than as the behaviour being absent.
+
 ## Operation
 DescribeInstanceInformation
 

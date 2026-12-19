@@ -208,7 +208,7 @@ use smithy_server_runtime::{DeserializableStruct, Operation, ServerHttpProtocol}
 /// away — so each hop between an entry point and the walk costs that binary a body per
 /// operation, several thousand of them, for nothing but forwarding four arguments. This
 /// expands at the call site instead, leaving the chain at the entry point, the read and the
-/// walk. [`violations_in`] is the same expansion as a function, for the one caller outside
+/// walk. [`violations_read`] is the same expansion as a function, for the one caller outside
 /// this module.
 ///
 /// It expands to the walk ITSELF ([`refusing_or_unreadable_read`]), with the read handed over
@@ -459,7 +459,7 @@ pub enum SubmittedEcho {
 /// Every violation that refuses `req` before `O`'s handler runs, each paired with how a
 /// clause can state the value it is about ([`SubmittedEcho`]).
 ///
-/// The same collecting walk as [`refusing_violations`] — [`violations_in`], over the
+/// The same collecting walk as [`refusing_violations`] — [`violations_read`], over the
 /// framework's own deserializer and `constraints::validate` — so the two cannot find a
 /// different set of violations. Only the echo differs: this one renders a COMPOSITE value
 /// (a list, a structure) rather than leaving the framework's count summary in place, and
@@ -469,8 +469,43 @@ pub fn refusing_violations_with_echoes<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Vec<(Violation, SubmittedEcho)> {
-    let refusing = walked!(O, protocol, req, Echoes::Renderings);
-    echoed(refusing)
+    refusing_violations_with_echoes_read(read_of::<O>(), O::INPUT_SCHEMA, protocol, req)
+}
+
+/// The READ of one operation's input, as the one function pointer that is per input TYPE
+/// ([`read_input`]).
+///
+/// What a caller holding an operation as a TYPE hands to the non-generic walks below, so the
+/// deciding around the read stays one body for every operation of every service rather than
+/// one per operation — the reason [`walked!`] is a macro, reached by a caller that needs a
+/// value rather than an expansion ([`crate::front_door`]).
+pub(crate) fn read_of<O: Operation>() -> ReadInput {
+    read_input::<<O as Operation>::Input>
+}
+
+/// The walk [`walked!`] expands to, for a caller holding the operation's READ and input
+/// schema as values:
+/// the same walk, with nothing in this body about the operation's own type.
+pub(crate) fn violations_read(
+    read: ReadInput,
+    schema: &'static Schema,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    echoes: Echoes,
+) -> Refusing {
+    refusing_or_unreadable_read(read, protocol, req, schema, echoes).unwrap_or_default()
+}
+
+/// [`refusing_violations_with_echoes`] for such a caller, and the one body of that pairing:
+/// the generic entry point above is a forwarder, so what is compiled per operation is the
+/// forwarding alone.
+pub(crate) fn refusing_violations_with_echoes_read(
+    read: ReadInput,
+    schema: &'static Schema,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<(Violation, SubmittedEcho)> {
+    echoed(violations_read(read, schema, protocol, req, Echoes::Renderings))
 }
 
 /// As [`refusing_violations_with_echoes`], with the member POSITIONS the walk may visit
@@ -1261,36 +1296,13 @@ pub(crate) enum MapForm {
     Entries,
 }
 
-/// The ONE collecting walk this crate performs, as a function: every violation that refuses
-/// `req` before `O`'s handler runs, with `echoes` deciding whether each value echo is
-/// restored.
-///
-/// Both classes come from the framework's own machinery (the protocol's deserializer and
-/// `constraints::validate` over the built input), so no caller of this can find a different
-/// set of violations from the walk that follows it. What is then DONE with them — which
-/// members they are narrowed to, which envelope, which error code, which prose — belongs to
-/// the caller.
-///
-/// The same expansion as [`walked!`], which the entry points of this module use instead: a
-/// forwarding function generic in the operation is a body per operation of every service that
-/// reaches it, and that is what the macro exists to save. This one is kept for
-/// [`crate::front_door`], the one caller outside this module, which needs a path rather than
-/// a macro.
-pub(crate) fn violations_in<O: Operation>(
-    protocol: &dyn ServerHttpProtocol,
-    req: &RtRequest,
-    echoes: Echoes,
-) -> Refusing {
-    walked!(O, protocol, req, echoes)
-}
-
-/// [`violations_in`] for an operation the framework holds no [`Operation`] impl of: the
+/// [`violations_read`] for an operation the framework holds no [`Operation`] impl of: the
 /// INPUT TYPE and its schema are handed over instead of read off one.
 ///
 /// An operation whose output is a `@streaming` union is served by hand, because the generated
 /// sequence cannot carry an event-stream body ([`crate::event_stream`]), and such a handler
 /// reads its own request — so the walk every other operation reaches through
-/// [`violations_in`] has to be reachable from the two things that handler does have.
+/// [`violations_read`] has to be reachable from the two things that handler does have.
 /// Everything else is identical: the same deserializer, the same `constraints::validate`, the
 /// same echo modes and the same bounds, so a hand-authored operation cannot find a different
 /// set of violations, or state them differently, from a generated one of the same service.

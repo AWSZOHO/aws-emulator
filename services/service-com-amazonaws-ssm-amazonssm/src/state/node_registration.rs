@@ -17,11 +17,19 @@
 //!    type and the Availability Zone a node reports. An instance EC2 does not hold is no node here, and an instance it reports
 //!    `stopped` or `terminated` is one "this operation does not return information for"
 //!    (`DescribeInstanceInformation`), so the node it registered goes with it.
-//! 2. **the instance profile** — the association EC2 holds between the instance and an IAM
-//!    instance profile (`iam_instance_profile_of_instance`), which is how an agent on the
-//!    instance gets credentials at all.
-//! 3. **what that profile's role may do** — IAM's own records for the role the profile
-//!    carries: the role has to be one Amazon EC2 can act as (its trust policy), and its
+//! 2. **where the agent's credentials come from** — the association EC2 holds between the
+//!    instance and an IAM instance profile (`iam_instance_profile_of_instance`), and failing
+//!    that the role the Region's DEFAULT HOST MANAGEMENT CONFIGURATION names
+//!    ([`super::default_host_management`], the setting `GetServiceSetting` reports): a
+//!    configuration that names a role is what lets the agent on an instance carrying no
+//!    instance profile register at all, and an instance that DOES carry one registers with
+//!    that profile's role, whose credentials the machine itself holds. An instance with
+//!    neither has no credential to register with.
+//! 3. **what that role may do** — IAM's own records for the role the agent registers as: the
+//!    role has to be one the service that acts as it can act as (its trust policy — Amazon
+//!    EC2 for an instance profile's role, Systems Manager for the one a default host
+//!    management configuration names,
+//!    [`super::activation_role::HYBRID_REGISTRATION_PRINCIPAL`]), and its
 //!    identity-based policies have to let the agent perform the call it registers with
 //!    ([`REGISTRATION_ACTION`], which the AWS-managed `AmazonSSMManagedInstanceCore` policy
 //!    grants). The documents come from IAM's own collection
@@ -83,11 +91,12 @@
 //! reports, which are the instance's own tag set rather than a copy frozen at registration,
 //! and the `PingStatus` it reports, which is whether the agent is reaching the service NOW.
 //! A registration happening once is also what the machine ceasing to carry an instance
-//! profile does NOT undo: the profile is what let the agent register, and what makes a node
+//! profile does NOT undo, nor the Region's default host management configuration being taken
+//! away: a credential is what let the agent register, and what makes a node
 //! unreachable is its instance's own lifecycle state (`SendCommand`'s `InvalidInstanceId`
 //! names those states, and carrying no credential is none of them) — so an instance whose
 //! profile is taken away while it runs is still the node it registered as, and what changes
-//! is only what its guest's metadata service serves a program inside it. A profile whose role
+//! is only what its guest's metadata service serves a program inside it. A role that
 //! REFUSES the registration call is the other case, and withdraws the node: there the service
 //! would refuse this agent's pings.
 //! What the node store can hold this way is bounded by the instance store it is derived from
@@ -190,7 +199,12 @@ pub const SOURCE_TYPE_EC2_INSTANCE: &str = "AWS::EC2::Instance";
 /// status IS whether the agent is reporting.
 pub fn settle_registrations<Eng: Send + Sync + 'static>(engine: &Eng, region: &str) {
     let now = SystemTime::now();
-    let due = due_nodes(engine, region, now);
+    // The role this Region's Default Host Management Configuration names, which is what gives
+    // the agent on an instance carrying no instance profile a credential to register with.
+    // Read — and this service's guard given back again — before any other store is locked, so
+    // no two of the three stores this settling reads are ever held at once.
+    let default_host_role = registered_default_host_role(engine, region);
+    let due = due_nodes(engine, region, now, default_host_role.as_deref());
     // What Amazon EC2 holds for the instances of this Region whose machine is NOT up, as the
     // `InstanceStatus` the inventory of a node they registered reports from now on
     // ([`left_the_fleet`]). Read before this service's store is locked, like every other read
@@ -291,32 +305,35 @@ pub fn settle_registrations<Eng: Send + Sync + 'static>(engine: &Eng, region: &s
 /// Where one instance stands with its registration at the instant the store is settled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Registration {
-    /// Its instance profile lets the agent register the node: the instance runs as a profile,
-    /// that profile carries a role Amazon EC2 may act as, and the role's policies allow
-    /// [`REGISTRATION_ACTION`] ([`registration_role`]). Such an instance registers a node if
-    /// it has none yet, and keeps the one it has.
+    /// The role its agent registers with lets it register the node: the instance has a
+    /// credential — its instance profile, or the role the Region's default host management
+    /// configuration names — and that role's policies allow [`REGISTRATION_ACTION`]
+    /// ([`registration_role`], [`default_host_registration_role`]). Such an instance
+    /// registers a node if it has none yet, and keeps the one it has.
     Registers,
-    /// It runs as NO instance profile at all, so its agent has no credential to register
-    /// with: nothing registers a node for it, and a node it ALREADY registered is kept. A
+    /// It has NO credential at all — no instance profile, and no role named for the Region's
+    /// instances — so its agent has nothing to register with: nothing registers a node for
+    /// it, and a node it ALREADY registered is kept. A
     /// machine does not stop being the managed node it registered as by ceasing to carry a
     /// credential — that is the state a client takes a machine to in order to withdraw its
     /// credentials, and Run Command is how such a machine is looked at and repaired.
     Keeps,
-    /// It runs as a profile whose role does NOT let the agent register — a role whose policies
-    /// refuse the call, one Amazon EC2 may not act as, or a profile carrying no role at all —
+    /// Its agent's role does NOT let it register — a role whose policies refuse the call, one
+    /// the service acting as it may not act as, or a profile carrying no role at all —
     /// so Systems Manager refuses this agent's pings: no node is registered for it, and a node
     /// this projection registered for it is withdrawn.
     Withdrawn,
 }
 
 impl Registration {
-    /// Where an instance running as the profile `profile_arn` names stands, given `role` as the
-    /// role that profile carries that would let the agent register ([`registration_role`]).
-    fn of(profile_arn: Option<&str>, role: Option<&String>) -> Self {
-        match (profile_arn, role) {
-            (None, _) => Self::Keeps,
-            (Some(_), Some(_)) => Self::Registers,
-            (Some(_), None) => Self::Withdrawn,
+    /// Where an instance stands, given whether its agent has a CREDENTIAL at all and `role` as
+    /// the role that credential lets it register with ([`registration_role`],
+    /// [`default_host_registration_role`]).
+    fn of(has_credential: bool, role: Option<&String>) -> Self {
+        match (has_credential, role) {
+            (false, _) => Self::Keeps,
+            (true, Some(_)) => Self::Registers,
+            (true, None) => Self::Withdrawn,
         }
     }
 }
@@ -371,12 +388,17 @@ struct DueNode {
 /// instance of that Region whose guest is up or coming up and whose registration has fallen
 /// due.
 ///
+/// `default_host_role` is the role the Region's Default Host Management Configuration names,
+/// and `None` when it names none ([`registered_default_host_role`]): that role is what gives
+/// the agent on an instance carrying NO instance profile a credential to register with.
+///
 /// A read of two other services' stores and nothing else; each guard is released before the
 /// next is taken.
 fn due_nodes<Eng: Send + Sync + 'static>(
     engine: &Eng,
     region: &str,
     now: SystemTime,
+    default_host_role: Option<&str>,
 ) -> Vec<DueNode> {
     let Some(ec2_state) = ec2::service_state(engine) else {
         // No Amazon EC2 store on this engine is no instance to register, so this endpoint
@@ -399,18 +421,35 @@ fn due_nodes<Eng: Send + Sync + 'static>(
         return Vec::new();
     }
     let Some(iam_state) = iam::service_state(engine) else {
-        // No IAM store on this engine is no record of what a profile's role may do, and a
+        // No IAM store on this engine is no record of what a role may do, and a
         // grant this emulator cannot read is not evidence against the registration (see
-        // the module docs), so every profile-bearing instance registers — reporting no role,
-        // because which role the profile carries is a fact only IAM holds.
+        // the module docs), so every instance whose agent has a credential at all registers —
+        // a profile-bearing one reporting no role, because which role the profile carries is
+        // a fact only IAM holds, and one managed by the Region's configuration reporting the
+        // role NAME that configuration itself holds.
         return candidates
             .into_iter()
-            .map(|candidate| DueNode {
-                registration: match candidate.profile_arn {
-                    Some(_) => Registration::Registers,
-                    None => Registration::Keeps,
-                },
-                node: candidate.node(None),
+            .map(|candidate| {
+                match candidate.profile_arn {
+                    // A profile-bearing instance registers, reporting no role: which role the
+                    // profile carries is a fact only IAM holds, so the registration cannot be
+                    // judged by a role at all here and is not withheld for want of one.
+                    Some(_) => DueNode {
+                        registration: Registration::Registers,
+                        node: candidate.node(None),
+                    },
+                    // One carrying no profile stands or falls by the Region's configuration,
+                    // which this service holds itself: the role NAME it names is the one such
+                    // a node reports, and a Region naming none leaves the agent with no
+                    // credential at all.
+                    None => {
+                        let role = default_host_role.map(str::to_string);
+                        DueNode {
+                            registration: Registration::of(role.is_some(), role.as_ref()),
+                            node: candidate.node(role),
+                        }
+                    }
+                }
             })
             .collect();
     };
@@ -418,16 +457,49 @@ fn due_nodes<Eng: Send + Sync + 'static>(
     candidates
         .into_iter()
         .map(|candidate| {
-            let role = candidate
-                .profile_arn
-                .as_deref()
-                .and_then(|profile_arn| registration_role(&iam_store, profile_arn));
+            // WHICH credential the agent on this instance registers with: the instance
+            // profile the machine itself carries, and failing that the role the Region's
+            // Default Host Management Configuration names. A machine carrying a profile is
+            // decided by THAT profile's role alone — those are the credentials its agent
+            // holds, so a configuration naming a role neither adds to them nor stands in for
+            // them.
+            let (has_credential, role) = match candidate.profile_arn.as_deref() {
+                Some(profile_arn) => (true, registration_role(&iam_store, profile_arn)),
+                None => match default_host_role {
+                    Some(role_name) => {
+                        (true, default_host_registration_role(&iam_store, role_name))
+                    }
+                    None => (false, None),
+                },
+            };
             DueNode {
-                registration: Registration::of(candidate.profile_arn.as_deref(), role.as_ref()),
+                registration: Registration::of(has_credential, role.as_ref()),
                 node: candidate.node(role),
             }
         })
         .collect()
+}
+
+/// The role the Default Host Management Configuration of `region` names, or `None` when that
+/// Region's configuration names none.
+///
+/// The setting IS the configuration: a register writes the role's name into
+/// `/ssm/managed-instance/default-ec2-instance-management-role` and a deregister restores the
+/// sentinel an unconfigured one holds, so what is read here is exactly what
+/// `GetServiceSetting` reports and what those two operations wrote
+/// ([`super::default_host_management`]).
+///
+/// A read of THIS service's own store; the guard is released before it answers, so the caller
+/// holds nothing while it goes on to read another service's.
+fn registered_default_host_role<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+) -> Option<String> {
+    let state = super::service_state(engine)?;
+    let setting =
+        super::service_settings::definition(super::default_host_management::ROLE_SETTING_ID)?;
+    let held = state.lock().service_setting(region, setting).value;
+    super::default_host_management::is_registered(&held).then_some(held)
 }
 
 /// What one candidate instance carries into the node record it registers: the facts a
@@ -767,25 +839,76 @@ fn registration_role(
     // A profile IAM holds no record of carries no role, so nothing says the agent may
     // register — the same position an instance with no profile at all is in.
     let profile = store.instance_profiles.get(&iam::name_key(name))?;
-    let role = profile
-        .role_keys
-        .first()
-        .and_then(|role_key| store.roles.get(role_key))?;
     // "An instance profile can contain only one role" (`AddRoleToInstanceProfile`), so the
-    // role above is the one the instance runs as.
-    let admits_ec2 = role
+    // first role key is the one the instance runs as, and Amazon EC2 is the service that acts
+    // as it on the instance's behalf.
+    let role_key = profile.role_keys.first()?;
+    held_role_registration_name(store, role_key, EC2_SERVICE_PRINCIPAL)
+}
+
+/// The NAME of the role an agent on an instance carrying NO instance profile registers its
+/// node as, for a Region whose Default Host Management Configuration names `role_name` — or
+/// `None` when IAM's record of that role lets the agent register no node at all.
+///
+/// The configuration is what stands in for an instance profile: "the role assigned to an
+/// Amazon EC2 instance configured with a Systems Manager Quick Setup host management
+/// configuration" is what such a node reports as its `IamRole`
+/// (`InstanceInformation$IamRole`), so the name answered here is the one IAM holds that role
+/// by, exactly as it is for a profile's role.
+///
+/// Systems Manager is the service that acts as this role
+/// ([`super::activation_role::HYBRID_REGISTRATION_PRINCIPAL`], the principal every role this
+/// service acts under has to admit), so that is the trust the role is held to; what its
+/// policies have to allow is the same [`REGISTRATION_ACTION`] a profile's role does.
+///
+/// A role IAM holds NO record of — the one Systems Manager keeps in the reserved path for a
+/// service-managed registration is one such — is a grant this emulator cannot read rather
+/// than evidence against the registration (see the module docs), so the agent registers under
+/// the name the configuration itself holds — but only where that value IS a role name: the
+/// setting takes "the name of an IAM role"
+/// (`UpdateServiceSettingRequest$SettingValue`), and a value carrying a path or an ARN segment
+/// names no role of this account this service could act as, so no node registers under it.
+fn default_host_registration_role(
+    store: &iam::ComAmazonawsIamAwsidentitymanagementv20100508State,
+    role_name: &str,
+) -> Option<String> {
+    let role_key = iam::name_key(role_name);
+    if !store.roles.contains_key(&role_key) {
+        return (!role_name.contains([':', '/'])).then(|| role_name.to_string());
+    }
+    held_role_registration_name(
+        store,
+        &role_key,
+        super::activation_role::HYBRID_REGISTRATION_PRINCIPAL,
+    )
+}
+
+/// The NAME an agent registers its node as for the role IAM holds under `role_key`, or `None`
+/// when that role lets it register none: the role has to admit `trusted_principal` the assume
+/// (so the service acting as it can hand the agent credentials at all) and its
+/// identity-based policies have to allow [`REGISTRATION_ACTION`].
+///
+/// The ONE reading of what a role lets an agent do, so the role an instance profile carries
+/// and the one a Region's default host management configuration names are judged alike.
+fn held_role_registration_name(
+    store: &iam::ComAmazonawsIamAwsidentitymanagementv20100508State,
+    role_key: &str,
+    trusted_principal: &str,
+) -> Option<String> {
+    let role = store.roles.get(role_key)?;
+    let admits_the_service = role
         .assume_role_policy_document
         .as_deref()
         .and_then(|document| {
             ::service_common::iam_trust_policy::admits_service_principal(
                 document,
-                EC2_SERVICE_PRINCIPAL,
+                trusted_principal,
             )
         })
-        // A trust document this emulator cannot read is no evidence that Amazon EC2 may not
+        // A trust document this emulator cannot read is no evidence that the service may not
         // act as the role, the same reading the grants below take of an unreadable one.
         .is_none_or(|admits| admits);
-    if !admits_ec2 {
+    if !admits_the_service {
         return None;
     }
     let policies = store.principal_policies(&role.arn)?;

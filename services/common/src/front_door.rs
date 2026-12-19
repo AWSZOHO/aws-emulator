@@ -816,30 +816,26 @@ struct DoorWordings {
     uri_answer: Option<UriAnswer>,
 }
 
-/// The reads one door makes that belong to the OPERATION behind it, as function pointers,
-/// plus that operation's input schema.
+/// The reads one door makes that belong to the OPERATION behind it, as the two values those
+/// reads are the operation's own by: the read of its input and its input schema.
 ///
-/// Why pointers rather than a body generic in the operation: each read has to be the
+/// Why values rather than a body generic in the operation: each read has to be the
 /// operation's own, because each builds that operation's input from the request — but the
 /// DECIDING around them is the same for every operation, and a generic body is one copy of
 /// that deciding per operation of every service that wraps one. The one integration-test
 /// binary of this workspace links every service crate at once, unoptimised, where nothing is
 /// inlined away, so those copies are thousands of bodies of identical branching. This is the
-/// same reason `crate::validation`'s own collecting walk is reached through a macro.
+/// same reason `crate::validation`'s own collecting walk is reached through a macro — and the
+/// reason the three walks behind this door take the read and the schema as arguments
+/// ([`body_violations_read`], [`violations_by_binding_read`],
+/// `crate::unapplied_patterns::violations_outside_the_applied_class_read`): what is compiled
+/// per operation is [`OperationWalks::of`], which is the pair below and nothing else.
 #[derive(Clone, Copy)]
 struct OperationWalks {
-    /// [`body_violations`] for the operation behind the door.
-    body: fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<Violation>,
-    /// [`violations_by_binding`] for it.
-    by_binding: fn(&dyn ServerHttpProtocol, &RtRequest) -> (RefusedWithEchoes, RefusedWithEchoes),
-    /// [`crate::unapplied_patterns::violations_outside_the_applied_class`] for it.
-    outside_applied: fn(
-        &dyn ServerHttpProtocol,
-        &RtRequest,
-        crate::unapplied_patterns::AppliedClass,
-        crate::unapplied_patterns::NestedBodyShapes,
-    ) -> RefusedWithEchoes,
-    /// `O::INPUT_SCHEMA`, the schema a [`BodyAnswer`] is handed.
+    /// The read of the operation's input, the one pointer that is per input TYPE.
+    read: crate::validation::ReadInput,
+    /// `O::INPUT_SCHEMA`, which places each violation's member ([`binds_to_body`]) and is
+    /// what a [`BodyAnswer`] is handed.
     input_schema: &'static Schema,
 }
 
@@ -847,9 +843,7 @@ impl OperationWalks {
     /// The reads of the operation `O`.
     fn of<O: Operation>() -> Self {
         Self {
-            body: body_violations::<O>,
-            by_binding: violations_by_binding::<O>,
-            outside_applied: crate::unapplied_patterns::violations_outside_the_applied_class::<O>,
+            read: crate::validation::read_of::<O>(),
             input_schema: O::INPUT_SCHEMA,
         }
     }
@@ -890,10 +884,10 @@ fn door_refusal(
         && door.uri_answer.is_none()
         && door.applied.is_none()
     {
-        let refused = (walks.body)(protocol, req);
+        let refused = body_violations_read(walks.read, walks.input_schema, protocol, req);
         return (!refused.is_empty()).then(|| rejection(svc, req, refused));
     }
-    let (body, uri) = (walks.by_binding)(protocol, req);
+    let (body, uri) = violations_by_binding_read(walks.read, walks.input_schema, protocol, req);
     if !body.is_empty() {
         return door_refusing_body(door, walks, svc, req, body);
     }
@@ -902,7 +896,14 @@ fn door_refusal(
     // the published expression merely generalises it, so such a value satisfies the
     // walk above and is refused all the same (`crate::unapplied_patterns`).
     if let Some(applied) = door.applied {
-        let outside = (walks.outside_applied)(protocol, req, applied.class, applied.nested);
+        let outside = crate::unapplied_patterns::violations_outside_the_applied_class_read(
+            walks.read,
+            walks.input_schema,
+            protocol,
+            req,
+            applied.class,
+            applied.nested,
+        );
         if !outside.is_empty() {
             return door_refusing_body(door, walks, svc, req, outside);
         }
@@ -981,15 +982,38 @@ pub fn body_violations<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Vec<Violation> {
+    body_violations_read(
+        crate::validation::read_of::<O>(),
+        O::INPUT_SCHEMA,
+        protocol,
+        req,
+    )
+}
+
+/// [`body_violations`] for a caller holding the operation's READ and input schema as values,
+/// and the one body of that narrowing: nothing here is about the operation's own type, so it
+/// is compiled once for every operation of every service ([`OperationWalks`]).
+pub(crate) fn body_violations_read(
+    read: crate::validation::ReadInput,
+    input_schema: &'static Schema,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<Violation> {
     // The collecting walk is the shared one (`crate::validation`), so a front door cannot
     // find a different violation set from the framework's own; the echo is left as the
     // framework rendered it, because a front door's answer quotes no value. The narrowing
     // below is this module's own rule.
-    crate::validation::violations_in::<O>(protocol, req, crate::validation::Echoes::Rendered)
-        .violations
-        .into_iter()
-        .filter(|violation| binds_to_body(O::INPUT_SCHEMA, &violation.path))
-        .collect()
+    crate::validation::violations_read(
+        read,
+        input_schema,
+        protocol,
+        req,
+        crate::validation::Echoes::Rendered,
+    )
+    .violations
+    .into_iter()
+    .filter(|violation| binds_to_body(input_schema, &violation.path))
+    .collect()
 }
 
 /// Every modelled constraint `req` breaks, each violation paired with how a clause can
@@ -1005,9 +1029,25 @@ pub fn violations_by_binding<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> (RefusedWithEchoes, RefusedWithEchoes) {
-    crate::validation::refusing_violations_with_echoes::<O>(protocol, req)
+    violations_by_binding_read(
+        crate::validation::read_of::<O>(),
+        O::INPUT_SCHEMA,
+        protocol,
+        req,
+    )
+}
+
+/// [`violations_by_binding`] for a caller holding the operation's READ and input schema as
+/// values, and the one body of that split ([`OperationWalks`]).
+pub(crate) fn violations_by_binding_read(
+    read: crate::validation::ReadInput,
+    input_schema: &'static Schema,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> (RefusedWithEchoes, RefusedWithEchoes) {
+    crate::validation::refusing_violations_with_echoes_read(read, input_schema, protocol, req)
         .into_iter()
-        .partition(|(violation, _)| binds_to_body(O::INPUT_SCHEMA, &violation.path))
+        .partition(|(violation, _)| binds_to_body(input_schema, &violation.path))
 }
 
 /// Whether `violation_path` names a member `input_schema` carries in the request BODY.

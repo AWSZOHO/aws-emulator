@@ -1109,7 +1109,7 @@ pub fn violations_outside_the_applied_class<Op: Operation>(
 /// of every service, and only the READ is per input type — which keeps this crate's share of a
 /// binary linking every service of this workspace a constant of the crate rather than a count
 /// of its operations.
-fn violations_outside_the_applied_class_read(
+pub(crate) fn violations_outside_the_applied_class_read(
     read: crate::validation::ReadInput,
     schema: &'static Schema,
     protocol: &dyn ServerHttpProtocol,
