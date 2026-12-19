@@ -240,6 +240,53 @@ pub fn insights_sources_over_limit_message(
     )
 }
 
+/// The detail text of the `ResourceNotFoundException` answered when the `artifactSourceId` a
+/// feedback submission names resolves to no artifact of the domain it was submitted in.
+///
+/// RECORDED behaviour: this refusal is ONE FIXED sentence per KIND of artifact source — it
+/// names neither the id the request supplied nor the domain it was looked for in, unlike the
+/// `<resource kind> not found: <identifier>` form the constructors above carry. A `const`
+/// rather than a constructor for the same reason [`RESOURCE_NOT_FOUND_MESSAGE`] is one: there
+/// is no value in the sentence to build, so there is none to bound either.
+///
+/// The kinds are the two the modelled `FeedbackArtifactType` names
+/// (`smithy_query(query="shape",shape="FeedbackArtifactType",model_path="services/service-com-amazonaws-connecthealth-connecthealth/smithy-model/com-amazonaws-connecthealth-connecthealth.json")`),
+/// each stating the artifact source the model says that type's id is: a medical coding job
+/// for a set of medical codes, and a listening session for a clinical document.
+pub const MEDICAL_CODING_JOB_NOT_FOUND_MESSAGE: &str = "The medical coding job was not found.";
+
+/// The detail text of that same refusal for a clinical document, whose `artifactSourceId` is
+/// "the session ID" of the ambient documentation session the document was generated for.
+/// Worded as [`MEDICAL_CODING_JOB_NOT_FOUND_MESSAGE`] is, naming that artifact source
+/// instead.
+pub const LISTENING_SESSION_NOT_FOUND_MESSAGE: &str = "The listening session was not found.";
+
+/// The detail text of the `ValidationException` answered when a `clientToken` a domain
+/// already holds a submission under is presented with a DIFFERENT submission.
+///
+/// RECORDED behaviour: the sentence states which token holder it collided with, by the
+/// submission's identity — the caller's account, the domain the submission was made in, and
+/// the artifact it is about. The fixed text is `clientToken was already used for a different
+/// submission for accountId=`, `, domainId=`, `, artifactType=`, `, artifactSourceId=` and
+/// the trailing `.`; `accountId` is the account the call was signed for and the other three
+/// are the values the request itself carried, each echoed through this module's one bounded
+/// rendering ([`echoed`]), as every sentence here does.
+pub fn feedback_token_reuse_message(
+    account_id: &str,
+    domain_id: &str,
+    artifact_type: &str,
+    artifact_source_id: &str,
+) -> String {
+    format!(
+        "clientToken was already used for a different submission for accountId={}, \
+         domainId={}, artifactType={}, artifactSourceId={}.",
+        echoed(account_id),
+        echoed(domain_id),
+        echoed(artifact_type),
+        echoed(artifact_source_id)
+    )
+}
+
 /// The detail text of the `ResourceNotFoundException` answered when a subscription cannot
 /// be resolved — because the subscription is absent, or because its parent domain is.
 ///
@@ -349,6 +396,10 @@ mod tests {
                 "subscription_not_found_message",
                 subscription_not_found_message(&huge, &huge),
             ),
+            (
+                "feedback_token_reuse_message",
+                feedback_token_reuse_message(&huge, &huge, &huge, &huge),
+            ),
         ];
         for (case, sentence) in &rows {
             assert!(
@@ -360,10 +411,10 @@ mod tests {
                 sentence.contains(&format!("... [{} bytes]", huge.len())),
                 "case {case:?}: the sentence must name the value elided, got {sentence:?}"
             );
-            // Two echoes of one value at most, so the sentence's size is fixed by the
+            // A fixed number of echoes of one value, so the sentence's size is fixed by the
             // service rather than by the request.
             assert!(
-                sentence.len() <= 2 * MAX_ECHOED_VALUE_LEN + 256,
+                sentence.len() <= 4 * MAX_ECHOED_VALUE_LEN + 256,
                 "case {case:?}: the sentence must not be sized by the request, got {} bytes",
                 sentence.len()
             );
@@ -403,6 +454,21 @@ mod tests {
                 "dataset_not_found_message",
                 dataset_not_found_message("0123456789abcdef0123456789abcdef"),
                 "Dataset not found: 0123456789abcdef0123456789abcdef".to_string(),
+            ),
+            (
+                "feedback_token_reuse_message",
+                feedback_token_reuse_message(
+                    "000000000000",
+                    domain_id,
+                    "MEDICAL_CODES",
+                    "4f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8",
+                ),
+                format!(
+                    "clientToken was already used for a different submission for \
+                     accountId=000000000000, domainId={domain_id}, \
+                     artifactType=MEDICAL_CODES, \
+                     artifactSourceId=4f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8."
+                ),
             ),
         ] {
             assert_eq!(

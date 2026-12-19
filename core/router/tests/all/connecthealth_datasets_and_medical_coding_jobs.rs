@@ -6,13 +6,16 @@
 //!
 //! The RULE under test: a job that ran to completion reports the codes document it wrote as
 //! `medicalCodingOutput.uri`, and that object IS THERE — read back through Amazon S3's own
-//! `GetObject`, the service that OWNS it, which is why this suite lives here rather than in
-//! either service's crate. The document states the RUN (which job, when it finished, the
-//! dataset its codes were tailored to, how much text it was given) and reports an empty code
-//! set, because this emulator runs no coding model and so says it carries no codes rather
-//! than codes nothing produced.
+//! `GetObject`, the service that OWNS it. The document carries, under its one top-level
+//! `medicalCodes` member, exactly the codes the plane that LINKS clinical text to a code set
+//! returned for the job's own text (Amazon Comprehend Medical's `InferICD10CM`, asked here
+//! directly for the same note), each naming its code set, its code and its unit and citing
+//! the passages of that note it was read from at the offsets those passages sit at. Three
+//! services answer one question, which is why this suite lives here rather than in any one
+//! service's crate.
 //!
-//! The rows differ along what the rule generalises over: whether the start names a dataset,
+//! The rows differ along what the rule generalises over: the clinical text the job coded
+//! (several conditions, one, and a note that states none), whether the start names a dataset,
 //! and the shape of the configured output path — a bucket root, a deep prefix, and a prefix
 //! with no trailing separator.
 //!
@@ -145,6 +148,62 @@ fn poll_until_job_terminal(
     }
 }
 
+/// The SigV4 signing name Amazon Comprehend Medical is routed on — its `endpointPrefix` /
+/// `arnNamespace`
+/// (`smithy_query(query="service_info",model_path="services/service-com-amazonaws-comprehendmedical-comprehendmedical-20181030/smithy-model/com-amazonaws-comprehendmedical-comprehendmedical-20181030.json")`).
+const COMPREHEND_MEDICAL: &str = "comprehendmedical";
+
+/// The `X-Amz-Target` its ICD-10-CM ontology linking is addressed by.
+const INFER_ICD10CM_TARGET: &str = "ComprehendMedical_20181030.InferICD10CM";
+
+/// The codes the ontology-linking plane links in `note`: the code each entity it reports
+/// ranked first, which is the code of that passage.
+///
+/// Asked of that plane DIRECTLY, so this suite compares the document a coding job wrote with
+/// what the component that owns medical ontology linking says about the same note, rather
+/// than with a code list of its own.
+fn linked_codes(
+    router: &MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    case: &str,
+    note: &str,
+) -> Vec<String> {
+    let answer = send(
+        router,
+        runtime,
+        COMPREHEND_MEDICAL,
+        "POST",
+        "/",
+        &[
+            ("x-amz-target", INFER_ICD10CM_TARGET),
+            ("content-type", "application/x-amz-json-1.1"),
+        ],
+        serde_json::to_vec(&json!({ "Text": note })).expect("a serializable request"),
+    );
+    assert_eq!(
+        answer.status, 200,
+        "case {case:?}: InferICD10CM must answer 200, got {} with {:?}",
+        answer.status, answer.body
+    );
+    answer.body["Entities"]
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the linking plane must report an Entities list, got {:?}",
+                answer.body
+            )
+        })
+        .iter()
+        .filter_map(|entity| {
+            entity["ICD10CMConcepts"]
+                .as_array()
+                .and_then(|concepts| concepts.first())
+                .and_then(|concept| concept["Code"].as_str())
+                .map(str::to_string)
+        })
+        .collect()
+}
+
 #[test]
 fn a_completed_medical_coding_job_stores_the_object_its_response_reports() {
     std::thread::Builder::new()
@@ -193,28 +252,52 @@ fn a_completed_medical_coding_job_stores_the_object_its_response_reports() {
             let dataset_id = dataset.string_at("datasetId");
             poll_until_dataset_active(&router, &runtime, &domain_id, &dataset_id);
 
-            let rows: Vec<(&str, Option<&str>, String)> = vec![
-                (
-                    "no dataset, into a bucket root",
-                    None,
-                    format!("s3://{BUCKET}"),
-                ),
-                (
-                    "a dataset, into a prefix with a trailing separator",
-                    Some(dataset_id.as_str()),
-                    format!("s3://{BUCKET}/2026/01/codes/"),
-                ),
-                (
-                    "a dataset, into a prefix with no trailing separator",
-                    Some(dataset_id.as_str()),
-                    format!("s3://{BUCKET}/codes"),
-                ),
+            // One row per note the rule distinguishes, each with the output-path shape it
+            // writes under.
+            struct CodingRow {
+                case: &'static str,
+                dataset: Option<String>,
+                output_path: String,
+                note: &'static str,
+                /// Whether the note states a condition at all, so the plane that links an
+                /// ontology has a code to return for it.
+                links_a_code: bool,
+            }
+            let rows: Vec<CodingRow> = vec![
+                CodingRow {
+                    case: "a note stating one condition, into a bucket root",
+                    dataset: None,
+                    output_path: format!("s3://{BUCKET}"),
+                    note: "Established patient reports a cough.",
+                    links_a_code: true,
+                },
+                CodingRow {
+                    case: "a note stating several, into a prefix with a trailing separator",
+                    dataset: Some(dataset_id.clone()),
+                    output_path: format!("s3://{BUCKET}/2026/01/codes/"),
+                    note: "Known hypertension and asthma; the cough is unchanged.",
+                    links_a_code: true,
+                },
+                CodingRow {
+                    case: "a note stating none, into a prefix with no trailing separator",
+                    dataset: Some(dataset_id.clone()),
+                    output_path: format!("s3://{BUCKET}/codes"),
+                    note: "Chart reviewed with the care team; records were filed.",
+                    links_a_code: false,
+                },
             ];
 
             let mut written: BTreeSet<String> = BTreeSet::new();
-            for (case, dataset, output_path) in &rows {
+            for row in &rows {
+                let CodingRow {
+                    case,
+                    dataset,
+                    output_path,
+                    note,
+                    links_a_code,
+                } = row;
                 let mut body = json!({
-                    "text": "Established patient, 20 minute telehealth visit.",
+                    "text": note,
                     "outputDataConfig": { "s3OutputPath": output_path },
                 });
                 if let Some(dataset) = dataset {
@@ -286,27 +369,80 @@ fn a_completed_medical_coding_job_stores_the_object_its_response_reports() {
                     serde_json::from_slice(&object.bytes).unwrap_or_else(|error| {
                         panic!("case {case:?}: the stored document must be JSON: {error}")
                     });
+                let codes = document["medicalCodes"].as_array().unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: the stored document must carry the codes under \
+                         medicalCodes, got {document}"
+                    )
+                });
+                // The codes are the LINKING PLANE's, for this job's own note: the same codes
+                // that plane reports when it is asked directly, each carried once.
+                let expected: BTreeSet<String> =
+                    linked_codes(&router, &runtime, case, note).into_iter().collect();
                 assert_eq!(
-                    (
-                        document["JobId"].as_str(),
-                        document["DatasetId"].as_str(),
-                        document["MedicalCodes"]["TotalCount"].as_u64(),
-                        document["InputCharacterCount"].as_u64(),
-                    ),
-                    (
-                        Some(job_id.as_str()),
-                        *dataset,
-                        Some(0),
-                        Some("Established patient, 20 minute telehealth visit.".len() as u64),
-                    ),
-                    "case {case:?}: the stored document must state the run this job reports, \
-                     got {document}"
+                    !expected.is_empty(),
+                    *links_a_code,
+                    "case {case:?}: a note stating a condition is a note the linking plane has \
+                     a code for, got {expected:?}"
                 );
-                assert!(
-                    document["GeneratedAt"].as_str().is_some(),
-                    "case {case:?}: the stored document must state when the run finished, got \
-                     {document}"
+                let reported: BTreeSet<String> = codes
+                    .iter()
+                    .filter_map(|code| code["name"].as_str().map(str::to_string))
+                    .collect();
+                assert_eq!(
+                    reported, expected,
+                    "case {case:?}: the document must carry the codes the linking plane \
+                     returned for this note, got {document}"
                 );
+                let characters: Vec<char> = note.chars().collect();
+                for code in codes {
+                    assert_eq!(
+                        code["system"].as_str(),
+                        Some("ICD10"),
+                        "case {case:?}: a code the ICD-10-CM pass linked names that code set, \
+                         got {code}"
+                    );
+                    assert!(
+                        code["name"].as_str().is_some_and(|name| !name.is_empty()),
+                        "case {case:?}: a code names itself, got {code}"
+                    );
+                    assert_eq!(
+                        code["unit"].as_u64(),
+                        Some(1),
+                        "case {case:?}: a code read off one note carries one unit, got {code}"
+                    );
+                    let evidence = code["evidence"].as_array().unwrap_or_else(|| {
+                        panic!("case {case:?}: a code cites the note it was read from, got {code}")
+                    });
+                    assert!(
+                        !evidence.is_empty(),
+                        "case {case:?}: a code cites at least one passage, got {code}"
+                    );
+                    for passage in evidence {
+                        let start = passage["startOffset"].as_u64().unwrap_or_else(|| {
+                            panic!("case {case:?}: a passage states where it starts, got {passage}")
+                        }) as usize;
+                        let end = passage["endOffset"].as_u64().unwrap_or_else(|| {
+                            panic!("case {case:?}: a passage states where it ends, got {passage}")
+                        }) as usize;
+                        let cut: String = characters
+                            .get(start..end)
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "case {case:?}: {start}..{end} must index the coded note, got \
+                                     {passage}"
+                                )
+                            })
+                            .iter()
+                            .collect();
+                        assert_eq!(
+                            passage["text"].as_str(),
+                            Some(cut.as_str()),
+                            "case {case:?}: the cited passage must be the note at its own \
+                             offsets, got {passage}"
+                        );
+                    }
+                }
             }
         })
         .expect("spawn the medical coding object thread")

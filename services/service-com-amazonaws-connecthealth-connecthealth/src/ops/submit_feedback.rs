@@ -2,13 +2,17 @@
 
 //! @op SubmitFeedback
 //! IMPLEMENTED: RECORDS the feedback against the domain it was submitted in and answers the
-//! modelled empty body with HTTP 202. An unknown domain, and a `subscriptionId` the domain
-//! does not hold, are the modelled 404.
+//! modelled empty body with HTTP 202. An unknown domain, a `subscriptionId` the domain does
+//! not hold, and an `artifactSourceId` that names no artifact OF THAT DOMAIN — a medical
+//! coding job for `MEDICAL_CODES`, a listening session for `CLINICAL_DOC` — are the modelled
+//! 404.
 //!
-//! `clientToken` deduplicates, which this operation's own documentation states of it: "If
-//! this token matches a previous request, the service ignores the request but does not
-//! return an error" — so a repeat presenting a token this domain has already recorded a
-//! submission under records nothing further and is still accepted.
+//! `clientToken` deduplicates ONE submission, which this operation's own documentation states
+//! of it: "If this token matches a previous request, the service ignores the request but does
+//! not return an error" — so a repeat presenting a token this domain already holds a
+//! submission under records nothing further and is still accepted when it submits the same
+//! thing, and is the modelled `ValidationException` when any recorded parameter differs,
+//! because a token cannot stand for a submission it was not used for.
 //!
 //! ## Shape of an operation
 //!
@@ -217,21 +221,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // A token this domain has already recorded a submission under is a REPEAT: the
-        // request is ignored and still accepted, which is what this operation's own
-        // documentation says of the member.
-        let repeat = input.client_token.as_deref().is_some_and(|token| {
+        // And so has the ARTIFACT the feedback is about: `artifactSourceId` names something
+        // this service generated IN a domain — a medical coding job for a set of medical
+        // codes, a listening session for a clinical document — so it is resolved inside the
+        // domain the submission names, before anything is recorded. An id that resolves to
+        // nothing there is the modelled 404, whichever domain it was generated in.
+        if let Some(source) = crate::state::FeedbackArtifactSource::of(&input.artifact_type) {
+            if !store.holds_feedback_artifact(
+                &region,
+                &input.domain_id,
+                source,
+                input.subscription_id.as_deref(),
+                &input.artifact_source_id,
+            ) {
+                return Err(not_found(
+                    match source {
+                        crate::state::FeedbackArtifactSource::MedicalCodingJob => {
+                            crate::service::error_detail::MEDICAL_CODING_JOB_NOT_FOUND_MESSAGE
+                        }
+                        crate::state::FeedbackArtifactSource::ListeningSession => {
+                            crate::service::error_detail::LISTENING_SESSION_NOT_FOUND_MESSAGE
+                        }
+                    }
+                    .to_string(),
+                ));
+            }
+        }
+
+        // What this request submits, for comparison with a submission this domain already
+        // holds under the same token.
+        let submission = crate::state::FeedbackSubmission {
+            artifact_source_id: &input.artifact_source_id,
+            subscription_id: input.subscription_id.as_deref(),
+            artifact_type: &input.artifact_type,
+            signed_artifact_s3_uri: &input.signed_artifact_s3_uri,
+            generated_artifact_s3_uri: input.generated_artifact_s3_uri.as_deref(),
+            comments: input.comments.as_deref(),
+        };
+
+        // A token this domain has already recorded a submission under stands for THAT
+        // submission: a request submitting the same thing is the retry this operation's own
+        // documentation describes ("If this token matches a previous request, the service
+        // ignores the request but does not return an error"), so it records nothing further
+        // and is still accepted. One submitting something else is a different submission,
+        // which the token cannot stand for, and is refused as invalid client input.
+        let held = input.client_token.as_deref().and_then(|token| {
             store
                 .live_domain(&region, &input.domain_id)
-                .is_some_and(|domain| {
+                .and_then(|domain| {
                     domain
                         .feedback
                         .values()
-                        .any(|held| held.client_token.as_deref() == Some(token))
+                        .find(|held| held.client_token.as_deref() == Some(token))
                 })
         });
-        if repeat {
-            return Ok(SubmitFeedbackOutput {});
+        if let Some(held) = held {
+            if held.submission() == submission {
+                return Ok(SubmitFeedbackOutput {});
+            }
+            return Err(SubmitFeedbackErrorModeled::ValidationException(
+                crate::state::invalid_request(
+                    crate::service::error_detail::feedback_token_reuse_message(
+                        &crate::state::owning_account_id(),
+                        &input.domain_id,
+                        &input.artifact_type,
+                        &input.artifact_source_id,
+                    ),
+                ),
+            )
+            .into());
         }
 
         // Bound the store BEFORE minting, so a refused submission advances nothing. This

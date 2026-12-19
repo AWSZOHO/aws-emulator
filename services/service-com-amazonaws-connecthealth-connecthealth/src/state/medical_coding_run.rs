@@ -8,20 +8,23 @@
 //! same scoping a patient insights job has: one domain's job is not reachable through
 //! another's, and a domain's jobs go away with the domain.
 //!
-//! WHAT THE DOCUMENT CARRIES, and what it does not. The operation generates medical codes
-//! (ICD-10 and CPT) for clinical text
+//! WHAT THE DOCUMENT CARRIES. The operation generates medical codes (ICD-10 and CPT) for
+//! clinical text
 //! (`smithy_query(query="doc",shape="StartMedicalCodingJob",model_path="services/service-com-amazonaws-connecthealth-connecthealth/smithy-model/com-amazonaws-connecthealth-connecthealth.json")`),
-//! which is the product of a coding model, and this emulator runs none. So the stored
-//! document states the run — which job, over which text, with which context and dataset,
-//! and when it finished — and reports an EMPTY code set, exactly as the sibling job's
-//! summary states that it carries no risk-adjustment coding
-//! ([`super::insights_run`]'s `HccIncluded`): a document that says it carries no codes,
-//! rather than codes nothing produced. Nothing in it is read off the clinical text.
+//! so the stored document carries THOSE CODES: the single top-level `medicalCodes` array of
+//! the recorded object, each entry naming its code set, its code, its unit and the passages
+//! of the job's OWN input text the code was read from, at the offsets those passages sit at.
+//! The codes themselves are not this service's: they are what the plane that links clinical
+//! text to a code set returned for the job's text ([`super::medical_codes`], which makes that
+//! call and states the document's composition). Nothing in the document is stated about the
+//! run itself: the API answers which job ran and when, and the object answers what the
+//! linking found.
 //!
 //! The object itself is real: it is written into the caller's bucket through the one place
 //! this crate writes into an object store ([`super::object_store_write`]), so the location
 //! the job reports is a location the service that owns that bucket serves — and a job whose
-//! write the store REFUSED reports the failure instead of a location nothing is at.
+//! write the store REFUSED, or whose text the linking plane could not link, reports that
+//! failure instead of a location nothing is at.
 
 use std::time::{Duration, SystemTime};
 
@@ -32,7 +35,7 @@ use crate::ops::types::{
     MedicalCodingOutputDataConfig,
 };
 
-use super::{service_state, to_date_time_text, GetMedicalCodingJobOutput, JobStatus};
+use super::{service_state, GetMedicalCodingJobOutput, JobStatus};
 
 /// How long a medical coding job sits in ONE non-terminal `JobStatus` before the transition
 /// the clock owes it is materialised (`SUBMITTED` -> `IN_PROGRESS`, then `IN_PROGRESS` -> a
@@ -260,29 +263,33 @@ impl MedicalCodingJob {
     }
 }
 
-/// The document a completed job stores at the location it reports.
+/// What a job whose codes could not be generated reports about its status.
 ///
-/// The model declares no shape for it — `medicalCodingOutput` carries only the URI — so its
-/// member names are this service's own, stated here once. Every VALUE is read off the job's
-/// own record: which job ran, when it finished, the dataset its codes were tailored to, how
-/// much text it was given, and the code sets it produced — EMPTY, with the count stated,
-/// because this emulator runs no coding model (see this module's own documentation).
-/// Nothing is read off the clinical text, which is `@sensitive` and appears nowhere in the
-/// document.
-fn codes_document(job: &MedicalCodingJob) -> Vec<u8> {
-    let document = ::serde_json::json!({
-        "JobId": job.job_id,
-        "GeneratedAt": to_date_time_text(job.updated_at),
-        "DatasetId": job.spec.dataset_id,
-        "InputCharacterCount": job.spec.text.chars().count(),
-        "MedicalCodes": {
-            "Icd10Codes": [],
-            "CptCodes": [],
-            "TotalCount": 0,
-        },
-    });
-    // A document this service built from values it holds, so it serializes.
-    ::serde_json::to_vec(&document).unwrap_or_default()
+/// `statusDetails` targets `NonEmptyString`
+/// (`smithy_query(query="shape",shape="GetMedicalCodingJobResponse")`), so the text is this
+/// service's own; it names nothing read off the request.
+pub const CODES_NOT_GENERATED_DETAIL: &str =
+    "The medical codes could not be generated for the job's input text.";
+
+/// Record that the plane that links clinical text to a code set ANSWERED that it could not
+/// link this job's text.
+///
+/// A job with no codes to store did not succeed: it is `FAILED`, states that failure in
+/// `statusDetails` and reports no output location, exactly as a job whose document the
+/// object store refused does ([`MedicalCodingJob::settle_delivery`]) — and the write it
+/// owed is settled, so no later read repeats a call this one answered.
+///
+/// The last-changed instant is NOT moved, for the same reason it is not there: it is the
+/// instant the job's transition fell due.
+impl MedicalCodingJob {
+    pub(super) fn settle_unlinkable_text(&mut self) {
+        if let Some(delivery) = self.output_delivery.as_mut() {
+            delivery.stored = true;
+        }
+        self.status = JobStatus::Failed;
+        self.status_details = Some(CODES_NOT_GENERATED_DETAIL.to_string());
+        self.medical_coding_output = None;
+    }
 }
 
 /// Make the write the job `job_id` under `domain_id` owes, when the clock has completed it.
@@ -290,8 +297,13 @@ fn codes_document(job: &MedicalCodingJob) -> Vec<u8> {
 /// Called by the job's own reader before it reports: the write was owed from the instant the
 /// job's completion fell due, whether or not anybody polled, and making it here is what
 /// keeps the object in place by the time a read reports the job terminal. A job that owes no
-/// write, or has had it made, is left exactly as it was found. This service's store is not
-/// held across the call into the service that owns the bucket.
+/// write, or has had it made, is left exactly as it was found.
+///
+/// Two hops, in this order, and NEITHER of them holds this service's store: the codes of the
+/// job's own text are asked of the plane that links them ([`super::medical_codes`]), and the
+/// document they are written in goes to the service that owns the bucket. A job whose text
+/// that plane could not link reports that failure; one nothing answered keeps the write it
+/// owes, so an assembly where the linking plane is mounted later still stores the document.
 pub async fn deliver_medical_codes<Eng: Send + Sync + 'static>(
     engine: &Eng,
     callback: &EmbeddedEmulator,
@@ -311,12 +323,29 @@ pub async fn deliver_medical_codes<Eng: Send + Sync + 'static>(
             .and_then(|job| {
                 job.output_delivery
                     .clone()
-                    .map(|delivery| (delivery, codes_document(job)))
+                    .map(|delivery| (delivery, job.spec.text.clone()))
             })
     };
-    let Some((delivery, document)) = owed else {
+    let Some((delivery, text)) = owed else {
         return;
     };
+    let codes = match super::infer_medical_codes(callback, &delivery.region, &text).await {
+        super::CodingAnswer::Coded(codes) => codes,
+        // Nothing established: the write stays owed, and the next read makes it.
+        super::CodingAnswer::Unanswered => return,
+        super::CodingAnswer::Refused => {
+            let mut store = state.lock();
+            if let Some(job) = store
+                .live_domain_mut(region, domain_id)
+                .and_then(|domain| domain.medical_coding_jobs.get_mut(job_id))
+            {
+                job.settle_unlinkable_text();
+            }
+            return;
+        }
+    };
+    // A document this service built from the codes that plane returned, so it serializes.
+    let document = ::serde_json::to_vec(&super::medical_codes_document(&codes)).unwrap_or_default();
     let stored = super::object_store_write::write_objects(
         callback,
         &delivery.region,
@@ -332,3 +361,9 @@ pub async fn deliver_medical_codes<Eng: Send + Sync + 'static>(
         job.settle_delivery(stored);
     }
 }
+
+/// Unit coverage of what a completed run settles: the statuses the clock moves a job
+/// through, the location its completion fills, and what each answer to the two hops above
+/// leaves the record saying.
+#[cfg(test)]
+mod medical_codes;

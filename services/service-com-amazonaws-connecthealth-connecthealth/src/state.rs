@@ -54,6 +54,11 @@ pub use dataset::*;
 mod medical_coding_run;
 pub use medical_coding_run::*;
 
+/// The medical codes a completed coding job reports: the coder's terminology, the codes it
+/// reads off a job's own clinical text, and the document they are written in.
+mod medical_codes;
+pub use medical_codes::*;
+
 /// The feedback a `SubmitFeedback` records against one artifact this service generated.
 mod feedback;
 pub use feedback::*;
@@ -1567,18 +1572,27 @@ impl ComAmazonawsConnecthealthConnecthealthState {
     /// nothing at all or because the domain it names belongs to ANOTHER Region: a
     /// regional endpoint sees only its own Region's inventory, so both are the same miss
     /// and both answer `ResourceNotFoundException`.
+    ///
+    /// The ACCOUNT the record belongs to is part of that scope, not only of the enumeration
+    /// ([`Self::domains_owned_by`]): a domain belongs to the account its create was signed
+    /// for ([`Domain::account_id`]), and this is the ONE chokepoint every reader and writer
+    /// of a domain and of everything held under it funnels through, so naming another
+    /// account's `domainId` resolves nothing here rather than reaching its subscriptions,
+    /// sessions, jobs and datasets.
     pub fn held_domain(&self, region: &str, domain_id: &str) -> Option<&Domain> {
+        let account_id = owning_account_id();
         self.domains
             .get(domain_id)
-            .filter(|domain| domain.region == region)
+            .filter(|domain| domain.region == region && domain.account_id == account_id)
     }
 
     /// The domain `region` holds under `domain_id`, for writing. The scope is exactly
-    /// [`Self::held_domain`]'s.
+    /// [`Self::held_domain`]'s, the account included.
     pub fn held_domain_mut(&mut self, region: &str, domain_id: &str) -> Option<&mut Domain> {
+        let account_id = owning_account_id();
         self.domains
             .get_mut(domain_id)
-            .filter(|domain| domain.region == region)
+            .filter(|domain| domain.region == region && domain.account_id == account_id)
     }
 
     /// The live subscription `subscription_id` carries under `domain_id`, for reading.

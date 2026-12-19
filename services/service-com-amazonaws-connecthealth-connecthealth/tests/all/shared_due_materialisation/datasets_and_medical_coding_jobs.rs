@@ -914,6 +914,88 @@ async fn the_medical_coding_job_pair_persists_and_projects_a_job() {
     }
 }
 
+/// `POST /domain/{domainId}/feedback` — `SubmitFeedback`'s route.
+fn feedback_path(domain_id: &str) -> String {
+    format!("/domain/{domain_id}/feedback")
+}
+
+/// How many submissions a domain holds, read straight out of the shared engine — the only
+/// way to assert what an operation whose response declares no members established.
+fn recorded_feedback(emulator: &Emulator, domain_id: &str) -> usize {
+    let store = state::service_state(&**emulator.engine()).expect("this service's own store");
+    let store = store.lock();
+    store
+        .held_domain(emulator.region(), domain_id)
+        .map(|domain| domain.feedback.len())
+        .unwrap_or_default()
+}
+
+/// The detail text of a refusal, as every exception of this service carries it.
+fn error_message(body: &Value) -> String {
+    body.get("message")
+        .or_else(|| body.get("Message"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Start a medical coding job in `domain_id` and answer its `jobId` — the artifact a
+/// `MEDICAL_CODES` submission is about.
+async fn started_coding_job(emulator: &Emulator, domain_id: &str, text: &str) -> String {
+    let (code, started) = emulator
+        .send(
+            "POST",
+            &coding_jobs_path(domain_id),
+            Some(&coding_job_body(text, "s3://clinic-coding-out/codes/", None)),
+        )
+        .await;
+    assert_eq!(
+        code, 200,
+        "StartMedicalCodingJob must answer 200, got {code} with {started}"
+    );
+    string_at(&started, "jobId")
+}
+
+/// Start a Medical Scribe listening session under `subscription_id` and answer its
+/// `sessionId` — the artifact a `CLINICAL_DOC` submission is about.
+///
+/// The session's own start takes its parameters in headers and an event-stream body
+/// (`smithy_query(query="operation",operation="StartMedicalScribeListeningSession",model_path="services/service-com-amazonaws-connecthealth-connecthealth/smithy-model/com-amazonaws-connecthealth-connecthealth.json")`),
+/// and a stream carrying no event at all is accepted, which is the smallest start that
+/// leaves a session behind.
+async fn started_listening_session(
+    emulator: &Emulator,
+    domain_id: &str,
+    subscription_id: &str,
+    session_id: &str,
+) -> String {
+    let headers = [
+        ("content-type", "application/vnd.amazon.eventstream"),
+        ("x-amzn-medscribe-session-id", session_id),
+        ("x-amzn-medscribe-domain-id", domain_id),
+        ("x-amzn-medscribe-subscription-id", subscription_id),
+        ("x-amzn-medscribe-language-code", "en-US"),
+        ("x-amzn-medscribe-sample-rate", "16000"),
+        ("x-amzn-medscribe-media-encoding", "pcm"),
+    ];
+    let response = emulator
+        .send_bytes(
+            "POST",
+            "/medical-scribe-stream/",
+            &headers,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        response.status().as_u16(),
+        200,
+        "StartMedicalScribeListeningSession must answer 200, got {} with {:?}",
+        response.status(),
+        String::from_utf8_lossy(response.body())
+    );
+    session_id.to_string()
+}
+
 #[tokio::test]
 async fn submit_feedback_records_what_it_accepts_and_ignores_a_repeated_token() {
     let emulator = Emulator::new("eu-central-1");
@@ -923,40 +1005,29 @@ async fn submit_feedback_records_what_it_accepts_and_ignores_a_repeated_token() 
             .await,
         "domainId",
     );
-    let (code, subscription) = emulator
-        .send(
-            "POST",
-            &format!("/domains/{domain_id}/subscriptions"),
-            Some(&json!({})),
-        )
-        .await;
-    assert_eq!(
-        code, 201,
-        "CreateSubscription must answer 201, got {code} with {subscription}"
-    );
-    let subscription_id = string_at(&subscription, "subscriptionId");
+    let subscription_id = emulator.create_subscription(&domain_id).await;
 
-    /// How many submissions the domain holds, read straight out of the shared engine — the
-    /// only way to assert what an operation whose response declares no members
-    /// established.
-    fn recorded(emulator: &Emulator, domain_id: &str) -> usize {
-        let store = state::service_state(&**emulator.engine()).expect("this service's own store");
-        let store = store.lock();
-        store
-            .held_domain(emulator.region(), domain_id)
-            .map(|domain| domain.feedback.len())
-            .unwrap_or_default()
-    }
+    // The artifacts the submissions are about, each generated IN this domain by the
+    // operation that generates it.
+    let coded_job = started_coding_job(&emulator, &domain_id, "Patient reports a cough.").await;
+    let other_job = started_coding_job(&emulator, &domain_id, "Follow-up visit, fever.").await;
+    let session = started_listening_session(
+        &emulator,
+        &domain_id,
+        &subscription_id,
+        "11112222-3333-4444-5555-666677778888",
+    )
+    .await;
 
-    let feedback_path = format!("/domain/{domain_id}/feedback");
-    // `ArtifactSourceId` is `@length 36..36` with the UUID pattern, so every row names one;
-    // the rows differ along the artifact type, whether a subscription, a generated artifact
-    // and comments are carried, and whether a client token is.
+    let path = feedback_path(&domain_id);
+    // The rows differ along the artifact type, which artifact of this domain the feedback is
+    // about, whether a subscription, a generated artifact and comments are carried, and
+    // whether a client token is.
     let rows: Vec<(&str, Value)> = vec![
         (
             "a clinical document, with every optional member",
             json!({
-                "artifactSourceId": "4f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8",
+                "artifactSourceId": session,
                 "artifactType": "CLINICAL_DOC",
                 "signedArtifactS3Uri": "s3://clinic-artifacts/signed/note.pdf",
                 "generatedArtifactS3Uri": "s3://clinic-artifacts/generated/note.pdf",
@@ -968,7 +1039,7 @@ async fn submit_feedback_records_what_it_accepts_and_ignores_a_repeated_token() 
         (
             "medical codes, required members only",
             json!({
-                "artifactSourceId": "0123abcd-4567-89ef-0123-456789abcdef",
+                "artifactSourceId": coded_job,
                 "artifactType": "MEDICAL_CODES",
                 "signedArtifactS3Uri": "s3://clinic-artifacts/signed/codes.json",
             }),
@@ -976,7 +1047,7 @@ async fn submit_feedback_records_what_it_accepts_and_ignores_a_repeated_token() 
         (
             "medical codes under a subscription, no token",
             json!({
-                "artifactSourceId": "ffffffff-eeee-dddd-cccc-bbbbbbbbbbbb",
+                "artifactSourceId": other_job,
                 "artifactType": "MEDICAL_CODES",
                 "signedArtifactS3Uri": "s3://clinic-artifacts/signed/codes-2.json",
                 "subscriptionId": subscription_id,
@@ -986,32 +1057,31 @@ async fn submit_feedback_records_what_it_accepts_and_ignores_a_repeated_token() 
     ];
 
     for (case, body) in &rows {
-        let before = recorded(&emulator, &domain_id);
-        let (code, accepted) = emulator.send("POST", &feedback_path, Some(body)).await;
+        let before = recorded_feedback(&emulator, &domain_id);
+        let (code, accepted) = emulator.send("POST", &path, Some(body)).await;
         assert_eq!(
             code, 202,
             "case {case:?}: SubmitFeedback must answer 202, got {code} with {accepted}"
         );
         assert_eq!(
-            recorded(&emulator, &domain_id),
+            recorded_feedback(&emulator, &domain_id),
             before + 1,
             "case {case:?}: an accepted submission must be recorded"
         );
     }
 
-    // A repeat of the tokened submission is ignored and still accepted, which is what this
-    // operation's own documentation states of that member.
-    let before = recorded(&emulator, &domain_id);
-    let (code, repeated) = emulator
-        .send("POST", &feedback_path, Some(&rows[0].1))
-        .await;
+    // A repeat of the tokened submission — the SAME submission under the same token — is
+    // ignored and still accepted, which is what this operation's own documentation states of
+    // that member.
+    let before = recorded_feedback(&emulator, &domain_id);
+    let (code, repeated) = emulator.send("POST", &path, Some(&rows[0].1)).await;
     assert_eq!(
         code, 202,
         "case \"a repeated clientToken\": the repeat must still be accepted, got {code} with \
          {repeated}"
     );
     assert_eq!(
-        recorded(&emulator, &domain_id),
+        recorded_feedback(&emulator, &domain_id),
         before,
         "case \"a repeated clientToken\": the repeat must record nothing further"
     );
@@ -1021,7 +1091,7 @@ async fn submit_feedback_records_what_it_accepts_and_ignores_a_repeated_token() 
     let (code, refused) = emulator
         .send(
             "POST",
-            "/domain/dom-0123456789abcdef0123/feedback",
+            &feedback_path("dom-0123456789abcdef0123"),
             Some(&rows[1].1),
         )
         .await;
@@ -1035,7 +1105,7 @@ async fn submit_feedback_records_what_it_accepts_and_ignores_a_repeated_token() 
     let mut names_a_stranger = rows[1].1.clone();
     names_a_stranger["subscriptionId"] = json!("sub-000000000000000000000");
     let (code, refused) = emulator
-        .send("POST", &feedback_path, Some(&names_a_stranger))
+        .send("POST", &path, Some(&names_a_stranger))
         .await;
     assert_eq!(
         (code, error_code(&refused).as_str()),
@@ -1043,4 +1113,283 @@ async fn submit_feedback_records_what_it_accepts_and_ignores_a_repeated_token() 
         "case \"a subscription the domain does not hold\": expected the modelled 404, got \
          {code} with {refused}"
     );
+}
+
+/// One row of the artifact-source table: what a submission names as its artifact, and what
+/// the domain it is submitted into answers.
+struct ArtifactSourceRow {
+    case: &'static str,
+    artifact_type: &'static str,
+    artifact_source_id: String,
+    /// The subscription the row names, when it names one.
+    subscription_id: Option<String>,
+    /// The modelled refusal the row expects — its status, error code and detail text — or
+    /// `None` for a row whose artifact the domain really holds.
+    refusal: Option<(u16, &'static str, &'static str)>,
+}
+
+/// How one row of the token table changes the submission it repeats: the parameter it
+/// changes, given the value a changed id or subscription takes.
+type SubmissionChange = fn(&mut Value, &str);
+
+#[tokio::test]
+async fn submit_feedback_resolves_its_artifact_source_inside_the_domain() {
+    let emulator = Emulator::new("us-west-2");
+    let home = string_at(
+        &emulator
+            .create_domain(&json!({ "name": "clinic-home" }))
+            .await,
+        "domainId",
+    );
+    let other = string_at(
+        &emulator
+            .create_domain(&json!({ "name": "clinic-other" }))
+            .await,
+        "domainId",
+    );
+    let home_subscription = emulator.create_subscription(&home).await;
+    let other_subscription = emulator.create_subscription(&other).await;
+
+    let home_job = started_coding_job(&emulator, &home, "Established patient, cough.").await;
+    let other_job = started_coding_job(&emulator, &other, "New patient, headache.").await;
+    let home_session = started_listening_session(
+        &emulator,
+        &home,
+        &home_subscription,
+        "aaaabbbb-cccc-dddd-eeee-ffff00001111",
+    )
+    .await;
+
+    // Every row submits into `other`, varying what the artifact source is: the two artifact
+    // types the model declares, an artifact of THE OTHER domain, an artifact of this one, and
+    // an id nothing minted — so the rule is asserted over the class rather than over the one
+    // mistargeted job the report cited.
+    let rows: Vec<ArtifactSourceRow> = vec![
+        ArtifactSourceRow {
+            case: "a medical coding job of another domain",
+            artifact_type: "MEDICAL_CODES",
+            artifact_source_id: home_job.clone(),
+            subscription_id: None,
+            refusal: Some((
+                404,
+                "ResourceNotFoundException",
+                "The medical coding job was not found.",
+            )),
+        },
+        ArtifactSourceRow {
+            case: "a medical coding job of this domain",
+            artifact_type: "MEDICAL_CODES",
+            artifact_source_id: other_job.clone(),
+            subscription_id: None,
+            refusal: None,
+        },
+        ArtifactSourceRow {
+            case: "a jobId nothing minted",
+            artifact_type: "MEDICAL_CODES",
+            artifact_source_id: "00000000-0000-0000-0000-000000000000".to_string(),
+            subscription_id: None,
+            refusal: Some((
+                404,
+                "ResourceNotFoundException",
+                "The medical coding job was not found.",
+            )),
+        },
+        ArtifactSourceRow {
+            case: "a listening session of another domain",
+            artifact_type: "CLINICAL_DOC",
+            artifact_source_id: home_session.clone(),
+            subscription_id: Some(other_subscription.clone()),
+            refusal: Some((
+                404,
+                "ResourceNotFoundException",
+                "The listening session was not found.",
+            )),
+        },
+        ArtifactSourceRow {
+            case: "a listening session of another domain, naming no subscription",
+            artifact_type: "CLINICAL_DOC",
+            artifact_source_id: home_session.clone(),
+            subscription_id: None,
+            refusal: Some((
+                404,
+                "ResourceNotFoundException",
+                "The listening session was not found.",
+            )),
+        },
+        ArtifactSourceRow {
+            case: "a sessionId nothing started",
+            artifact_type: "CLINICAL_DOC",
+            artifact_source_id: "99999999-8888-7777-6666-555544443333".to_string(),
+            subscription_id: Some(other_subscription.clone()),
+            refusal: Some((
+                404,
+                "ResourceNotFoundException",
+                "The listening session was not found.",
+            )),
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        let before = recorded_feedback(&emulator, other.as_str());
+        let mut body = json!({
+            "artifactSourceId": row.artifact_source_id,
+            "artifactType": row.artifact_type,
+            "signedArtifactS3Uri": "s3://clinic-artifacts/signed/final.json",
+        });
+        if let Some(subscription) = row.subscription_id.as_deref() {
+            body["subscriptionId"] = json!(subscription);
+        }
+        let (code, answered) = emulator
+            .send("POST", &feedback_path(&other), Some(&body))
+            .await;
+        match row.refusal {
+            Some((status, error, message)) => {
+                assert_eq!(
+                    (code, error_code(&answered), error_message(&answered)),
+                    (status, error.to_string(), message.to_string()),
+                    "case {case:?}: expected the modelled refusal, got {code} with {answered}"
+                );
+                assert_eq!(
+                    recorded_feedback(&emulator, other.as_str()),
+                    before,
+                    "case {case:?}: a refused submission must record nothing"
+                );
+            }
+            None => {
+                assert_eq!(
+                    code, 202,
+                    "case {case:?}: SubmitFeedback must answer 202, got {code} with {answered}"
+                );
+                assert_eq!(
+                    recorded_feedback(&emulator, other.as_str()),
+                    before + 1,
+                    "case {case:?}: an accepted submission must be recorded"
+                );
+            }
+        }
+    }
+
+    // And the artifact's own reader agrees about the scope the submission was judged by: the
+    // job started in `home` is not readable through `other` either.
+    let (code, refused) = emulator
+        .send("GET", &coding_job_path(&other, &home_job), None)
+        .await;
+    assert_eq!(
+        (code, error_code(&refused).as_str()),
+        (404, "ResourceNotFoundException"),
+        "a job of another domain resolves nowhere through this one, got {code} with {refused}"
+    );
+}
+
+#[tokio::test]
+async fn a_reused_feedback_token_carrying_a_different_submission_is_refused() {
+    let emulator = Emulator::new("ap-south-1");
+    let domain_id = string_at(
+        &emulator
+            .create_domain(&json!({ "name": "clinic-tokens" }))
+            .await,
+        "domainId",
+    );
+    let subscription_id = emulator.create_subscription(&domain_id).await;
+    let coded_job = started_coding_job(&emulator, &domain_id, "Visit for a sore throat.").await;
+    let other_job = started_coding_job(&emulator, &domain_id, "Visit for low back pain.").await;
+    let path = feedback_path(&domain_id);
+
+    /// The submission every row starts from: a token, and the parameters one of them
+    /// changes.
+    fn submission(token: &str, artifact_source_id: &str) -> Value {
+        json!({
+            "artifactSourceId": artifact_source_id,
+            "artifactType": "MEDICAL_CODES",
+            "signedArtifactS3Uri": "s3://clinic-artifacts/final/first.json",
+            "comments": "The codes matched the note.",
+            "clientToken": token,
+        })
+    }
+
+    // One row per recorded parameter the repeat can differ in — the rule generalises over
+    // WHICH parameter changed, not over the one URI the report cited: a changed value, a
+    // member added where the first submission carried none, and a member dropped.
+    let changes: Vec<(&str, SubmissionChange)> = vec![
+        ("the signed artifact's URI", |body, _| {
+            body["signedArtifactS3Uri"] = json!("s3://clinic-artifacts/final/second.json");
+        }),
+        ("a generated artifact added", |body, _| {
+            body["generatedArtifactS3Uri"] = json!("s3://clinic-artifacts/generated/codes.json");
+        }),
+        ("the comments", |body, _| {
+            body["comments"] = json!("Two codes were missing.");
+        }),
+        ("the comments dropped", |body, _| {
+            body.as_object_mut().expect("a JSON body").remove("comments");
+        }),
+        ("the artifact it is about", |body, other_job| {
+            body["artifactSourceId"] = json!(other_job);
+        }),
+        ("a subscription added", |body, subscription| {
+            body["subscriptionId"] = json!(subscription);
+        }),
+    ];
+
+    for (index, (case, change)) in changes.iter().enumerate() {
+        // A token of this row's own, so each row starts from a submission nothing else
+        // recorded. `IdempotencyToken` is `@length 1..128`.
+        let token = format!("feedback-token-{index}");
+        let first = submission(&token, &coded_job);
+        let (code, accepted) = emulator.send("POST", &path, Some(&first)).await;
+        assert_eq!(
+            code, 202,
+            "case {case:?}: the first submission must be accepted, got {code} with {accepted}"
+        );
+
+        // The same submission under the same token stays the accepted no-op.
+        let before = recorded_feedback(&emulator, &domain_id);
+        let (code, repeated) = emulator.send("POST", &path, Some(&first)).await;
+        assert_eq!(
+            (code, recorded_feedback(&emulator, &domain_id)),
+            (202, before),
+            "case {case:?}: an identical repeat records nothing further, got {code} with \
+             {repeated}"
+        );
+
+        // A DIFFERENT submission under that token is the modelled client-input refusal,
+        // naming the submission the token already stands for.
+        let mut changed = first.clone();
+        let substitute = if *case == "a subscription added" {
+            subscription_id.clone()
+        } else {
+            other_job.clone()
+        };
+        change(&mut changed, &substitute);
+        let expected = format!(
+            "clientToken was already used for a different submission for accountId={}, \
+             domainId={domain_id}, artifactType=MEDICAL_CODES, artifactSourceId={}.",
+            state::owning_account_id(),
+            changed["artifactSourceId"].as_str().unwrap_or_default()
+        );
+        let (code, refused) = emulator.send("POST", &path, Some(&changed)).await;
+        assert_eq!(
+            (code, error_code(&refused), error_message(&refused)),
+            (400, "ValidationException".to_string(), expected),
+            "case {case:?}: a token carrying a different submission must be refused, got \
+             {code} with {refused}"
+        );
+        assert_eq!(
+            recorded_feedback(&emulator, &domain_id),
+            before,
+            "case {case:?}: a refused submission must record nothing"
+        );
+
+        // The same changed request under a FRESH token is accepted.
+        let mut fresh = changed.clone();
+        fresh["clientToken"] = json!(format!("{token}-fresh"));
+        let (code, accepted) = emulator.send("POST", &path, Some(&fresh)).await;
+        assert_eq!(
+            (code, recorded_feedback(&emulator, &domain_id)),
+            (202, before + 1),
+            "case {case:?}: the changed submission under a fresh token must be accepted, got \
+             {code} with {accepted}"
+        );
+    }
 }
