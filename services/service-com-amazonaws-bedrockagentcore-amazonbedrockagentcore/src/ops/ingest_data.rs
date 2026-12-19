@@ -278,7 +278,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // extraction work the container now holds, which `ListMemoryExtractionJobs`
         // reports under the id minted here.
         let ingestion = crate::state::IngestedContent {
-            content_id: crate::state::mint_event_id(seq),
+            content_id: crate::state::mint_event_id(input.content_timestamp, seq),
             memory_id: memory_id.clone(),
             actor_id: input.actor_id.clone(),
             session_id: session_id.clone(),

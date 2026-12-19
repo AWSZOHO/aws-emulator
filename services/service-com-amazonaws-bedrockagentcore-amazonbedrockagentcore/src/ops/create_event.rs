@@ -297,7 +297,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clone()
             .unwrap_or_else(|| crate::state::mint_session_id(seq));
         let stored = crate::state::StoredEvent {
-            event_id: crate::state::mint_event_id(seq),
+            event_id: crate::state::mint_event_id(input.event_timestamp, seq),
             memory_id: memory_id.clone(),
             actor_id: input.actor_id.clone(),
             session_id,

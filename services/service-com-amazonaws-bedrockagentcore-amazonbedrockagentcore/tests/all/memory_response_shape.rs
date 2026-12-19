@@ -15,10 +15,10 @@
 //!   finest the wire carries (an epoch-seconds `smithy.api#Timestamp` number);
 //! * `RetrieveMemoryRecords` reports the retrieval mode it resolved for the request's
 //!   `searchCriteria` beside the records it ranked;
-//! * `CreateEvent` mints an `eventId` of AgentCore's own component shape — the creation
-//!   instant in epoch milliseconds zero-padded to a fixed width, `#`, then a fixed-width
-//!   hexadecimal discriminator — so an id a client parses or orders by has the shape it has at
-//!   AWS.
+//! * `CreateEvent` mints an `eventId` of AgentCore's own component shape — the instant the
+//!   event OCCURRED in epoch milliseconds zero-padded to a fixed width, `#`, then a
+//!   fixed-width lowercase hexadecimal discriminator — so an id a client parses or orders by
+//!   has the shape it has at AWS.
 //!
 //! Every case drives real HTTP through the same `MultiServiceRouter` the emulator serves
 //! with, so the wire shape (routes, status codes, `restJson1` bodies) is exercised rather
@@ -62,18 +62,16 @@ const STRATEGY_TYPE_NONE: &str = "NONE";
 /// (`crate::state::SEARCH_TYPE_SEMANTIC`).
 const SEARCH_TYPE_SEMANTIC: &str = "SEMANTIC";
 
-/// How many decimal digits the instant component of an `eventId` carries, read from the crate
-/// rather than restated here.
-const EVENT_ID_INSTANT_DIGITS: usize = agentcore::state::EVENT_ID_INSTANT_DIGITS;
-
-/// How many hex digits its discriminator component carries, read from the crate rather than
-/// restated here.
-const EVENT_ID_SEQUENCE_DIGITS: usize = agentcore::state::EVENT_ID_SEQUENCE_DIGITS;
-
-/// An instant every event this suite writes is later than: 2020-01-01T00:00:00Z in epoch
-/// milliseconds. An id whose instant component is at least this is carrying an instant rather
-/// than a counter, which is the half of the component's shape its width does not state.
-const AFTER_2020_MILLIS: u128 = 1_577_836_800_000;
+/// How many decimal digits the instant component of an `eventId` carries, and how many hex
+/// digits its discriminator carries, in the form AgentCore publishes event ids in
+/// (`0000001747859275000#9f3a5b2c`): the epoch-millisecond instant zero-padded to nineteen
+/// digits, then eight lowercase hexadecimal digits. `EventId`'s own `@pattern`
+/// `^[0-9]+#[a-fA-F0-9]+$` (source: smithy_query query="shape" shape="EventId") fixes the two
+/// components and the separator but neither width, so the widths are stated here rather than
+/// read off the crate under test.
+const PUBLISHED_INSTANT_DIGITS: usize = 19;
+/// The discriminator's published width; see [`PUBLISHED_INSTANT_DIGITS`].
+const PUBLISHED_DISCRIMINATOR_DIGITS: usize = 8;
 
 /// How long a convergence poll waits for a span the emulator owes, which is far longer than
 /// that span: the test waits for the CONDITION, re-reading until it holds.
@@ -814,69 +812,96 @@ async fn a_search_reports_the_retrieval_mode_it_resolved() {
     );
 }
 
-/// RULE: a created event's `eventId` carries AgentCore's own component shape — the creation
-/// instant in epoch milliseconds zero-padded to a fixed width, `#`, then a hexadecimal
-/// discriminator of a fixed width — and the id addresses the event it was minted for.
+/// RULE: a created event's `eventId` carries AgentCore's own component shape — the instant
+/// the event OCCURRED in epoch milliseconds, zero-padded to a fixed width, `#`, then a
+/// fixed-width lowercase hexadecimal discriminator — and the id addresses the event it was
+/// minted for.
 ///
 /// The rows span what one event varies along: the actor, the session (named and
-/// service-minted), the payload kind, the branch, and the instant the event carries. The ids
+/// service-minted), the payload kind, the branch, and the instant the event carries —
+/// including an event that happened EARLIER than one already written and an instant carrying
+/// milliseconds rather than whole seconds, which are the rows that tell the event's own
+/// instant apart from the write's clock reading and milliseconds apart from seconds. The ids
 /// of a run are additionally all distinct, which is what a client addressing an event by its
 /// id relies on.
 #[tokio::test]
 async fn a_created_events_id_carries_the_services_component_shape() {
     let router = emulator();
 
-    // (case, the event body)
-    let cases: Vec<(&str, Value)> = vec![
+    // (case, the instant the event occurred in epoch milliseconds, the rest of the event)
+    let cases: Vec<(&str, u64, Value)> = vec![
         (
             "a conversational turn in a named session",
+            1_700_000_000_000,
             json!({
                 "actorId": "alpha",
                 "sessionId": "s1",
-                "eventTimestamp": 1_700_000_000,
                 "payload": [{"conversational": {"content": {"text": "hello"}, "role": "USER"}}],
             }),
         ),
         (
             "a second event of the same session",
+            1_700_000_001_000,
             json!({
                 "actorId": "alpha",
                 "sessionId": "s1",
-                "eventTimestamp": 1_700_000_001,
                 "payload": [{"conversational": {"content": {"text": "and again"}, "role": "ASSISTANT"}}],
             }),
         ),
         (
             "another actor, with no session named at all",
+            1_700_000_002_000,
             json!({
                 "actorId": "beta",
-                "eventTimestamp": 1_700_000_002,
                 "payload": [{"conversational": {"content": {"text": "a session of its own"}, "role": "USER"}}],
             }),
         ),
         (
+            "an instant carrying milliseconds, not whole seconds",
+            1_700_000_002_250,
+            json!({
+                "actorId": "beta",
+                "sessionId": "s4",
+                "payload": [{"conversational": {"content": {"text": "a quarter second later"}, "role": "USER"}}],
+            }),
+        ),
+        (
             "a blob payload on a named branch",
+            1_700_000_003_000,
             json!({
                 "actorId": "gamma",
                 "sessionId": "s2",
-                "eventTimestamp": 1_700_000_003,
                 "payload": [{"blob": [1, 2, {"nested": true}]}],
                 "branch": {"name": "experiment"},
             }),
         ),
         (
-            "an instant far from the others",
+            "an event that happened long before the ones already written",
+            900_000_000_000,
             json!({
                 "actorId": "delta",
                 "sessionId": "s3",
-                "eventTimestamp": 900_000_000,
                 "payload": [{"conversational": {"content": {"text": "long ago"}, "role": "USER"}}],
+            }),
+        ),
+        (
+            "a second event at an instant already used",
+            900_000_000_000,
+            json!({
+                "actorId": "delta",
+                "sessionId": "s3",
+                "payload": [{"conversational": {"content": {"text": "at the same instant"}, "role": "ASSISTANT"}}],
             }),
         ),
     ];
 
-    let mut minted: Vec<String> = Vec::new();
-    for (case, body) in cases {
+    // (the instant the event occurred, the id minted for it), in creation order.
+    let mut minted: Vec<(u64, String)> = Vec::new();
+    for (case, occurred_at_millis, members) in cases {
+        let mut body = members;
+        // `eventTimestamp` is an epoch-SECONDS number on the wire, so a millisecond instant
+        // reaches the service as a fraction of a second.
+        body["eventTimestamp"] = json!(occurred_at_millis as f64 / 1000.0);
         let (status, created) = create_event(&router, MEMORY, body.clone()).await;
         assert_eq!(
             status, 201,
@@ -886,33 +911,38 @@ async fn a_created_events_id_carries_the_services_component_shape() {
             .as_str()
             .unwrap_or_default()
             .to_string();
-        let (instant, sequence) = event_id
+        let (instant, discriminator) = event_id
             .split_once('#')
             .unwrap_or_else(|| panic!("case {case:?}: expected a two-component eventId, got {event_id:?}"));
+
+        // The whole published form in one assertion: the event's OWN instant in epoch
+        // milliseconds, padded to the published width, then the separator, then a
+        // discriminator of the published width — whose digits are the only part the service
+        // is free to choose.
+        let instant_digits = PUBLISHED_INSTANT_DIGITS;
+        assert_eq!(
+            event_id,
+            format!("{occurred_at_millis:0instant_digits$}#{discriminator}"),
+            "case {case:?}: expected the event's instant {occurred_at_millis} padded to \
+             {instant_digits} digits, got {event_id:?}"
+        );
         assert_eq!(
             instant.len(),
-            EVENT_ID_INSTANT_DIGITS,
-            "case {case:?}: expected {EVENT_ID_INSTANT_DIGITS} digits of instant, got \
-             {event_id:?}"
-        );
-        assert!(
-            instant.bytes().all(|byte| byte.is_ascii_digit()),
-            "case {case:?}: expected a decimal instant component, got {event_id:?}"
-        );
-        assert!(
-            instant.parse::<u128>().unwrap_or_default() >= AFTER_2020_MILLIS,
-            "case {case:?}: expected the creation instant in epoch milliseconds, got \
+            PUBLISHED_INSTANT_DIGITS,
+            "case {case:?}: expected {PUBLISHED_INSTANT_DIGITS} digits of instant, got \
              {event_id:?}"
         );
         assert_eq!(
-            sequence.len(),
-            EVENT_ID_SEQUENCE_DIGITS,
-            "case {case:?}: expected {EVENT_ID_SEQUENCE_DIGITS} digits of discriminator, got \
-             {event_id:?}"
+            discriminator.len(),
+            PUBLISHED_DISCRIMINATOR_DIGITS,
+            "case {case:?}: expected {PUBLISHED_DISCRIMINATOR_DIGITS} digits of discriminator, \
+             got {event_id:?}"
         );
         assert!(
-            sequence.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            "case {case:?}: expected a hexadecimal discriminator component, got {event_id:?}"
+            discriminator
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
+            "case {case:?}: expected a lowercase hexadecimal discriminator, got {event_id:?}"
         );
 
         // The id addresses the event it was minted for, whichever session the event landed
@@ -930,10 +960,10 @@ async fn a_created_events_id_carries_the_services_component_shape() {
             Some(event_id.as_str()),
             "case {case:?}: expected the same id back, got {fetched:?}"
         );
-        minted.push(event_id);
+        minted.push((occurred_at_millis, event_id));
     }
 
-    let mut distinct = minted.clone();
+    let mut distinct: Vec<&String> = minted.iter().map(|(_, id)| id).collect();
     distinct.sort();
     distinct.dedup();
     assert_eq!(
@@ -941,36 +971,22 @@ async fn a_created_events_id_carries_the_services_component_shape() {
         minted.len(),
         "expected every minted eventId to be distinct, got {minted:?}"
     );
-    let instants: Vec<&str> = minted
-        .iter()
-        .map(|id| id.split_once('#').map_or("", |(instant, _)| instant))
-        .collect();
-    let mut ordered = instants.clone();
-    ordered.sort_unstable();
+    // The point of ONE padded width: a whole id is comparable as TEXT, so a client that orders
+    // the ids it holds — without parsing either component — reads them back in the order the
+    // events it named HAPPENED, which is the order this plane reports a session's events in.
+    // An unpadded instant breaks exactly this, because text comparison takes a shorter instant
+    // for a smaller one only by accident, and an id carrying the write's clock reading breaks
+    // it for the event written after the fact.
+    let mut by_text: Vec<&(u64, String)> = minted.iter().collect();
+    by_text.sort_by(|left, right| left.1.cmp(&right.1));
+    let mut by_instant: Vec<&(u64, String)> = minted.iter().collect();
+    by_instant.sort_by_key(|(occurred_at, _)| *occurred_at);
     assert_eq!(
-        ordered, instants,
-        "expected the ids' instant components to sort as the events were written, got \
-         {minted:?}"
+        by_text.iter().map(|(at, _)| *at).collect::<Vec<u64>>(),
+        by_instant.iter().map(|(at, _)| *at).collect::<Vec<u64>>(),
+        "expected the ids to sort as text the way their events' instants sort, got {minted:?}"
     );
-    // The point of ONE width per component: a whole id is comparable as text, so a client that
-    // orders the ids it holds — without parsing either component — reads them back in the
-    // order the events were written. An unpadded instant breaks exactly this, because text
-    // comparison takes a shorter instant for a smaller one only by accident. Two ids minted in
-    // ONE millisecond carry one instant and are ordered by their opaque discriminators, so the
-    // pairs compared here are the ones whose instants differ at all.
-    for pair in minted.windows(2) {
-        let [earlier, later] = pair else { continue };
-        if earlier.split_once('#').map(|(instant, _)| instant)
-            == later.split_once('#').map(|(instant, _)| instant)
-        {
-            continue;
-        }
-        assert!(
-            earlier < later,
-            "expected the id minted first to sort first as text, got {earlier:?} then {later:?}"
-        );
-    }
-    let widths: Vec<usize> = minted.iter().map(String::len).collect();
+    let widths: Vec<usize> = minted.iter().map(|(_, id)| id.len()).collect();
     assert!(
         widths.iter().all(|width| *width == widths[0]),
         "expected every minted eventId to be one width, got {minted:?}"
