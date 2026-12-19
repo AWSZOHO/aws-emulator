@@ -1294,12 +1294,19 @@ fn fetch_image<Eng: Send + Sync + 'static>(
 /// of this emulator cannot answer that question on its own, because a registry host's first
 /// label is an account id and an all-digit label names no service.
 ///
-/// One address serves every Region's registry, so such a reference names no Region of its
-/// own: the Region is the one the TASK runs in, which its own ARN carries. The host is
-/// composed by Amazon ECR's own composer of its published spelling (`registry_host`, which
-/// carries that Region's partition suffix), the inverse of the walk that registry resolves
-/// the rewritten reference by — so a task of any partition's Region resolves, not only one of
-/// the commercial partition.
+/// WHICH registry such an address names is Amazon ECR's to say, and it says it off the
+/// address: the authority it published for a repository serves ONE registry
+/// ([`ecr_store::registry_region_served_at`], "the reading another service resolves a
+/// reference written on a published address by"), so a reference carrying it is resolved in
+/// THAT registry's Region — a repository of another Region's registry is not the same-named
+/// repository of the one the task happens to run in, and resolving it there would serve an
+/// image the registry the reference names does not hold. An address serving no ONE registry —
+/// this emulator's own front door, which answers for every registry it holds — names no Region
+/// of its own, and then the Region is the one the TASK runs in, which its own ARN carries. The
+/// host is composed by Amazon ECR's own composer of its published spelling (`registry_host`,
+/// which carries that Region's partition suffix), the inverse of the walk that registry
+/// resolves the rewritten reference by — so a task of any partition's Region resolves, not
+/// only one of the commercial partition.
 ///
 /// That one address serves BOTH registries this emulator holds, so a reference this emulator's
 /// PUBLIC gallery answers for is left exactly as it is too
@@ -1321,12 +1328,16 @@ fn reference_into_this_registry<'image, Eng: Send + Sync + 'static>(
     {
         return ::std::borrow::Cow::Borrowed(image);
     }
-    let Some(region) = ::service_common::arn::region_of(task_arn, ARN_NAMESPACE) else {
-        return ::std::borrow::Cow::Borrowed(image);
+    let region = match ecr_store::registry_region_served_at(engine, authority) {
+        Some(region) => region,
+        None => match ::service_common::arn::region_of(task_arn, ARN_NAMESPACE) {
+            Some(region) => region.to_string(),
+            None => return ::std::borrow::Cow::Borrowed(image),
+        },
     };
     ::std::borrow::Cow::Owned(format!(
         "{}/{path}",
-        ecr_store::registry_host(ecr_store::registry_id(), region)
+        ecr_store::registry_host(ecr_store::registry_id(), &region)
     ))
 }
 

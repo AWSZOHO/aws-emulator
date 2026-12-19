@@ -134,20 +134,41 @@ pub(super) const NGINX_TAGS: &[&str] = &[
 pub(super) const HTTPD_TAGS: &[&str] =
     &["latest", "alpine", "2", "2-alpine", "2.4", "2.4-alpine"];
 
-/// The repositories of the gallery's mirror whose RELEASES and declared program this emulator
-/// holds — the entries that refine what the mirror's own catalogue already decides (see the
-/// module docs), so a tag one of them publishes no release under names no image.
+/// The tags the gallery's listing of the Amazon Linux image publishes: the two major releases
+/// the distribution still ships container images of (`2023` and `2`), the moving `latest`
+/// channel, and the MINIMAL build each of them is published as — alone, which is the minimal
+/// build of the `latest` channel, and on each of those majors (see this module's own docs).
 ///
-/// Every one is a Docker Official Image, published in the gallery under the `docker` alias with
-/// the `library/` path those images carry, and every one is an image whose own PROGRAM a
+/// SOURCE: that repository's own published tag listing (`gallery.ecr.aws/amazonlinux/amazonlinux`,
+/// the listing `DescribeImageTags` reads for a repository of a gallery registry). Its DATED
+/// builds — one per build of a major, named after the build's own date — are published beside
+/// these, and no held list can enumerate them, exactly as a point release of a mirrored server
+/// image cannot be ([`NGINX_TAGS`]).
+pub(super) const AMAZON_LINUX_TAGS: &[&str] = &[
+    "latest",
+    "minimal",
+    "2023",
+    "2023-minimal",
+    "2",
+    "2-minimal",
+];
+
+/// The repositories of the gallery whose RELEASES and declared program this emulator holds —
+/// the entries that refine what a registry of the gallery already decides (see the module
+/// docs), so a tag one of them publishes no release under names no image.
+///
+/// Most are Docker Official Images, published in the gallery under the `docker` alias with the
+/// `library/` path those images carry; one is the distribution image AWS itself publishes under
+/// its own alias ([`AMAZON_LINUX_REGISTRY_ALIAS`]), whose releases that listing publishes just
+/// as the mirror publishes a Docker Official Image's. Every one is an image whose own PROGRAM a
 /// container of this emulator performs: the multi-call binary a small image's command invokes
-/// its applets through, and the two web servers an image ships
+/// its applets through, the two web servers an image ships
 /// (`::service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::container_servers`
 /// holds that reading, which is also where the repositories each server's image is published
-/// under are listed). An entry is what states that program, and holding one costs the
-/// repository the general answer: its tag list then decides every reference into it, so an
-/// entry belongs only to a repository whose published tags are known — every other repository
-/// the mirror lists is served without one.
+/// under are listed), and the login shell a distribution image drops into. An entry is what
+/// states that program, and holding one costs the repository the general answer: its tag list
+/// then decides every reference into it, so an entry belongs only to a repository whose
+/// published tags are known — every other repository the gallery lists is served without one.
 pub const PUBLISHED_REPOSITORIES: &[PublishedRepository] = &[
     PublishedRepository {
         registry_alias: DOCKER_OFFICIAL_IMAGES_ALIAS,
@@ -175,7 +196,23 @@ pub const PUBLISHED_REPOSITORIES: &[PublishedRepository] = &[
         // as the foreground wrapper the image ships.
         image_program: &["httpd-foreground"],
     },
+    PublishedRepository {
+        registry_alias: AMAZON_LINUX_REGISTRY_ALIAS,
+        repository_name: AMAZON_LINUX_REPOSITORY,
+        image_tags: AMAZON_LINUX_TAGS,
+        // The Amazon Linux container image's own default command, which its documentation
+        // names as the login shell the image drops into.
+        image_program: &["/bin/bash"],
+    },
 ];
+
+/// The alias the gallery publishes the Amazon Linux container image's registry under, which is
+/// the publishing account's own alias in it.
+pub(super) const AMAZON_LINUX_REGISTRY_ALIAS: &str = "amazonlinux";
+
+/// The repository that registry publishes the distribution's container image as, which a
+/// reference spells after the alias (`<host>/amazonlinux/amazonlinux:<tag>`).
+pub(super) const AMAZON_LINUX_REPOSITORY: &str = "amazonlinux";
 
 /// The alias the gallery publishes its mirror of the Docker Official Images under, which is
 /// the registry every entry above belongs to.

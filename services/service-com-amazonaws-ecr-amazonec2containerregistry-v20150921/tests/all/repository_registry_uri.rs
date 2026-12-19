@@ -815,9 +815,9 @@ fn cached_repository(import: &CachedImport) -> String {
     format!("{}/{}", import.prefix, import.path)
 }
 
-/// Register the import's rule through `CreatePullThroughCacheRule`. A rule's prefix is
-/// unique in the registry, so one call covers the reference however many Regions it is read
-/// in.
+/// Register the import's rule through `CreatePullThroughCacheRule`, in the Region the import
+/// is made in. A rule belongs to the registry it is created in — one account's registry per
+/// Region — so a reference is covered only in the Region its rule was created through.
 async fn given_cache_rule(router: &MultiServiceRouter, import: &CachedImport) {
     ok_in_region(
         router,
@@ -891,8 +891,9 @@ async fn a_cached_repository_is_reported_at_its_registrys_host() {
 async fn one_cached_path_in_two_regions_is_told_apart_by_its_registrys_identity() {
     // What the URI is FOR: a client stores the reported value as an image reference it
     // dials, so each Region's mirror of one cached path is published under that Region's own
-    // registry name — which the ARN each carries names as well. The same rule and the same
-    // covered path are imported in each Region of a pair.
+    // registry name — which the ARN each carries names as well. The same covered path is
+    // imported in each Region of a pair, through that Region's registry's OWN rule: a rule
+    // belongs to the registry it was created in.
     const PAIRS: &[(&str, &str, &str)] = &[
         ("two commercial Regions", "us-east-1", "eu-west-1"),
         ("two partitions", "us-west-2", "cn-north-1"),
@@ -915,6 +916,9 @@ async fn one_cached_path_in_two_regions_is_told_apart_by_its_registrys_identity(
         given_cache_rule(&router, &rule).await;
         for region in [home, other] {
             let import = CachedImport { region, ..rule };
+            if region != home {
+                given_cache_rule(&router, &import).await;
+            }
             let repository = cached_repository(&import);
             let described = import_and_describe(&router, &import, &repository).await;
             let uri = reported_uri(case, &described, "/repositories/0/repositoryUri");

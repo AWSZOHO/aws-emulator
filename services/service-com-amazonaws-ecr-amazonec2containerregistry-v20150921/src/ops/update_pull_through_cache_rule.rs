@@ -275,6 +275,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )?;
 
         let now = ::std::time::SystemTime::now();
+        // The registry the call addresses, which is the one holding the rule it names: a rule
+        // belongs to the registry it was created in ([`crate::state::cache_rule_key`]).
+        let region = crate::state::request_region(ctx.parts());
         // Request metadata for the audit records below: who asked.
         let caller_akid = ::engine::extract_akid(&ctx.parts().headers);
         // The rule is resolved and the request judged AGAINST IT first, under this
@@ -286,7 +289,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // addresses a rule by — whichever way its trailing slash is written, see
             // [`crate::state::normalize_prefix`] — and one no rule answers to is refused
             // with `PullThroughCacheRuleNotFoundException` rather than created here.
-            let Some(rule) = store.pull_through_cache_rule(&input.ecr_repository_prefix) else {
+            let Some(rule) = store.pull_through_cache_rule(&region, &input.ecr_repository_prefix)
+            else {
                 return Err(refusal(
                     "no such pull through cache rule",
                     &caller_akid,
@@ -431,7 +435,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // checks above were taken on this same record, addressed by the same prefix.
         let Some(rule) = store
             .pull_through_cache_rules
-            .get_mut(&crate::state::normalize_prefix(&input.ecr_repository_prefix))
+            .get_mut(&crate::state::cache_rule_key(
+                &region,
+                &input.ecr_repository_prefix,
+            ))
         else {
             return Err(refusal(
                 "no such pull through cache rule",

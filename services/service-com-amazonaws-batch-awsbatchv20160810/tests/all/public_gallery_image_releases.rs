@@ -336,7 +336,7 @@ const ROWS: &[Row] = &[
         unresolved: false,
     },
     Row {
-        case: "an alias this emulator holds no image of",
+        case: "a release the distribution image AWS publishes under its own alias serves",
         image: "public.ecr.aws/amazonlinux/amazonlinux:2023",
         unresolved: false,
     },

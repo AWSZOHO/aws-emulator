@@ -166,8 +166,23 @@ fn the_mirrors_catalogue_decides_a_reference_and_a_held_entry_refines_it() {
             None,
         ),
         (
-            "an alias no image is held of",
+            "a release the distribution image's own alias publishes",
             reference("amazonlinux", "amazonlinux", Some("2023"), None),
+            Some(PublishedImage::Published),
+        ),
+        (
+            "the minimal build of that release",
+            reference("amazonlinux", "amazonlinux", Some("2023-minimal"), None),
+            Some(PublishedImage::Published),
+        ),
+        (
+            "a tag that image publishes no release under",
+            reference("amazonlinux", "amazonlinux", Some("no-such-build"), None),
+            Some(PublishedImage::NotPublished),
+        ),
+        (
+            "an alias no image is held of",
+            reference("bitnami", "nginx", Some("1.27"), None),
             None,
         ),
         (

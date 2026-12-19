@@ -3008,12 +3008,22 @@ pub struct ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// deterministic order, and the pair orders by Region then name, so one Region's
     /// repositories are a contiguous run of it.
     pub repositories: BTreeMap<(String, String), Repo>,
-    /// This registry's pull through cache rules, by `ecrRepositoryPrefix` — the key AWS
-    /// addresses a rule by, as [`normalize_prefix`] spells it. `CreatePullThroughCacheRule`
-    /// is the only operation that adds one; `UpdatePullThroughCacheRule`,
-    /// `ValidatePullThroughCacheRule` and `DeletePullThroughCacheRule` resolve a prefix
-    /// here rather than each keeping their own copy.
-    pub pull_through_cache_rules: BTreeMap<String, PullThroughCacheRule>,
+    /// This registry's pull through cache rules, by the `(Region, ecrRepositoryPrefix)` pair
+    /// that identifies one ([`cache_rule_key`]) — the prefix spelled the way
+    /// [`normalize_prefix`] spells it, which is how AWS addresses a rule.
+    /// `CreatePullThroughCacheRule` is the only operation that adds one;
+    /// `UpdatePullThroughCacheRule`, `ValidatePullThroughCacheRule` and
+    /// `DeletePullThroughCacheRule` resolve a prefix here rather than each keeping their own
+    /// copy.
+    ///
+    /// Keyed by Region as [`Self::repositories`] is, and for the same reason: a rule belongs to
+    /// the REGISTRY it was created in — "the Amazon Web Services account ID associated with the
+    /// registry" owns one registry per Region — so a rule created through one Region's endpoint
+    /// is no rule of another Region's registry, neither for a read of it nor for the import a
+    /// covered pull makes there ([`registry_pull::import_covered_image`]). A `BTreeMap` so every
+    /// listing — and therefore every pagination token — has one deterministic order, and the
+    /// pair orders by Region then prefix, so one Region's rules are a contiguous run of it.
+    pub pull_through_cache_rules: BTreeMap<(String, String), PullThroughCacheRule>,
     /// The account settings a `PutAccountSetting` has changed, by setting name. A name
     /// absent from here is still readable — it reports its spec's
     /// [`AccountSettingSpec::default_value`] — so a read never has to invent a value
@@ -3288,11 +3298,29 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
         self.layer_download_grants.get(token)
     }
 
-    /// The rule registered for `prefix`, whichever way its trailing slash is written, or
-    /// `None` when the registry holds no rule for it.
-    pub fn pull_through_cache_rule(&self, prefix: &str) -> Option<&PullThroughCacheRule> {
+    /// The rule the registry of `region` holds for `prefix`, whichever way its trailing slash
+    /// is written, or `None` when that registry holds no rule for it.
+    pub fn pull_through_cache_rule(
+        &self,
+        region: &str,
+        prefix: &str,
+    ) -> Option<&PullThroughCacheRule> {
         self.pull_through_cache_rules
-            .get(&normalize_prefix(prefix))
+            .get(&cache_rule_key(region, prefix))
+    }
+
+    /// Every pull through cache rule the registry of `region` holds, in prefix order.
+    ///
+    /// What a read addressed to one Region's endpoint can see: a rule created in another
+    /// Region's registry is not in that registry at all, so no read of it reports one.
+    pub fn cache_rules_in<'a>(
+        &'a self,
+        region: &'a str,
+    ) -> impl Iterator<Item = &'a PullThroughCacheRule> + 'a {
+        self.pull_through_cache_rules
+            .iter()
+            .filter(move |((held, _), _)| held == region)
+            .map(|(_, rule)| rule)
     }
 
     /// The caller-supplied BYTES this registry currently holds: every in-flight upload's
@@ -3786,6 +3814,18 @@ pub fn repository_arn_in(region: &str, registry_id: &str, name: &str) -> String 
 /// This emulator serves exactly one account ([`registry_id`]), so the account is implied.
 pub fn repository_key(region: &str, name: &str) -> (String, String) {
     (region.to_string(), name.to_string())
+}
+
+/// How the store keys one pull through cache rule: the Region of the registry holding it,
+/// then its `ecrRepositoryPrefix` as [`normalize_prefix`] spells it.
+///
+/// The same pair, for the same reason: a rule belongs to the registry it was created in, so
+/// the Region it was created through is part of what identifies it — a prefix another
+/// Region's registry holds a rule for is a prefix this one holds none for, and a read, an
+/// update, a delete and the import a covered pull makes all address the rule of the Region
+/// they are made in.
+pub fn cache_rule_key(region: &str, prefix: &str) -> (String, String) {
+    (region.to_string(), normalize_prefix(prefix))
 }
 
 

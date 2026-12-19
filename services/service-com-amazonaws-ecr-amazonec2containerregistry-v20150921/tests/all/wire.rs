@@ -803,8 +803,9 @@ pub async fn given_layer_in_region(
         .to_string()
 }
 
-/// Seed one pull through cache rule straight into the registry's store, under `prefix`
-/// as its key.
+/// Seed one pull through cache rule straight into the registry's store, as a rule of the
+/// registry [`REGION`] serves under `prefix` — the Region every suite signs for, so a handler
+/// resolving the rule for the request's own Region finds the seeded one.
 ///
 /// `CreatePullThroughCacheRule` is the operation that creates one, and it refuses an
 /// upstream URL it cannot resolve to a supported registry while the request boundary
@@ -823,7 +824,7 @@ pub fn seed_pull_through_cache_rule(
 
     let state = ecr::state::service_state(engine).expect("the ecr store is reachable");
     state.lock().pull_through_cache_rules.insert(
-        prefix.to_string(),
+        ecr::state::cache_rule_key(REGION, prefix),
         ecr::ops::types::PullThroughCacheRule {
             ecr_repository_prefix: Some(prefix.to_string()),
             upstream_registry_url: Some(upstream_url.to_string()),

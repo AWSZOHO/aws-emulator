@@ -249,6 +249,21 @@ impl PullPlane {
         self.registry.as_ref()
     }
 
+    /// The Region of the registry this emulator serves at `authority`, decided from these
+    /// stores (`super::registry_region_served_at`, which reads the same record off an engine):
+    /// `None` for an address serving no ONE registry — this emulator's own front door, which
+    /// answers for every registry it holds — and for a plane carrying no registry store at all.
+    ///
+    /// The half of that reading a caller holding this plane rather than the engine needs: a
+    /// compute service that resolves an image reference written on a published address asks
+    /// WHICH registry that address names through the same plane the pull itself is decided
+    /// through, so the two cannot answer about different registries.
+    pub fn registry_region_served_at(&self, authority: &str) -> Option<String> {
+        // Bound, so the store's guard is released before the Region is handed back.
+        let region = self.registry.as_ref()?.lock().region_served_at(authority);
+        region
+    }
+
     /// [`serve_reference_pull`], decided from these stores.
     pub fn serve_reference_pull(
         &self,
@@ -856,7 +871,7 @@ pub fn import_covered_image(
     tag: Option<&str>,
     now: SystemTime,
 ) -> CacheImport {
-    let Some(rule) = covering_cache_rule(store, repository_name) else {
+    let Some(rule) = covering_cache_rule(store, region, repository_name) else {
         return CacheImport::NotCovered;
     };
     // A pull addressing a DIGEST names content, and an import has none to match: the
@@ -873,6 +888,14 @@ pub fn import_covered_image(
         return CacheImport::Unavailable(failure.reason);
     }
     let upstream = upstream_reference(&rule, repository_name, tag);
+    // What the UPSTREAM serves is what there is to cache: "A pull through cache rule provides a
+    // way to cache images from an upstream registry source in your Amazon ECR private registry"
+    // (`CreatePullThroughCacheRule`), so a reference the upstream registry publishes no image
+    // under has nothing to cache and the pull of it is answered as the miss it is
+    // ([`upstream_publishes`]).
+    if upstream_publishes(&upstream) == Some(false) {
+        return CacheImport::Unavailable(upstream_image_not_found_message(&upstream));
+    }
     match store.repository(region, repository_name) {
         // A cached copy the registry has no room for is not cached at all.
         Err(_) if store.repositories.len() >= MAX_REPOSITORIES => {
@@ -945,25 +968,97 @@ pub fn import_covered_image(
     CacheImport::Imported(digest)
 }
 
-/// The pull through cache rule that covers `repository_name`: the one whose
-/// `ecrRepositoryPrefix` is a leading NAMESPACE of the repository name — "the repository
-/// name prefix to use when caching images from the source registry", with "always an
-/// assumed `/` applied to the end of the prefix" — and the LONGEST such prefix when
-/// several of them do.
+/// The pull through cache rule OF THE REGISTRY IN `region` that covers `repository_name`: the
+/// one whose `ecrRepositoryPrefix` is a leading NAMESPACE of the repository name — "the
+/// repository name prefix to use when caching images from the source registry", with "always an
+/// assumed `/` applied to the end of the prefix" — and the LONGEST such prefix when several of
+/// them do.
+///
+/// Only that Region's rules are considered: a rule belongs to the registry it was created in
+/// ([`super::cache_rule_key`]), so a repository name under a prefix ANOTHER Region's registry
+/// holds a rule for is covered by nothing here and no image is cached for it.
 fn covering_cache_rule(
     store: &ComAmazonawsEcrAmazonec2containerregistryV20150921State,
+    region: &str,
     repository_name: &str,
 ) -> Option<PullThroughCacheRule> {
     store
         .pull_through_cache_rules
         .iter()
-        .filter(|(prefix, _)| {
-            repository_name
-                .strip_prefix(prefix.as_str())
-                .is_some_and(|rest| rest.starts_with('/') && rest.len() > 1)
+        .filter(|((held, prefix), _)| {
+            held == region
+                && repository_name
+                    .strip_prefix(prefix.as_str())
+                    .is_some_and(|rest| rest.starts_with('/') && rest.len() > 1)
         })
-        .max_by_key(|(prefix, _)| prefix.len())
+        .max_by_key(|((_, prefix), _)| prefix.len())
         .map(|(_, rule)| rule.clone())
+}
+
+/// Whether the UPSTREAM registry the reference `upstream` names publishes an image under it —
+/// `Some(true)` where it does, `Some(false)` where that registry publishes no such release or no
+/// such repository at all, and `None` where nothing this emulator holds decides it.
+///
+/// The upstream registries this emulator holds the images of are the public gallery it serves
+/// and the registry that gallery MIRRORS the Docker Official Images from, and what each of them
+/// publishes is that gallery's own answer
+/// ([`::service_com_amazonaws_ecrpublic_spencerfrontendservice::state::published_images`], the
+/// same reading a compute service takes of a reference straight into one of them) — so one
+/// release is published or not published for a pull of it, whether that pull names the upstream
+/// itself or caches it through a rule. An upstream whose images are not held here decides
+/// nothing, exactly as a reference into a registry this emulator does not serve decides nothing.
+fn upstream_publishes(upstream: &str) -> Option<bool> {
+    use ::service_com_amazonaws_ecrpublic_spencerfrontendservice::state::{
+        gallery_pull, published_images,
+    };
+
+    let published = match gallery_pull::parse_gallery_reference(upstream) {
+        Some(reference) => published_images::published_image(&reference)?,
+        None => {
+            let (path, tag) = mirrored_upstream_reference(upstream)?;
+            published_images::official_image(&path, &tag)?
+        }
+    };
+    Some(published == published_images::PublishedImage::Published)
+}
+
+/// The `(repository path, tag)` of `upstream` for a reference into the registry the public
+/// gallery MIRRORS its Docker Official Images from, and `None` for a reference naming any other
+/// registry.
+///
+/// WHICH registry a host is, is this service's own one reading of an upstream URL
+/// ([`super::upstream_registry_for_url`]) — the Docker Hub upstream is the registry that gallery
+/// mirrors — so no host of it is spelled a second time here. What follows the host is handed on
+/// exactly as written for that registry's catalogue to decide
+/// ([`::service_com_amazonaws_ecrpublic_spencerfrontendservice::state::published_images::official_image`]).
+/// A reference addressing a DIGEST names content rather than a release, so the releases a
+/// repository publishes state nothing about it.
+fn mirrored_upstream_reference(upstream: &str) -> Option<(String, String)> {
+    let (host, path) = upstream.split_once('/')?;
+    if super::upstream_registry_for_url(host) != Some(MIRRORED_UPSTREAM_REGISTRY)
+        || path.contains(DIGEST_SEPARATOR)
+    {
+        return None;
+    }
+    let (repository_path, tag) = path.rsplit_once(':')?;
+    (!repository_path.is_empty() && !tag.is_empty())
+        .then(|| (repository_path.to_string(), tag.to_string()))
+}
+
+/// The `UpstreamRegistry` of the registry the public gallery mirrors the Docker Official Images
+/// from, as [`super::DOCUMENTED_UPSTREAM_REGISTRY_URLS`] names it: a reference under that
+/// upstream is one that gallery's own catalogue of those images decides.
+const MIRRORED_UPSTREAM_REGISTRY: &str = "docker-hub";
+
+/// `UnableToGetUpstreamImageException`'s own sentence for a reference the upstream registry
+/// publishes no image under: "The image or Docker image manifest for the image was not found" is
+/// what Amazon ECR answers a covered pull it could not import, with the reference it could not
+/// get named after it.
+fn upstream_image_not_found_message(upstream: &str) -> String {
+    format!(
+        "The image or Docker image manifest for the image was not found: '{upstream}' is not \
+         published by the upstream registry"
+    )
 }
 
 /// The UPSTREAM reference the cached image came from: the upstream registry's URL, the
@@ -1021,7 +1116,7 @@ pub fn cached_upstream_reference<Eng: Send + Sync + 'static>(
     let tag = reference.tag.as_deref()?;
     let state = service_state(engine)?;
     let store = state.lock();
-    let rule = covering_cache_rule(&store, &reference.repository_name)?;
+    let rule = covering_cache_rule(&store, &reference.region, &reference.repository_name)?;
     Some(upstream_reference(&rule, &reference.repository_name, tag))
 }
 
@@ -1332,7 +1427,7 @@ mod tests {
         let repository_name = "hub/library/busybox";
         let mut store = ComAmazonawsEcrAmazonec2containerregistryV20150921State::default();
         store.pull_through_cache_rules.insert(
-            "hub".to_string(),
+            crate::state::cache_rule_key("us-east-1", "hub"),
             PullThroughCacheRule {
                 ecr_repository_prefix: Some("hub".to_string()),
                 upstream_registry_url: Some("registry-1.docker.io".to_string()),
@@ -1376,7 +1471,9 @@ mod tests {
         let case = "a pull past the blob cap";
         assert!(
             matches!(
-                import_covered_image(&mut store, "us-east-1", repository_name, Some("2"), now),
+                // Another release the upstream repository publishes, so what stops this import
+                // is the bound and not the reference ([`upstream_publishes`]).
+                import_covered_image(&mut store, "us-east-1", repository_name, Some("1.37"), now),
                 CacheImport::AtCapacity(_)
             ),
             "case {case:?}: expected no image to be cached"

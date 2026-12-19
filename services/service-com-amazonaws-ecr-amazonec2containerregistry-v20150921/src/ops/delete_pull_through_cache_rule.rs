@@ -188,11 +188,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         // A delete addresses a rule by its prefix, whichever way the trailing slash the
-        // prefix documentation calls assumed is written, and removes it from the one rule
-        // table every pull through cache rule operation reads. A prefix no rule answers
-        // to is refused rather than reported as deleted, so a delete is not idempotent:
-        // the second one cannot find the rule the first removed.
-        let key = crate::state::normalize_prefix(&input.ecr_repository_prefix);
+        // prefix documentation calls assumed is written, IN THE REGISTRY the call was made
+        // against, and removes it from the one rule table every pull through cache rule
+        // operation reads. A prefix no rule of that registry answers to is refused rather
+        // than reported as deleted, so a delete is not idempotent: the second one cannot
+        // find the rule the first removed, and neither can one addressed to another Region.
+        let key = crate::state::cache_rule_key(
+            &crate::state::request_region(ctx.parts()),
+            &input.ecr_repository_prefix,
+        );
         let Some(rule) = store.pull_through_cache_rules.remove(&key) else {
             return Err(
                 DeletePullThroughCacheRuleErrorModeled::PullThroughCacheRuleNotFoundException(

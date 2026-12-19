@@ -151,8 +151,8 @@ pub fn back_off_message(image: &str) -> String {
 /// to pull, for whom, and where to record it.
 #[derive(Debug)]
 struct DuePull {
-    /// The Region the cluster runs in, which is the Region of the registry a
-    /// reference carrying this emulator's own address names
+    /// The Region the cluster runs in, which is the Region a reference carrying an
+    /// address of this emulator that serves no ONE registry is resolved in
     /// ([`reference_into_this_registry`]).
     region: String,
     namespace: String,
@@ -215,6 +215,16 @@ impl PullRegistries {
                 engine,
             ),
         }
+    }
+
+    /// The Region of the registry Amazon ECR serves at `authority`, where it serves one
+    /// — that registry's own reading of the question, taken through the same plane the
+    /// pull is decided through — and `None` for an address serving no ONE registry.
+    ///
+    /// It is what says which registry a reference written on a PUBLISHED address names
+    /// ([`reference_into_this_registry`]).
+    fn registry_region_served_at(&self, authority: &str) -> Option<String> {
+        self.private.registry_region_served_at(authority)
     }
 
     /// Whether the gallery this emulator serves was ASSIGNED `registry_alias`, which
@@ -552,10 +562,16 @@ fn attempt(
 /// well: rewriting it would turn a pull from the gallery into a pull of the
 /// same-named path from the private registry.
 ///
-/// One address serves every Region's registry, so such a reference names no Region of
-/// its own: the Region is the CLUSTER's, which is the Region its node's kubelet pulls
-/// in. The host is composed by Amazon ECR's own composer of its published spelling,
-/// the inverse of the walk that registry resolves the rewritten reference by.
+/// WHICH registry such an address names is Amazon ECR's to say, and it says it off
+/// the address: the authority it published for a repository serves ONE registry
+/// ([`PullRegistries::registry_region_served_at`]), so a reference carrying it is
+/// resolved in THAT registry's Region — a repository of another Region's registry is
+/// not the same-named repository of the one the cluster happens to run in. An address
+/// serving no ONE registry — this emulator's own front door, which answers for every
+/// registry it holds — names no Region of its own, and then the Region is the
+/// CLUSTER's, which is the Region its node's kubelet pulls in. The host is composed by
+/// Amazon ECR's own composer of its published spelling, the inverse of the walk that
+/// registry resolves the rewritten reference by.
 fn reference_into_this_registry<'image>(
     registries: &PullRegistries,
     image: &'image str,
@@ -572,9 +588,12 @@ fn reference_into_this_registry<'image>(
     {
         return ::std::borrow::Cow::Borrowed(image);
     }
+    let addressed_region = registries
+        .registry_region_served_at(authority)
+        .unwrap_or_else(|| region.to_string());
     ::std::borrow::Cow::Owned(format!(
         "{}/{path}",
-        ecr_store::registry_host(ecr_store::registry_id(), region)
+        ecr_store::registry_host(ecr_store::registry_id(), &addressed_region)
     ))
 }
 

@@ -210,7 +210,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the store's own lookup, so a rule is found by either spelling of its prefix —
         // "there is always an assumed / applied to the end of the prefix" — exactly as the
         // describe, update and delete of the same record resolve it.
-        let Some(rule) = store.pull_through_cache_rule(&input.ecr_repository_prefix) else {
+        let Some(rule) = store.pull_through_cache_rule(
+            &crate::state::request_region(ctx.parts()),
+            &input.ecr_repository_prefix,
+        ) else {
             return Err(
                 ValidatePullThroughCacheRuleErrorModeled::PullThroughCacheRuleNotFoundException(
                     PullThroughCacheRuleNotFoundException {

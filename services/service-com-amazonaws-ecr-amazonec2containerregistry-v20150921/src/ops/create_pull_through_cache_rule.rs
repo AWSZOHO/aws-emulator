@@ -353,8 +353,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let prefix = input.ecr_repository_prefix;
-        // One rule per prefix, whichever way its trailing slash is written.
-        let key = crate::state::normalize_prefix(&prefix);
+        // One rule per prefix OF THIS REGION'S REGISTRY, whichever way its trailing slash is
+        // written: a rule belongs to the registry it is created in, so the same prefix is free
+        // in every other Region ([`crate::state::cache_rule_key`]).
+        let region = crate::state::request_region(ctx.parts());
+        let key = crate::state::cache_rule_key(&region, &prefix);
         let mut store = state.lock();
 
         if store.pull_through_cache_rules.contains_key(&key) {

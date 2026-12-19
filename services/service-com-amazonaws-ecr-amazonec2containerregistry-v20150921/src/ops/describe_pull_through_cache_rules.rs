@@ -201,6 +201,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )?;
 
         let store = state.lock();
+        // The registry the read addresses: a rule belongs to the registry it was created in, so
+        // a read made through one Region's endpoint reports that Region's rules and no others
+        // ([`crate::state::cache_rules_in`]).
+        let region = crate::state::request_region(ctx.parts());
 
         // Every requested prefix must name a rule: ECR refuses the whole call rather
         // than reporting only the ones it could find. A prefix is looked up whichever
@@ -211,7 +215,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // boundary, so it cannot reach this handler.
         let mut wanted: ::std::collections::BTreeSet<String> = ::std::collections::BTreeSet::new();
         for prefix in input.ecr_repository_prefixes.unwrap_or_default() {
-            if store.pull_through_cache_rule(&prefix).is_none() {
+            if store.pull_through_cache_rule(&region, &prefix).is_none() {
                 return Err(
                     DescribePullThroughCacheRulesErrorModeled::PullThroughCacheRuleNotFoundException(
                         PullThroughCacheRuleNotFoundException {
@@ -226,8 +230,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             wanted.insert(crate::state::normalize_prefix(&prefix));
         }
 
-        // Keyed by the normalised prefix, which is the order the store holds the rules
-        // in, so a page boundary means the same thing on the next call.
+        // Read through the store's own reading of "that Region's rules"
+        // ([`crate::state::cache_rules_in`]), in the prefix order it holds them in, which is the
+        // order a page boundary means the same thing in on the next call.
         //
         // `upstreamRegistry` is left out of what this read reports, for every rule and
         // whether or not the create was given one: the recorded corpus shows this
@@ -235,17 +240,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // value stays on the record for the create that echoed it and this read reports
         // the rest. Everything else is the stored record as it stands.
         let candidates: Vec<(String, PullThroughCacheRule)> = store
-            .pull_through_cache_rules
-            .iter()
-            .filter(|(key, _)| wanted.is_empty() || wanted.contains(key.as_str()))
-            .map(|(key, rule)| {
-                (
-                    key.clone(),
-                    PullThroughCacheRule {
-                        upstream_registry: None,
-                        ..rule.clone()
-                    },
-                )
+            .cache_rules_in(&region)
+            .filter_map(|rule| {
+                let prefix =
+                    crate::state::normalize_prefix(rule.ecr_repository_prefix.as_deref()?);
+                (wanted.is_empty() || wanted.contains(prefix.as_str())).then(|| {
+                    (
+                        prefix,
+                        PullThroughCacheRule {
+                            upstream_registry: None,
+                            ..rule.clone()
+                        },
+                    )
+                })
             })
             .collect();
 
