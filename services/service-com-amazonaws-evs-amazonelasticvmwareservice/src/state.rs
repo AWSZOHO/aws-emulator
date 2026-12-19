@@ -1409,6 +1409,26 @@ impl StoredHost {
         self.pending = None;
     }
 
+    /// Whether this record is still a host whose removal from the environment has NOT
+    /// started — the host counterpart of [`StoredConnector::is_live`], and the same line.
+    ///
+    /// A `DELETING` host is being removed from the environment and a `DELETED` one is
+    /// gone, so neither is a host a removal can be started for a second time ("The
+    /// resource might not be specified correctly, or it may have a `state` of `DELETED`",
+    /// `ResourceNotFoundException` doc). The other `HostState` values are live — the ESX
+    /// host is being built (`CREATING`), reconfigured (`UPDATING`), joined to the
+    /// environment (`CREATED`) or concluded without joining it (`CREATE_FAILED`,
+    /// `UPDATE_FAILED`).
+    ///
+    /// Stated once, on the record, so the delete that starts the removal and every other
+    /// reading of a host's lifecycle share ONE definition of the line: a `HostState` moved
+    /// to either side of it moves for all of them. The narrower line — which records this
+    /// service is FINISHED with, and so no longer OCCUPY their environment — is
+    /// [`FinishedRecord::is_finished`], `DELETED` alone.
+    pub fn is_live(&self) -> bool {
+        self.state != HOST_DELETING && self.state != HOST_DELETED
+    }
+
     /// This host as the modelled `Host` shape.
     ///
     /// `ec2InstanceId` and `networkInterfaces` are reported from the EC2 resources the

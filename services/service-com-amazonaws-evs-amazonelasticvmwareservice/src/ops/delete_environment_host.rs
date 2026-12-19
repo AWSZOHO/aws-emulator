@@ -253,10 +253,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // `@idempotent`: a host that is already DELETING or DELETED is reported as it
+        // `@idempotent`: a host whose removal has already started is reported as it
         // stands, so a repeated call neither restarts the removal nor moves `modifiedAt`.
-        let already_going_away =
-            host.state == crate::state::HOST_DELETING || host.state == crate::state::HOST_DELETED;
+        //
+        // "Already going away" is exactly the negation of the predicate the state module
+        // single-homes ([`crate::state::StoredHost::is_live`]), the host counterpart of
+        // the one the sibling child-record delete asks: asking it here keeps this delete
+        // and every other reading of a host's lifecycle on ONE definition of the line, so
+        // a `HostState` moved to either side of it moves for all of them.
+        let already_going_away = !host.is_live();
 
         // Removing the ESX host from the environment has started but is not finished: the
         // host is DELETING and the clock owes it DELETED. The EC2 instance the host IS is
