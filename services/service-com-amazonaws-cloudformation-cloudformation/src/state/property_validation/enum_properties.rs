@@ -257,6 +257,81 @@ pub const BEDROCK_FLOW_NODE_TYPE_VALUES: &[&str] = &[
     "LoopController",
 ];
 
+/// The `enum` the registry schema of `AWS::MediaLive::CloudWatchAlarmTemplate` states for the
+/// comparison the generated alarm makes, in the order that schema states them — which is also the
+/// order a refusal lists the set back in.
+///
+/// These are the values of AWS Elemental MediaLive's own
+/// `CloudWatchAlarmTemplateComparisonOperator` (`smithy_query(query="shape",
+/// shape="CloudWatchAlarmTemplateComparisonOperator")` of the
+/// `com-amazonaws-medialive-medialive` model: "The comparison operator used to compare the
+/// specified statistic and the threshold"), in that enum's declaration order.
+pub const MEDIALIVE_ALARM_COMPARISON_OPERATOR_VALUES: &[&str] = &[
+    "GreaterThanOrEqualToThreshold",
+    "GreaterThanThreshold",
+    "LessThanThreshold",
+    "LessThanOrEqualToThreshold",
+];
+
+/// The `enum` that schema states for the statistic the alarm compares: MediaLive's own
+/// `CloudWatchAlarmTemplateStatistic` ("The statistic to apply to the alarm's metric data"), in
+/// that enum's declaration order.
+pub const MEDIALIVE_ALARM_STATISTIC_VALUES: &[&str] =
+    &["SampleCount", "Average", "Sum", "Minimum", "Maximum"];
+
+/// The `enum` that schema states for the kind of resource the alarms are generated for:
+/// MediaLive's own `CloudWatchAlarmTemplateTargetResourceType` ("The resource type this template
+/// should dynamically generate cloudwatch metric alarms for"), in that enum's declaration order.
+pub const MEDIALIVE_ALARM_TARGET_RESOURCE_TYPE_VALUES: &[&str] = &[
+    "CLOUDFRONT_DISTRIBUTION",
+    "MEDIALIVE_MULTIPLEX",
+    "MEDIALIVE_CHANNEL",
+    "MEDIALIVE_INPUT_DEVICE",
+    "MEDIAPACKAGE_CHANNEL",
+    "MEDIAPACKAGE_ORIGIN_ENDPOINT",
+    "MEDIACONNECT_FLOW",
+    "S3_BUCKET",
+    "MEDIATAILOR_PLAYBACK_CONFIGURATION",
+    "ELEMENTAL_INFERENCE_FEED",
+];
+
+/// The `enum` that schema states for how the alarm treats missing data points: MediaLive's own
+/// `CloudWatchAlarmTemplateTreatMissingData` ("Specifies how missing data points are treated when
+/// evaluating the alarm's condition"), in that enum's declaration order.
+pub const MEDIALIVE_ALARM_TREAT_MISSING_DATA_VALUES: &[&str] =
+    &["notBreaching", "breaching", "ignore", "missing"];
+
+/// The `enum` the registry schema of `AWS::MediaLive::EventBridgeRuleTemplate` states for the
+/// kind of event the rule matches: MediaLive's own `EventBridgeRuleTemplateEventType` ("The type
+/// of event to match with the rule"), in that enum's declaration order.
+pub const MEDIALIVE_RULE_TEMPLATE_EVENT_TYPE_VALUES: &[&str] = &[
+    "MEDIALIVE_MULTIPLEX_ALERT",
+    "MEDIALIVE_MULTIPLEX_STATE_CHANGE",
+    "MEDIALIVE_CHANNEL_ALERT",
+    "MEDIALIVE_CHANNEL_INPUT_CHANGE",
+    "MEDIALIVE_CHANNEL_STATE_CHANGE",
+    "MEDIAPACKAGE_INPUT_NOTIFICATION",
+    "MEDIAPACKAGE_KEY_PROVIDER_NOTIFICATION",
+    "MEDIAPACKAGE_HARVEST_JOB_NOTIFICATION",
+    "SIGNAL_MAP_ACTIVE_ALARM",
+    "MEDIACONNECT_ALERT",
+    "MEDIACONNECT_SOURCE_HEALTH",
+    "MEDIACONNECT_OUTPUT_HEALTH",
+    "MEDIACONNECT_FLOW_STATUS_CHANGE",
+];
+
+/// The two `enum`s the registry schema of `AWS::MediaLive::SdiSource` states: MediaLive's own
+/// `SdiSourceMode` ("the mode for handling the quad-link signal") and `SdiSourceType` (a
+/// single-link or one part of a quad-link source), each in that enum's declaration order.
+pub const MEDIALIVE_SDI_SOURCE_MODE_VALUES: &[&str] = &["QUADRANT", "INTERLEAVE"];
+/// See [`MEDIALIVE_SDI_SOURCE_MODE_VALUES`].
+pub const MEDIALIVE_SDI_SOURCE_TYPE_VALUES: &[&str] = &["SINGLE", "QUAD"];
+
+/// The `enum` the registry schema of `AWS::MediaLive::Cluster` states for the kind of cluster:
+/// MediaLive's own `ClusterType`, whose one value is the on-premises estate MediaLive Anywhere
+/// runs channels on.
+pub const MEDIALIVE_CLUSTER_TYPE_VALUES: &[&str] = &["ON_PREMISES"];
+
 /// The properties this stage knows a schema-stated value set of.
 ///
 /// Source for each row: the `enum` the resource type's REGISTRY SCHEMA states for the
@@ -320,7 +395,11 @@ pub const BEDROCK_FLOW_NODE_TYPE_VALUES: &[&str] = &[
 /// — what each index projects, what the table's stream captures, the encryption type its
 /// specification asks for, the precision its Kinesis destination stamps records with, the format
 /// and the compression an import reads its source in, and which keys its Contributor Insights
-/// reports on.
+/// reports on. The last rows are the AWS Elemental MediaLive group, each a property of the
+/// resource itself: an alarm template's `ComparisonOperator`, `Statistic`, `TargetResourceType`
+/// and `TreatMissingData` ([`MEDIALIVE_ALARM_COMPARISON_OPERATOR_VALUES`] and the sets beside
+/// it), a rule template's `EventType`, an SDI source's `Mode` and `Type`, and a cluster's
+/// `ClusterType`.
 pub const ENUM_PROPERTIES: &[EnumProperty] = &[
     // The Transfer Acceleration state an `AWS::S3::Bucket` is put in, which its schema states
     // as an `enum` on the one member its `AccelerateConfiguration` publishes
@@ -484,6 +563,55 @@ pub const ENUM_PROPERTIES: &[EnumProperty] = &[
         resource_type: crate::state::template::MEDIAPACKAGEV2_ORIGIN_ENDPOINT,
         property: &["StreamNameOutputMode"],
         values: MEDIAPACKAGEV2_STREAM_NAME_OUTPUT_MODE_VALUES,
+    },
+    // The AWS Elemental MediaLive group: the four `enum` properties an
+    // `AWS::MediaLive::CloudWatchAlarmTemplate` publishes — the comparison the alarm makes, the
+    // statistic it compares, the kind of resource it is generated for and how it treats missing
+    // data — the kind of event an `AWS::MediaLive::EventBridgeRuleTemplate` matches, the two an
+    // `AWS::MediaLive::SdiSource` is created as, and the kind of cluster an
+    // `AWS::MediaLive::Cluster` is. Each is a value no handler of its type could be given outside
+    // the set its schema states, so the schema validation refuses it before anything is asked of
+    // MediaLive — which is what fails the RESOURCE and rolls the stack back rather than refusing
+    // the whole template or leaving a template that service would have refused.
+    EnumProperty {
+        resource_type: crate::state::provisioning::medialive_resources::MEDIALIVE_CLOUDWATCH_ALARM_TEMPLATE,
+        property: &["ComparisonOperator"],
+        values: MEDIALIVE_ALARM_COMPARISON_OPERATOR_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::medialive_resources::MEDIALIVE_CLOUDWATCH_ALARM_TEMPLATE,
+        property: &["Statistic"],
+        values: MEDIALIVE_ALARM_STATISTIC_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::medialive_resources::MEDIALIVE_CLOUDWATCH_ALARM_TEMPLATE,
+        property: &["TargetResourceType"],
+        values: MEDIALIVE_ALARM_TARGET_RESOURCE_TYPE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::medialive_resources::MEDIALIVE_CLOUDWATCH_ALARM_TEMPLATE,
+        property: &["TreatMissingData"],
+        values: MEDIALIVE_ALARM_TREAT_MISSING_DATA_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::medialive_resources::MEDIALIVE_EVENTBRIDGE_RULE_TEMPLATE,
+        property: &["EventType"],
+        values: MEDIALIVE_RULE_TEMPLATE_EVENT_TYPE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::medialive_resources::MEDIALIVE_SDI_SOURCE,
+        property: &["Mode"],
+        values: MEDIALIVE_SDI_SOURCE_MODE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::medialive_resources::MEDIALIVE_SDI_SOURCE,
+        property: &["Type"],
+        values: MEDIALIVE_SDI_SOURCE_TYPE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::medialive_resources::MEDIALIVE_CLUSTER,
+        property: &["ClusterType"],
+        values: MEDIALIVE_CLUSTER_TYPE_VALUES,
     },
     // The two `enum` properties of an `AWS::Kinesis::Stream`: how the stream spreads a record
     // over its shards, and the capacity mode the stream is opened in — the latter nested one

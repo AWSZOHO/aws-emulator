@@ -3039,6 +3039,26 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             // need to be unique", so neither name is an identity at all.
             | GAMELIFT_ALIAS
             | GAMELIFT_FLEET
+            // The nine `AWS::MediaLive::*` types whose own update takes a new `name` are in
+            // that position too: each resource is identified by the id MediaLive minted for it,
+            // and `UpdateNetwork`, `UpdateCluster`, `UpdateChannelPlacementGroup`,
+            // `UpdateSdiSource`, `UpdateInput`, `UpdateChannel`,
+            // `UpdateCloudWatchAlarmTemplate`, `UpdateEventBridgeRuleTemplate` and
+            // `StartUpdateSignalMap` each take that id together with a new `name`. Renaming one
+            // is a modification of the resource, not a recreation. (The two GROUPS are NOT among
+            // them: `UpdateCloudWatchAlarmTemplateGroup` and
+            // `UpdateEventBridgeRuleTemplateGroup` take a group's description and nothing else,
+            // so a declaration that renames one asks for a group this stack can only make by
+            // creating it.)
+            | crate::state::provisioning::medialive_resources::MEDIALIVE_NETWORK
+            | crate::state::provisioning::medialive_resources::MEDIALIVE_CLUSTER
+            | crate::state::provisioning::medialive_resources::MEDIALIVE_CHANNEL_PLACEMENT_GROUP
+            | crate::state::provisioning::medialive_resources::MEDIALIVE_SDI_SOURCE
+            | crate::state::provisioning::medialive_resources::MEDIALIVE_INPUT
+            | crate::state::provisioning::medialive_resources::MEDIALIVE_CHANNEL
+            | crate::state::provisioning::medialive_resources::MEDIALIVE_CLOUDWATCH_ALARM_TEMPLATE
+            | crate::state::provisioning::medialive_resources::MEDIALIVE_EVENTBRIDGE_RULE_TEMPLATE
+            | crate::state::provisioning::medialive_resources::MEDIALIVE_SIGNAL_MAP
             // The two AWS Direct Connect types are in that position too: each resource is
             // identified by the id that service minted for it, and `UpdateDirectConnectGateway`
             // takes that `directConnectGatewayId` with a new required

@@ -463,6 +463,11 @@ pub(super) mod logs_resources;
 /// jobs run in, the job template they are created from and the preset an output is written
 /// with: created in AWS Elemental MediaConvert itself ([`mediaconvert_resources`]).
 mod mediaconvert_resources;
+/// The eleven `AWS::MediaLive::*` types a live-video estate is declared with — the two monitoring
+/// template families and the signal map over them, the MediaLive Anywhere network, cluster and
+/// channel placement group, the SDI source, and the INPUT and CHANNEL a live-video workflow is
+/// made of: created in AWS Elemental MediaLive itself ([`medialive_resources`]).
+pub(in crate::state) mod medialive_resources;
 /// `AWS::CloudFormation::Stack`: the NESTED STACK a stack declares, created in
 /// CloudFormation itself ([`nested_stack`]).
 mod nested_stack;

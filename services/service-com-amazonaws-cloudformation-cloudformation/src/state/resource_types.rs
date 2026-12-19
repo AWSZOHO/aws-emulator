@@ -1205,9 +1205,23 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::MediaConvert::JobTemplate",
     "AWS::MediaConvert::Preset",
     "AWS::MediaConvert::Queue",
-    "AWS::MediaLive::Channel",
-    "AWS::MediaLive::Input",
+    // Eleven of the MediaLive types are created in the owning service
+    // (`super::provisioning::medialive_resources`): the two monitoring template families and the
+    // signal map over them, the MediaLive Anywhere network, cluster and channel placement group,
+    // the SDI source an SDI input reads, and the INPUT and the CHANNEL a live-video workflow is
+    // made of.
+    crate::state::provisioning::medialive_resources::MEDIALIVE_CHANNEL,
+    crate::state::provisioning::medialive_resources::MEDIALIVE_CHANNEL_PLACEMENT_GROUP,
+    crate::state::provisioning::medialive_resources::MEDIALIVE_CLOUDWATCH_ALARM_TEMPLATE,
+    crate::state::provisioning::medialive_resources::MEDIALIVE_CLOUDWATCH_ALARM_TEMPLATE_GROUP,
+    crate::state::provisioning::medialive_resources::MEDIALIVE_CLUSTER,
+    crate::state::provisioning::medialive_resources::MEDIALIVE_EVENTBRIDGE_RULE_TEMPLATE,
+    crate::state::provisioning::medialive_resources::MEDIALIVE_EVENTBRIDGE_RULE_TEMPLATE_GROUP,
+    crate::state::provisioning::medialive_resources::MEDIALIVE_INPUT,
     "AWS::MediaLive::InputSecurityGroup",
+    crate::state::provisioning::medialive_resources::MEDIALIVE_NETWORK,
+    crate::state::provisioning::medialive_resources::MEDIALIVE_SDI_SOURCE,
+    crate::state::provisioning::medialive_resources::MEDIALIVE_SIGNAL_MAP,
     "AWS::MediaPackage::Channel",
     "AWS::MediaPackage::OriginEndpoint",
     // AWS Elemental MediaPackage v2. All five are created in the owning service

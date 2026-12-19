@@ -426,6 +426,14 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // key takes (`UpdateAccessKey$AccessKeyId`, `DeleteAccessKey$AccessKeyId`) and what
         // a client signs requests with, so the identifier in force is the one IAM minted.
         || resource_type == IAM_ACCESS_KEY
+        // Every `AWS::MediaLive::*` type this emulator provisions is one more: each MediaLive
+        // create takes the resource's `Name` and no identifier at all and answers the `id` that
+        // service assigned together with the ARN built around it, and that id is what the type's
+        // `Ref` returns and what every later call of that service on the resource takes
+        // (`DescribeInput$InputId`, `DescribeNetwork$NetworkId`,
+        // `GetCloudWatchAlarmTemplate$Identifier`). The `Name` a declaration states is only what
+        // the resource is CALLED, and no naming rule here could compute the id.
+        || crate::state::provisioning::medialive_resources::kind_of(resource_type).is_some()
         // An IAM managed policy is one more: "Ref returns the ARN of the managed policy",
         // the handle every IAM operation on one takes (`GetPolicy$PolicyArn`,
         // `AttachRolePolicy$PolicyArn`), and `CreatePolicy` is what answers it — built from

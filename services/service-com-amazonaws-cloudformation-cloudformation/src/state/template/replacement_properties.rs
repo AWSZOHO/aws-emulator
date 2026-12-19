@@ -353,6 +353,37 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // and a preset's are; every other property of the three is a member of that type's own
         // update.)
         MEDIACONVERT_QUEUE => &["PricingPlan"],
+        // A MediaLive CLUSTER keeps the kind of cluster it is and the role its instances assume:
+        // `clusterType` and `instanceRoleArn` are members of `CreateCluster` and of no member of
+        // `UpdateCluster` — which takes a cluster's name and network settings and nothing else
+        // (`smithy_query(query="operation",operation="CreateCluster,UpdateCluster")`) — so a
+        // declaration restating one asks for a different cluster, which CloudFormation replaces.
+        crate::state::provisioning::medialive_resources::MEDIALIVE_CLUSTER => {
+            &["ClusterType", "InstanceRoleArn"]
+        }
+        // A CHANNEL PLACEMENT GROUP keeps the cluster it was created in: that cluster is the
+        // `@httpLabel` of every call on the group, so a declaration naming another cluster
+        // describes a group in that cluster rather than this one.
+        crate::state::provisioning::medialive_resources::MEDIALIVE_CHANNEL_PLACEMENT_GROUP => {
+            &["ClusterId"]
+        }
+        // An INPUT keeps what it was made as: the kind of input it is, the VPC it answers in and
+        // whether it is reached on premises are members of `CreateInput` and of no member of
+        // `UpdateInput` — which takes an input's destinations, devices, security groups, flows,
+        // name, role, sources and transport settings and none of those three
+        // (`smithy_query(query="operation",operation="CreateInput,UpdateInput")`) — so a
+        // declaration restating one of them asks for a DIFFERENT input.
+        crate::state::provisioning::medialive_resources::MEDIALIVE_INPUT => {
+            &["InputNetworkLocation", "Type", "Vpc"]
+        }
+        // A CHANNEL keeps the class it was made in and the VPC it egresses through: `channelClass`
+        // and `vpc` are members of `CreateChannel` and of no member of `UpdateChannel` — the class
+        // is changed by that service's own `UpdateChannelClass`, and a channel's VPC placement is
+        // not changed at all (`smithy_query(query="operation",operation="CreateChannel,\
+        // UpdateChannel")`) — so a declaration restating one of them asks for a DIFFERENT channel.
+        crate::state::provisioning::medialive_resources::MEDIALIVE_CHANNEL => {
+            &["ChannelClass", "Vpc"]
+        }
         // An Amazon EFS FILE SYSTEM keeps what it was made with: the zone a One Zone file
         // system lives in, whether it is encrypted and under which key, and its performance
         // mode are members of `CreateFileSystem` and of no member of `UpdateFileSystem` —

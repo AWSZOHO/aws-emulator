@@ -358,6 +358,18 @@ impl Owner {
             Self::MediaConvert(kind) => {
                 mediaconvert_resources::create(ctx, region, kind, resource, propagated).await
             }
+            // Every MediaLive type here is taggable: each publishes a `Tags` property and its
+            // create takes that map, so the resource carries the tags CloudFormation gives it
+            // beside its own — less the reserved namespace, which that service refuses on every
+            // call that takes a tag.
+            Self::MediaLive(kind) => {
+                // Boxed, as the catalogue's own arms are: the enclosing future then holds one
+                // pointer instead of this arm's whole state.
+                Box::pin(medialive_resources::create(
+                    ctx, region, kind, resource, propagated,
+                ))
+                .await
+            }
             // A patch baseline IS taggable: its `Tags` property is the tag list
             // `CreatePatchBaseline` takes, so it carries the tags CloudFormation gives the
             // resource beside its own ([`ssm_patch_baseline::create`], which also registers
@@ -670,6 +682,19 @@ impl Owner {
             // answers, and none of the three shapes publishes a state a brand-new one is still
             // coming up in ([`mediaconvert_resources::ready`]).
             Self::MediaConvert(_) => Ok(mediaconvert_resources::ready()),
+            // A network, a cluster and a channel placement group each come up in a state they
+            // are not yet usable in, which that arm waits out; the monitoring templates, their
+            // groups, a signal map, an SDI source and an input each exist the moment their own
+            // create answers ([`medialive_resources::readiness`]).
+            Self::MediaLive(kind) => {
+                Box::pin(medialive_resources::readiness(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Each of the three Studio resources is answered `Pending` — a domain in that status
             // admits no member, and neither member can be launched — so that arm asks until
             // SageMaker reports it `InService` ([`sagemaker_studio::readiness`]).
@@ -812,6 +837,19 @@ impl Owner {
             // created them under and the ARN their own create answered with, so there is
             // nothing left to read once one is up.
             Self::MediaConvert(_) => Ok(BTreeMap::new()),
+            // Each MediaLive create answers the id that service minted and the ARN built around
+            // it; a type whose resource comes up through a transient state has the LIFECYCLE
+            // value it publishes read again once that service reports the resource settled
+            // ([`medialive_resources::ready_attributes`]).
+            Self::MediaLive(kind) => {
+                Box::pin(medialive_resources::ready_attributes(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // A Studio DOMAIN publishes the ARN and the Studio URL its own create answered
             // with, and a user profile its own ARN; a SPACE's address is no member of
             // `CreateSpace`'s answer at all, so that one is read off the space SageMaker now
@@ -1179,6 +1217,19 @@ impl Owner {
             // as they answer, so there is nothing to wait for
             // ([`mediaconvert_resources::removal`]).
             Self::MediaConvert(_) => Ok(mediaconvert_resources::removal()),
+            // A cluster and a channel placement group are each deleted ASYNCHRONOUSLY, and a
+            // cluster still holding a group that has not reached its terminal state refuses its
+            // own delete, so that arm holds the removal open until MediaLive no longer reports
+            // the resource ([`medialive_resources::removal`]).
+            Self::MediaLive(kind) => {
+                Box::pin(medialive_resources::removal(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Every Studio delete is asynchronous: SageMaker reports the resource `Deleting` and
             // goes on answering reads of it until the removal is through, so that arm asks until
             // that service no longer holds it ([`sagemaker_studio::removal`]).
@@ -1533,6 +1584,15 @@ impl Owner {
             Self::MediaConvert(kind) => {
                 mediaconvert_resources::update(ctx, region, kind, resource, declared).await
             }
+            // MediaLive publishes one update per type, each addressing the resource by the id it
+            // minted and taking the members that CAN change on the resource that exists
+            // ([`medialive_resources::update`]).
+            Self::MediaLive(kind) => {
+                Box::pin(medialive_resources::update(
+                    ctx, region, kind, resource, declared,
+                ))
+                .await
+            }
             // No Studio type is changed in place by an arm here yet: `UpdateDomain`,
             // `UpdateUserProfile` and `UpdateSpace` are each still one of this emulator's stubs,
             // so there is no call that could apply a changed declaration to the resource that
@@ -1873,6 +1933,11 @@ impl Owner {
             // reconciled by no arm here yet ([`Provisioner::retag`]'s own default), so nothing
             // is asked about them.
             Self::MediaConvert(_) => Ok(()),
+            // The tag map each MediaLive create takes applies to the resource that call creates
+            // and to no resource that already exists, exactly as the MediaConvert arm above
+            // records: the set a resource a stack created carries is the declared one, and a
+            // later deployment that restates it changes nothing about the resource.
+            Self::MediaLive(_) => Ok(()),
             // The tags of a Studio domain, user profile or space that already exists are
             // reconciled by no arm here yet — each create's tag list applies to the resource it
             // created, and that service's `AddTags`/`DeleteTags` are not asked here — so nothing
@@ -2168,6 +2233,12 @@ impl Owner {
             Self::MediaConvert(kind) => {
                 mediaconvert_resources::delete(ctx, region, kind, resource).await
             }
+            // MediaLive takes no snapshot of any of the eleven resources on the way out either:
+            // there is no such call, so a `Snapshot` deletion policy on one of them deletes the
+            // resource with no snapshot invented for it ([`medialive_resources::delete`]).
+            Self::MediaLive(kind) => {
+                Box::pin(medialive_resources::delete(ctx, region, kind, resource)).await
+            }
             // SageMaker takes no snapshot of a Studio domain, a user profile or a space on the
             // way out: there is no such call, so a `Snapshot` deletion policy on one of them
             // deletes the resource with no snapshot invented for it
@@ -2404,6 +2475,12 @@ impl Owner {
             // the declaration would report drift that is not there. This arm reads nothing back,
             // so no one's configuration is guessed at.
             Self::MediaConvert(_) => return Ok(ActualConfiguration::Unchecked),
+            // No MediaLive type here reports a configuration of its own to compare yet: every
+            // read of one answers the members that service applied beside the ones the
+            // declaration stated — the pools it normalised, the state it put the resource in —
+            // so comparing a read against the declaration would report drift that is not there.
+            // This arm reads nothing back, so no one's configuration is guessed at.
+            Self::MediaLive(_) => return Ok(ActualConfiguration::Unchecked),
             // Each Studio type's description answers the create's own members under those same
             // names, so the read IS the configuration ([`sagemaker_studio::actual_configuration`]).
             Self::SageMakerStudio(kind) => {
@@ -2546,6 +2623,8 @@ impl Owner {
             Self::Athena(kind) => athena_resources::handler_message(kind, code, message),
             // And so does AWS Elemental MediaConvert's.
             Self::MediaConvert(_) => message.to_string(),
+            // MediaLive's resource providers report that service's own message as it came.
+            Self::MediaLive(_) => message.to_string(),
             // And so does AWS Systems Manager's patch-baseline provider.
             Self::SsmPatchBaseline => message.to_string(),
             // And so do Amazon EFS's three providers.
@@ -2951,6 +3030,12 @@ pub(in crate::state) enum Owner {
     /// created from, and the preset an output is written with. Which of them it is travels with
     /// the owner, as it does for the types above.
     MediaConvert(mediaconvert_resources::Kind),
+    /// One of the eleven `AWS::MediaLive::*` types [`medialive_resources`] creates in AWS Elemental
+    /// MediaLive: the two monitoring template families and the signal map over them, the
+    /// MediaLive Anywhere network, cluster and channel placement group, the SDI source, and the
+    /// INPUT and the CHANNEL a live-video workflow is made of. Which of them it is travels with
+    /// the owner, as it does for the types above.
+    MediaLive(medialive_resources::Kind),
     /// `AWS::SSM::PatchBaseline`, whose arms are [`ssm_patch_baseline`]'s: the patch baseline
     /// Systems Manager mints for the resource, together with the patch groups the declaration
     /// registers it for.
@@ -3124,6 +3209,9 @@ pub(in crate::state) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if let Some(kind) = mediaconvert_resources::kind_of(resource_type) {
         return Some(Owner::MediaConvert(kind));
+    }
+    if let Some(kind) = medialive_resources::kind_of(resource_type) {
+        return Some(Owner::MediaLive(kind));
     }
     if resource_type == ssm_patch_baseline::SSM_PATCH_BASELINE {
         return Some(Owner::SsmPatchBaseline);
