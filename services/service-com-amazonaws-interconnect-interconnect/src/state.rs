@@ -1615,9 +1615,6 @@ pub fn connection_absent_message(identifier: &str) -> String {
 /// tagging operations mean by "currently this supports Connection resources").
 pub const ARN_RESOURCE_TYPE: &str = "connection";
 
-/// How many digits an ARN's account-id field has (`[0-9]{12}` in that pattern).
-const ARN_ACCOUNT_ID_DIGITS: usize = 12;
-
 /// The partition every ARN this emulator mints carries.
 ///
 /// `emulator_arn` builds `arn:aws:<service>:<region>:<account>:<resource>`, so `aws`
@@ -1625,10 +1622,13 @@ const ARN_ACCOUNT_ID_DIGITS: usize = 12;
 /// `aws[a-z-]*` pattern lets a caller SEND any partition.
 pub const ARN_PARTITION: &str = "aws";
 
-/// Whether `field` is the account field of an `AmazonResourceName`: the twelve digits
-/// an AWS account id has, which is what this service's ARN pattern writes there.
-fn is_arn_account_field(field: &str) -> bool {
-    field.len() == ARN_ACCOUNT_ID_DIGITS && field.chars().all(|c| c.is_ascii_digit())
+/// Whether `field` is the partition field of an `AmazonResourceName`: the member's
+/// pattern writes `aws[a-z-]*` there, so the field is [`ARN_PARTITION`] followed by
+/// lowercase letters and hyphens alone (`aws`, `aws-cn`, `aws-us-gov`).
+fn is_arn_partition_field(field: &str) -> bool {
+    field
+        .strip_prefix(ARN_PARTITION)
+        .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_lowercase() || c == '-'))
 }
 
 /// Every field an Interconnect connection ARN carries.
@@ -1671,36 +1671,32 @@ pub fn connection_arn(region: &str, id: &str) -> String {
 /// connection by its ARN (`TagResource`, `UntagResource`, `ListTagsForResource`)
 /// rather than by its id.
 ///
-/// Parsed from the ARN's six colon-separated fields — `arn`, a partition the
-/// pattern writes `aws[a-z-]*`, this service's [`ARN_NAMESPACE`], a region, a
-/// twelve-digit account and `connection/<id>` — so anything that is not an
-/// Interconnect connection ARN resolves to `None` rather than to some other
-/// service's resource. The id itself is NOT re-checked against
-/// `^(mcc|lmcc)-[a-z0-9]{8}$` here: an id outside it simply matches no stored
-/// connection.
+/// The six colon-separated fields are read by [`::service_common::arn::parse`], the
+/// workspace's one reading of what an ARN is, so this service cannot disagree with
+/// another about the form; what this service adds on top is only what its own member
+/// states — a partition the pattern writes `aws[a-z-]*`
+/// ([`is_arn_partition_field`]), this service's [`ARN_NAMESPACE`] as the vendor, a
+/// non-empty region, a twelve-digit account ([`::service_common::arn::is_account_id`])
+/// and a resource field of `connection/<id>` with a non-empty id — so anything that
+/// is not an Interconnect connection ARN resolves to `None` rather than to some other
+/// service's resource. The resource field carries everything after the fifth colon,
+/// so splitting it at its last `/` is what separates the resource TYPE from the id,
+/// and a resource field carrying any further colon or slash names no connection. The
+/// id itself is NOT re-checked against `^(mcc|lmcc)-[a-z0-9]{8}$` here: an id outside
+/// it simply matches no stored connection.
 pub fn parse_connection_arn(arn: &str) -> Option<ConnectionArn<'_>> {
-    let (qualifier, id) = arn.rsplit_once('/')?;
-    let mut fields = qualifier.split(':');
-    if fields.next() != Some("arn") {
-        return None;
-    }
-    let partition = fields.next().filter(|partition| {
-        partition
-            .strip_prefix("aws")
-            .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_lowercase() || c == '-'))
-    })?;
-    if fields.next() != Some(ARN_NAMESPACE) {
-        return None;
-    }
-    let region = fields.next().filter(|region| !region.is_empty())?;
-    let account = fields.next().filter(|account| is_arn_account_field(account))?;
-    if fields.next() != Some(ARN_RESOURCE_TYPE) || fields.next().is_some() || id.is_empty() {
-        return None;
-    }
-    Some(ConnectionArn {
-        partition,
-        region,
-        account,
+    let fields = ::service_common::arn::parse(arn)?;
+    let (resource_type, id) = fields.resource.rsplit_once('/')?;
+    let names_a_connection = is_arn_partition_field(fields.partition)
+        && fields.vendor == ARN_NAMESPACE
+        && !fields.region.is_empty()
+        && ::service_common::arn::is_account_id(fields.account)
+        && resource_type == ARN_RESOURCE_TYPE
+        && !id.is_empty();
+    names_a_connection.then_some(ConnectionArn {
+        partition: fields.partition,
+        region: fields.region,
+        account: fields.account,
         id,
     })
 }
@@ -1719,7 +1715,7 @@ pub fn not_a_connection_arn_message(arn: &str) -> String {
 
 /// How the ACCOUNT field of an `AmazonResourceName` is named in the refusal of an ARN
 /// that does not address the caller's scope: the twelve-digit account id
-/// ([`is_arn_account_field`]) is an "account ID".
+/// ([`::service_common::arn::is_account_id`]) is an "account ID".
 const ARN_ACCOUNT_FIELD_LABEL: &str = "account ID";
 
 /// How the PARTITION field is named in that same refusal.
