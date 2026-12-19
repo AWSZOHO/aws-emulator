@@ -71,12 +71,12 @@ impl ActionExecutionRecord {
     /// producing action's output rather than this action's declaration.
     ///
     /// `ActionExecutionInput$roleArn` is "the ARN of the IAM service role that PERFORMS the
-    /// declared action[, which] is assumed through the roleArn for the pipeline", so it is
-    /// reported for an action a service role performs — the action's own `roleArn` when it
-    /// declares one, else the pipeline's, which is what the second sentence names — and not
-    /// at all for an action no service role performs
-    /// ([`action_assumes_a_service_role`]), where the pipeline's role would attribute work
-    /// to a role that did not do it.
+    /// declared action[, which] is assumed through the roleArn for the pipeline": the role
+    /// it names is the one the ACTION DECLARES, assumed THROUGH the pipeline's role, so an
+    /// action that declares none has no such role to report and the member is absent —
+    /// reporting the pipeline's role there would name a role the declaration never gave
+    /// the action. The rule a rule execution's own `roleArn` already follows
+    /// ([`rules`]), on the same member of the same kind of record.
     ///
     /// `updatedBy` is the identity of the principal that last changed the run, which is
     /// recorded on the run itself when a caller's own call moved it.
@@ -85,7 +85,6 @@ impl ActionExecutionRecord {
         action_run: &ActionRun,
         stage_name: &str,
         action: &ActionDeclaration,
-        declaration: &PipelineDeclaration,
         pipeline_region: Option<String>,
     ) -> Self {
         let configuration = action.configuration.clone();
@@ -111,12 +110,7 @@ impl ActionExecutionRecord {
                         resolved_configuration(configuration, execution)
                     }),
                 configuration,
-                role_arn: action_assumes_a_service_role(action).then(|| {
-                    action
-                        .role_arn
-                        .clone()
-                        .unwrap_or_else(|| declaration.role_arn.clone())
-                }),
+                role_arn: action.role_arn.clone(),
                 region: action.region.clone().or(pipeline_region),
                 // `ActionExecutionInput$inputArtifacts` is "details of input artifacts of
                 // the action that correspond to the action execution": the list belongs
@@ -190,21 +184,6 @@ pub(super) fn unreported_action_status(execution: &PipelineExecutionRecord) -> &
         true => ACTION_STATUS_ABANDONED,
         false => ACTION_STATUS_IN_PROGRESS,
     }
-}
-
-/// Whether `action`'s work is performed by an IAM SERVICE ROLE this service assumes, which
-/// is what `ActionExecutionInput$roleArn` names ("the ARN of the IAM service role that
-/// performs the declared action").
-///
-/// Every category the model declares (`smithy_query query="shape" shape="ActionCategory"`:
-/// `Source`, `Build`, `Deploy`, `Test`, `Invoke`, `Approval`, `Compute`) is work this
-/// service, or a provider it calls on the pipeline's behalf, performs under a role — except
-/// `Approval`, which is performed by the PRINCIPAL that answers it (`PutApprovalResult`
-/// records that principal as the run's `lastUpdatedBy`, and nothing assumes a role to hold
-/// a stage open). An approval therefore has no performing role to name, and naming the
-/// pipeline's would attribute the decision to a role that did not make it.
-pub fn action_assumes_a_service_role(action: &ActionDeclaration) -> bool {
-    action.action_type_id.category != driver::CATEGORY_APPROVAL
 }
 
 /// What an action's run produced, or `None` while it has produced nothing.

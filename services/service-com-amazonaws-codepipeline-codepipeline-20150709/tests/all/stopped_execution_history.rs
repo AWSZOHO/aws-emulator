@@ -7,12 +7,13 @@
 //! The rule under test: an `ActionExecutionDetail` projects what the run it reports HOLDS,
 //! and a stop takes none of it away — so the action that had already finished its work
 //! reports its input (the action type it ran, the configuration its declaration carries and
-//! that configuration resolved, the service role that performed it and the Region it ran
-//! in) together with everything its work produced (the artifact it wrote into the
-//! pipeline's artifact store, the provider's own id and summary for the external run, and
-//! the variables it published), while the action the stop abandoned reports the members ITS
-//! run holds and no others: an approval performs no work under a service role and produced
-//! no artifact, so it names no role and its output lists are empty rather than absent.
+//! that configuration resolved, and the Region it ran in) together with everything its work
+//! produced (the artifact it wrote into the pipeline's artifact store, the provider's own id
+//! and summary for the external run, and the variables it published), while the action the
+//! stop abandoned reports the members ITS run holds and no others: an approval produced no
+//! artifact, so its output lists are empty rather than absent. Neither names a service role,
+//! because `ActionExecutionInput$roleArn` is the role the ACTION's own declaration gave it
+//! and neither of these declares one.
 //!
 //! So a client reading the history of a stopped execution can still find what the source
 //! action resolved to — the object version it picked up and the variables it exported
@@ -84,9 +85,9 @@ struct Row {
 /// Source: `ActionExecutionInput` and `ActionExecutionOutput`
 /// (`smithy_query query="shape" shape="ActionExecutionInput"`,
 /// `shape="ActionExecutionOutput"`) — the members a detail may carry — read against what
-/// each of these runs holds: the source action is performed by the pipeline's service role
-/// and produced an artifact and the variables an Amazon S3 source publishes, and the
-/// approval is performed by the principal that answers it and produced neither.
+/// each of these runs holds: the source action produced an artifact and the variables an
+/// Amazon S3 source publishes, the approval produced neither, and neither declares a
+/// `roleArn` of its own.
 const ROWS: &[Row] = &[
     Row {
         case: "the source action, which had finished its work when the stop arrived",
@@ -96,7 +97,6 @@ const ROWS: &[Row] = &[
             "actionTypeId",
             "configuration",
             "resolvedConfiguration",
-            "roleArn",
             "region",
             "inputArtifacts",
             "namespace",
@@ -106,7 +106,7 @@ const ROWS: &[Row] = &[
         produced: 1,
     },
     Row {
-        case: "the approval the stop abandoned, which no service role performs",
+        case: "the approval the stop abandoned, which declares no role either",
         action: GATE_ACTION,
         status: "Abandoned",
         input_members: &[

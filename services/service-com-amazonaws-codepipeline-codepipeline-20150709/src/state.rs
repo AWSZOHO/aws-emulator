@@ -1250,7 +1250,6 @@ impl ComAmazonawsCodepipelineCodepipeline20150709State {
                             attempt,
                             &stage.name,
                             action,
-                            declaration,
                             pipeline_region.clone(),
                         ));
                     }

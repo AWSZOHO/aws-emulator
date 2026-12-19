@@ -727,9 +727,9 @@ async fn the_filter_selects_the_execution_it_names() {
 }
 
 /// A record's `input` is the declaration the execution runs: the action's type id and
-/// configuration, the role it assumes (its own when it declares one, else the
-/// pipeline's), its Region (its own when it declares one, else the pipeline's), its
-/// namespace and the input artifacts it consumes by name.
+/// configuration, the role its own declaration gave it (and none where it gave it none),
+/// its Region (its own when it declares one, else the pipeline's), its namespace and the
+/// input artifacts it consumes by name.
 #[tokio::test]
 async fn a_record_reports_the_input_its_declaration_configures() {
     // The Region the pipeline is created in, which an action declaring none runs in.
@@ -810,12 +810,6 @@ async fn a_record_reports_the_input_its_declaration_configures() {
             json!({"S3Bucket": "my-bucket", "S3ObjectKey": "app.zip"}),
         ),
         (
-            "the pipeline's role, which the action declares none of",
-            "Inherits",
-            "roleArn",
-            json!(ROLE_ARN),
-        ),
-        (
             "the pipeline's Region, which the action declares none of",
             "Inherits",
             "region",
@@ -828,7 +822,7 @@ async fn a_record_reports_the_input_its_declaration_configures() {
             json!("SourceVariables"),
         ),
         (
-            "the action's own role overrides the pipeline's",
+            "the action's own role, which the declaration gave it",
             "Overrides",
             "roleArn",
             json!(ACTION_ROLE_ARN),
@@ -849,9 +843,17 @@ async fn a_record_reports_the_input_its_declaration_configures() {
     }
 
     // An action that declares no namespace reports none — a namespace is a declared
-    // name, absent when the declaration states none. Its input artifacts are a different
-    // kind of member: the LIST of what the action consumes, part of the input's shape, so
-    // an action that consumes nothing reports it empty rather than absent.
+    // name, absent when the declaration states none. The same holds of the role it is
+    // performed under: `ActionExecutionInput$roleArn` names the role the action's own
+    // declaration gave it, so the action that declares none names none rather than the
+    // pipeline's. Its input artifacts are a different kind of member: the LIST of what the
+    // action consumes, part of the input's shape, so an action that consumes nothing
+    // reports it empty rather than absent.
+    let inherits_reported = by_action("Inherits");
+    assert!(
+        inherits_reported["input"]["roleArn"].is_null(),
+        "an action declaring no role of its own reports none, got {inherits_reported}"
+    );
     let overrides = by_action("Overrides");
     assert!(
         overrides["input"]["namespace"].is_null(),

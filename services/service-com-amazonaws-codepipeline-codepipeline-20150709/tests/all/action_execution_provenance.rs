@@ -15,10 +15,11 @@
 //!   variable), and for the manual-approval provider, whose record of the decision IS the
 //!   action execution, that execution's own id;
 //! * `ActionExecutionInput$roleArn` is "the ARN of the IAM service role that performs the
-//!   declared action[, which] is assumed through the roleArn for the pipeline", so it is
-//!   reported for an action a service role performs — the action's own role when it
-//!   declares one, else the pipeline's — and not at all for an `Approval` action, which a
-//!   PRINCIPAL answers and no assumed role performs;
+//!   declared action[, which] is assumed through the roleArn for the pipeline", so the
+//!   member names the role the ACTION ITSELF DECLARES — the one assumed THROUGH the
+//!   pipeline's role — and an action that declares none reports no such member at all,
+//!   whatever its category, because the pipeline's own role is not a role the declaration
+//!   gave that action;
 //! * every `Timestamp` this service serializes is an epoch-seconds number at millisecond
 //!   resolution, the resolution CodePipeline's own timestamps carry, whichever operation
 //!   reports it.
@@ -386,11 +387,11 @@ struct Row {
 }
 
 /// The rows differ along what the rules generalise over: what the source provider names the
-/// revision it delivered by (an object version, an entity tag) and which role performs the
-/// source action (the pipeline's, the action's own).
+/// revision it delivered by (an object version, an entity tag) and whether the source action
+/// declares a `roleArn` of its own at all.
 const ROWS: [Row; 2] = [
     Row {
-        case: "a versioned source object and the pipeline's own role",
+        case: "a versioned source object and a source action declaring no role of its own",
         pipeline: "cp-provenance-versioned",
         bucket: "cp-provenance-versioned",
         versioned: true,
@@ -535,18 +536,20 @@ async fn an_action_execution_records_its_providers_external_id_and_only_a_perfor
             "case {case:?}: the approval's result carries the reviewer's summary, got {approval}"
         );
 
-        // RULE 2: the role reported is the role that PERFORMS the action — the action's own
-        // when it declares one, else the pipeline's — and an approval reports none.
+        // RULE 2: the role reported is the role the ACTION DECLARES, and an action that
+        // declares none — this row's source action, and the approval beside it — reports no
+        // role at all rather than the pipeline's.
         assert_eq!(
-            source["input"]["roleArn"].as_str(),
-            Some(row.source_role.unwrap_or(PIPELINE_ROLE)),
-            "case {case:?}: the source action reports the role that performs it, got {source}"
+            source["input"].get("roleArn").and_then(Value::as_str),
+            row.source_role,
+            "case {case:?}: the source action reports the role it declares and no other, got \
+             {source}"
         );
         assert_eq!(
             approval["input"].get("roleArn"),
             None,
-            "case {case:?}: a manual approval is answered by a principal, so its input names \
-             no service role, got {approval}"
+            "case {case:?}: an action declaring no role of its own names none in its input, \
+             got {approval}"
         );
 
         // RULE 3: every timestamp of every reporting operation is serialized at millisecond
