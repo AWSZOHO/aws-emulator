@@ -1,15 +1,40 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ImportAsProvisionedProduct
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ImportAsProvisionedProduct`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Adopt a CloudFormation stack that already exists as a provisioned product of a product
+//! and version of this catalog. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ImportAsProvisionedProduct::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What an import produces
+//!
+//! An import stands NOTHING up: the stack is already there, and what this operation does is
+//! put it under this service's governance — "once imported, all supported governance actions
+//! are supported on the provisioned product". So the provisioned product it mints is backed
+//! by THAT stack ([`crate::state::ImportedStack`]), under the handle CloudFormation
+//! addresses it by, which is the same handle a launch of this service's own is answered
+//! with. From there on the imported provisioned product is read, reported and TORN DOWN
+//! exactly as a launched one is ([`crate::state::Deployment`]): its outputs are that stack's
+//! outputs, its resources are that stack's resources, and terminating it deletes that stack
+//! — and with it every resource the stack created in the services that own them.
+//!
+//! ## What the stack has to be
+//!
+//! "Resource import only supports CloudFormation stack ARNs. CloudFormation StackSets, and
+//! non-root nested stacks, are not supported. The CloudFormation stack must have one of the
+//! following statuses to be imported: CREATE_COMPLETE, UPDATE_COMPLETE,
+//! UPDATE_ROLLBACK_COMPLETE, IMPORT_COMPLETE, and IMPORT_ROLLBACK_COMPLETE." Each of those
+//! is a question about the STACK, which is CloudFormation's record and not this service's,
+//! so the import asks CloudFormation over the in-process transport
+//! ([`crate::state::stack_to_import`]) before it mints anything: a stack that service does
+//! not hold is the not-found this operation models, one in any other status is the invalid
+//! state it models, and a nested stack is the parameter error it models. A stack this
+//! account already governs as a provisioned product is the duplicate resource it models —
+//! one stack stands behind one provisioned product, or two terminations would delete it.
+//!
+//! "When you import an existing CloudFormation stack into a portfolio, Service Catalog does
+//! not apply the product's associated constraints during the import process", so the
+//! constraints on the launch path — the stack set roll-out, the notification topics, the
+//! launch role — govern nothing here: the stack was deployed before this service saw it, and
+//! this call neither redeploys nor re-tags it.
 //!
 //! ## Shape of an operation
 //!
@@ -173,18 +198,350 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ImportAsProvisionedProduct` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ImportAsProvisionedProductErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ImportAsProvisionedProduct"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+        let now = std::time::SystemTime::now();
+        // The Region this request was signed for: where the provisioned product's ARN is
+        // minted, and the Region the stack it adopts is read in and later torn down in.
+        let region = crate::state::request_region(ctx);
+        // WHO asked for the import, as `sts:GetCallerIdentity` reports it for the credential
+        // the request was signed with: the principal whose own launch paths reach this
+        // product, and the user a later read of the provisioned product reports. Resolved
+        // against the account's identity records BEFORE this service's own store is locked,
+        // so no two stores are held at once.
+        let caller = crate::state::request_caller_principal(&*self.engine, ctx);
+        let importing_principal_arn = caller.arn().to_string();
+        let provisioning_user = caller.provisioning_user();
+
+        // Everything the request NAMES is resolved under the lock, which is released before
+        // the stack is read: reading it is a call into CloudFormation, and no lock is held
+        // across an await.
+        let resolved = {
+            let mut store = state.lock();
+
+            // A provisioned product whose termination the clock has settled stopped existing
+            // at that instant: its entry is dropped before anything is resolved, so neither
+            // the replay below nor the uniqueness check further down can see a provisioned
+            // product that no longer exists.
+            store.forget_terminated_provisioned_products(now);
+
+            // `IdempotencyToken` is `@idempotencyToken`: "a unique identifier that you
+            // provide to ensure idempotency. If multiple requests differ only by the
+            // idempotency token, the same response is returned for each repeated request." So
+            // a token already seen REPLAYS the record its request minted rather than
+            // importing the stack a second time. The replay keys on the TOKEN ALONE: this
+            // operation models no mismatch error for a token reused with different members.
+            if let Some(record) = store.replayed_provision_record(&input.idempotency_token, now) {
+                return Ok(ImportAsProvisionedProductOutput {
+                    record_detail: Some(record.detail(now)),
+                });
+            }
+
+            // The product this stack is imported AS, addressed by the id the request carries
+            // — this operation takes no name — and then the version of it the stack is said
+            // to be, resolved among THAT product's provisioning artifacts: an artifact of
+            // another product is no version of this one.
+            let product = store
+                .products
+                .get(&input.product_id)
+                .ok_or_else(|| not_found(crate::state::product_not_found_message(
+                    &input.product_id,
+                )))?;
+            let artifact_id = product
+                .provisioning_artifacts
+                .get(&input.provisioning_artifact_id)
+                .map(|artifact| artifact.id.clone())
+                .ok_or_else(|| {
+                    artifact_not_found(crate::state::provisioning_artifact_not_found_for_id_message(
+                        &input.provisioning_artifact_id,
+                    ))
+                })?;
+            let product_id = product.id.clone();
+            let product_arn = product.arn.clone();
+            // "Resource import only supports CloudFormation stack ARNs": a product whose
+            // launches are not CloudFormation deployments at all has no stack to be the
+            // deployment behind it, so a stack is no instance of it.
+            let provisioned_product_type =
+                crate::state::provisioned_product_type(&product.product_type);
+            if provisioned_product_type != crate::state::PROVISIONED_PRODUCT_TYPE_CFN_STACK {
+                return Err(invalid_parameters(format!(
+                    "Product {product_id} is not a CloudFormation product, so a CloudFormation \
+                     stack cannot be imported as a provisioned product of it."
+                )));
+            }
+
+            // The launch path the imported provisioned product is governed through: "a path
+            // is dependent on a specific product, porfolio, and principal", and this
+            // operation addresses none, so it is the one this caller reaches the product
+            // through when the product has exactly one. A product reachable through several
+            // — or through none at all — leaves the import without a path to report, which is
+            // no reason to refuse it: the import names a product and a version, not a path.
+            let paths = store.launch_paths(&product_id, &caller);
+            let (path_id, portfolio_arn) = match paths.as_slice() {
+                [path] => (path.id.to_string(), path.portfolio.arn.clone()),
+                _ => (String::new(), String::new()),
+            };
+
+            // `ProvisionedProductName` "must be unique for the Amazon Web Services account",
+            // so a name this account already holds is refused rather than imported onto a
+            // second time.
+            if store
+                .provisioned_product_by_name(&input.provisioned_product_name, now)
+                .is_some()
+            {
+                return Err(duplicate_resource(format!(
+                    "A provisioned product with the name {} already exists.",
+                    input.provisioned_product_name
+                )));
+            }
+
+            // The account's provisioned-product quota, weighed before anything is stored, so
+            // a caller cannot grow the store past it by repeating the call. This operation
+            // models no limit error, so the refusal is the parameter error it does model,
+            // naming the bound the request broke.
+            if store.provisioned_products.len() >= crate::state::MAX_PROVISIONED_PRODUCTS {
+                return Err(invalid_parameters(format!(
+                    "An account cannot hold more than {} provisioned products.",
+                    crate::state::MAX_PROVISIONED_PRODUCTS
+                )));
+            }
+
+            ResolvedProduct {
+                product_id,
+                product_arn,
+                provisioned_product_type: provisioned_product_type.to_string(),
+                artifact_id,
+                path_id,
+                portfolio_arn,
+            }
+        };
+
+        // WHAT is being imported is the stack, which is CloudFormation's record: it is asked
+        // for before anything is minted, so a stack that cannot be governed leaves this
+        // account exactly as it was ([`crate::state::stack_to_import`]).
+        let stack = match crate::state::stack_to_import(ctx, &region, &input.physical_id).await {
+            crate::state::StackToImport::Held(stack) => stack,
+            // CloudFormation answered that there is no such stack, or nothing answered at
+            // all: either way this import has no deployment to govern, and reporting one
+            // would report a provisioned product nothing stands behind. The refusal is the
+            // stack LOOKUP that failed, in CloudFormation's own words
+            // ([`crate::state::no_stack_named_message`]), exactly as every other read of this
+            // service whose answer lives in a stack words it; the reason that service gave
+            // travels only to the log.
+            crate::state::StackToImport::NotHeld(reason)
+            | crate::state::StackToImport::Unanswered(reason) => {
+                ::tracing::debug!(
+                    physical_id = %input.physical_id,
+                    %reason,
+                    "CloudFormation holds no stack this import could govern"
+                );
+                return Err(not_found(crate::state::no_stack_named_message(
+                    &input.physical_id,
+                )));
+            }
+        };
+        // "CloudFormation StackSets, and non-root nested stacks, are not supported": a nested
+        // stack belongs to the stack that declares it, whose own deployment governs it.
+        if stack.nested {
+            return Err(invalid_parameters(
+                crate::state::nested_stack_not_importable_message(&stack.stack_id),
+            ));
+        }
+        // "The CloudFormation stack must have one of the following statuses to be imported":
+        // a stack in any other status is mid-operation, rolled back or gone, which is the
+        // invalid state this operation models rather than a bad parameter.
+        if !stack.importable() {
+            return Err(invalid_state(
+                crate::state::stack_status_not_importable_message(&stack.stack_id, &stack.status),
+            ));
+        }
+
+        // Minted and stored under the lock again, with what the stack turned out to be: the
+        // import is accepted from here on.
+        let mut store = state.lock();
+        // A stack stands behind ONE provisioned product — a launch stood it up for that
+        // product, or an import adopted it for one — so importing it twice would leave two
+        // provisioned products governing one deployment and two terminations deleting it.
+        // The resource is already ASSOCIATED with the provisioned product that governs it,
+        // which is what the request got wrong about the resource it named, so this is the
+        // parameter error rather than a duplicate of the resource the request would create.
+        if let Some(governed) = store.provisioned_product_by_stack(&stack.stack_id, now) {
+            let governed = governed.id.clone();
+            ::tracing::debug!(
+                stack = %stack.stack_id,
+                provisioned_product = %governed,
+                "this stack is already governed as a provisioned product"
+            );
+            return Err(invalid_parameters(crate::state::already_imported_message(
+                &input.physical_id,
+                &governed,
+            )));
+        }
+        // The name is weighed again against the store this import writes into, which another
+        // request may have taken the name in while the stack was being read.
+        if store
+            .provisioned_product_by_name(&input.provisioned_product_name, now)
+            .is_some()
+        {
+            return Err(duplicate_resource(format!(
+                "A provisioned product with the name {} already exists.",
+                input.provisioned_product_name
+            )));
+        }
+
+        let provisioned_product_id = store.next_provisioned_product_id();
+        let record_id = store.next_record_id();
+        // AWS addresses a provisioned product as
+        // `arn:${Partition}:servicecatalog:${Region}:${Account}:stack/${ProvisionedProductName}/${ProvisionedProductId}`,
+        // whether what stands behind it was launched or imported.
+        let arn = ::emulator_server::emulator_arn(
+            "servicecatalog",
+            &region,
+            &format!(
+                "stack/{}/{provisioned_product_id}",
+                input.provisioned_product_name
+            ),
+        );
+        // The import this request starts is not instantaneous: the record is answered in the
+        // non-terminal status and the clock owes its completion, so a caller acting straight
+        // after this call still sees the provisioned product `UNDER_CHANGE`.
+        let completed_at = now + crate::state::PROVISIONING_COMPLETES_AFTER;
+        // The GRAPH this import went through, which every read of the provisioned product
+        // reports as its service-managed tags: the product and version it was imported as,
+        // the portfolio whose path reaches it, the principal that asked for the import and
+        // the provisioned product itself. The STACK is not re-tagged — it was deployed before
+        // this service saw it, and "Service Catalog does not apply the product's associated
+        // constraints during the import process".
+        let launch_graph = crate::state::LaunchGraph {
+            portfolio_arn: resolved.portfolio_arn,
+            product_arn: resolved.product_arn,
+            provisioning_artifact_id: resolved.artifact_id.clone(),
+            provisioning_principal_arn: importing_principal_arn,
+            provisioned_product_arn: arn.clone(),
+        };
+        let record = crate::state::Record {
+            id: record_id.clone(),
+            // An import is the operation the provisioned product came into existence
+            // through, and it provisions nothing: it ADOPTS a deployment that was already
+            // standing, which is a record type of its own
+            // ([`crate::state::RECORD_TYPE_IMPORT_PROVISIONED_PRODUCT`]).
+            record_type: crate::state::RECORD_TYPE_IMPORT_PROVISIONED_PRODUCT.to_string(),
+            provisioned_product_id: provisioned_product_id.clone(),
+            provisioned_product_name: input.provisioned_product_name.clone(),
+            provisioned_product_type: resolved.provisioned_product_type.clone(),
+            product_id: resolved.product_id.clone(),
+            provisioning_artifact_id: resolved.artifact_id.clone(),
+            path_id: resolved.path_id.clone(),
+            created_time: now,
+            completed_at,
+            // An import carries no `Tags` member at all, and it provisions nothing: what the
+            // record of one reports is the operation, not a graph of resources a launch of
+            // this service's own went through, so it carries neither a caller's tags nor the
+            // service's own.
+            tags: std::collections::BTreeMap::new(),
+            // The record of a request that PROVISIONS nothing reports no launch graph — the
+            // same reason the record of a termination carries none: this request adopted a
+            // deployment that was already standing rather than going through a launch path to
+            // stand one up, and "Service Catalog does not apply the product's associated
+            // constraints during the import process".
+            launch_graph: None,
+            // Nothing is deployed by this call — the stack is already standing, and it was
+            // read before this record was minted — so there is no deployment left to fail.
+            failure: None,
+            // This record is the record of an IMPORT; no self-service action was executed.
+            service_action: None,
+        };
+        let provisioned = crate::state::ProvisionedProduct {
+            id: provisioned_product_id.clone(),
+            arn,
+            name: input.provisioned_product_name.clone(),
+            r#type: resolved.provisioned_product_type,
+            product_id: resolved.product_id,
+            provisioning_artifact_id: resolved.artifact_id,
+            path_id: resolved.path_id,
+            created_time: now,
+            provision_token: input.idempotency_token.clone(),
+            tags: std::collections::BTreeMap::new(),
+            record_ids: vec![record_id.clone()],
+            region: region.clone(),
+            // WHAT stands behind this provisioned product: the stack this import adopted,
+            // under the handle CloudFormation addresses it by. Every later read of it — its
+            // outputs, its resources — and its teardown go through that handle, so an
+            // imported provisioned product is governed exactly as a launched one.
+            stack_id: Some(stack.stack_id),
+            // An import adopts ONE stack; a stack set is a deployment a launch through a
+            // `STACKSET` constraint stands up, and "CloudFormation StackSets ... are not
+            // supported" for import.
+            stack_set_id: None,
+            terminated_at: None,
+            // This request imports the product, so no plan created it.
+            plan_created: false,
+            launch_graph: Some(launch_graph),
+            provisioning_user: Some(provisioning_user),
+        };
+
+        let record_detail = record.detail(now);
+        store.remember_record(record);
+        store
+            .provisioned_products
+            .insert(provisioned_product_id, provisioned);
+        store.remember_provision_token(input.idempotency_token, record_id);
+
+        Ok(ImportAsProvisionedProductOutput {
+            record_detail: Some(record_detail),
+        })
     }
+}
+
+/// What the request NAMES, as this service resolved it before the stack was read: the
+/// product and version the stack is imported as, the launch path the provisioned product is
+/// governed through and the two ARNs the import's graph records.
+struct ResolvedProduct {
+    product_id: String,
+    product_arn: String,
+    provisioned_product_type: String,
+    artifact_id: String,
+    /// The launch path's id, or empty for an import this caller reaches the product through
+    /// no single path: the operation addresses no path, so one it cannot infer is reported
+    /// as none rather than invented.
+    path_id: String,
+    portfolio_arn: String,
+}
+
+/// This operation's not-found, carrying `message`.
+fn not_found(message: String) -> ImportAsProvisionedProductError {
+    ImportAsProvisionedProductErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The not-found a version addressed BY ITS ID is refused with, which states that lookup
+/// ([`crate::state::provisioning_artifact_not_found_for_id_message`]).
+fn artifact_not_found(message: String) -> ImportAsProvisionedProductError {
+    not_found(message)
+}
+
+/// This operation's parameter error, carrying `message`.
+fn invalid_parameters(message: String) -> ImportAsProvisionedProductError {
+    ImportAsProvisionedProductErrorModeled::InvalidParametersException(InvalidParametersException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// This operation's invalid-state refusal, carrying `message`.
+fn invalid_state(message: String) -> ImportAsProvisionedProductError {
+    ImportAsProvisionedProductErrorModeled::InvalidStateException(InvalidStateException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// This operation's duplicate-resource refusal, carrying `message`.
+fn duplicate_resource(message: String) -> ImportAsProvisionedProductError {
+    ImportAsProvisionedProductErrorModeled::DuplicateResourceException(DuplicateResourceException {
+        message: Some(message),
+    })
+    .into()
 }

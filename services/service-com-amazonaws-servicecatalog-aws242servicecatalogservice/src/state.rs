@@ -78,6 +78,13 @@ mod stack_set_launch;
 
 pub use stack_set_launch::*;
 
+/// The existing CloudFormation stack an IMPORT adopts as a provisioned product: its own
+/// concern, in its own file, beside the deployments a launch of this service's own stands
+/// up.
+mod resource_import;
+
+pub use resource_import::*;
+
 /// What a product SEARCH selects and how it orders what it selected: its own concern, in
 /// its own file, shared by the end-user search and the administrator search.
 mod product_search;
@@ -1452,15 +1459,28 @@ pub const RECORD_TYPE_TERMINATE_PROVISIONED_PRODUCT: &str = "TERMINATE_PROVISION
 /// ([`RECORD_TYPE_PROVISION_PRODUCT`] names the three values the member documents).
 pub const RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT: &str = "UPDATE_PROVISIONED_PRODUCT";
 
+/// The `RecordType` of a record `ImportAsProvisionedProduct` creates.
+///
+/// The member's own documentation lists three values and this is not one of them — exactly
+/// as it does not list the execution of a self-service action
+/// ([`RECORD_TYPE_EXECUTE_PROVISIONED_PRODUCT_ACTION`]) — because an import is an operation
+/// of its own: it provisions nothing, it ADOPTS a deployment that already exists, so the
+/// record of it is neither the record of a provisioning nor of a change to one. It is named
+/// after the operation it is the record of, as every other type is.
+pub const RECORD_TYPE_IMPORT_PROVISIONED_PRODUCT: &str = "IMPORT_AS_PROVISIONED_PRODUCT";
+
 /// The record types `ProvisionedProductDetail$LastProvisioningRecordId` counts as a
 /// provisioning request: its documentation names ProvisionProduct,
 /// UpdateProvisionedProduct, ExecuteProvisionedProductPlan and
 /// TerminateProvisionedProduct, each of which records one of the three `RecordType`
-/// values above.
+/// values above — and the IMPORT that brought a provisioned product into existence without
+/// provisioning anything, which is that provisioned product's first operation and so the
+/// last one until another is performed on it.
 pub const PROVISIONING_RECORD_TYPES: &[&str] = &[
     RECORD_TYPE_PROVISION_PRODUCT,
     RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT,
     RECORD_TYPE_TERMINATE_PROVISIONED_PRODUCT,
+    RECORD_TYPE_IMPORT_PROVISIONED_PRODUCT,
 ];
 
 /// The `RecordType` of a record `ExecuteProvisionedProductServiceAction` creates.
@@ -1636,9 +1656,13 @@ impl Record {
     /// request", as opposed to a change or a termination of one already provisioned.
     ///
     /// Read from this record's one stored type, which is the operation it is the record
-    /// OF ([`Record::record_type`]).
+    /// OF ([`Record::record_type`]). An IMPORT is one of them: the provisioned product came
+    /// into existence through it, and what stands behind it is what that import adopted.
     pub fn provisions_the_product(&self) -> bool {
-        self.record_type == RECORD_TYPE_PROVISION_PRODUCT
+        matches!(
+            self.record_type.as_str(),
+            RECORD_TYPE_PROVISION_PRODUCT | RECORD_TYPE_IMPORT_PROVISIONED_PRODUCT
+        )
     }
 
     /// "The time when the record was last updated": the instant it was created
@@ -1669,7 +1693,11 @@ impl Record {
             provisioned_product_id: Some(self.provisioned_product_id.clone()),
             product_id: Some(self.product_id.clone()),
             provisioning_artifact_id: Some(self.provisioning_artifact_id.clone()),
-            path_id: Some(self.path_id.clone()),
+            // "The path identifier": the launch path the operation this record describes
+            // went through, and NONE for one that went through no path — an operation that
+            // addresses no path and whose product resolves no single one
+            // (`ImportAsProvisionedProduct`) — rather than an identifier of no path at all.
+            path_id: Some(self.path_id.clone()).filter(|path| !path.is_empty()),
             // "The errors that occurred": the ones the operation this record describes
             // finished unsuccessfully with, and none at all while it is in flight or once
             // it has completed ([`Record::errors`]).
