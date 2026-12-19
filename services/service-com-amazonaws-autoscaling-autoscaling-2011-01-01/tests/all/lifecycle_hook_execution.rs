@@ -41,8 +41,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
 
 use crate::support::{
-    borrowed, ec2_query, emulator, p, query, seed_subnets, tag_value, tag_values,
-    time_out_every_hold, xml_unescape,
+    abandon_terminate_hook_specification, borrowed, ec2_query, emulator, p, query, seed_subnets,
+    tag_value, tag_values, time_out_every_hold, xml_unescape,
 };
 
 /// The launch source every group here launches from, created over Amazon EC2's own wire
@@ -981,10 +981,17 @@ async fn an_abandoned_termination_is_retained_only_under_the_retention_trigger()
             &group,
             &subnet,
             1,
-            &[p(
-                "InstanceLifecyclePolicy.RetentionTriggers.TerminateHookAbandon",
-                *trigger,
-            )],
+            &{
+                let mut stated = vec![p(
+                    "InstanceLifecyclePolicy.RetentionTriggers.TerminateHookAbandon",
+                    *trigger,
+                )];
+                // A retention trigger needs a terminate lifecycle hook that can abandon a
+                // termination, so the create configures the row's own hook beside it; the
+                // put below restates that same hook.
+                stated.extend(abandon_terminate_hook_specification(hook));
+                stated
+            },
         )
         .await;
         let members = poll_states(&router, case, &group, IN_SERVICE, 1).await;

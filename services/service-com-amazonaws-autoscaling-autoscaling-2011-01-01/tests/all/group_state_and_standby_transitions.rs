@@ -45,8 +45,8 @@ use service_com_amazonaws_ec2_amazonec2::state as ec2;
 use service_com_amazonaws_iam_awsidentitymanagementv20100508 as iam_service;
 
 use crate::support::{
-    borrowed, ec2_query, iam_query, p, query, seed_subnets, tag_value, tag_values, xml_unescape,
-    REGION,
+    abandon_terminate_hook_specification, borrowed, ec2_query, iam_query, p, query, seed_subnets,
+    tag_value, tag_values, xml_unescape, REGION,
 };
 
 /// How long a suite here waits for a condition the clock owes before calling it a failure.
@@ -332,7 +332,7 @@ async fn stated_option_sets_are_kept_as_written() {
     ];
     for (index, (preference, strategy, trigger)) in cases.iter().enumerate() {
         let name = format!("stated-{index}");
-        let params = vec![
+        let mut params = vec![
             p("AutoScalingGroupName", &name),
             p("LaunchTemplate.LaunchTemplateName", "lt-stated"),
             p("MinSize", "0"),
@@ -351,6 +351,9 @@ async fn stated_option_sets_are_kept_as_written() {
                 *trigger,
             ),
         ];
+        // A retention trigger of `retain` needs a terminate lifecycle hook that can abandon a
+        // termination, so every row that states one configures that hook.
+        params.extend(abandon_terminate_hook_specification("retain-gate"));
         let (status, body) = create_group(&router, &params).await;
         assert_eq!(
             status, 200,
@@ -1012,7 +1015,8 @@ async fn a_standby_move_the_group_cannot_make_is_refused() {
         "the refusal must state the state the return requires, got {message:?}"
     );
 
-    // More instance ids than one call may name.
+    // More instance ids than one call may name: the bound is the operation's own service
+    // rule, so the refusal is the sentence that move words it in.
     let mut params = vec![
         p("AutoScalingGroupName", name),
         p("ShouldDecrementDesiredCapacity", "false"),
@@ -1026,9 +1030,11 @@ async fn a_standby_move_the_group_cannot_make_is_refused() {
     let (status, body) = query(&router, "EnterStandby", &borrowed(&params)).await;
     assert_eq!(status, 400, "21 instance ids: got {status}: {body}");
     let message = xml_unescape(&tag_value(&body, "Message"));
-    assert!(
-        message.contains("'instanceIds'") && message.contains("less than or equal to 20"),
-        "the refusal must name the member and its bound, got {message:?}"
+    assert_eq!(
+        message,
+        "List exceeds the maximum number of instances to place into Standby. Please retry your \
+         request with fewer instances.",
+        "the refusal must state the bound in this move's own words, got {message:?}"
     );
 
     // Every refusal left the one instance of the group exactly where it was.

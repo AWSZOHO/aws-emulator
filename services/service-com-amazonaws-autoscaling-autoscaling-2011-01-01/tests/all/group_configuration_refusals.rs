@@ -33,8 +33,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_ec2_amazonec2::state as ec2;
 
 use crate::support::{
-    borrowed, new_engine, p, query, router_with, seed_launch_templates, tag_value, tag_values,
-    xml_unescape, REGION,
+    abandon_terminate_hook_specification, borrowed, new_engine, p, query, router_with,
+    seed_launch_templates, tag_value, tag_values, xml_unescape, REGION,
 };
 
 /// The launch template every group in this suite launches from, and a second one an update
@@ -1343,11 +1343,15 @@ async fn a_force_delete_is_refused_while_the_retention_trigger_retains() {
         let name = format!("asg-retention-{index}");
         let extra: Vec<(String, String)> = trigger
             .iter()
-            .map(|trigger| {
-                p(
+            .flat_map(|trigger| {
+                let mut stated = vec![p(
                     "InstanceLifecyclePolicy.RetentionTriggers.TerminateHookAbandon",
                     *trigger,
-                )
+                )];
+                // The retention policy needs a terminate lifecycle hook that can abandon a
+                // termination, so the create that states one configures that hook beside it.
+                stated.extend(abandon_terminate_hook_specification("retain-gate"));
+                stated
             })
             .collect();
         let (status, body) = create(&router, &name, &extra).await;

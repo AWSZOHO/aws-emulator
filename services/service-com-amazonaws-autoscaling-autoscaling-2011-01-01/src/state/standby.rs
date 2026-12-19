@@ -61,6 +61,28 @@ impl StandbyMove {
         }
     }
 
+    /// The sentence a call of this move naming more instances than
+    /// [`super::MAX_MOVED_INSTANCE_IDS_PER_CALL`] is refused with.
+    ///
+    /// Each move states its OWN sentence, because the bound is the operation's service rule
+    /// rather than a length the model declares for the member: the refusal says which move
+    /// the list was too long for — into `Standby`, or back out of it — and how to retry it.
+    /// Entirely fixed text: neither the count the request carried nor the bound it missed
+    /// appears in it, so one sentence serves every over-long list of that move.
+    #[must_use]
+    pub fn too_many_instances_message(self) -> &'static str {
+        match self {
+            Self::Enter => {
+                "List exceeds the maximum number of instances to place into Standby. Please \
+                 retry your request with fewer instances."
+            }
+            Self::Exit => {
+                "List exceeds the maximum number of instances to move out of Standby. Please \
+                 retry your request with fewer instances."
+            }
+        }
+    }
+
     /// The transient `LifecycleState` the instance is reported in while the move runs.
     #[must_use]
     fn transient_state(self) -> &'static str {
@@ -130,8 +152,9 @@ impl StandbyMove {
 /// situation belongs to.
 #[derive(Debug)]
 pub enum StandbyRefusal {
-    /// `instance_id` is not an instance of the group the request named.
-    NotInGroup(String),
+    /// The ids the request named that are not instances of the group it named, in request
+    /// order — every one of them, because the move is taken as a whole.
+    NotInGroup(Vec<String>),
     /// `instance_id` is an instance of the group but not in the state this move starts
     /// from.
     WrongState {
@@ -160,8 +183,8 @@ impl StandbyRefusal {
     #[must_use]
     pub fn message(&self, group_name: &str, move_kind: StandbyMove) -> String {
         match self {
-            Self::NotInGroup(instance_id) => {
-                super::the_instance_not_in_group_message(instance_id, group_name)
+            Self::NotInGroup(instance_ids) => {
+                super::the_instances_not_in_group_message(instance_ids, group_name)
             }
             Self::WrongState { instance_id } => format!(
                 "The instance {instance_id} is not in {}.",
@@ -223,11 +246,22 @@ impl AutoScalingState {
             .iter()
             .map(|instance| (instance.instance_id.as_str(), instance))
             .collect();
+        // MEMBERSHIP is resolved for the whole request first: a call naming ids the group
+        // does not hold is refused naming EVERY one of them, rather than stopping at the
+        // first, so a caller is told which of its ids were rejected.
+        let foreign: Vec<String> = instance_ids
+            .iter()
+            .filter(|instance_id| !members.contains_key(instance_id.as_str()))
+            .cloned()
+            .collect();
+        if !foreign.is_empty() {
+            return Err(StandbyRefusal::NotInGroup(foreign));
+        }
         let mut admitted: BTreeSet<&str> = BTreeSet::new();
         let mut moving: Vec<String> = Vec::new();
         for instance_id in instance_ids {
             let Some(instance) = members.get(instance_id.as_str()) else {
-                return Err(StandbyRefusal::NotInGroup(instance_id.clone()));
+                return Err(StandbyRefusal::NotInGroup(vec![instance_id.clone()]));
             };
             if instance.lifecycle_state != move_kind.from_state() {
                 return Err(StandbyRefusal::WrongState {

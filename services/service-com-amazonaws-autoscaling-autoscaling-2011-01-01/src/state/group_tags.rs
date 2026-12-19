@@ -141,14 +141,22 @@ impl StoredGroup {
         }
     }
 
-    /// Remove the tag `key` names from this group, answering whether the group was carrying
-    /// one.
+    /// Remove the tag `requested` names from this group, answering whether the group was
+    /// carrying one it matched.
     ///
-    /// A key the group does not carry leaves it exactly as it was: a tag is removed by its
-    /// key, so removing one twice removes it once.
-    pub fn remove_tag(&mut self, key: &str) -> bool {
+    /// A requested tag removes a stored tag only when it MATCHES it: the key has to be the
+    /// stored tag's, and a request that also states a `Value` has to state the value the
+    /// stored tag carries — so a caller passing the value it believes a tag holds removes
+    /// nothing when the group holds another. A request that states no value at all names the
+    /// tag by its key alone and removes it whatever value it carries. An absent value and an
+    /// empty one are the same value on this wire, so each is read as the other's equal.
+    ///
+    /// A key the group does not carry leaves it exactly as it was: removing one twice removes
+    /// it once.
+    pub fn remove_tag(&mut self, requested: &Tag) -> bool {
         let before = self.tags.len();
-        self.tags.retain(|tag| tag.key != key);
+        self.tags
+            .retain(|tag| !removes_stored_tag(requested, tag));
         self.tags.len() != before
     }
 
@@ -177,6 +185,28 @@ impl StoredGroup {
     }
 }
 
+/// Whether the tag `requested` names removes the stored tag `stored`.
+///
+/// THE ONE matching rule a removal is decided by: a stored tag is removed when the request
+/// names its key AND, where the request also states a `Value`, states the value the stored
+/// tag carries. The `Value` a request carries beside the key therefore narrows the removal
+/// rather than being discarded — a request naming the right key with another value removes
+/// nothing — while a request naming the key alone removes the tag whatever value it holds.
+///
+/// A tag stored with no value and one stored with an empty value are the same tag on this
+/// wire (the member travels as an empty string either way), so each is read as the other's
+/// equal rather than as a value the request failed to match.
+#[must_use]
+pub fn removes_stored_tag(requested: &Tag, stored: &Tag) -> bool {
+    if requested.key != stored.key {
+        return false;
+    }
+    match requested.value.as_deref() {
+        None => true,
+        Some(value) => value == stored.value.as_deref().unwrap_or_default(),
+    }
+}
+
 /// The key prefix the SERVICE's own tags of a group are named under, and which a caller
 /// therefore may not write a tag in.
 ///
@@ -198,11 +228,28 @@ pub fn is_reserved_tag_key(key: &str) -> bool {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RESERVED_TAG_KEY_PREFIX))
 }
 
+/// The sentence a request that names a tag in that namespace is refused with: fixed text
+/// around the ACTION the request asked for and the one variable part, the KEY it named —
+/// which is what the caller has to change.
+fn reserved_tag_key_refusal(action: &str, key: &str) -> String {
+    format!("Your account is not allowed to {action} tag {key}")
+}
+
 /// The sentence a write of a tag in that namespace is refused with: fixed text and the one
 /// variable part, the KEY the request asked for — which is what the caller has to change.
 #[must_use]
 pub fn reserved_tag_key_message(key: &str) -> String {
-    format!("Your account is not allowed to create tag {key}")
+    reserved_tag_key_refusal("create", key)
+}
+
+/// The same refusal for a request that asks for a tag in that namespace to be REMOVED.
+///
+/// The namespace belongs to the service whichever way a caller reaches for a key in it, so
+/// the sentence is the same one with the action the request asked for: the tags AWS keeps
+/// about a group are not a caller's to delete any more than they are a caller's to write.
+#[must_use]
+pub fn reserved_tag_key_delete_message(key: &str) -> String {
+    reserved_tag_key_refusal("delete", key)
 }
 
 /// The first key of `keys` that is in the reserved namespace, in the order the request wrote

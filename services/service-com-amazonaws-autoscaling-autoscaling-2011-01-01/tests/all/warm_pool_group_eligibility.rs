@@ -171,11 +171,12 @@ const ROWS: &[Row] = &[
         excluded: true,
     },
     Row {
-        case: "a policy weighting a later override",
+        case: "a policy weighting every one of several overrides",
         members: || {
             [
                 policy_template(),
                 override_type(FIRST_OVERRIDE, FIRST_TYPE),
+                override_weight(FIRST_OVERRIDE, "2"),
                 override_type(SECOND_OVERRIDE, SECOND_TYPE),
                 override_weight(SECOND_OVERRIDE, "4"),
             ]

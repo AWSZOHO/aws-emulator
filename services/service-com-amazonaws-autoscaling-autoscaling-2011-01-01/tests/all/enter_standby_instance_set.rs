@@ -299,7 +299,8 @@ async fn a_request_outside_the_rule_is_refused_and_moves_nothing() {
     let in_service = instances_in_state(&router, name, "InService", 1).await;
 
     // One id past the bound one call may name: the request carries one more id than the
-    // operation's own documentation allows, and the refusal names the member and the bound.
+    // operation's own documentation allows, and the refusal is the sentence AWS words THIS
+    // move's bound in — a service rule of the operation rather than a modelled list length.
     let mut params = vec![
         p("AutoScalingGroupName", name),
         p("ShouldDecrementDesiredCapacity", "false"),
@@ -318,10 +319,11 @@ async fn a_request_outside_the_rule_is_refused_and_moves_nothing() {
         MAX_INSTANCE_IDS_PER_CALL + 1
     );
     let message = xml_unescape(&tag_value(&body, "Message"));
-    assert!(
-        message.contains("'instanceIds'")
-            && message.contains(&format!("less than or equal to {MAX_INSTANCE_IDS_PER_CALL}")),
-        "case {:?}: the refusal must name the member and its bound, got {message:?}",
+    assert_eq!(
+        message,
+        "List exceeds the maximum number of instances to place into Standby. Please retry your \
+         request with fewer instances.",
+        "case {:?}: the refusal must state the bound in this move's own words, got {message:?}",
         "one id past the bound"
     );
 

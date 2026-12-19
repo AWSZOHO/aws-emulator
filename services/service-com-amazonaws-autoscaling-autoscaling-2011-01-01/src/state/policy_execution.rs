@@ -219,6 +219,8 @@ pub struct PolicyExecution {
 pub enum PolicyExecutionRefusal {
     /// The policy is gone, or the group it belonged to is.
     NoSuchPolicy,
+    /// The policy is disabled, so it is not performed at all.
+    PolicyDisabled,
     /// The policy's type states no adjustment to apply; carries that type.
     UnexecutablePolicyType(String),
     /// A member this policy's type needs is absent; carries the member as the service names
@@ -277,6 +279,19 @@ pub const BREACH_THRESHOLD_MEMBER: &str = "BreachThreshold";
 #[must_use]
 pub fn absent_policy_message(policy_name: &str) -> String {
     format!("Policy {policy_name} not found")
+}
+
+/// The refusal of a request to perform a policy that has been DISABLED.
+///
+/// `Enabled` "indicates whether the scaling policy is enabled or disabled"
+/// (`PutScalingPolicyType$Enabled`), and a disabled policy is one the group does not act on:
+/// nothing performs it, whether an alarm it watches breached or a caller asked for it
+/// outright, so the request is refused rather than served. The sentence states what has to
+/// change and names the policy the request asked for — its only variable part, taken verbatim
+/// from the request — around the fixed lead and tail.
+#[must_use]
+pub fn disabled_policy_message(policy_name: &str) -> String {
+    format!("Cannot execute a disabled policy. Enable the {policy_name} policy and try again")
 }
 
 /// The refusal of a request that names a policy by its NAME and carries no
@@ -405,6 +420,7 @@ impl PolicyExecutionRefusal {
     pub fn message(&self, policy_name: &str, group_name: &str) -> String {
         match self {
             Self::NoSuchPolicy => absent_policy_message(policy_name),
+            Self::PolicyDisabled => disabled_policy_message(policy_name),
             Self::UnexecutablePolicyType(policy_type) => {
                 execute_policy_not_allowed_message(policy_type)
             }
@@ -487,6 +503,15 @@ impl AutoScalingState {
         let Some(group) = self.groups.get(&key.auto_scaling_group_name) else {
             return Err(PolicyExecutionRefusal::NoSuchPolicy);
         };
+        // A policy a caller DISABLED is not performed: "indicates whether the scaling policy
+        // is enabled or disabled" is the group's standing instruction about the policy, so it
+        // is read before anything of the group is computed or touched, and an execution of a
+        // disabled policy changes no capacity at all. The alarm-driven path reads the same
+        // flag before it asks for an execution ([`super::alarm_driven_policies`]), so the two
+        // ways a policy is performed agree about it.
+        if !policy.enabled {
+            return Err(PolicyExecutionRefusal::PolicyDisabled);
+        }
         let policy_type = policy.policy_type.clone();
         let from = group.desired_capacity;
         // A policy that tracks a target states no adjustment at all, so the capacity it asks

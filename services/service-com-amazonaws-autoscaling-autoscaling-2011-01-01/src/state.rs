@@ -1817,6 +1817,22 @@ impl StoredActivity {
             auto_scaling_group_arn: self.auto_scaling_group_arn.clone(),
         }
     }
+
+    /// This activity as the answer of a STANDBY MOVE reports it: the members Amazon EC2 Auto
+    /// Scaling populates on that answer, which do not include the group's ARN.
+    ///
+    /// The group an activity belongs to is named by its `AutoScalingGroupName` there, and
+    /// `Activity$AutoScalingGroupARN` — optional in the model — is left out, so a client
+    /// reconciling the answer of `EnterStandby` or `ExitStandby` against a later read of the
+    /// same activity sees the member set the service really serves. Built from the one
+    /// projection above, so every other member stays exactly what a read of the activity
+    /// reports.
+    pub fn to_standby_activity(&self) -> Activity {
+        Activity {
+            auto_scaling_group_arn: None,
+            ..self.to_activity(None)
+        }
+    }
 }
 
 /// A stored instance refresh — the `InstanceRefresh` resource `StartInstanceRefresh`
@@ -4073,29 +4089,18 @@ pub fn unattached_target_groups_message(arns: &[String]) -> String {
     )
 }
 
-/// The message a call naming more target groups than
-/// [`MAX_TARGET_GROUPS_PER_CALL`] is refused with, which quotes the bound the
-/// caller has to come back under.
-pub fn too_many_target_groups_message() -> String {
-    format!(
-        "Trying to update too many Target Groups at once. The limit is \
-         {MAX_TARGET_GROUPS_PER_CALL}"
-    )
-}
-
-/// The message a call naming more Classic Load Balancers than
-/// [`MAX_LOAD_BALANCERS_PER_CALL`] is refused with, which quotes the bound the caller has to
-/// come back under.
+/// The message a call naming more load-balancer attachments than the per-call bound in force
+/// is refused with, which quotes the bound the caller has to come back under.
 ///
-/// The same sentence this service refuses too many target groups at once with
-/// ([`too_many_target_groups_message`]), over the resource THIS call updates: fixed text
-/// apart from that bound, which is the documented per-call limit rather than a value from the
-/// request.
-pub fn too_many_load_balancers_message() -> String {
-    format!(
-        "Trying to update too many Load Balancers at once. The limit is \
-         {MAX_LOAD_BALANCERS_PER_CALL}"
-    )
+/// ONE sentence for every batch update of what an Auto Scaling group's instances are
+/// registered in — its Classic Load Balancers ([`MAX_LOAD_BALANCERS_PER_CALL`]), its target
+/// groups and the traffic sources naming either ([`MAX_TARGET_GROUPS_PER_CALL`]) — because
+/// the per-call bound is ONE bound shared across those resources rather than one bound each:
+/// the sentence therefore names both kinds, so a caller (or a client matching on the text)
+/// can tell which limit it crossed. Fixed text apart from `limit`, which is the documented
+/// per-call bound and never a value from the request.
+pub fn too_many_load_balancer_attachments_message(limit: usize) -> String {
+    format!("Trying to update too many Load Balancers/Target Groups at once. The limit is {limit}")
 }
 
 /// The message Amazon EC2 Auto Scaling refuses a legacy load-balancer detach that names a
@@ -4169,6 +4174,26 @@ const NOT_PART_OF_GROUP_CLAUSE_PLURAL: &str = " are not part of Auto Scaling gro
 /// without terminating it: a protection update and a standby move.
 pub fn the_instance_not_in_group_message(instance_id: &str, group_name: &str) -> String {
     format!("The instance {instance_id}{NOT_PART_OF_GROUP_CLAUSE}{group_name}.")
+}
+
+/// The same refusal for a request that names SEVERAL instances at once, which names every
+/// id the group does not hold.
+///
+/// A batch move of a group's instances is taken as a whole, so a caller fixing the call has
+/// to be told which of its ids were rejected rather than only the first the check reached —
+/// the same reason the detach of several target groups names every one of them
+/// ([`unattached_target_groups_message`]). The sentence agrees in number with the ids it
+/// names, both forms opening with the article as this class does: `The instance ` /
+/// [`NOT_PART_OF_GROUP_CLAUSE`] for one, `The instances ` /
+/// [`NOT_PART_OF_GROUP_CLAUSE_PLURAL`] for several, with the ids in request order.
+pub fn the_instances_not_in_group_message(instance_ids: &[String], group_name: &str) -> String {
+    match instance_ids {
+        [one] => the_instance_not_in_group_message(one, group_name),
+        several => format!(
+            "The instances {}{NOT_PART_OF_GROUP_CLAUSE_PLURAL}{group_name}.",
+            several.join(", ")
+        ),
+    }
 }
 
 /// The message a TERMINATION request that names instances which are not part of the

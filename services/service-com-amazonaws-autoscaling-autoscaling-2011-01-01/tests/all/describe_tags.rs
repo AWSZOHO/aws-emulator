@@ -904,8 +904,9 @@ async fn delete_tags_removes_the_keys_it_names() {
         "case {case:?}: removing a key the group does not carry changes nothing"
     );
 
-    // A tag is removed BY ITS KEY: a request stating another value, and one stating no
-    // value at all, remove the same tag.
+    // A tag is removed only where the request MATCHES the stored tag: a request naming the
+    // right key with another value removes nothing, and the same key stated with the value the
+    // tag carries removes it.
     let case = "a key whose request states a value the tag does not carry";
     let params = vec![
         p("Tags.member.1.ResourceId", ALPHA),
@@ -920,8 +921,29 @@ async fn delete_tags_removes_the_keys_it_names() {
     );
     assert_eq!(
         described_tags_of_account(case, &router).await,
+        vec![
+            rendered(ALPHA, "team", "platform", false),
+            rendered(BETA, "env", "staging", true),
+        ],
+        "case {case:?}: a value the stored tag does not carry removes nothing"
+    );
+
+    let case = "the same key stated with the value the tag carries";
+    let params = vec![
+        p("Tags.member.1.ResourceId", ALPHA),
+        p("Tags.member.1.ResourceType", GROUP_RESOURCE_TYPE),
+        p("Tags.member.1.Key", "team"),
+        p("Tags.member.1.Value", "platform"),
+    ];
+    let (status, body) = query(&router, "DeleteTags", &borrowed(&params)).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: DeleteTags expected 200, got {status}: {body}"
+    );
+    assert_eq!(
+        described_tags_of_account(case, &router).await,
         vec![rendered(BETA, "env", "staging", true)],
-        "case {case:?}: the tag the key names is removed whatever value accompanies it"
+        "case {case:?}: the tag whose key and value the request matched is removed"
     );
 
     let case = "a key stated with no value at all";

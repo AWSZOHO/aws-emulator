@@ -2,10 +2,12 @@
 
 //! @op DeleteTags
 //!
-//! Removes the tags a request names from the Auto Scaling groups they name, by key: a key
-//! a group does not carry leaves it exactly as it was, and the request is taken as a whole
-//! — a tag naming a group the account does not hold removes nothing at all. The groups'
-//! tags are the same state `CreateOrUpdateTags` writes and `DescribeTags` reports
+//! Removes the tags a request names from the Auto Scaling groups they name: a tag is removed
+//! only where the request MATCHES the stored tag — its key, and the value where the request
+//! states one — so a key a group does not carry, and a value a stored tag does not hold,
+//! leave the group exactly as it was, and the request is taken as a whole — a tag naming a
+//! group the account does not hold removes nothing at all. The groups' tags are the same
+//! state `CreateOrUpdateTags` writes and `DescribeTags` reports
 //! ([`crate::state::group_tags`]).
 //!
 //! ## Shape of an operation
@@ -187,6 +189,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A caller's tag is never named in the namespace the service keeps for the tags it
+        // writes itself ([`crate::state::group_tags::RESERVED_TAG_KEY_PREFIX`]) — a rule about
+        // WHO states the key, so such a key travels only on the in-process path another
+        // emulated service's own provisioning call arrives on
+        // ([`crate::state::tag_key_origin`]), exactly as the write of a group's tags reads it.
+        // The namespace is the service's whichever way a caller reaches for a key in it, so a
+        // request asking for one to be REMOVED is refused too, before the store is locked: a
+        // call mixing one with keys of its own removes none of them.
+        if let Some(key) = crate::state::tag_key_origin::reserved_key_refused(
+            requested.iter().map(|tag| tag.key.as_str()),
+            crate::state::tag_key_origin::tag_key_origin(ctx),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::group_tags::reserved_tag_key_delete_message(key),
+            ));
+        }
+
         let removed = {
             let mut state = store.lock();
             state.materialize_due(&*self.engine, ::std::time::SystemTime::now());
@@ -202,13 +221,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::scaffolded::Scaffolded::validation_error(refusal.message())
                 })?;
 
-            // A tag of a group is identified by its KEY, so the `Value` a request carries
-            // beside the key says nothing about which tag to remove, and a key the group
-            // does not carry removes nothing.
+            // A requested tag removes a stored one only where it MATCHES it — the key, and
+            // the `Value` where the request states one
+            // ([`crate::state::group_tags::removes_stored_tag`]) — so a request carrying the
+            // value a caller believes a tag holds leaves a tag holding another exactly as it
+            // was, and a key the group does not carry removes nothing.
             let mut removed: Vec<String> = Vec::new();
-            for (group_name, tag) in targets.into_iter().zip(requested) {
+            for (group_name, tag) in targets.into_iter().zip(&requested) {
                 if let Some(group) = state.groups.get_mut(&group_name) {
-                    if group.remove_tag(&tag.key) {
+                    if group.remove_tag(tag) {
                         removed.push(format!("{group_name}/{}", tag.key));
                     }
                 }

@@ -102,8 +102,12 @@ pub const DEFAULT_ON_DEMAND_BASE_CAPACITY: i32 = 0;
 pub const DEFAULT_ON_DEMAND_PERCENTAGE_ABOVE_BASE_CAPACITY: i32 = 100;
 
 /// `InstancesDistribution$SpotAllocationStrategy` when the request states none: the
-/// strategy that member's own documentation calls "the default value".
-pub const DEFAULT_SPOT_ALLOCATION_STRATEGY: &str = "lowest-price";
+/// strategy that member's own documentation calls "the default value" — the same one
+/// `SpotInstancePools` is valid beside
+/// ([`super::group_configuration::LOWEST_PRICE_SPOT_ALLOCATION_STRATEGY`]), stated once so
+/// the default and the rule cannot drift apart.
+pub const DEFAULT_SPOT_ALLOCATION_STRATEGY: &str =
+    super::group_configuration::LOWEST_PRICE_SPOT_ALLOCATION_STRATEGY;
 
 /// `InstancesDistribution$SpotInstancePools` when the request states none: "Default: 2".
 pub const DEFAULT_SPOT_INSTANCE_POOLS: i32 = 2;

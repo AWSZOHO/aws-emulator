@@ -406,6 +406,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(refusal);
         }
+        if let Some(refusal) = crate::state::group_configuration::weighted_capacity_error(
+            input.mixed_instances_policy.as_ref(),
+        ) {
+            return Err(refusal);
+        }
+        // The Capacity Reservation specification this update would leave on the group, taken
+        // against the same rule the create is: a specification the create refuses is not one
+        // an update may store, so a refused update leaves the stored one exactly as it was.
+        if let Some(refusal) =
+            crate::state::group_configuration::capacity_reservation_specification_error(
+                input.capacity_reservation_specification.as_ref(),
+            )
+        {
+            return Err(refusal);
+        }
         // A group always has somewhere to place an instance, so an update cannot leave it
         // with an EMPTY zone list: that names no zone at all, which is the same refusal a
         // create naming neither member answers.

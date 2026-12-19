@@ -506,6 +506,36 @@ pub fn borrowed(params: &[(String, String)]) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// The scale-in lifecycle transition, which a hook that can abandon a TERMINATION acts on:
+/// "to create a lifecycle hook for scale-in events, specify
+/// `autoscaling:EC2_INSTANCE_TERMINATING`"
+/// (`smithy_query(query="doc",shape="LifecycleHookSpecification",member="LifecycleTransition")`).
+pub const TERMINATE_TRANSITION: &str = "autoscaling:EC2_INSTANCE_TERMINATING";
+
+/// The `CreateAutoScalingGroup` members that configure ONE terminate lifecycle hook named
+/// `hook` whose default result abandons the termination it holds.
+///
+/// THE ONE COPY for the suites here whose group carries an `InstanceLifecyclePolicy` retaining
+/// the instances of abandoned terminations: such a policy needs a terminate hook that can
+/// abandon one, so the create that states the retention trigger configures that hook beside
+/// it.
+pub fn abandon_terminate_hook_specification(hook: &str) -> Vec<(String, String)> {
+    vec![
+        p(
+            "LifecycleHookSpecificationList.member.1.LifecycleHookName",
+            hook,
+        ),
+        p(
+            "LifecycleHookSpecificationList.member.1.LifecycleTransition",
+            TERMINATE_TRANSITION,
+        ),
+        p(
+            "LifecycleHookSpecificationList.member.1.DefaultResult",
+            "ABANDON",
+        ),
+    ]
+}
+
 /// The ec2Query API version a client sends in an Amazon EC2 request body.
 const EC2_API_VERSION: &str = "2016-11-15";
 

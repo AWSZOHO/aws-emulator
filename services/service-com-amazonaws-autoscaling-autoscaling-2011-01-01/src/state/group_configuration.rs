@@ -39,8 +39,8 @@ use ::service_com_amazonaws_ec2_amazonec2::scaffolded::Scaffolded as Ec2Refusal;
 use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
 
 use crate::ops::types::{
-    InstanceLifecyclePolicy, InstanceMaintenancePolicy, LaunchTemplateSpecification,
-    MixedInstancesPolicy,
+    CapacityReservationSpecification, InstanceLifecyclePolicy, InstanceMaintenancePolicy,
+    LaunchTemplateSpecification, LifecycleHookSpecification, MixedInstancesPolicy,
 };
 use crate::scaffolded::Scaffolded;
 
@@ -1315,7 +1315,7 @@ pub const ON_DEMAND_ALLOCATION_STRATEGIES: &[&str] = &["prioritized", "lowest-pr
 /// set with — the default first, as [`ON_DEMAND_ALLOCATION_STRATEGIES`] is ordered by the
 /// same hand.
 pub const SPOT_ALLOCATION_STRATEGIES: &[&str] = &[
-    "lowest-price",
+    LOWEST_PRICE_SPOT_ALLOCATION_STRATEGY,
     "capacity-optimized",
     "capacity-optimized-prioritized",
     "price-capacity-optimized",
@@ -1393,9 +1393,34 @@ pub fn override_instance_type_error<E>(
         })
 }
 
+/// The lowest-priced Spot allocation strategy, the one [`SPOT_INSTANCE_POOLS_MEMBER`] may be
+/// stated beside: `InstancesDistribution$SpotInstancePools` is "valid only when the
+/// `SpotAllocationStrategy` is `lowest-price`"
+/// (`smithy_query(query="shape",shape="InstancesDistribution")`), and the same strategy is
+/// that member's own default, which is why a distribution stating no strategy may state pools.
+pub const LOWEST_PRICE_SPOT_ALLOCATION_STRATEGY: &str = "lowest-price";
+
+/// `SpotInstancePools` as the service names it in the refusal below.
+const SPOT_INSTANCE_POOLS_MEMBER: &str = "SpotInstancePools";
+
+/// What Amazon EC2 Auto Scaling answers a distribution that states a number of Spot Instance
+/// pools beside an allocation strategy that does not choose pools by price.
+///
+/// Fixed text: the sentence names the member that cannot be used and the one strategy it
+/// belongs to, and carries nothing of the request — neither the pool count nor the strategy
+/// that was stated — so one wording serves every strategy outside that one.
+#[must_use]
+pub fn spot_instance_pools_message() -> String {
+    format!(
+        "{SPOT_INSTANCE_POOLS_MEMBER} option is only available with the \
+         {LOWEST_PRICE_SPOT_ALLOCATION_STRATEGY} allocation strategy."
+    )
+}
+
 /// The refusal for a mixed instances policy whose instances distribution states an allocation
-/// strategy outside the set its member publishes, or a percentage outside the range its
-/// member publishes, and `None` when every value it states is one the member admits.
+/// strategy outside the set its member publishes, a number of Spot Instance pools beside a
+/// strategy that does not choose pools, or a percentage outside the range its member
+/// publishes, and `None` when every value it states is one the member admits.
 ///
 /// An allocation strategy is "the allocation strategy to apply to your On-Demand Instances"
 /// and "… to your Spot Instances" (`InstancesDistribution`), each member documenting the
@@ -1435,6 +1460,21 @@ pub fn instances_distribution_error<E>(
     });
     if let Some(refusal) = strategy_refusal {
         return Some(refusal);
+    }
+    // How many Spot pools the capacity is spread over is a property of the lowest-priced
+    // strategy alone — "valid only when the `SpotAllocationStrategy` is `lowest-price`" — so a
+    // request that states the pools beside any other strategy states two things that cannot
+    // both be applied, and is refused rather than stored under a pool count nothing would use.
+    // A distribution that states NO strategy runs under the one this member belongs to
+    // ([`super::group_defaults::DEFAULT_SPOT_ALLOCATION_STRATEGY`]), so stating the pools
+    // alone is not this refusal.
+    if distribution.spot_instance_pools.is_some()
+        && distribution
+            .spot_allocation_strategy
+            .as_deref()
+            .is_some_and(|strategy| strategy != LOWEST_PRICE_SPOT_ALLOCATION_STRATEGY)
+    {
+        return Some(Scaffolded::validation_error(spot_instance_pools_message()));
     }
     let percentage = distribution.on_demand_percentage_above_base_capacity?;
     let constraint = if percentage < MIN_ON_DEMAND_PERCENTAGE {
@@ -1538,6 +1578,147 @@ pub fn duplicate_override_error<E>(
     }
     (!repeated.is_empty())
         .then(|| Scaffolded::validation_error(duplicate_override_message(&repeated)))
+}
+
+/// What Amazon EC2 Auto Scaling answers a mixed instances policy that weights SOME of the
+/// instance types its overrides name and not the others.
+///
+/// Fixed text: "if you specify a value for `WeightedCapacity` for one instance type, you must
+/// specify a value for `WeightedCapacity` for all of them"
+/// (`smithy_query(query="shape",shape="LaunchTemplateOverrides")`), so the sentence states the
+/// rule and the two ways back to it — weigh the rest, or weigh none — and carries nothing of
+/// the request.
+pub const PARTIAL_WEIGHTED_CAPACITY_MESSAGE: &str =
+    "Not all instance types have a defined WeightedCapacity. Specify missing weights, or \
+     remove all weights, and try again.";
+
+/// The refusal for a mixed instances policy that gives a `WeightedCapacity` to some of its
+/// overrides and not to others, and `None` when its overrides weigh all of their capacity or
+/// none of it.
+///
+/// A weight is "the number of capacity units provided by each instance type"
+/// (`LaunchTemplateOverrides$WeightedCapacity`), and the group's three size parameters are
+/// then stated "with the same units that you use for weighting instances": a policy that
+/// weighs only some of its types leaves the capacity of the rest undefined, so there is no
+/// one unit the group's sizes could be counted in and the request is refused instead of
+/// stored. An override stating an EMPTY weight states none, exactly as an override stating an
+/// empty instance type names none.
+///
+/// Decided from the request's own members, before any of their values is resolved, and over
+/// EVERY override the policy carries — the rule is about the set of them, so an override
+/// choosing its types by `InstanceRequirements` is counted among them like one naming a type.
+pub fn weighted_capacity_error<E>(
+    mixed_instances_policy: Option<&MixedInstancesPolicy>,
+) -> Option<Scaffolded<E>> {
+    let overrides = mixed_instances_policy?
+        .launch_template
+        .as_ref()?
+        .overrides
+        .as_ref()?;
+    let weighted = |entry: &crate::ops::types::LaunchTemplateOverrides| {
+        entry
+            .weighted_capacity
+            .as_deref()
+            .is_some_and(|weight| !weight.trim().is_empty())
+    };
+    let any = overrides.iter().any(weighted);
+    let all = overrides.iter().all(weighted);
+    (any && !all).then(|| Scaffolded::validation_error(PARTIAL_WEIGHTED_CAPACITY_MESSAGE))
+}
+
+/// The Capacity Reservation preferences that launch an instance into NO Capacity Reservation
+/// the request itself names: `none` — "Auto Scaling will not launch instances into a Capacity
+/// Reservation" — and `default`, which takes the preference "from your launch template or an
+/// open Capacity Reservation"
+/// (`smithy_query(query="shape",shape="CapacityReservationSpecification")`). Neither one
+/// leaves a target for the request to state, which is the rule below.
+pub const UNTARGETED_CAPACITY_RESERVATION_PREFERENCES: &[&str] = &[
+    "none",
+    super::group_defaults::DEFAULT_CAPACITY_RESERVATION_PREFERENCE,
+];
+
+/// What Amazon EC2 Auto Scaling answers a Capacity Reservation specification that states one
+/// of those preferences and a target as well.
+///
+/// Fixed text naming the two preferences and the member that cannot stand beside them, with
+/// nothing of the request in it: the rule is about which MEMBERS a specification may carry
+/// together, exactly as [`OVERRIDE_INSTANCE_TYPE_WITH_REQUIREMENTS_MESSAGE`]'s is about an
+/// override's.
+pub const CAPACITY_RESERVATION_TARGET_WITHOUT_PREFERENCE_MESSAGE: &str =
+    "You can't specify CapacityReservationPreference as default or none and provide a \
+     CapacityReservationTarget in the same request.";
+
+/// The refusal for a Capacity Reservation specification whose preference and target cannot
+/// hold together, or `None` when they can.
+///
+/// "If you specify `open` or `none` for `CapacityReservationPreference`, do not specify a
+/// `CapacityReservationTarget`" (`CapacityReservationSpecification`): a preference that
+/// launches into no Capacity Reservation the request names
+/// ([`UNTARGETED_CAPACITY_RESERVATION_PREFERENCES`]) and a target naming one say opposite
+/// things about where the group's instances go, so the request is refused rather than stored
+/// as a specification no launch could follow.
+///
+/// Decided from the specification's own MEMBERS, before anything is resolved or stored, so a
+/// refused create leaves no group behind and a refused update leaves the stored specification
+/// exactly as it was.
+pub fn capacity_reservation_specification_error<E>(
+    specification: Option<&CapacityReservationSpecification>,
+) -> Option<Scaffolded<E>> {
+    let specification = specification?;
+    specification.capacity_reservation_target.as_ref()?;
+    let preference = specification.capacity_reservation_preference.as_deref()?;
+    UNTARGETED_CAPACITY_RESERVATION_PREFERENCES
+        .contains(&preference)
+        .then(|| {
+            Scaffolded::validation_error(CAPACITY_RESERVATION_TARGET_WITHOUT_PREFERENCE_MESSAGE)
+        })
+}
+
+/// What Amazon EC2 Auto Scaling answers an instance lifecycle policy that retains the
+/// instances of abandoned terminations without a terminate lifecycle hook that can abandon
+/// one.
+///
+/// Fixed text: the sentence states what the policy requires and the two ways back to it —
+/// configure such a hook, or drop the policy — and carries nothing of the request.
+pub const RETENTION_WITHOUT_ABANDON_HOOK_MESSAGE: &str =
+    "InstanceLifecyclePolicy requires at least one terminate lifecycle hook with default \
+     result ABANDON. Configure a terminate lifecycle hook with ABANDON result, or remove \
+     InstanceLifecyclePolicy and try again.";
+
+/// The refusal for a request whose instance lifecycle policy retains the instances of
+/// abandoned terminations while the lifecycle hooks it configures can never abandon one, and
+/// `None` when the two hold together.
+///
+/// The trigger fires "when a termination lifecycle hook is abandoned due to failure, timeout,
+/// or explicit abandonment" (`RetentionTriggers$TerminateHookAbandon`), and only a hook of the
+/// scale-in transition whose `DefaultResult` is `ABANDON` resolves that way on its own: a
+/// policy configured without one is a standing instruction nothing can ever carry out, so the
+/// request is refused instead of stored. A hook that states no `DefaultResult` takes the
+/// documented default for the member ("the default value is `ABANDON`",
+/// [`super::lifecycle_hooks::DEFAULT_LIFECYCLE_ACTION_RESULT`]), so leaving it out satisfies
+/// the rule exactly as stating it does.
+///
+/// Decided from the request's own members alone, before anything is resolved or stored: the
+/// hooks in question are the ones the SAME request configures, which is what the sentence
+/// asks the caller to change.
+pub fn instance_lifecycle_policy_error<E>(
+    instance_lifecycle_policy: Option<&InstanceLifecyclePolicy>,
+    hooks: Option<&[LifecycleHookSpecification]>,
+) -> Option<Scaffolded<E>> {
+    if !retains_abandoned_terminations(instance_lifecycle_policy) {
+        return None;
+    }
+    let abandons_a_termination = hooks.unwrap_or_default().iter().any(|hook| {
+        hook.lifecycle_transition == super::lifecycle_actions::TRANSITION_TERMINATING
+            && hook
+                .default_result
+                .as_deref()
+                .unwrap_or(super::lifecycle_hooks::DEFAULT_LIFECYCLE_ACTION_RESULT)
+                == super::lifecycle_hooks::DEFAULT_LIFECYCLE_ACTION_RESULT
+    });
+    (!abandons_a_termination).then(|| {
+        Scaffolded::invalid_query_parameter(RETENTION_WITHOUT_ABANDON_HOOK_MESSAGE)
+    })
 }
 
 /// Whether this instance lifecycle policy keeps a group's instances when a termination

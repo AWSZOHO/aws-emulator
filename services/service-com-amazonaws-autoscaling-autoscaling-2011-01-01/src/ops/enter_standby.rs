@@ -165,10 +165,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The operation's own documented bound on how many instances ONE call may name,
         // which the model does not express as a length: checked ahead of the group lookup
         // and of any per-id membership check, like the other per-call bounds of this
-        // service, because how many ids one request carries is a fact of the REQUEST.
+        // service, because how many ids one request carries is a fact of the REQUEST. The
+        // bound is this operation's own service rule, so the refusal states the sentence the
+        // MOVE words it in ([`crate::state::StandbyMove::too_many_instances_message`])
+        // rather than the generic constraint rendering of a modelled list length.
         if requested.len() > crate::state::MAX_MOVED_INSTANCE_IDS_PER_CALL {
             return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::too_many_moved_instance_ids_message(requested.len()),
+                crate::state::StandbyMove::Enter.too_many_instances_message(),
             ));
         }
 
@@ -206,8 +209,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter()
             // This answer reports the activities it just recorded, not the state of the
             // groups of the account: there is no deleted-group reading for it to
-            // distinguish, so it reports no `AutoScalingGroupState`.
-            .map(|activity| activity.to_activity(None))
+            // distinguish, so it reports no `AutoScalingGroupState` — and it names the
+            // group by name rather than by ARN, which is the member set a standby move's
+            // answer carries ([`crate::state::StoredActivity::to_standby_activity`]).
+            .map(crate::state::StoredActivity::to_standby_activity)
             .collect();
 
         crate::state::audit(

@@ -734,7 +734,7 @@ async fn an_attach_outside_the_rules_attaches_nothing() {
             group: None,
             names: too_many,
             message: format!(
-                "Trying to update too many Load Balancers at once. The limit is \
+                "Trying to update too many Load Balancers/Target Groups at once. The limit is \
                  {MAX_LOAD_BALANCERS_PER_CALL}"
             ),
         },

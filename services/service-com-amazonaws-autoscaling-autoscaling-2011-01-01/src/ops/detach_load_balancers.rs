@@ -183,7 +183,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it is checked here rather than at the boundary.
         if requested.len() > crate::state::MAX_LOAD_BALANCERS_PER_CALL {
             return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::too_many_load_balancers_message(),
+                crate::state::too_many_load_balancer_attachments_message(
+                    crate::state::MAX_LOAD_BALANCERS_PER_CALL,
+                ),
             ));
         }
 

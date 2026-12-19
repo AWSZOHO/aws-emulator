@@ -200,7 +200,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // both halves of the legacy target-group pair are held to).
         if requested.len() > crate::state::MAX_TARGET_GROUPS_PER_CALL {
             return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::too_many_target_groups_message(),
+                crate::state::too_many_load_balancer_attachments_message(
+                    crate::state::MAX_TARGET_GROUPS_PER_CALL,
+                ),
             ));
         }
 

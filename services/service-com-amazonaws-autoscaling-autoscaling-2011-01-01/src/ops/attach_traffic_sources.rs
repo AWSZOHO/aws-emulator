@@ -211,11 +211,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The member's own documented bound — "you can specify up to 10 traffic sources" —
         // which the model does not express as a length, so it is checked here rather than at
         // the boundary, and refused with the sentence this service words a request updating
-        // too many associations at once in ([`crate::state::too_many_target_groups_message`],
-        // the same ten the attach of target groups is held to).
+        // too many of a group's load-balancer attachments at once in
+        // ([`crate::state::too_many_load_balancer_attachments_message`], the same ten the
+        // attach of target groups is held to).
         if requested.len() > crate::state::MAX_TARGET_GROUPS_PER_CALL {
             return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::too_many_target_groups_message(),
+                crate::state::too_many_load_balancer_attachments_message(
+                    crate::state::MAX_TARGET_GROUPS_PER_CALL,
+                ),
             ));
         }
         let now = ::std::time::SystemTime::now();

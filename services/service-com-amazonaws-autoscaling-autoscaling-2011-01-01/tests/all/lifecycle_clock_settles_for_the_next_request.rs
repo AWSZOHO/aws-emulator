@@ -44,7 +44,7 @@ use crate::lifecycle_hook_execution::{
     ABANDON, CONTINUE, EC2_RUNNING, EC2_TERMINATED, IN_SERVICE, LAUNCHING, PENDING_WAIT,
     TERMINATING, TERMINATING_RETAINED, TERMINATING_WAIT,
 };
-use crate::support::{list_members, p, query, tag_value};
+use crate::support::{abandon_terminate_hook_specification, list_members, p, query, tag_value};
 
 /// The `LifecycleState` of a member parked out of service, as the model's
 /// `com.amazonaws.autoscaling#LifecycleState` enum spells it.
@@ -418,7 +418,12 @@ async fn every_decided_instance_move_is_settled_for_the_first_read() {
             | Decided::TerminationHoldAbandonedUnderRetain => {
                 let retention: Vec<(String, String)> =
                     if *decided == Decided::TerminationHoldAbandonedUnderRetain {
-                        vec![p(RETENTION_TRIGGER, RETAIN)]
+                        let mut stated = vec![p(RETENTION_TRIGGER, RETAIN)];
+                        // The retention trigger needs a terminate lifecycle hook that can
+                        // abandon a termination, so the create configures this case's own
+                        // hook beside it; the put below restates that same hook.
+                        stated.extend(abandon_terminate_hook_specification(hook));
+                        stated
                     } else {
                         Vec::new()
                     };
@@ -531,7 +536,11 @@ async fn the_hook_abandon_retention_scenario_converges_on_first_reads() {
     let subject = "asg-retained-subject";
     let control = "asg-retained-control";
 
-    create_group(&router, case, subject, &subnet, 1, &[p(RETENTION_TRIGGER, RETAIN)]).await;
+    let mut retention = vec![p(RETENTION_TRIGGER, RETAIN)];
+    // The retention trigger needs a terminate lifecycle hook that can abandon a termination,
+    // so the subject's create configures its own hook beside it; the put below restates it.
+    retention.extend(abandon_terminate_hook_specification(hook));
+    create_group(&router, case, subject, &subnet, 1, &retention).await;
     create_group(&router, case, control, &subnet, 1, &[]).await;
     // The launch each create made is in service for the read that follows it.
     let subject_member = members(&router, case, subject).await;

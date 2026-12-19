@@ -604,7 +604,7 @@ async fn a_detach_past_the_documented_per_call_maximum_is_refused() {
         "expected the ValidationError code past the bound, got {code:?} {message:?}"
     );
     let expected = format!(
-        "Trying to update too many Target Groups at once. The limit is \
+        "Trying to update too many Load Balancers/Target Groups at once. The limit is \
          {MAX_TRAFFIC_SOURCES_PER_CALL}"
     );
     assert_eq!(

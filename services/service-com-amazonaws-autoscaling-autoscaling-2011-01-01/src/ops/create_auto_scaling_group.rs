@@ -543,6 +543,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(refusal);
         }
+        if let Some(refusal) = crate::state::group_configuration::weighted_capacity_error(
+            input.mixed_instances_policy.as_ref(),
+        ) {
+            return Err(refusal);
+        }
+        // Which Capacity Reservations the group's instances launch into is a rule about the
+        // specification's own members, so it is taken here — before anything is resolved or
+        // stored — and a refused create leaves no group behind.
+        if let Some(refusal) =
+            crate::state::group_configuration::capacity_reservation_specification_error(
+                input.capacity_reservation_specification.as_ref(),
+            )
+        {
+            return Err(refusal);
+        }
+        // An instance lifecycle policy that retains the instances of abandoned terminations
+        // needs a lifecycle hook that can abandon one, which is a rule about this request's
+        // own members: the policy and the hooks it configures.
+        if let Some(refusal) = crate::state::group_configuration::instance_lifecycle_policy_error(
+            input.instance_lifecycle_policy.as_ref(),
+            input.lifecycle_hook_specification_list.as_deref(),
+        ) {
+            return Err(refusal);
+        }
         // The checks above are all RELATIVE, so none of them bounds the absolute
         // size: every unit of capacity the group RUNS is a stored instance, and the
         // service has a quota for exactly that reason. The bounds themselves are not

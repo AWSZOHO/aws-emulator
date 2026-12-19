@@ -45,7 +45,10 @@ use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
 use service_com_amazonaws_ec2_amazonec2 as ec2_service;
 
 use crate::lifecycle_hooks::{MAX_HEARTBEAT_TIMEOUT, MIN_HEARTBEAT_TIMEOUT};
-use crate::support::{borrowed, create_launch_template, p, query, seed_subnets, time_out_every_hold};
+use crate::support::{
+    abandon_terminate_hook_specification, borrowed, create_launch_template, p, query, seed_subnets,
+    time_out_every_hold,
+};
 
 /// The `source` every event of this service carries, and the detail types this suite
 /// asserts — all written out here rather than imported, so a wrong constant in the
@@ -719,10 +722,15 @@ async fn drive_outcome_row(row: &OutcomeRow, group: &str) {
     // a row that completes the hold itself.
     let default_result = row.result.unwrap_or(ABANDON);
     let retention = if row.retains {
-        vec![p(
+        let mut stated = vec![p(
             "InstanceLifecyclePolicy.RetentionTriggers.TerminateHookAbandon",
             "retain",
-        )]
+        )];
+        // The retention trigger needs a terminate lifecycle hook that can abandon a
+        // termination, so the create configures this row's own hook beside it; the put below
+        // restates that same hook.
+        stated.extend(abandon_terminate_hook_specification(hook));
+        stated
     } else {
         Vec::new()
     };
