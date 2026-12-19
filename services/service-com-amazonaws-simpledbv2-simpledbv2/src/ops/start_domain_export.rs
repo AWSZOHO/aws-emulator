@@ -7,7 +7,10 @@
 //! `ListExports` read the same store. A `domainName` that is not a SimpleDB domain name
 //! is refused with the modelled `InvalidParameterValueException` stating the requirement
 //! it missed, and a well-formed name the account's domain registry does not hold with the
-//! modelled `NoSuchDomainException` — both before anything is minted.
+//! modelled `NoSuchDomainException` — both before anything is minted. A request whose
+//! `clientToken` already completed a start, inside that token's validity window, is
+//! answered from the record that token names before any domain is resolved, so a repeat
+//! has the same effect as the call it repeats whatever the account holds now.
 //!
 //! ## Shape of an operation
 //!
@@ -269,44 +272,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // not on the call, so settle before reading anything back.
             store.settle_all(now);
 
-            // `domainName` names the domain to export, so it is RESOLVED against the
-            // account's domain registry before an id is minted or anything is stored — the
-            // request's own parameter values are checked first (above), then the resource
-            // it names. A start ACTS on a live domain, so the registry alone decides it:
-            // the domains the operator declared (see `crate::state::EXISTING_DOMAINS_ENV`)
-            // and the ones the 2009-04-15 `CreateDomain` this endpoint also serves put
-            // there, minus the ones its `DeleteDomain` took away. No modelled operation of
-            // this service creates a SimpleDB domain, so an account nobody declared one for
-            // holds none and every start is refused here, exactly as the real service
-            // refuses a start naming a domain the account does not hold — a stored export
-            // of a since-deleted domain is a record of a past export, not a domain to
-            // export again.
-            if !store.has_domain(&input.domain_name) {
-                audit(ctx, "refused-no-such-domain", None);
-                return Err(StartDomainExportErrorModeled::NoSuchDomainException(
-                    NoSuchDomainException {
-                        message: crate::state::refusal_message::no_such_resource(
-                            crate::state::refusal_message::DOMAIN_RESOURCE,
-                        ),
-                    },
-                )
-                .into());
-            }
-
-            // `clientToken` carries `@idempotencyToken`, so an SDK fills it in; a request
-            // that reaches here without one still needs the token the output requires, so
-            // the service mints it. It is stored on the record and read back out of it,
-            // never re-derived.
-            let client_token = match input.client_token {
-                Some(token) => token,
-                None => store.fresh_id(),
-            };
-
-            // Idempotency: inside the token's 8-hour window the same token names the same
+            // Idempotency: inside the token's window the same token names the same
             // export. Identical parameters replay that export's own `exportArn` and
             // `requestedAt`; changed parameters are the `ConflictException` the member's
             // documentation describes.
-            if let Some(existing) = store.export_for_client_token(&client_token, now) {
+            //
+            // This is answered BEFORE any resource the request names is resolved, because
+            // the token's window is a statement about the CALL that was already completed
+            // under it, not about the state the account holds now: "multiple identical
+            // calls have the same effect as one single call" for the whole window, so a
+            // repeat is answered off the record the token already names however the
+            // account changed since. Resolving the domain first would break exactly that
+            // — this service deliberately lets an export record outlive the domain it
+            // exported (the 2009-04-15 `DeleteDomain`, see
+            // `crate::state::ComAmazonawsSimpledbv2Simpledbv2State::knows_domain`), so a
+            // retry after that deletion is an ordinary state and must still replay, and a
+            // same-token repeat naming any other domain is the documented conflict
+            // whether or not that other name is one the registry holds.
+            //
+            // Only a request that CARRIES a token can repeat one: a request without it is
+            // a new call, and the token minted for it below is this store's own fresh id,
+            // which no earlier export can be indexed under.
+            if let Some(existing) = input
+                .client_token
+                .as_deref()
+                .and_then(|token| store.export_for_client_token(token, now))
+            {
                 if existing.started_with(
                     &input.domain_name,
                     &input.s3_bucket,
@@ -331,6 +322,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+
+            // `domainName` names the domain to export, so it is RESOLVED against the
+            // account's domain registry before an id is minted or anything is stored — the
+            // request's own parameter values are checked first (above), then the repeat
+            // this token may be, then the resource a NEW start acts on. A start ACTS on a
+            // live domain, so the registry alone decides it: the domains the operator
+            // declared (see `crate::state::EXISTING_DOMAINS_ENV`) and the ones the
+            // 2009-04-15 `CreateDomain` this endpoint also serves put there, minus the
+            // ones its `DeleteDomain` took away. No modelled operation of this service
+            // creates a SimpleDB domain, so an account nobody declared one for holds none
+            // and every start is refused here, exactly as the real service refuses a start
+            // naming a domain the account does not hold — a stored export of a
+            // since-deleted domain is a record of a past export, not a domain to export
+            // again.
+            if !store.has_domain(&input.domain_name) {
+                audit(ctx, "refused-no-such-domain", None);
+                return Err(StartDomainExportErrorModeled::NoSuchDomainException(
+                    NoSuchDomainException {
+                        message: crate::state::refusal_message::no_such_resource(
+                            crate::state::refusal_message::DOMAIN_RESOURCE,
+                        ),
+                    },
+                )
+                .into());
+            }
+
+            // `clientToken` carries `@idempotencyToken`, so an SDK fills it in; a request
+            // that reaches here without one still needs the token the output requires, so
+            // the service mints it. It is stored on the record and read back out of it,
+            // never re-derived.
+            let client_token = match input.client_token {
+                Some(token) => token,
+                None => store.fresh_id(),
+            };
 
             let export_id = store.fresh_id();
             // The schedule this export's status moves come due on, through the one place

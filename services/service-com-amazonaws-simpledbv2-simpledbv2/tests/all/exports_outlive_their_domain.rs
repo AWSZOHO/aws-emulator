@@ -10,9 +10,11 @@
 //! registry, so the filtered answer is never a refusal for a domain the same operation
 //! reports summaries for. A name the service holds no record of at all — no domain of
 //! the account and no stored export — is still the modelled `NoSuchDomainException`,
-//! and a call that ACTS on a domain (`StartDomainExport` mints an export against a live
-//! domain) still resolves the registry alone, so it is refused until the domain is
-//! created again.
+//! and a NEW call that ACTS on a domain (`StartDomainExport` mints an export against a
+//! live domain) still resolves the registry alone, so it is refused until the domain is
+//! created again. A repeat of a start already completed under the same `clientToken` is
+//! answered off that token's record instead — see
+//! `start_domain_export_idempotency_window`.
 //!
 //! Every case drives the real wire path — the production `MultiServiceRouter`, the
 //! 2009-04-15 form-encoded wire for the domain actions, restJson1 for the modelled

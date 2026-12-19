@@ -55,7 +55,9 @@ impl<Eng: Send + Sync + 'static> SimpleDbQueryApi<Eng> {
     /// The domain and its items are all that goes: the export records that name it are a
     /// separate resource and stay reportable, which is why a `ListExports` filter still
     /// resolves this name afterwards ([`crate::state::ComAmazonawsSimpledbv2Simpledbv2State::knows_domain`])
-    /// while a further `StartDomainExport` of it is refused.
+    /// while a NEW `StartDomainExport` of it is refused — a repeat of a start already
+    /// completed under the same `clientToken`, inside that token's window, still replays
+    /// that completed call rather than being refused.
     pub(super) fn delete_domain(
         &self,
         parameters: &QueryParameters,
