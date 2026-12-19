@@ -1028,20 +1028,52 @@ async fn describe_pages_the_destination_list() {
     emulator.create_stream("paged-stream", None).await;
 
     // "You can have one destination per Firehose stream", so one destination is the whole
-    // list: a limit that covers it leaves nothing more, and starting after it is empty.
+    // list: a limit that covers it leaves nothing more.
+    //
+    // `ExclusiveStartDestinationId` is "the ID of the destination to start returning the
+    // destination information", so the listing starts AT the destination that id names and
+    // reports it; an id the stream holds no destination at names no position to start from
+    // and the whole list is reported. The rows differ along the form that id takes inside its
+    // own class (`DestinationId` is `@length(1..100)`, `@pattern ^[a-zA-Z0-9-]+$`): the
+    // stream's own id, one sorting before it, one sorting after it, the case the class
+    // admits, the shortest id and the longest.
     let cases: Vec<(&str, Value, usize, bool)> = vec![
         ("no paging", json!({}), 1, false),
         ("limit one", json!({ "Limit": 1 }), 1, false),
         ("limit at the modelled maximum", json!({ "Limit": 10000 }), 1, false),
         (
-            "exclusive start at the only destination",
+            "the stream's own destination id",
             json!({ "ExclusiveStartDestinationId": "destinationId-000000000001" }),
-            0,
+            1,
             false,
         ),
         (
-            "exclusive start before the only destination",
+            "an id sorting before the only destination",
             json!({ "ExclusiveStartDestinationId": "destinationId-000000000000" }),
+            1,
+            false,
+        ),
+        (
+            "an id sorting after the only destination",
+            json!({ "ExclusiveStartDestinationId": "zzzzzzzzzzzz" }),
+            1,
+            false,
+        ),
+        (
+            "an id in the upper case the class admits",
+            json!({ "ExclusiveStartDestinationId": "ABC-123" }),
+            1,
+            false,
+        ),
+        (
+            "the shortest id the class admits",
+            json!({ "ExclusiveStartDestinationId": "a" }),
+            1,
+            false,
+        ),
+        (
+            "the longest id the class admits",
+            json!({ "ExclusiveStartDestinationId": "d".repeat(100) }),
             1,
             false,
         ),

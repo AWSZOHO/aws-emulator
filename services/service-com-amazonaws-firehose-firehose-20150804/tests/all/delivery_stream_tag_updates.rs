@@ -178,14 +178,21 @@ async fn untag_removes_exactly_the_named_keys_and_keeps_every_other_tag() {
             owned_keys(&["unset"]),
         ),
         (
-            "keys spanning the modelled character class",
+            // The keys an untag may NAME are the ones Firehose removes a tag at, a class of
+            // its own that leaves out the `.`, `:` and `%` the modelled class lists
+            // (`crate::tag_key_pattern` owns that boundary), so these rows name the marks it
+            // admits.
+            "keys spanning the character class an untag admits",
             patterned.clone(),
-            owned_keys(&["ключ", "percent%key", "spaced key", "under_score"]),
+            owned_keys(&["ключ", "slash/key", "spaced key", "under_score"]),
         ),
         (
-            "every key of the modelled character class set",
+            "every key of that class the stream holds",
             patterned.clone(),
-            keys(&patterned),
+            keys(&patterned)
+                .into_iter()
+                .filter(|key| !key.contains(['.', ':', '%']))
+                .collect(),
         ),
         (
             "one key of the modelled maximum of fifty",

@@ -8,8 +8,9 @@
 //! A member Firehose puts in force whether or not the create named it is reported with
 //! that effective value MATERIALISED rather than omitted: the stream's SSE state
 //! (`DISABLED` for a stream that was never encrypted), a destination's
-//! `CompressionFormat`, `BufferingHints`, `RetryOptions`, `EncryptionConfiguration`,
-//! `S3BackupMode`, `AppendOnly`, `RequestConfiguration` and `CloudWatchLoggingOptions`
+//! `CompressionFormat`, `BufferingHints`, `RetryOptions`,
+//! `HECAcknowledgmentTimeoutInSeconds`, `EncryptionConfiguration`, `S3BackupMode`,
+//! `AppendOnly`, `RequestConfiguration` and `CloudWatchLoggingOptions`
 //! (logging off for a destination that never asked for it), each at the value its own
 //! destination kind is in force with — the one its model documents, else the one AWS is
 //! recorded serving. A client comparing desired against actual configuration, or
@@ -185,17 +186,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // "The list ... will start with the destination whose id comes after
-        // ExclusiveStartDestinationId"; `Limit` caps how many of those are returned and
-        // `HasMoreDestinations` reports whether any were left.
-        let start_after = input.exclusive_start_destination_id.as_deref();
-        let remaining: Vec<&crate::state::Destination> = stream
-            .destinations
-            .iter()
-            .filter(|destination| {
-                start_after.is_none_or(|start| destination.destination_id.as_str() > start)
+        // `ExclusiveStartDestinationId` is "the ID of the destination to START returning the
+        // destination information" — a position in this stream's own destination list, and
+        // the listing begins AT the destination that id names rather than after it, so the
+        // named destination is itself reported. (The member of the tag listing beside it is
+        // the one documented to report what comes *after* its key, which is why that one is
+        // exclusive and this one is not.) An id this stream holds no destination at names no
+        // position to start from, so the listing starts at its beginning. `Limit` caps how
+        // many of those are returned and `HasMoreDestinations` reports whether any were left.
+        let start_at = input
+            .exclusive_start_destination_id
+            .as_deref()
+            .and_then(|start| {
+                stream
+                    .destinations
+                    .iter()
+                    .position(|destination| destination.destination_id == start)
             })
-            .collect();
+            .unwrap_or(0);
+        let remaining: Vec<&crate::state::Destination> =
+            stream.destinations.iter().skip(start_at).collect();
         let limit = input
             .limit
             .map_or(remaining.len(), |limit| usize::try_from(limit).unwrap_or(0));
@@ -296,6 +306,14 @@ const DEFAULT_CONTENT_ENCODING: &str = "NONE";
 const DEFAULT_APPEND_ONLY: bool = false;
 /// `SplunkBufferingHints$IntervalInSeconds`: "The default value is 60 (1 minute)."
 const DEFAULT_SPLUNK_BUFFERING_INTERVAL_IN_SECONDS: i32 = 60;
+/// The acknowledgment wait a Splunk destination created without
+/// `HECAcknowledgmentTimeoutInSeconds` is in force with: the floor of that member's own
+/// modelled range (`min: 180`). The member documents no default, so this is recorded
+/// behaviour — and it is the same wait the delivery path gives such a destination
+/// (`crate::state::destination_defaults::SPLUNK_ACKNOWLEDGMENT_TIMEOUT_IN_SECONDS`), so
+/// the description reports the timeout the collector attempt really runs under.
+const DEFAULT_SPLUNK_HEC_ACKNOWLEDGMENT_TIMEOUT_IN_SECONDS: i32 =
+    crate::state::destination_defaults::SPLUNK_ACKNOWLEDGMENT_TIMEOUT_IN_SECONDS;
 /// `SnowflakeBufferingHints$SizeInMBs`: "The default value is 128."
 const DEFAULT_SNOWFLAKE_BUFFERING_SIZE_IN_MBS: i32 = 128;
 /// `SnowflakeBufferingHints$IntervalInSeconds`: "The default value is 0."
@@ -429,6 +447,14 @@ effective_retry_options! {
     /// spends on retries" against the endpoint, which the model gives no default.
     http_endpoint_retry_options(HttpEndpointRetryOptions) =
         DEFAULT_RECORDED_RETRY_DURATION_IN_SECONDS
+}
+
+effective_retry_options! {
+    /// `SplunkRetryOptions$DurationInSeconds`: "The total amount of time that Firehose spends
+    /// on retries" against the collector, which the model gives no default — the same reading
+    /// as the HTTP endpoint's retry window above, and the same window the delivery path
+    /// retries a Splunk buffer for.
+    splunk_retry_options(SplunkRetryOptions) = DEFAULT_RECORDED_RETRY_DURATION_IN_SECONDS
 }
 
 effective_retry_options! {
@@ -658,10 +684,12 @@ fn destination_description(destination: &crate::state::Destination) -> Destinati
                 hec_endpoint: Some(config.hec_endpoint.clone()),
                 hec_endpoint_type: Some(config.hec_endpoint_type.clone()),
                 hec_token: config.hec_token.clone(),
-                hec_acknowledgment_timeout_in_seconds: config
-                    .hec_acknowledgment_timeout_in_seconds,
-                // The model documents no default retry window for Splunk.
-                retry_options: config.retry_options.clone(),
+                hec_acknowledgment_timeout_in_seconds: Some(
+                    config
+                        .hec_acknowledgment_timeout_in_seconds
+                        .unwrap_or(DEFAULT_SPLUNK_HEC_ACKNOWLEDGMENT_TIMEOUT_IN_SECONDS),
+                ),
+                retry_options: Some(splunk_retry_options(config.retry_options.as_ref())),
                 s3_backup_mode: Some(s3_backup_mode(
                     config.s3_backup_mode.as_ref(),
                     DEFAULT_SPLUNK_S3_BACKUP_MODE,

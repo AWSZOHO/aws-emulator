@@ -28,7 +28,9 @@ use serde_json::{json, Value};
 use crate::delivery_stream_lifecycle::{at, error_code, error_message, REGION, ROLE_ARN};
 // The harness, the ARN form, the nested configuration and the version/destination read are
 // the pre-flight suite's: this one adds rows, not a second way of asking.
-use crate::destination_bucket_preflight::{bucket_arn, s3_configuration, version_and_destination};
+use crate::destination_bucket_preflight::{
+    backup_s3_configuration, bucket_arn, s3_configuration, version_and_destination,
+};
 use crate::destination_delivery::Emulator;
 // The Data Catalog target an Iceberg destination needs is created through Glue's own wire with
 // the format-conversion suite's helpers, and the wait for a created stream to reach ACTIVE is
@@ -104,7 +106,9 @@ fn member_cases() -> Vec<MemberCase> {
                         "Url": "https://example.com/firehose",
                         "Name": "example",
                     },
-                    "S3Configuration": s3_configuration(bucket),
+                    // The location an HTTP endpoint destination backs its records up to, so
+                    // it is buffered inside the bounds Firehose supports for a backup.
+                    "S3Configuration": backup_s3_configuration(bucket),
                 })
             },
             update_member: "HttpEndpointDestinationUpdate",

@@ -67,6 +67,19 @@ pub(crate) fn s3_configuration(bucket: &str) -> Value {
     })
 }
 
+/// The same location where it is the one a destination BACKS UP to, whose buffering interval
+/// Firehose bounds below at 60 seconds whatever the member's own range admits
+/// (`crate::unbuildable_destination_configurations` asserts that bound): these cases are
+/// about the bucket, so the location names the floor and nothing waits for its buffer.
+pub(crate) fn backup_s3_configuration(bucket: &str) -> Value {
+    json!({
+        "RoleARN": ROLE_ARN,
+        "BucketARN": bucket_arn(bucket),
+        "Prefix": "raw/",
+        "BufferingHints": { "SizeInMBs": 1, "IntervalInSeconds": 60 },
+    })
+}
+
 /// One row: the stream under test, the update applied to it, and what the pre-flight must
 /// answer.
 struct Case {
@@ -157,7 +170,7 @@ fn cases() -> Vec<Case> {
                 "HECEndpoint": "https://splunk.example.com:8088",
                 "HECEndpointType": "Event",
                 "HECToken": "hec-token",
-                "S3Configuration": s3_configuration(ORIGIN),
+                "S3Configuration": backup_s3_configuration(ORIGIN),
             }),
             update_member: "SplunkDestinationUpdate",
             update: json!({ "S3Update": { "BucketARN": bucket_arn(ABSENT_NESTED) } }),

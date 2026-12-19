@@ -10,7 +10,8 @@
 //! named one. Where neither the model nor a recorded description gives a member a default
 //! there is nothing to materialise and the member stays absent; the members whose default
 //! is recorded rather than modelled are the HTTP endpoint destination's, which
-//! `http_endpoint_description_defaults` owns in full.
+//! `http_endpoint_description_defaults` owns in full, and the Splunk destination's
+//! acknowledgment wait and retry window.
 //!
 //! The rows differ along what the rule generalises over: the destination kind (every kind
 //! the model gives a buffering, retry or backup-mode member), WHICH of those members the
@@ -187,8 +188,8 @@ fn cases() -> Vec<Case> {
         // Splunk buffers on a MINUTE by default, not the five minutes every other kind
         // documents — the default travels with the kind's own shape.
         Case {
-            case: "a Splunk destination with no buffering member, whose retry window the \
-                   model gives no default",
+            case: "a Splunk destination with no buffering, acknowledgment-timeout or retry \
+                   member",
             stream: "splunk-defaults",
             config_member: "SplunkDestinationConfiguration",
             config: json!({
@@ -201,7 +202,12 @@ fn cases() -> Vec<Case> {
             expected: vec![
                 ("BufferingHints/SizeInMBs", json!(5)),
                 ("BufferingHints/IntervalInSeconds", json!(60)),
-                ("RetryOptions", Value::Null),
+                // The two members whose default is RECORDED rather than modelled: the
+                // acknowledgment Firehose waits for is the floor of that member's own range
+                // (180..600) and the retry window is the one every endpoint-attempted
+                // destination takes.
+                ("HECAcknowledgmentTimeoutInSeconds", json!(180)),
+                ("RetryOptions/DurationInSeconds", json!(300)),
                 ("S3BackupMode", json!("FailedEventsOnly")),
             ],
         },
@@ -223,6 +229,29 @@ fn cases() -> Vec<Case> {
                 ("BufferingHints/SizeInMBs", json!(1)),
                 ("BufferingHints/IntervalInSeconds", json!(0)),
                 ("RetryOptions/DurationInSeconds", json!(1800)),
+                // Nothing named the acknowledgment wait, so the description still reports
+                // the one in force.
+                ("HECAcknowledgmentTimeoutInSeconds", json!(180)),
+            ],
+        },
+        Case {
+            case: "a Splunk destination that supplied the acknowledgment timeout and the \
+                   longest retry window its range admits",
+            stream: "splunk-acknowledgment",
+            config_member: "SplunkDestinationConfiguration",
+            config: json!({
+                "HECEndpoint": "https://splunk.example.com:8088",
+                "HECEndpointType": "Raw",
+                "HECToken": "hec-token",
+                "S3Configuration": s3_configuration(),
+                // The published bounds of the two members: `@range` 180..600 and 0..7200.
+                "HECAcknowledgmentTimeoutInSeconds": 600,
+                "RetryOptions": { "DurationInSeconds": 7200 },
+            }),
+            description_member: "SplunkDestinationDescription",
+            expected: vec![
+                ("HECAcknowledgmentTimeoutInSeconds", json!(600)),
+                ("RetryOptions/DurationInSeconds", json!(7200)),
             ],
         },
         // Snowflake buffers by the largest size of any kind and delivers immediately by

@@ -32,6 +32,15 @@ pub const DEFAULT_INTERVAL_IN_SECONDS: i32 = 300;
 /// destination whose records are written through as they arrive.
 pub const ASSEMBLED_OBJECT_SIZE_IN_MBS: i32 = 128;
 
+/// The acknowledgment wait a Splunk destination whose configuration names no
+/// `HECAcknowledgmentTimeoutInSeconds` is in force with: the floor of that member's own
+/// modelled range (`min: 180`), since the member documents no default.
+///
+/// Both the collector attempt ([`super::delivery::splunk`]) and `DescribeDeliveryStream`
+/// read it, exactly as the buffering above is read by both, so the wait a client is told
+/// about is the wait one attempt really takes.
+pub const SPLUNK_ACKNOWLEDGMENT_TIMEOUT_IN_SECONDS: i32 = 180;
+
 /// The buffer size Firehose applies to an extended Amazon S3 destination whose create named
 /// no `SizeInMBs`.
 ///

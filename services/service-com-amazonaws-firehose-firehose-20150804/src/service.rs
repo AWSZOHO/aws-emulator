@@ -578,6 +578,73 @@ pub(crate) fn names_reserved_tag_key<'a>(keys: impl IntoIterator<Item = &'a str>
     keys.into_iter().any(begins_with_reserved_prefix)
 }
 
+/// The characters a tag key a request asks Firehose to REMOVE a tag at may be written with.
+///
+/// Firehose judges those keys by a class of its OWN, beyond the modelled `TagKey` pattern:
+/// the one its refusal enumerates ([`illegal_untag_tag_key_message`]) — Unicode letters,
+/// white-space and `_ , / = + - @` — together with the digits and the other Unicode
+/// separators a key may be written with. It admits the comma the modelled class leaves out
+/// and leaves out the `.`, `:` and `%` that class lists, so a key inside the REQUEST's shape
+/// can still be one this service refuses to remove a tag at. Recorded behaviour, held as the
+/// class the refusal states.
+const UNTAG_TAG_KEY_CHARACTERS: &str = r"^[\p{L}\p{Z}\p{N}_,\/=+\-@]*$";
+
+/// [`UNTAG_TAG_KEY_CHARACTERS`] hung on a member schema, for the same reason
+/// [`TAG_KEY_TRAITS`] is: the decision is the framework's own constraint walk, so the
+/// Unicode general categories the expression names mean there what they mean at the request
+/// boundary.
+static UNTAG_TAG_KEY_TRAITS: LazyLock<TraitMap> = LazyLock::new(|| {
+    let mut traits = TraitMap::new();
+    traits.insert(Box::new(PatternTrait::new(UNTAG_TAG_KEY_CHARACTERS)));
+    traits
+});
+
+/// The member schema carrying [`UNTAG_TAG_KEY_TRAITS`]; its name never reaches a message —
+/// see [`M_TAG_KEY`].
+static M_UNTAG_TAG_KEY: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "com.amazonaws.firehose#CheckedMember$untagTagKey",
+        NAMESPACE,
+        "untagTagKey",
+    ),
+    ShapeType::String,
+    "untagTagKey",
+    0,
+)
+.with_traits(&UNTAG_TAG_KEY_TRAITS);
+
+/// Whether [`UNTAG_TAG_KEY_CHARACTERS`] admits `key`.
+fn admits_untag_tag_key_characters(key: &str) -> bool {
+    validate(
+        &CheckedString {
+            member: &M_UNTAG_TAG_KEY,
+            value: key,
+        },
+        &CHECKED_MEMBER_SCHEMA,
+    )
+    .is_empty()
+}
+
+/// Whether any of `keys` is written with a character Firehose does not remove a tag at —
+/// what an `UntagDeliveryStream` asks before it removes anything.
+pub(crate) fn names_illegal_untag_tag_key<'a>(keys: impl IntoIterator<Item = &'a str>) -> bool {
+    keys.into_iter()
+        .any(|key| !admits_untag_tag_key_characters(key))
+}
+
+/// How a request asking to remove a tag at a key written with a character Firehose does not
+/// admit there is refused: the sentence names the stream the keys were submitted for and the
+/// account it belongs to, and then states the characters a key may be written with — never
+/// the offending keys, one request may carry several.
+pub fn illegal_untag_tag_key_message(stream_arn: &str) -> String {
+    format!(
+        "Failed to untag hose {stream_arn} under account {} because some tags contained \
+         illegal characters. The allowed characters are Unicode letters, white-spaces, \
+         '_',',','/','=','+','-','@'.",
+        ::engine::emulator_account_id()
+    )
+}
+
 /// Refuse a LIST of tag keys under the constraint [`check_tag_keys`] applies to a named
 /// one.
 ///
@@ -1117,6 +1184,16 @@ pub const CONVERSION_COMPRESSION_MESSAGE: &str =
     "The S3 destination's compression format must be set to UNCOMPRESSED when data format \
      conversion is enabled. To enable compression within the converted output format, set \
      the appropriate serialization option in the output format configuration.";
+
+/// A destination whose Amazon S3 BACKUP location asks for a buffer outside the bounds
+/// Firehose supports for one (`crate::state::destination_rules`).
+///
+/// Wholly fixed text: the sentence states the bounds BOTH hints of a backup location have to
+/// satisfy, whichever of them the configuration broke and whatever value it named, so nothing
+/// of the request is interpolated.
+pub const S3_BACKUP_BUFFERING_MESSAGE: &str =
+    "S3 Backup destination configuration only supports BufferingHints.IntervalInSeconds \
+     ranging from 60-900 seconds and BufferingHints.SizeInMBs ranging from 1-128 MB";
 
 /// A put that resolved no stream. Same rule as [`not_found_message`] — the account, not
 /// the probed name — in the wording the data plane uses.

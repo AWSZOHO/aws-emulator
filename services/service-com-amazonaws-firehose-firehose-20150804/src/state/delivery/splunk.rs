@@ -104,9 +104,11 @@ const DEFAULT_SPLUNK_BUFFER_SIZE_IN_MIB: i32 = 5;
 const DEFAULT_SPLUNK_RETRY_DURATION: Duration = DEFAULT_ENDPOINT_RETRY_DURATION;
 
 /// The shortest acknowledgment wait `HECAcknowledgmentTimeoutInSeconds` admits (`min: 180`),
-/// and so the wait a configuration naming none gets. A CHOSEN value, since the member
-/// declares no default.
-const MIN_HEC_ACKNOWLEDGMENT_TIMEOUT_SECONDS: u64 = 180;
+/// and so the wait a configuration naming none gets. The one decision for that wait is the
+/// state module's, because the description a client reads back reports the same value
+/// (`crate::state::destination_defaults::SPLUNK_ACKNOWLEDGMENT_TIMEOUT_IN_SECONDS`).
+const MIN_HEC_ACKNOWLEDGMENT_TIMEOUT_SECONDS: u64 =
+    crate::state::destination_defaults::SPLUNK_ACKNOWLEDGMENT_TIMEOUT_IN_SECONDS as u64;
 
 /// The longest it admits (`max: 600`), which bounds how long ONE attempt waits for the
 /// collector whatever the configuration asks for.

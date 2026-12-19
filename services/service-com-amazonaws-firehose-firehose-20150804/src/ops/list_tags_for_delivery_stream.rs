@@ -164,12 +164,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let _ = ctx;
 
-        // `ExclusiveStartTagKey` is a tag key, so it is judged against the modelled
-        // `TagKey` pattern before the listing runs, the way the request boundary would
-        // have judged it had it been able to compile that pattern
-        // (`crate::service::check_tag_keys`).
+        // `ExclusiveStartTagKey` is a CURSOR into the stream's tag register, not a tag key
+        // being written: it is judged by the CHARACTERS a tag key may be written with, the
+        // way the request boundary would have judged them, and NOT by the reserved namespace
+        // the modelled pattern's look-ahead excludes — that clause is enforced where a tag
+        // key is stored or removed, so a cursor that happens to sort after an Amazon Web
+        // Services key pages the tags behind it
+        // (`crate::service::check_tag_key_characters`).
         if let Some(start) = input.exclusive_start_tag_key.as_deref() {
-            crate::service::check_tag_keys([(
+            crate::service::check_tag_key_characters([(
                 path::member("ExclusiveStartTagKey"),
                 start,
             )])

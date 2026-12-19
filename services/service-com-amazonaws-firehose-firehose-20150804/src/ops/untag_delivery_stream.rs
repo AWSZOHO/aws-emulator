@@ -177,6 +177,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // And every key is judged against the class Firehose removes a tag at — the one its
+        // own refusal enumerates, which is not the modelled `TagKey` class — before any tag
+        // is removed, so a request naming one such key removes nothing at all
+        // (`crate::service::names_illegal_untag_tag_key`).
+        if crate::service::names_illegal_untag_tag_key(
+            input.tag_keys.iter().map(String::as_str),
+        ) {
+            return Err(UntagDeliveryStreamErrorModeled::InvalidArgumentException(
+                InvalidArgumentException {
+                    message: Some(crate::service::illegal_untag_tag_key_message(&stream.arn)),
+                },
+            )
+            .into());
+        }
+
         // "Removes tags from the specified Firehose stream" — the tags it names, which is
         // `TagKeys` and nothing else, so every key the request does not name survives.
         // "If you specify a tag that doesn't exist, the operation ignores it": a key the

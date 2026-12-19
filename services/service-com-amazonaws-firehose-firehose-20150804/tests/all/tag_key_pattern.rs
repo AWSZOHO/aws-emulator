@@ -16,17 +16,23 @@
 //! whole constraint set its elements carry for an element of a list of keys.
 //!
 //! The reserved namespace is answered by WHAT the request asks to do with the key, because
-//! the two things it can ask differ in AWS:
+//! the things it can ask differ in AWS:
 //!
-//! * a request addressing a stream's STORED tag set — `TagDeliveryStream`'s `Tags[].Key`,
-//!   `UntagDeliveryStream`'s `TagKeys[]` and `ListTagsForDeliveryStream`'s
-//!   `ExclusiveStartTagKey` — is refused as that same request-shape constraint, under
-//!   `ValidationException`; while
+//! * a request addressing a stream's STORED tag set — `TagDeliveryStream`'s `Tags[].Key` and
+//!   `UntagDeliveryStream`'s `TagKeys[]` — is refused as that same request-shape constraint,
+//!   under `ValidationException`;
 //! * a request CARRYING a tag set for a stream it creates (`CreateDeliveryStream`'s
 //!   `Tags[].Key`) is refused by the service's own tag policy: the modelled
 //!   `InvalidArgumentException` (`smithy_query(query="operation",
 //!   operation="CreateDeliveryStream")`) and one fixed sentence stating the reserved
-//!   namespace, with nothing of the request in it.
+//!   namespace, with nothing of the request in it;
+//! * `ListTagsForDeliveryStream`'s `ExclusiveStartTagKey` writes no key at all — it is the
+//!   position the page starts after — so only the CHARACTER clause is applied to it, and a
+//!   cursor in the reserved namespace is answered with the tags behind it.
+//!
+//! REMOVING a tag is judged by a class of the service's own beside the modelled one: the
+//! characters its own refusal enumerates, which leave out marks the modelled class lists, so
+//! a request naming such a key removes nothing and is refused `InvalidArgumentException`.
 //!
 //! A refused request writes nothing — no tag is added or removed and no stream is created;
 //! a key inside the pattern is stored and read back unchanged.
@@ -84,14 +90,6 @@ pub(crate) fn element_refusal(member: &str) -> String {
          128, Member must have length greater than or equal to 1, {}]",
         must_match_tag_key_pattern()
     )
-}
-
-/// Every key the modelled pattern does NOT admit, whichever of its clauses the key breaks:
-/// the characters it is written with, and the prefix it begins with.
-fn keys_outside_the_pattern() -> Vec<(&'static str, String)> {
-    let mut rows = keys_outside_the_character_class();
-    rows.extend(keys_carrying_the_reserved_prefix());
-    rows
 }
 
 /// Keys the modelled pattern does NOT admit because of the CHARACTERS they are written
@@ -204,8 +202,12 @@ fn create_refusal(key: &str) -> Refusal {
     shape_refusal("tags.1.member.key")
 }
 
-/// The four requests that carry a tag key, each as `(expected refusal, operation, body)`
-/// for the key `key` on a stream called `stream`.
+/// The three requests that carry a tag key the service STORES or REMOVES, each as
+/// `(expected refusal, operation, body)` for the key `key` on a stream called `stream`.
+///
+/// `ListTagsForDeliveryStream`'s `ExclusiveStartTagKey` is not one of them: it is a paging
+/// CURSOR rather than a key being written, so only the character clause of the expression is
+/// applied to it and the reserved namespace is not — each test below drives it on its own.
 fn requests_carrying(stream: &str, key: &str) -> Vec<(Refusal, &'static str, Value)> {
     vec![
         (
@@ -230,12 +232,17 @@ fn requests_carrying(stream: &str, key: &str) -> Vec<(Refusal, &'static str, Val
                 "Tags": [{ "Key": key, "Value": "v" }],
             }),
         ),
-        (
-            shape_refusal("exclusiveStartTagKey"),
-            "ListTagsForDeliveryStream",
-            json!({ "DeliveryStreamName": stream, "ExclusiveStartTagKey": key }),
-        ),
     ]
+}
+
+/// The listing whose cursor is `key`, as `(expected refusal, operation, body)`: the same
+/// character clause, at the cursor's own member.
+fn listing_from(stream: &str, key: &str) -> (Refusal, &'static str, Value) {
+    (
+        shape_refusal("exclusiveStartTagKey"),
+        "ListTagsForDeliveryStream",
+        json!({ "DeliveryStreamName": stream, "ExclusiveStartTagKey": key }),
+    )
 }
 
 #[tokio::test]
@@ -243,8 +250,10 @@ async fn a_key_the_modelled_pattern_rejects_is_refused_on_every_member_that_take
     let emulator = Emulator::new();
     create_tagged(&emulator, "keyed-stream", &owned(&[("env", "prod")])).await;
 
-    for (reason, key) in keys_outside_the_pattern() {
-        for (expected, operation, request) in requests_carrying("keyed-stream", &key) {
+    for (reason, key) in keys_outside_the_character_class() {
+        let mut requests = requests_carrying("keyed-stream", &key);
+        requests.push(listing_from("keyed-stream", &key));
+        for (expected, operation, request) in requests {
             let case = format!("{operation} with {reason} ({key:?})");
             let (status, refused) = emulator.call(operation, request).await;
             assert_eq!(status, 400, "case {case:?}: got {refused:?}");
@@ -313,19 +322,110 @@ async fn a_key_the_modelled_pattern_admits_round_trips_through_every_member() {
             "case {case:?}: nothing follows the stream's only key, got {paged:?}"
         );
 
-        // Removed through `UntagDeliveryStream`.
+        // Removed through `UntagDeliveryStream` — where the key is written with the
+        // characters Firehose removes a tag at. The class it judges a key to be REMOVED by
+        // is narrower than the one the modelled pattern admits (see
+        // `a_key_outside_the_untag_character_class_removes_no_tag`), so a key carrying one
+        // of the marks it leaves out stays on the stream instead.
         let (status, response) = emulator
             .call(
                 "UntagDeliveryStream",
                 json!({ "DeliveryStreamName": stream, "TagKeys": [key] }),
             )
             .await;
-        assert_eq!(status, 200, "case {case:?}: untag got {response:?}");
-        let (_, after_untag) = list_tags(&emulator, &stream, None, None).await;
-        assert!(
-            listed(&after_untag).is_empty(),
-            "case {case:?}: the key is gone, got {after_untag:?}"
-        );
+        if removable(&key) {
+            assert_eq!(status, 200, "case {case:?}: untag got {response:?}");
+            let (_, after_untag) = list_tags(&emulator, &stream, None, None).await;
+            assert!(
+                listed(&after_untag).is_empty(),
+                "case {case:?}: the key is gone, got {after_untag:?}"
+            );
+        } else {
+            assert_eq!(status, 400, "case {case:?}: untag got {response:?}");
+            let (_, after_untag) = list_tags(&emulator, &stream, None, None).await;
+            assert_eq!(
+                listed(&after_untag),
+                vec![(key.clone(), "tagged".to_string())],
+                "case {case:?}: the tag survives the refused untag, got {after_untag:?}"
+            );
+        }
+    }
+}
+
+/// The marks the modelled `TagKey` class lists that the class Firehose REMOVES a tag at
+/// leaves out — the one its own refusal enumerates ("Unicode letters, white-spaces,
+/// '_',',','/','=','+','-','@'"), which lists no `.`, `:` or `%`.
+const MARKS_OUTSIDE_THE_UNTAG_CLASS: [char; 3] = ['.', ':', '%'];
+
+/// Whether `key` is one Firehose removes a tag at: the characters its untag refusal
+/// enumerates, so a key carrying one of [`MARKS_OUTSIDE_THE_UNTAG_CLASS`] is not.
+fn removable(key: &str) -> bool {
+    !key.contains(MARKS_OUTSIDE_THE_UNTAG_CLASS)
+}
+
+#[tokio::test]
+async fn a_key_outside_the_untag_character_class_removes_no_tag() {
+    // The keys the modelled pattern admits but an untag does not: one row per mark the untag
+    // class leaves out, alone and beside a key it admits, so the whole request is refused and
+    // every tag of the stream survives.
+    let emulator = Emulator::new();
+    let held = owned(&[("env", "prod"), ("team", "data")]);
+
+    for (index, mark) in MARKS_OUTSIDE_THE_UNTAG_CLASS.into_iter().enumerate() {
+        let stream = format!("untag-class-{index}");
+        let key = format!("ke{mark}y");
+        let mut tags = held.clone();
+        tags.push((key.clone(), "kept".to_string()));
+        create_tagged(&emulator, &stream, &tags).await;
+
+        // (case, the keys one untag names)
+        let requests: Vec<(String, Vec<String>)> = vec![
+            (format!("{key:?} alone"), vec![key.clone()]),
+            (
+                format!("{key:?} beside a key the class admits"),
+                vec!["env".to_string(), key.clone()],
+            ),
+        ];
+        for (case, keys) in requests {
+            let (status, refused) = emulator
+                .call(
+                    "UntagDeliveryStream",
+                    json!({ "DeliveryStreamName": stream, "TagKeys": keys }),
+                )
+                .await;
+            assert_eq!(status, 400, "case {case:?}: got {refused:?}");
+            let code = error_code(&refused);
+            assert_eq!(
+                code, "InvalidArgumentException",
+                "case {case:?}: expected InvalidArgumentException, got {code:?} in {refused:?}"
+            );
+            let message = error_message(&refused);
+            let expected = format!(
+                "Failed to untag hose arn:aws:firehose:{}:{}:deliverystream/{stream} under \
+                 account {} because some tags contained illegal characters. The allowed \
+                 characters are Unicode letters, white-spaces, '_',',','/','=','+','-','@'.",
+                crate::delivery_stream_lifecycle::REGION,
+                engine::emulator_account_id(),
+                engine::emulator_account_id(),
+            );
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+
+            // Nothing was removed: a refused untag leaves the whole tag set in place, the
+            // key the class admits included.
+            let (_, after) = list_tags(&emulator, &stream, None, None).await;
+            assert_eq!(
+                listed(&after),
+                tags.iter()
+                    .cloned()
+                    .collect::<std::collections::BTreeMap<String, String>>()
+                    .into_iter()
+                    .collect::<Vec<(String, String)>>(),
+                "case {case:?}: every tag survives, got {after:?}"
+            );
+        }
     }
 }
 
@@ -379,6 +479,71 @@ async fn a_key_beginning_with_the_reserved_prefix_is_refused_as_the_request_aske
         error_code(&absent),
         "ResourceNotFoundException",
         "a refused create persists no stream, got {absent:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_listing_pages_from_a_cursor_in_the_reserved_namespace() {
+    // The look-ahead excludes the namespace where a tag key is WRITTEN. A listing's
+    // `ExclusiveStartTagKey` writes nothing — it is the position the page starts after — so a
+    // cursor in that namespace is answered with the tags behind it, however the key that names
+    // it is spelled.
+    let emulator = Emulator::new();
+    // Keys on both sides of the reserved namespace in key order, so a row proves the cursor
+    // is a POSITION: "aws:" sorts after "Zone"/"Env" and before "env"/"zone".
+    let held = owned(&[
+        ("Env", "upper"),
+        ("Zone", "upper-last"),
+        ("env", "first"),
+        ("zone", "last"),
+    ]);
+    create_tagged(&emulator, "reserved-cursor-stream", &held).await;
+
+    // (case, the cursor, the keys the page must carry)
+    let cases: Vec<(&str, &str, Vec<&str>)> = vec![
+        ("the reserved prefix alone", "aws:", vec!["env", "zone"]),
+        (
+            "a service's own key in the namespace",
+            "aws:cloudformation:stack-name",
+            vec!["env", "zone"],
+        ),
+        (
+            "a reserved key sorting after every tag",
+            "awsz",
+            vec!["env", "zone"],
+        ),
+        (
+            "a reserved key the stream carries no tag at",
+            "aws:ключ",
+            vec!["env", "zone"],
+        ),
+    ];
+
+    for (case, cursor, expected) in cases {
+        let (status, paged) = list_tags(&emulator, "reserved-cursor-stream", Some(cursor), None).await;
+        assert_eq!(status, 200, "case {case:?}: got {paged:?}");
+        let keys: Vec<String> = listed(&paged).into_iter().map(|(key, _)| key).collect();
+        assert_eq!(
+            keys,
+            expected
+                .iter()
+                .map(|key| (*key).to_string())
+                .collect::<Vec<String>>(),
+            "case {case:?}: expected the tags after {cursor:?}, got {paged:?}"
+        );
+        assert_eq!(
+            paged["HasMoreTags"],
+            json!(false),
+            "case {case:?}: the page is the whole remainder, got {paged:?}"
+        );
+    }
+
+    // The listing changed nothing: every tag is still there.
+    let (_, after) = list_tags(&emulator, "reserved-cursor-stream", None, None).await;
+    assert_eq!(
+        listed(&after),
+        held,
+        "a listing writes nothing, got {after:?}"
     );
 }
 

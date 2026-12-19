@@ -539,6 +539,233 @@ async fn an_update_answers_the_same_destination_rules_over_the_merged_configurat
     }
 }
 
+/// The sentence Firehose states over an Amazon S3 BACKUP location buffered outside the
+/// bounds it supports for one: wholly fixed text, stating both hints' bounds whichever of
+/// them the configuration broke, so nothing of the request reaches it.
+const S3_BACKUP_BUFFERING: &str =
+    "S3 Backup destination configuration only supports BufferingHints.IntervalInSeconds \
+     ranging from 60-900 seconds and BufferingHints.SizeInMBs ranging from 1-128 MB";
+
+/// The backup floor Firehose raises `BufferingHints.IntervalInSeconds` to on the location a
+/// destination backs its records up to, above the zero the member's own range admits.
+const BACKUP_INTERVAL_FLOOR: i64 = 60;
+
+/// The rows the backup-buffering bound is asserted over: each published bound of the two
+/// hints, one past it, the zero the member's own range admits, and nothing supplied at all.
+///
+/// (case, the hints the backup location names — `None` for a location that names none, the
+/// refusal it earns)
+fn backup_buffering_cases() -> Vec<(&'static str, Option<Value>, bool)> {
+    vec![
+        ("no buffering member at all", None, false),
+        (
+            "the interval floor itself",
+            Some(json!({ "SizeInMBs": 5, "IntervalInSeconds": BACKUP_INTERVAL_FLOOR })),
+            false,
+        ),
+        (
+            "one second below the backup floor",
+            Some(json!({ "SizeInMBs": 5, "IntervalInSeconds": BACKUP_INTERVAL_FLOOR - 1 })),
+            true,
+        ),
+        (
+            "the zero interval the member's own range admits",
+            Some(json!({ "SizeInMBs": 5, "IntervalInSeconds": 0 })),
+            true,
+        ),
+        (
+            "both hints at the largest the bounds admit",
+            Some(json!({ "SizeInMBs": SIZE_CEILING, "IntervalInSeconds": INTERVAL_CEILING })),
+            false,
+        ),
+        (
+            "the smallest size the bounds admit",
+            Some(json!({ "SizeInMBs": 1, "IntervalInSeconds": BACKUP_INTERVAL_FLOOR })),
+            false,
+        ),
+    ]
+}
+
+/// An extended Amazon S3 destination backing its records up to a location buffered by
+/// `hints`, and a Splunk destination whose required backup location is: one row per member
+/// a backup location travels in, so the rule is asserted where it holds and not only on the
+/// member a recording cited.
+fn destinations_backing_up(hints: Option<Value>) -> Vec<(&'static str, &'static str, &'static str, Value)> {
+    let mut backup = json!({
+        "RoleARN": ROLE_ARN,
+        "BucketARN": BUCKET_ARN,
+        "Prefix": "backup/",
+    });
+    if let Some(hints) = hints {
+        backup["BufferingHints"] = hints;
+    }
+    vec![
+        (
+            "an extended Amazon S3 destination's S3BackupConfiguration",
+            "extended",
+            "ExtendedS3DestinationConfiguration",
+            json!({
+                "RoleARN": ROLE_ARN,
+                "BucketARN": BUCKET_ARN,
+                "Prefix": "raw/",
+                "S3BackupMode": "Enabled",
+                "S3BackupConfiguration": backup.clone(),
+            }),
+        ),
+        (
+            "a Splunk destination's S3Configuration",
+            "splunk",
+            "SplunkDestinationConfiguration",
+            json!({
+                "HECEndpoint": "https://splunk.example.com:8088",
+                "HECEndpointType": "Event",
+                "HECToken": "hec-token",
+                "S3Configuration": backup,
+            }),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn an_s3_backup_location_is_buffered_inside_the_bounds_a_backup_supports() {
+    let emulator = Emulator::new();
+
+    for (ordinal, (value_case, hints, refused)) in
+        backup_buffering_cases().into_iter().enumerate()
+    {
+        for (member_case, kind, config_member, config) in destinations_backing_up(hints.clone()) {
+            let stream = format!("backup-buffered-{kind}-{ordinal}");
+            let case = format!("{member_case} with {value_case}");
+            let mut request = json!({
+                "DeliveryStreamName": &stream,
+                "DeliveryStreamType": "DirectPut",
+            });
+            request[config_member] = config;
+            let (status, answered) = emulator.call("CreateDeliveryStream", request).await;
+            if refused {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: the create must be refused, got {answered:?}"
+                );
+                assert_eq!(
+                    error_code(&answered),
+                    "InvalidArgumentException",
+                    "case {case:?}: expected InvalidArgumentException, got {answered:?}"
+                );
+                assert_eq!(
+                    error_message(&answered),
+                    S3_BACKUP_BUFFERING,
+                    "case {case:?}: expected {S3_BACKUP_BUFFERING:?}, got {answered:?}"
+                );
+                registers_nothing(&emulator, &stream, &case).await;
+            } else {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the create must be served, got {answered:?}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_refused_backup_buffering_update_leaves_the_last_accepted_interval_in_force() {
+    let emulator = Emulator::new();
+    let stream = "backup-buffering-update";
+    let (status, created) = emulator
+        .call(
+            "CreateDeliveryStream",
+            json!({
+                "DeliveryStreamName": stream,
+                "DeliveryStreamType": "DirectPut",
+                "ExtendedS3DestinationConfiguration": {
+                    "RoleARN": ROLE_ARN,
+                    "BucketARN": BUCKET_ARN,
+                    "Prefix": "raw/",
+                    "S3BackupMode": "Enabled",
+                    "S3BackupConfiguration": {
+                        "RoleARN": ROLE_ARN,
+                        "BucketARN": BUCKET_ARN,
+                        "Prefix": "backup/",
+                        "BufferingHints": {
+                            "SizeInMBs": 1,
+                            "IntervalInSeconds": BACKUP_INTERVAL_FLOOR,
+                        },
+                    },
+                },
+            }),
+        )
+        .await;
+    assert_eq!(status, 200, "the create got {created:?}");
+    emulator.await_active(stream).await;
+
+    let before = describe(&emulator, stream).await;
+    let version = before["VersionId"].as_str().unwrap_or_default().to_string();
+    let destination_id = before["Destinations"][0]["DestinationId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let backup_interval = |description: &Value| {
+        description["Destinations"][0]["ExtendedS3DestinationDescription"]
+            ["S3BackupDescription"]["BufferingHints"]["IntervalInSeconds"]
+            .clone()
+    };
+    assert_eq!(
+        backup_interval(&before),
+        json!(BACKUP_INTERVAL_FLOOR),
+        "the created interval is what a read sees, got {before:?}"
+    );
+
+    // An update below the floor: refused, and it consumes nothing — neither the version the
+    // caller holds nor the interval in force.
+    let update = |hints: Value| {
+        json!({
+            "DeliveryStreamName": stream,
+            "CurrentDeliveryStreamVersionId": &version,
+            "DestinationId": &destination_id,
+            "ExtendedS3DestinationUpdate": { "S3BackupUpdate": { "BufferingHints": hints } },
+        })
+    };
+    let (status, refused) = emulator
+        .call(
+            "UpdateDestination",
+            update(json!({ "SizeInMBs": 1, "IntervalInSeconds": BACKUP_INTERVAL_FLOOR - 1 })),
+        )
+        .await;
+    assert_eq!(status, 400, "the sub-floor update got {refused:?}");
+    assert_eq!(
+        error_message(&refused),
+        S3_BACKUP_BUFFERING,
+        "expected {S3_BACKUP_BUFFERING:?}, got {refused:?}"
+    );
+    let after_refusal = describe(&emulator, stream).await;
+    assert_eq!(
+        after_refusal["VersionId"], before["VersionId"],
+        "a refused update mints no version, got {after_refusal:?}"
+    );
+    assert_eq!(
+        backup_interval(&after_refusal),
+        json!(BACKUP_INTERVAL_FLOOR),
+        "the last accepted interval is still in force, got {after_refusal:?}"
+    );
+
+    // So the next update, conditional on the SAME version the caller read, applies — and the
+    // interval it sets is what every later read reports.
+    let (status, applied) = emulator
+        .call(
+            "UpdateDestination",
+            update(json!({ "SizeInMBs": 1, "IntervalInSeconds": INTERVAL_CEILING })),
+        )
+        .await;
+    assert_eq!(status, 200, "the in-range update got {applied:?}");
+    let settled = describe(&emulator, stream).await;
+    assert_eq!(
+        backup_interval(&settled),
+        json!(INTERVAL_CEILING),
+        "the applied interval is what a read sees, got {settled:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_destination_update_that_merges_nothing_is_no_conflicting_merge() {
     let emulator = Emulator::new();
