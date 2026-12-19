@@ -482,11 +482,17 @@ pub const CLASSIFIER_ALLOWS_ONLY_ONE: &str = "Only one of GrokClassifier, \
          XMLClassifier, JsonClassifier or CsvClassifier may be provided.";
 
 /// A CSV classifier write whose `QuoteSymbol` is the character its `Delimiter`
-/// already is. Stated by the model: "A custom symbol to denote what combines content
-/// into a single column value. It must be different from the column delimiter"
-/// (`CsvClassifier$QuoteSymbol`).
+/// already is — the condition the model states: "A custom symbol to denote what
+/// combines content into a single column value. It must be different from the column
+/// delimiter" (`CsvClassifier$QuoteSymbol`).
+///
+/// RECORDED constant, and the whole message: the service states the equality over the
+/// two PARAMETERS it compared, spelled as the model's members for them, and echoes
+/// back neither the character they share nor the classifier the write addressed — so
+/// the sentence is the same for a create and for an update, whichever of the two
+/// members that update carries.
 pub const CSV_QUOTE_SYMBOL_MUST_DIFFER: &str =
-    "QuoteSymbol must be different from the column delimiter.";
+    "Parameters Delimiter and QuoteSymbol cannot be equal.";
 
 /// `UpdateClassifier` naming a kind the stored classifier of that name is not: the
 /// kind a request is about is the field it carries ("Modifies an existing classifier

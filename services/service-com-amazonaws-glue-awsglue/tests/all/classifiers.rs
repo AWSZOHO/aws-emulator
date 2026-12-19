@@ -953,6 +953,96 @@ async fn a_csv_classifier_cannot_quote_with_its_delimiter() {
     );
 }
 
+/// The refusal of a CSV classifier write whose two separators are one character is worded
+/// as the service words that error class: one fixed sentence naming the two parameters it
+/// compared, with nothing of the request in it.
+///
+/// Fixed text, so the SAME sentence answers every write of the class: a create, and an
+/// update whichever of the two members it carries.
+const CSV_SEPARATORS_EQUAL: &str = "Parameters Delimiter and QuoteSymbol cannot be equal.";
+
+/// Every write that would leave a CSV classifier quoting with its own delimiter is refused
+/// with `InvalidInputException` carrying that one sentence — on a create and on an update,
+/// whatever character the two members share and whichever member the write supplies.
+#[tokio::test]
+async fn a_csv_separator_collision_is_worded_as_the_service_words_it() {
+    let router = emulator();
+
+    // A classifier whose separators differ, so an update can move either member onto the
+    // other's character.
+    create(
+        &router,
+        &json!({
+            "CsvClassifier": { "Name": "csv-wording", "Delimiter": ",", "QuoteSymbol": "'" },
+        }),
+    )
+    .await;
+
+    // The rows differ along the operation, the character the two members end up sharing and
+    // which member the request carries — the axes the rule generalises over.
+    for (case, operation, request) in [
+        (
+            "a create sharing a comma",
+            "CreateClassifier",
+            json!({
+                "CsvClassifier": { "Name": "csv-comma", "Delimiter": ",", "QuoteSymbol": "," },
+            }),
+        ),
+        (
+            "a create sharing a tab",
+            "CreateClassifier",
+            json!({
+                "CsvClassifier": { "Name": "csv-tab", "Delimiter": "\t", "QuoteSymbol": "\t" },
+            }),
+        ),
+        (
+            "a create sharing a quote",
+            "CreateClassifier",
+            json!({
+                "CsvClassifier": { "Name": "csv-quote", "Delimiter": "\"", "QuoteSymbol": "\"" },
+            }),
+        ),
+        (
+            "an update moving the quote symbol onto the stored delimiter",
+            "UpdateClassifier",
+            json!({ "CsvClassifier": { "Name": "csv-wording", "QuoteSymbol": "," } }),
+        ),
+        (
+            "an update moving the delimiter onto the stored quote symbol",
+            "UpdateClassifier",
+            json!({ "CsvClassifier": { "Name": "csv-wording", "Delimiter": "'" } }),
+        ),
+        (
+            "an update moving both onto one character",
+            "UpdateClassifier",
+            json!({
+                "CsvClassifier": {
+                    "Name": "csv-wording",
+                    "Delimiter": "~",
+                    "QuoteSymbol": "~",
+                },
+            }),
+        ),
+    ] {
+        let (status, body) = call(&router, operation, &request).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected 400, got {status} with {body}"
+        );
+        assert!(
+            error_code(&body).contains("InvalidInputException"),
+            "case {case}: expected InvalidInputException, got {}",
+            error_code(&body)
+        );
+        assert_eq!(
+            error_message(&body),
+            CSV_SEPARATORS_EQUAL,
+            "case {case}: expected {CSV_SEPARATORS_EQUAL:?}, got {:?}",
+            error_message(&body)
+        );
+    }
+}
+
 /// The store holds a bounded number of classifiers: the create at the ceiling succeeds,
 /// the one past it is refused with the closest client error `CreateClassifier` models, and
 /// freeing a slot lets a create succeed again — so the ceiling bounds what is stored
