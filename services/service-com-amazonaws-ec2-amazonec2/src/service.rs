@@ -183,6 +183,13 @@ pub mod attribute_parameter_refusals;
 /// REPORTS that member back.
 pub mod values_as_sent;
 
+/// The AWS-owned PUBLIC-ADDRESS host served beside this service's API — the address a client
+/// reads its own address off before it authorises that address as a `/32` ingress source. It
+/// names no operation of this model, so it is claimed by [`Service::can_handle`] and answered by
+/// [`Service::override_routing_error`], the two seams every non-modelled plane of this tree is
+/// served through.
+pub mod public_address_host;
+
 /// The `com-amazonaws-ec2-amazonec2` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -251,10 +258,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // Claim a request whose resolved route key is this service's signing
         // name. Edit this for anything the model does not express — a signing
         // name shared by several services, or access-key-id-based routing.
-        match smithy_server_runtime::resolve_route_key(parts) {
+        if match smithy_server_runtime::resolve_route_key(parts) {
             Some(key) => key == self.entry.identity().signing_name(),
             None => false,
+        } {
+            return true;
         }
+        // A read of the caller's own address on the AWS-owned public-address host carries no
+        // credential and no `X-Amz-Target`, and its host names no service, so nothing in it
+        // resolves a route key: the host it addresses is what identifies it. Without this the
+        // router answers `UnknownService` for the host a client discovers its own address at
+        // before it authorises that address as a `/32` ingress source. See
+        // `service/public_address_host.rs` for how narrowly the claim is drawn.
+        public_address_host::claims(parts)
     }
 
     fn override_operation(
@@ -311,7 +327,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     ) -> Option<aws_smithy_runtime_api::http::Response> {
         // The router calls this when a request reached this service but named no
         // modeled operation — neither `override_operation` nor the generated
-        // routing table resolved it. A query service's default is the
+        // routing table resolved it. A read of the caller's own address on the AWS-owned
+        // public-address host is exactly that case by construction — that host serves one
+        // address read and no API action — so this is where it is served
+        // ([`public_address_host`]).
+        if let Some(response) = public_address_host::serve(req) {
+            return Some(response);
+        }
+        // Everything else reached this service by naming it: a query service's default is the
         // protocol-correct 400 `InvalidAction`, which is an EC2 ERROR RESPONSE and
         // so closes the same envelope every other one does: this takes that
         // default rendering, code and message and all, and stamps the envelope on

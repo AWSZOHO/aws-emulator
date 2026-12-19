@@ -82,6 +82,12 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The model's name for this operation's input, the key its own page-size facts are recorded
+/// under ([`crate::state::ENFORCED_PAGE_SIZE_MINIMUMS`],
+/// [`crate::state::RECORDED_PAGE_SIZE_WORDINGS`]) — the one key that names a member of THIS
+/// operation, so neither the floor enforced nor the sentence stated can be another operation's.
+const INPUT_SHAPE_NAME: &str = "DescribeVolumesModificationsRequest";
+
 // A boolean and a numeric attribute render as a filter value the same way in every
 // describe of this crate, so both renderings live in `crate::state` rather than once per
 // operation.
@@ -177,15 +183,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`DescribeVolumesModificationsRequest$MaxResults`): the model declares no
         // `@range`, so the handler is the only place that documented range can be
         // enforced — and an unbounded page size is how a caller asks for the whole store
-        // in one answer. A value outside the published range is refused with the sentence
+        // in one answer.
+        //
+        // The FLOOR comes first: this read pages with no page smaller than the one it
+        // publishes, so a smaller one is refused off the request alone, before any state is
+        // read, in this operation's own recorded code and sentence
+        // ([`crate::state::ENFORCED_PAGE_SIZE_MINIMUMS`]).
+        crate::state::require_page_size_at_enforced_minimum(INPUT_SHAPE_NAME, input.max_results)?;
+        // A value outside the published range is then refused with the sentence
         // EC2 states that range in
-        // ([`crate::state::max_results_outside_published_range`]).
+        // ([`crate::state::max_results_outside_published_range`]) — stating the range this read
+        // really serves, whose floor is the one enforced above, so a caller that reads the limit
+        // off the message asks for a page this read serves.
+        let smallest = crate::state::enforced_page_size_minimum(INPUT_SHAPE_NAME)
+            .unwrap_or(crate::state::SMALLEST_PAGE_SIZE);
         if let Some(max_results) = input.max_results {
             let largest = i32::try_from(MAX_RESULTS).unwrap_or(i32::MAX);
-            if !(crate::state::SMALLEST_PAGE_SIZE..=largest).contains(&max_results) {
+            if !(smallest..=largest).contains(&max_results) {
                 return Err(crate::state::max_results_outside_published_range(
-                    crate::state::SMALLEST_PAGE_SIZE,
-                    largest,
+                    smallest, largest,
                 ));
             }
         }

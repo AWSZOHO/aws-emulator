@@ -26,6 +26,25 @@ service-com-amazonaws-ec2-amazonec2/
     └── ops/              # ONE FILE PER OPERATION
 ```
 
+## The public-address surface
+
+Beside the API, this crate answers the AWS-owned host a client reads its OWN address off
+before it authorises that address as a `/32` security-group ingress source:
+`https://checkip.amazonaws.com/` answers HTTP 200 and one canonical IPv4 dotted quad
+followed by a single newline, as plain text and with no credential — AWS serves that host
+anonymously.
+
+It is reachable at two addresses, for the same reason the S3 website surface is:
+
+- the host itself, for a client that resolves Amazon's names (its own `Host`, or the one a
+  front end states for it in `x-forwarded-host`);
+- the ROOT of this emulator's own endpoint, for a client configured with that one endpoint,
+  which resolves no such name — the host's whole surface IS its root, so there is no path for
+  such a client to carry the host in.
+
+The address itself is read rather than invented: the client address a front end states, else
+the interface this emulator's listeners are bound on (`src/service/public_address_host.rs`).
+
 ## Implementing an operation
 
 Each file in `src/ops/` owns exactly one operation and declares which one

@@ -24,9 +24,9 @@
 //!    does not document is refused with `InvalidParameterValue`.
 //! 3. `MaxResults` and `NextToken` page the matching offerings: each page holds at most
 //!    `MaxResults` items, the walk reports every matching offering exactly once, and
-//!    the last page carries no token. A token this service did not mint is refused with
-//!    `InvalidPaginationToken`, and `MaxResults` outside the modelled 5..1000 range is
-//!    refused at the boundary.
+//!    the last page carries no token. A token this service did not mint is refused with this
+//!    read's own recorded code, `InvalidPaginationToken.Malformed`, and `MaxResults` outside
+//!    the modelled 5..1000 range is refused at the boundary.
 //! 4. `DryRun` performs nothing and answers 412 `DryRunOperation`.
 //! 5. The describe is a read: repeating it answers the same offerings.
 //!
@@ -40,7 +40,7 @@ use std::collections::BTreeSet;
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{element, error_code, filters, unescaped};
+use super::ec2_query::{element, error_code, error_message, filters, unescaped};
 
 /// One `DescribeInstanceTypeOfferings` call signed for `region` and carrying `params`,
 /// as its HTTP status and XML body.
@@ -707,8 +707,9 @@ async fn max_results_is_held_to_its_modelled_range() {
     }
 }
 
-/// A `NextToken` this service did not mint is refused with `InvalidPaginationToken`,
-/// rather than restarting the walk at the first offering.
+/// A `NextToken` this service did not mint is refused with this read's own recorded code —
+/// `InvalidPaginationToken.Malformed`, with the sentence that names the member whose value would
+/// not parse — rather than restarting the walk at the first offering.
 ///
 /// The rows differ in how the token is wrong: not a token at all, hex that decodes to
 /// something else, a cursor presented unencoded, and an empty one.
@@ -731,8 +732,13 @@ async fn an_unknown_next_token_is_refused() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidPaginationToken",
-            "case {case:?}: expected InvalidPaginationToken, got {body}"
+            "InvalidPaginationToken.Malformed",
+            "case {case:?}: expected InvalidPaginationToken.Malformed, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            "Unable to parse NextToken",
+            "case {case:?}: expected the parse sentence, got {body}"
         );
         assert!(
             element(&body, "instanceTypeOfferingSet").is_none(),

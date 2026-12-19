@@ -176,9 +176,13 @@ async fn published_page_size_minimums() {
 ///
 /// Each range comes from the operation's own `MaxResults` documentation:
 /// "this value can be between 1 and 200" (`DescribeLaunchTemplateVersions`), "this value can
-/// be between 5 and 500" (`DescribeHosts`), "valid range: 5 - 500"
-/// (`ListVolumesInRecycleBin`) and "the maximum number of results (up to a limit of 500)"
-/// (`DescribeVolumesModifications`, whose floor is one item).
+/// be between 5 and 500" (`DescribeHosts`) and "valid range: 5 - 500"
+/// (`ListVolumesInRecycleBin`).
+/// `DescribeVolumesModifications` is deliberately NOT here: it publishes a range too ("the
+/// maximum number of results (up to a limit of 500)", over the floor of five the read pages
+/// with), but its refusal BELOW that floor is recorded in that operation's own sentence rather
+/// than in the one stated here, so both bounds are asserted by
+/// [`super::volume_modifications`].
 /// `DescribeLaunchTemplateVersions` describes versions of a template or of the version
 /// aliases, so its row names the `$Latest` alias — a request naming neither is refused for
 /// that, whatever its page size.
@@ -186,7 +190,7 @@ async fn published_page_size_minimums() {
 /// size it publishes, and the fields a request of it needs beside the page size.
 type PageSizeRange = (&'static str, i32, i32, &'static [(&'static str, &'static str)]);
 
-const PUBLISHED_PAGE_SIZE_RANGES: [PageSizeRange; 4] = [
+const PUBLISHED_PAGE_SIZE_RANGES: [PageSizeRange; 3] = [
     (
         "DescribeLaunchTemplateVersions",
         1,
@@ -195,7 +199,6 @@ const PUBLISHED_PAGE_SIZE_RANGES: [PageSizeRange; 4] = [
     ),
     ("DescribeHosts", 5, 500, &[]),
     ("ListVolumesInRecycleBin", 5, 500, &[]),
-    ("DescribeVolumesModifications", 1, 500, &[]),
 ];
 
 /// A page size outside the range an operation publishes is refused with EC2's sentence for

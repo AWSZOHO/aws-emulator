@@ -1221,6 +1221,17 @@ pub const INVALID_POOL_ID_MALFORMED: &str = "InvalidPoolID.Malformed";
 /// EC2's error code for a pagination token this service did not issue.
 pub const INVALID_PAGINATION_TOKEN: &str = "InvalidPaginationToken";
 
+/// EC2's error code for a `NextToken` the read that was given it could not PARSE: the
+/// [`INVALID_PAGINATION_TOKEN`] family's qualified member, in the same `<Code>.<Reason>` form
+/// every other qualified code of this service carries ([`INVALID_POOL_ID_MALFORMED`]).
+///
+/// WHICH of the two a read answers is a fact of that OPERATION recorded by its callers, exactly
+/// as the page-size codes and sentences are ([`RECORDED_PAGE_SIZE_WORDINGS`]): the read of WHERE
+/// INSTANCE TYPES ARE OFFERED is recorded answering this qualified code, where a read whose own
+/// refusal has not been recorded answers the unqualified one. A client branches on the whole
+/// dotted code, so the qualifier is part of the answer rather than a detail of it.
+pub const INVALID_PAGINATION_TOKEN_MALFORMED: &str = "InvalidPaginationToken.Malformed";
+
 /// EC2's error code for a request that named a resource TYPE the action does not support —
 /// a word where one of a published list of resource types belongs. Distinct from
 /// [`INVALID_PARAMETER_VALUE`], which is about a value of any other kind.

@@ -1930,6 +1930,35 @@ pub fn unparsable_pagination_token<E>() -> crate::scaffolded::Scaffolded<E> {
     invalid_parameter_value(UNPARSABLE_PAGINATION_TOKEN_MESSAGE)
 }
 
+/// EC2's message for a `NextToken` the read that was given it reports it could not PARSE, naming
+/// the MEMBER whose value would not parse: one fixed sentence, with no part of the value and no
+/// part of any one run in it.
+pub const UNABLE_TO_PARSE_NEXT_TOKEN_MESSAGE: &str = "Unable to parse NextToken";
+
+/// Refuse a `NextToken` a read cannot resume from, on a read recorded answering the
+/// [`INVALID_PAGINATION_TOKEN`] family's QUALIFIED code: HTTP 400
+/// [`INVALID_PAGINATION_TOKEN_MALFORMED`] carrying [`UNABLE_TO_PARSE_NEXT_TOKEN_MESSAGE`].
+///
+/// The one answer such a read gives for every token it cannot resume from — a value outside the
+/// text a pagination token is written in
+/// ([`crate::state::pagination_token_is_well_formed`]) and a token-shaped value that names no
+/// page of this service alike — for the reason [`invalid_next_token_member`] gives one answer for
+/// both: a token this service minted carries its position OPAQUELY, so "cannot be parsed" and
+/// "names no page" are one fact about the value rather than two, and the sentence states that
+/// fact.
+///
+/// WHICH of this module's codes and sentences a read answers is a fact of the OPERATION and not
+/// of the token, the same per-operation fact the page-size refusals are recorded as
+/// ([`crate::state::RECORDED_PAGE_SIZE_WORDINGS`]), so a read whose own refusal has not been
+/// recorded keeps the service's default ([`invalid_pagination_token`]).
+pub fn malformed_pagination_token<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        INVALID_PAGINATION_TOKEN_MALFORMED,
+        400,
+        UNABLE_TO_PARSE_NEXT_TOKEN_MESSAGE,
+    )
+}
+
 /// EC2's one sentence for [`INTERNAL_ERROR`]: fixed text, naming nothing of the request and
 /// nothing of any one run.
 ///

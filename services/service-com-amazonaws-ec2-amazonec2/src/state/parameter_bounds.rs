@@ -920,6 +920,20 @@ pub const RECORDED_PAGE_SIZE_WORDINGS: &[RecordedPageSizeRefusal] = &[
             parameter: DEFAULT_PAGE_SIZE_WORDING.0,
         },
     },
+    // The volume-modification report's `MaxResults` is a plain `Integer` with no `@range`
+    // (`smithy_query(query="operation",operation="DescribeVolumesModifications")`), so the floor
+    // the service behind it pages with is enforced by the operation
+    // ([`ENFORCED_PAGE_SIZE_MINIMUMS`]) and the refusal is the core parameter validator's own
+    // sentence, naming the member as the model declares it and EXCLUDING the bound it states.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeVolumesModificationsRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ValueForParameter {
+            parameter: "MaxResults",
+            clause: "than",
+        },
+    },
 ];
 
 /// The `(minimum, maximum)` page size the read of WHERE INSTANCE TYPES ARE OFFERED publishes:
@@ -977,10 +991,31 @@ pub const IPAM_POOL_ALLOCATION_PAGE_SIZE_RANGE: (i32, i32) = (1000, 100_000);
 /// (`smithy_query(query="operation",operation="GetIpamDiscoveredAccounts")`), stating the floor
 /// and the ceiling its own sentence carries ([`IPAM_DISCOVERY_STATED_PAGE_SIZE_RANGE`]), so the
 /// bound enforced is the one that sentence states.
-pub const ENFORCED_PAGE_SIZE_MINIMUMS: &[(&str, i32)] = &[(
-    "GetIpamDiscoveredAccountsRequest",
-    IPAM_DISCOVERY_STATED_PAGE_SIZE_RANGE.0,
-)];
+///
+/// The volume-modification report is the other end of the same rule: its `MaxResults` is a plain
+/// `Integer` carrying no `@range` at all, so the member's type publishes no floor and the one the
+/// read pages with is enforced here ([`VOLUME_MODIFICATION_REPORT_PAGE_SIZE_FLOOR`]).
+pub const ENFORCED_PAGE_SIZE_MINIMUMS: &[(&str, i32)] = &[
+    (
+        "GetIpamDiscoveredAccountsRequest",
+        IPAM_DISCOVERY_STATED_PAGE_SIZE_RANGE.0,
+    ),
+    (
+        "DescribeVolumesModificationsRequest",
+        VOLUME_MODIFICATION_REPORT_PAGE_SIZE_FLOOR,
+    ),
+];
+
+/// The smallest page the volume-modification report pages with.
+///
+/// Its `MaxResults` is a plain `Integer` with no `@range` at all
+/// (`smithy_query(query="operation",operation="DescribeVolumesModifications")`), so the member's
+/// type says nothing about the floor and the service behind it enforces one at runtime: a page
+/// size below five is refused rather than served a page the report does not serve. Five is the
+/// floor the SIBLING reads of this API publish in the model itself — `DITOMaxResults` and
+/// `TransitGatewayMaxResults` both carry `@range` 5..1000 — which is the value recorded for this
+/// read too.
+pub const VOLUME_MODIFICATION_REPORT_PAGE_SIZE_FLOOR: i32 = 5;
 
 /// The floor the operation reading `input_shape` enforces on its page size
 /// ([`ENFORCED_PAGE_SIZE_MINIMUMS`]), or `None` when it publishes none above its member's own

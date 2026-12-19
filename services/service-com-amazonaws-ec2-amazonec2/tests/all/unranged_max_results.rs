@@ -49,7 +49,9 @@ fn p(key: &str, value: impl Into<String>) -> (String, String) {
 ///
 /// `DescribeVolumesModifications` is deliberately NOT here: the model declares no range for
 /// it either, but its own member documents "the maximum number of results (up to a limit of
-/// 500)" — a bound the service publishes — so that operation keeps its refusal.
+/// 500)" — a bound the service publishes — and the read pages with no page below the floor of
+/// five it enforces, so that operation keeps its refusal on both bounds
+/// ([`super::volume_modifications`]).
 /// `DescribeInstances` and `DescribeVolumes` are out for the same reason, on the other
 /// bound: AWS publishes a minimum of 5 for each one's `MaxResults`, which
 /// [`PUBLISHED_MINIMUM_OPERATIONS`] covers.

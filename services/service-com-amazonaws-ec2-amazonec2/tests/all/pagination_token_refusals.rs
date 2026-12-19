@@ -26,6 +26,11 @@
 //! because what that sentence reports is the member's value, which nothing about the value's
 //! form changes. `DescribeFlowLogs` is the read recorded answering it.
 //!
+//! A read recorded answering the `InvalidPaginationToken` family's QUALIFIED code draws no line
+//! either, for the same reason: `DescribeInstanceTypeOfferings` states
+//! `InvalidPaginationToken.Malformed`, `Unable to parse NextToken`, for every value it cannot
+//! resume from.
+//!
 //! Every table row is a distinct input along what the rule generalises over — which character
 //! takes a value out of the token text, how long the value is, which operation reads it — and
 //! the last test closes the loop: a token one of these reads MINTED is resumed rather than
@@ -55,6 +60,13 @@ const UNABLE_TO_PARSE: &str = "Unable to parse pagination token";
 /// EC2's code for the reads whose refusal names the MEMBER: a member's value that cannot be
 /// honoured.
 const INVALID_PARAMETER: &str = "InvalidParameter";
+
+/// The `InvalidPaginationToken` family's QUALIFIED code, answered by the read recorded carrying
+/// it — the whole dotted code a client branches on.
+const INVALID_PAGINATION_TOKEN_MALFORMED: &str = "InvalidPaginationToken.Malformed";
+
+/// The sentence that code carries: the parse of the MEMBER, named of nothing in the request.
+const UNABLE_TO_PARSE_NEXT_TOKEN: &str = "Unable to parse NextToken";
 
 /// The sentence those reads answer: the member, as the model declares it, and no part of the
 /// value the request sent.
@@ -283,6 +295,43 @@ async fn describe_flow_logs_states_its_member_is_not_valid_for_every_unusable_to
             &value,
             INVALID_PARAMETER,
             NEXT_TOKEN_NOT_VALID,
+        )
+        .await;
+    }
+}
+
+/// The read recorded answering the family's QUALIFIED code — the read of WHERE INSTANCE TYPES
+/// ARE OFFERED — answers it for every token it cannot resume from, on both sides of the stage
+/// line the reads above are split by: `InvalidPaginationToken.Malformed` with the sentence that
+/// names the member whose value would not parse.
+///
+/// One answer for both stages, for the reason `DescribeFlowLogs` has one: a token this service
+/// mints carries its position opaquely, so a value that is not token text and a token-shaped
+/// value naming no page are one fact about the value. It repeats no part of the value either, so
+/// the rows far longer than any token this service mints show the sentence cannot be grown by the
+/// request.
+#[tokio::test]
+async fn the_instance_type_offerings_read_states_the_qualified_code_for_every_unusable_token() {
+    let (router, _engine) = super::ec2_query::emulator();
+
+    let rows = values_inside_the_token_text()
+        .into_iter()
+        .map(|(label, value)| (format!("token text: {label}"), value))
+        .chain(
+            values_outside_the_token_text()
+                .into_iter()
+                .map(|(label, value)| (format!("outside the token text: {label}"), value)),
+        );
+
+    for (label, value) in rows {
+        let case = format!("DescribeInstanceTypeOfferings with {label}");
+        assert_refused(
+            &router,
+            &case,
+            "DescribeInstanceTypeOfferings",
+            &value,
+            INVALID_PAGINATION_TOKEN_MALFORMED,
+            UNABLE_TO_PARSE_NEXT_TOKEN,
         )
         .await;
     }

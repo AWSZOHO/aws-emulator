@@ -37,7 +37,9 @@ use ec2::state::{
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{call, element, elements, error_code, filters, indexed, unescaped};
+use super::ec2_query::{
+    call, element, elements, error_code, error_message, filters, indexed, unescaped,
+};
 use super::volume_lifecycle::{REGION, p, zone_name};
 
 /// A margin on top of a clock-owed span, so a move that has fallen due has certainly
@@ -910,15 +912,19 @@ async fn the_report_is_narrowed_by_id_and_by_every_documented_filter() {
 
 /// The report is cut into `MaxResults`-sized pages a `NextToken` walks exactly once, a
 /// token this service did not mint is refused, and a page size outside what the operation
-/// documents is refused.
+/// serves is refused — below the floor it pages with as well as above the ceiling it
+/// documents.
 #[tokio::test]
 async fn the_report_is_cut_into_pages() {
     let (router, engine) = super::ec2_query::emulator();
-    let fixtures = filter_fixtures();
+    let fixtures = paging_fixtures();
     let mut expected = seed_all(&router, &engine, &fixtures).await;
     expected.sort();
 
-    for page_size in [1usize, 2, expected.len(), expected.len() + 1] {
+    // Page sizes from the floor this read pages with up past the whole set, so the walk is
+    // asserted over several pages, over an exact fit and over a page larger than the store.
+    let floor = page_size_floor();
+    for page_size in [floor, floor + 1, expected.len(), expected.len() + 1] {
         let case = format!("MaxResults={page_size}");
         let mut walked: Vec<String> = Vec::new();
         let mut next_token: Option<String> = None;
@@ -963,17 +969,83 @@ async fn the_report_is_cut_into_pages() {
             "case {token:?}: expected InvalidPaginationToken, got body {body}"
         );
     }
+}
 
-    // "The maximum number of results (up to a limit of 500)": a page size of zero, a
-    // negative one, and one past that documented ceiling are refused; the ceiling itself is
-    // accepted.
-    for (case, max_results, expected_status) in [
-        ("zero", "0", 400),
-        ("negative", "-1", 400),
-        ("the documented ceiling", "500", 200),
-        ("past the documented ceiling", "501", 400),
-    ] {
+/// The smallest page this read serves, read from the service's own constant so the test asserts
+/// the floor the handler enforces rather than a second number.
+const PAGE_SIZE_FLOOR: i32 = ec2::state::VOLUME_MODIFICATION_REPORT_PAGE_SIZE_FLOOR;
+
+/// [`PAGE_SIZE_FLOOR`] as a count of items, for the walk that compares it with a page's length.
+fn page_size_floor() -> usize {
+    usize::try_from(PAGE_SIZE_FLOOR).expect("the published page-size floor is positive")
+}
+
+/// How many modifications the paging walk runs over: more than twice the floor, so a page at
+/// the floor still leaves pages to walk.
+const PAGED_MODIFICATIONS: usize = 7;
+
+/// The modifications the paging walk is run over — the filter table's fixtures repeated until
+/// there are [`PAGED_MODIFICATIONS`] of them, each on a volume of its own and with its own
+/// start time, because what the paging rule generalises over is the PAGE SIZE rather than what
+/// a modification changes.
+fn paging_fixtures() -> Vec<Fixture> {
+    let base = filter_fixtures();
+    (0..PAGED_MODIFICATIONS)
+        .map(|index| {
+            let mut fixture = base[index % base.len()].clone();
+            fixture.start_time_secs += u64::try_from(index).unwrap_or_default();
+            fixture
+        })
+        .collect()
+}
+
+/// A page size below the floor this read pages with is REFUSED rather than served a smaller
+/// page: HTTP 400 `InvalidParameterValue`, in the sentence that names the member, the value the
+/// request sent and the bound it has to pass — while the floor itself, the documented ceiling
+/// and everything between them are served, and a value past that ceiling is refused too.
+///
+/// The rows differ along the value: a page of none, a negative page, the smallest page a
+/// request could ask for, the value just below the floor, the floor itself, the ceiling and the
+/// value just past it.
+#[tokio::test]
+async fn a_page_size_below_the_floor_is_refused() {
+    let (router, engine) = super::ec2_query::emulator();
+    seed_all(&router, &engine, &filter_fixtures()[..1]).await;
+
+    for max_results in ["0", "-1", "1", "4"] {
         let (status, body) = describe(&router, &[p("MaxResults", max_results)]).await;
+        assert_eq!(
+            status, 400,
+            "case {max_results:?}: expected HTTP 400 below the page-size floor, got {status} \
+             with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidParameterValue",
+            "case {max_results:?}: expected InvalidParameterValue, got body {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            format!(
+                "Value ( {max_results} ) for parameter MaxResults is invalid. Expecting a value \
+                 greater than {PAGE_SIZE_FLOOR}."
+            ),
+            "case {max_results:?}: expected the floor sentence, got body {body}"
+        );
+        assert!(
+            element(&body, "volumeModificationSet").is_none(),
+            "case {max_results:?}: a refused request reports no modifications, got {body}"
+        );
+    }
+
+    // "The maximum number of results (up to a limit of 500)": the floor and the ceiling are
+    // both served, and a page size past that ceiling is refused.
+    for (case, max_results, expected_status) in [
+        ("the floor itself", PAGE_SIZE_FLOOR.to_string(), 200),
+        ("the documented ceiling", "500".to_string(), 200),
+        ("past the documented ceiling", "501".to_string(), 400),
+    ] {
+        let (status, body) = describe(&router, &[p("MaxResults", max_results.clone())]).await;
         assert_eq!(
             status, expected_status,
             "case {case:?}: expected HTTP {expected_status} for MaxResults={max_results}, \
@@ -984,6 +1056,11 @@ async fn the_report_is_cut_into_pages() {
                 error_code(&body),
                 "InvalidParameterValue",
                 "case {case:?}: expected InvalidParameterValue, got body {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                format!("Maximum results allowed are between {PAGE_SIZE_FLOOR} and 500"),
+                "case {case:?}: expected the published range, got body {body}"
             );
         }
     }
