@@ -212,10 +212,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
         let Some((_, modification)) = requested.pop() else {
-            return Err(state::missing_parameter(format!(
-                "The request must name an attribute to modify: {attributes}",
-                attributes = ATTRIBUTE_MEMBERS.join(", "),
-            )));
+            // A request naming the subnet and no attribute at all asks for no modification:
+            // EC2 answers the parameter-combination class
+            // ([`crate::state::no_attributes_specified`]) rather than naming a parameter the
+            // caller left out, since every attribute member is optional and any ONE of them
+            // would have served.
+            return Err(state::no_attributes_specified());
         };
 
         let store = state::require_service_state(&*self.engine)?;
@@ -248,26 +250,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn wire_member_name(member: &str) -> String {
     crate::state::parameter_path(member)
 }
-
-/// Every member of `ModifySubnetAttributeRequest` that names an attribute to set, as the
-/// model spells it (`smithy_query(query="operation",operation="ModifySubnetAttribute")`).
-///
-/// `CustomerOwnedIpv4Pool` is not one of them: it is part of the
-/// `MapCustomerOwnedIpOnLaunch` attribute, because "to modify a subnet on an Outpost rack,
-/// set both MapCustomerOwnedIpOnLaunch and CustomerOwnedIpv4Pool. These two parameters act
-/// as a single attribute" (`ModifySubnetAttribute`). `SubnetId` names the subnet rather
-/// than an attribute of it.
-const ATTRIBUTE_MEMBERS: [&str; 9] = [
-    ASSIGN_IPV6_ADDRESS_ON_CREATION,
-    MAP_PUBLIC_IP_ON_LAUNCH,
-    ENABLE_DNS64,
-    ENABLE_RESOURCE_NAME_DNS_A_RECORD_ON_LAUNCH,
-    ENABLE_RESOURCE_NAME_DNS_AAAA_RECORD_ON_LAUNCH,
-    PRIVATE_DNS_HOSTNAME_TYPE_ON_LAUNCH,
-    MAP_CUSTOMER_OWNED_IP_ON_LAUNCH,
-    ENABLE_LNI_AT_DEVICE_INDEX,
-    DISABLE_LNI_AT_DEVICE_INDEX,
-];
 
 /// `AssignIpv6AddressOnCreation`.
 const ASSIGN_IPV6_ADDRESS_ON_CREATION: &str = "AssignIpv6AddressOnCreation";

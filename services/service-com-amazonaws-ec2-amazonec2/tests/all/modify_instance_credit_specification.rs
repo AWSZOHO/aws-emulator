@@ -438,10 +438,11 @@ async fn an_instance_with_no_credit_option_is_reported_unsupported() {
 async fn an_id_that_names_no_instance_refuses_the_whole_call() {
     /// Each row: what it covers, the value it names, and the code the refusal carries.
     ///
-    /// The reading of an id this operation takes is the WEAKER of the two: a value outside
-    /// both published forms is no instance id at all, and every value INSIDE one of them —
-    /// the retired short form, the all-zero placeholder, a long form this service never
-    /// issued — is looked up, so an id EC2 can read but holds no instance for names an
+    /// The reading of an id this operation takes DECODES the long form and LOOKS UP the short
+    /// one: a value outside both published forms is no instance id at all, a long-form value
+    /// carrying an identifier this service never issued is one EC2's obfuscated long form
+    /// gives it nothing to decode, and every SHORT-form value — the all-zero placeholder
+    /// included — is looked up, so an id EC2 can read but holds no instance for names an
     /// instance that is not there.
     const ROWS: [(&str, &str, &str); 4] = [
         (
@@ -452,7 +453,7 @@ async fn an_id_that_names_no_instance_refuses_the_whole_call() {
         (
             "a long-form id this service never issued",
             "i-0123456789abcdef0",
-            "InvalidInstanceID.NotFound",
+            "InvalidInstanceID.Malformed",
         ),
         (
             "the all-zero placeholder every client reaches for",
@@ -496,6 +497,19 @@ async fn an_id_that_names_no_instance_refuses_the_whole_call() {
                 absent_ids_message(&[named, instance_id.as_str()]),
                 "case {case:?}: expected the sentence naming every id the request carried, got \
                  {body}"
+            );
+        } else {
+            // An id this operation cannot READ is a fault of that ONE value, so the refusal
+            // names it and nothing else — the healthy instance beside it in the batch is not
+            // implicated.
+            assert_eq!(
+                error_message(&body),
+                format!("The instance ID '{named}' is malformed"),
+                "case {case:?}: expected the sentence naming only the unreadable id, got {body}"
+            );
+            assert!(
+                !error_message(&body).contains(instance_id.as_str()),
+                "case {case:?}: expected the refusal to name no other id, got {body}"
             );
         }
         let reported = described_option(&router, REGION, case, &instance_id).await;

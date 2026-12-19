@@ -19,9 +19,10 @@
 //!
 //! * `MissingParameter` (HTTP 400) for a request that names no attribute at all: the model
 //!   leaves `SourceDestCheck` optional, so a request carrying none names nothing to reset.
-//! * `InvalidParameterValue` (HTTP 400) for a `SourceDestCheck` that carries a value: the
-//!   member names the attribute to reset by being there and takes no value of its own
-//!   ([`takes_no_value_message`]).
+//! * `InvalidRequest` (HTTP 400) for a `SourceDestCheck` that carries a value: the
+//!   member names the attribute to reset by being there and takes no value of its own, so a
+//!   value for it names no attribute this action can reset and the request as a whole is one
+//!   EC2 cannot read ([`crate::state::attribute_request_is_invalid`]).
 //! * `InvalidNetworkInterfaceId.Malformed` (HTTP 400) for a value that is not a network
 //!   interface id at all, then `InvalidNetworkInterfaceID.NotFound` (HTTP 400) for a
 //!   well-formed id this account holds no interface for.
@@ -97,23 +98,9 @@ use super::describe_network_interface_attribute::ATTRIBUTE_SOURCE_DEST_CHECK;
 /// The member is what NAMES that attribute: it is a FLAG rather than a value — the EC2 API
 /// Reference's own example request for this operation carries `&SourceDestCheck` with no
 /// value at all — so its presence selects the attribute and anything it carries beside the
-/// empty string is a value this parameter does not take ([`takes_no_value_message`]).
+/// empty string names no attribute this action resets
+/// ([`crate::state::attribute_request_is_invalid`]).
 pub const RESETTABLE_NETWORK_INTERFACE_ATTRIBUTE: &str = ATTRIBUTE_SOURCE_DEST_CHECK;
-
-/// Refuse a `SourceDestCheck` that carries a value: HTTP 400 `InvalidParameterValue`.
-///
-/// The parameter names the attribute to reset by being there and carries nothing, so a
-/// value for it — even the attribute's own name — is a value the parameter does not take.
-/// Worded in the template EC2 words a refused member value in: the value the REQUEST sent,
-/// bounded by [`crate::state::echoed_resource_id`], the parameter it was sent for, and why
-/// it was refused.
-pub fn takes_no_value_message(value: &str) -> String {
-    format!(
-        "Value ({value}) for parameter {RESETTABLE_NETWORK_INTERFACE_ATTRIBUTE} is invalid. \
-         This parameter takes no value",
-        value = state::echoed_resource_id(value),
-    )
-}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -217,13 +204,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "You can specify only one attribute at a time", and the attribute this request
         // names is the one the member it carries IS
         // ([`RESETTABLE_NETWORK_INTERFACE_ATTRIBUTE`]) — the parameter is a flag, so what it
-        // carries names nothing further and a value for it is refused with the code EC2
-        // answers a value it will not take, rather than resetting an attribute the request
-        // did not name.
+        // carries names nothing further: a value for it names no attribute this action can
+        // reset, and this surface answers such a request with EC2's generic invalid-request
+        // class ([`crate::state::attribute_request_is_invalid`]) rather than resetting an
+        // attribute the request did not name.
         if !attribute.is_empty() {
-            return Err(state::invalid_parameter_value(takes_no_value_message(
-                attribute,
-            )));
+            return Err(state::attribute_request_is_invalid());
         }
 
         let network_interface_id = input.network_interface_id.as_str();

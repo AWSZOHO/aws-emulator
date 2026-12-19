@@ -11,13 +11,13 @@
 //! asserted over a table of inputs so that no single value is the specification:
 //!
 //! 1. AN INSTANCE ID AN OPERATION CANNOT READ names the resource kind: an operation that
-//!    resolves the ONE instance it was given answers `InvalidInstanceID.Malformed` with
+//!    LOOKS UP the ONE instance it was given answers `InvalidInstanceID.Malformed` with
 //!    "The instance ID '<id>' is malformed", while a well-formed id the account holds no
 //!    instance for stays the other half of that order,
-//!    `InvalidInstanceID.NotFound` / "The instance ID '<id>' does not exist". The describes
-//!    that DECODE the obfuscated long id at the request boundary keep that boundary's own
-//!    quoted template, which this suite pins as the contrast
-//!    ([`super::malformed_id_message_template`] owns that template).
+//!    `InvalidInstanceID.NotFound` / "The instance ID '<id>' does not exist". The operations
+//!    that DECODE the obfuscated long id before they resolve anything — the describe and the
+//!    start — keep the request boundary's own quoted template, which this suite pins as the
+//!    contrast ([`super::malformed_id_message_template`] owns that template).
 //! 2. AN UNKNOWN NETWORK INSIGHTS PATH is reported by the id ALONE — "<id> does not exist" —
 //!    by every operation that resolves a `NetworkInsightsPathId` for an id in a form EC2
 //!    issues, while a value EC2 could never have issued one as is the parameter being wrong:
@@ -124,14 +124,23 @@ const INSTANCE_ID_MALFORMED: &str = "InvalidInstanceID.Malformed";
 const INSTANCE_ID_NOT_FOUND: &str = "InvalidInstanceID.NotFound";
 
 /// The operations that resolve the ONE instance they were given, with the form field each
-/// names it under — a stop, a start, a terminate, a reboot and a password read, so the
+/// names it under — a stop, a terminate, a reboot and a password read, so the
 /// sentence belongs to the id rather than to one handler.
-const INSTANCE_RESOLVERS: [(&str, &str); 5] = [
+const INSTANCE_RESOLVERS: [(&str, &str); 4] = [
     ("StopInstances", "InstanceId.1"),
-    ("StartInstances", "InstanceId.1"),
     ("TerminateInstances", "InstanceId.1"),
     ("RebootInstances", "InstanceId.1"),
     ("GetPasswordData", "InstanceId"),
+];
+
+/// The operations that DECODE a long-form instance id before they resolve anything, with the
+/// form field each names it under: the describe that SELECTS instances with a list of ids and
+/// the start that acts on the instances it is given. Both were recorded answering the id
+/// parser's own quoted template for a value they cannot read, so `StartInstances` is not among
+/// the resolvers above.
+const INSTANCE_DECODERS: [(&str, &str); 2] = [
+    ("DescribeInstances", "InstanceId.1"),
+    ("StartInstances", "InstanceId.1"),
 ];
 
 /// `(case, the value)`: every row is outside the form EC2 issues an instance id in, each for a
@@ -198,21 +207,49 @@ async fn an_unreadable_instance_id_is_refused_with_the_instance_kind_sentence() 
     }
 }
 
-/// The kind sentence is the wording of the operations that RESOLVE one instance: the describe
-/// that decodes the obfuscated long id at the request boundary keeps that boundary's quoted
-/// template for the very same values, which is what tells a caller which validator refused it.
+/// The kind sentence is the wording of the operations that LOOK one instance up: the
+/// operations that DECODE the obfuscated long id before they resolve anything keep the request
+/// boundary's quoted template for the very same values, which is what tells a caller which
+/// validator refused it.
 #[tokio::test]
 async fn the_request_boundary_keeps_its_own_template_for_the_same_values() {
     let router = emulator();
 
     for (case, instance_id) in unreadable_instance_ids() {
+        for (action, field) in INSTANCE_DECODERS {
+            assert_refusal(
+                &format!("{case} ({action})"),
+                &router,
+                action,
+                &[param(field, instance_id)],
+                INSTANCE_ID_MALFORMED,
+                &format!("Invalid id: \"{instance_id}\""),
+            )
+            .await;
+        }
+    }
+
+    // A long-form id spelled exactly as EC2 issues one is a value those operations cannot read
+    // either: the long form is an OBFUSCATED identifier and this service issued no instance
+    // under this one, so there is nothing to decode — where the retired SHORT form carries no
+    // identifier at all and is simply looked up and reported absent.
+    for (action, field) in INSTANCE_DECODERS {
         assert_refusal(
-            &format!("{case} (DescribeInstances)"),
+            &format!("a long form this service never issued ({action})"),
             &router,
-            "DescribeInstances",
-            &[param("InstanceId.1", instance_id)],
+            action,
+            &[param(field, "i-0a1b2c3d4e5f60718")],
             INSTANCE_ID_MALFORMED,
-            &format!("Invalid id: \"{instance_id}\""),
+            "Invalid id: \"i-0a1b2c3d4e5f60718\"",
+        )
+        .await;
+        assert_refusal(
+            &format!("the short published form, nothing launched for it ({action})"),
+            &router,
+            action,
+            &[param(field, "i-0f3c71de")],
+            INSTANCE_ID_NOT_FOUND,
+            "The instance ID 'i-0f3c71de' does not exist",
         )
         .await;
     }

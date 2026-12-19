@@ -21,7 +21,9 @@
 //! ([`MALFORMED_CPU_CREDITS`]).
 //!
 //! A fault of the REQUEST refuses the whole call instead, and writes nothing: an instance id
-//! this service cannot read is `InvalidInstanceID.Malformed`, and one that names no instance
+//! this service cannot read — a value outside both published id forms, or a long-form value
+//! carrying an identifier this service never issued, which EC2's obfuscated long form gives it
+//! nothing to decode — is `InvalidInstanceID.Malformed`, and one that names no instance
 //! this call can act on — nothing stored under it, an instance of another Region, or one that
 //! has reached `terminated` — is `InvalidInstanceID.NotFound` naming every instance id the
 //! REQUEST carried in one sentence ("the instance IDs … do not exist or have been
@@ -164,9 +166,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             burstable_instance_family, cpu_credits_value, instance_family_of,
-            instance_family_refusal_message, instance_id_reads_as_one, instance_region,
-            request_region, require_service_state, InstanceStateName, CPU_CREDITS_UNLIMITED,
-            MAX_RESOURCE_IDS,
+            instance_family_refusal_message, instance_id_reads_or_decodes_as_one,
+            instance_region, request_region, require_service_state, InstanceStateName,
+            CPU_CREDITS_UNLIMITED, MAX_RESOURCE_IDS,
         };
 
         // EC2 is a REGIONAL service, reached through a regional endpoint: the instances this
@@ -235,19 +237,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // are collected here to decide whether the call is refused at all rather than to word
         // it.
         //
-        // An id is resolved through the WEAKER of the two readings of an instance id
-        // ([`crate::state::instance_id_reads_as_one`]): a value outside both published forms
-        // is no instance id at all and is malformed, and every value INSIDE one of them is
-        // looked up, so an id EC2 can read but has issued no instance for names an instance
-        // that is not there rather than an id that cannot be read. Which reading an operation
-        // takes is a fact of that operation, recorded by its caller; this operation's own
-        // recorded contract answers `InvalidInstanceID.NotFound` for the all-zero short-form
-        // placeholder — a value in exactly that gap — which is the reading
-        // `ModifyInstanceMaintenanceOptions` beside it was recorded taking too.
+        // An id is resolved through the reading that DECODES the long form and LOOKS UP the
+        // short one ([`crate::state::instance_id_reads_or_decodes_as_one`]): EC2 hands the long
+        // form out as an obfuscated identifier and decodes it before it looks anything up, so a
+        // value outside both published forms, and a long-form value carrying an identifier this
+        // service never issued, are both ids this operation cannot read; a SHORT-form value
+        // carries no identifier to decode, so it is looked up and reported absent — this
+        // operation's own recorded contract answers `InvalidInstanceID.NotFound` for the
+        // all-zero short-form placeholder. Which reading an operation takes is a fact of that
+        // operation, recorded by its caller, and so is the SENTENCE it words an unreadable id
+        // with: this one names the instance id ([`Scaffolded::instance_id_is_malformed`]) where
+        // the boundary's own parser quotes the value instead.
         let mut absent: Vec<&str> = Vec::new();
         let mut resolved: Vec<(&str, Option<&'static str>)> = Vec::new();
         for (instance_id, cpu_credits) in &requested {
-            if !instance_id_reads_as_one(instance_id) {
+            if !instance_id_reads_or_decodes_as_one(&store, instance_id) {
                 return Err(Scaffolded::instance_id_is_malformed(instance_id));
             }
             match store.instances.get(instance_id.as_str()) {

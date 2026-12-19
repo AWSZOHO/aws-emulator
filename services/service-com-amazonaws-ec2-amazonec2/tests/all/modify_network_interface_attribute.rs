@@ -28,7 +28,6 @@ use std::collections::BTreeMap;
 
 use ec2::ops::describe_network_interface_attribute as describe_attribute_op;
 use ec2::ops::modify_network_interface_attribute as modify_op;
-use ec2::ops::reset_network_interface_attribute as reset_op;
 use ec2::ops::types::NetworkInterfaceIpv6Address;
 use ec2::state::ComAmazonawsEc2Amazonec2State as Ec2State;
 use service_com_amazonaws_ec2_amazonec2 as ec2;
@@ -72,6 +71,11 @@ const INVALID_SUBNET_ID_NOT_FOUND: &str = "InvalidSubnetID.NotFound";
 const INVALID_ATTACHMENT_ID_MALFORMED: &str = "InvalidNetworkInterfaceAttachmentId.Malformed";
 const INVALID_ATTACHMENT_ID_NOT_FOUND: &str = "InvalidAttachmentID.NotFound";
 const DRY_RUN_OPERATION: &str = "DryRunOperation";
+const INVALID_REQUEST: &str = "InvalidRequest";
+
+/// EC2's fixed sentence for a request it cannot read at all, which the reset of an attribute
+/// answers for a parameter carrying a value that names no attribute to reset.
+const INVALID_REQUEST_MESSAGE: &str = "The request received was invalid.";
 
 fn emulator() -> (MultiServiceRouter, std::sync::Arc<engine::InMemoryEngine>) {
     super::ec2_query::emulator()
@@ -1235,18 +1239,28 @@ async fn a_request_must_name_exactly_one_attribute() {
     )
     .await;
 
+    // A request that names the interface and no attribute at all asks for no modification:
+    // the parameters it carries cannot be acted on together, which EC2 answers with the
+    // combination class and a sentence that discloses no member names.
     let case = "no attribute at all";
     let (status, body) = modify(&router, &eni, &[]).await;
     let (code, message) = refused(case, status, &body, 400);
     assert_eq!(
-        code, MISSING_PARAMETER,
-        "case {case:?}: expected {MISSING_PARAMETER}, got {code} with message {message:?}"
+        code, INVALID_PARAMETER_COMBINATION,
+        "case {case:?}: expected {INVALID_PARAMETER_COMBINATION}, got {code} with message \
+         {message:?}"
+    );
+    assert_eq!(
+        message,
+        ec2::state::NO_ATTRIBUTES_SPECIFIED,
+        "case {case:?}: expected EC2's fixed sentence for a request naming no attribute, got \
+         {message:?}"
     );
     for attribute in modify_op::MODIFIABLE_ATTRIBUTES {
         assert!(
-            message.contains(attribute),
-            "case {case:?}: the refusal must name the attributes a request may modify, \
-             {attribute} is missing from {message:?}"
+            !message.contains(attribute),
+            "case {case:?}: the refusal must disclose no member names, {attribute} is in \
+             {message:?}"
         );
     }
 
@@ -1542,8 +1556,10 @@ async fn a_reset_names_the_attribute_and_carries_no_value_for_it() {
         "case {case:?}: expected {MISSING_PARAMETER}, got {code} with message {message:?}"
     );
 
-    // The parameter names the attribute by being there, so any value it carries is one the
-    // parameter does not take — the attribute's own name included.
+    // The parameter names the attribute by being there, so any value it carries names no
+    // attribute this action can reset — the attribute's own name included — which is a request
+    // EC2 answers with its generic invalid-request class, in fixed text that quotes nothing of
+    // the request.
     for value in [
         describe_attribute_op::ATTRIBUTE_SOURCE_DEST_CHECK,
         describe_attribute_op::ATTRIBUTE_DESCRIPTION,
@@ -1554,15 +1570,16 @@ async fn a_reset_names_the_attribute_and_carries_no_value_for_it() {
         let (status, body) = reset(&router, &eni, &[param("SourceDestCheck", value)]).await;
         let (code, message) = refused(&case, status, &body, 400);
         assert_eq!(
-            code, INVALID_PARAMETER_VALUE,
-            "case {case:?}: expected {INVALID_PARAMETER_VALUE}, got {code} with message \
-             {message:?}"
+            code, INVALID_REQUEST,
+            "case {case:?}: expected {INVALID_REQUEST}, got {code} with message {message:?}"
         );
         assert_eq!(
-            message,
-            reset_op::takes_no_value_message(value),
-            "case {case:?}: expected the refusal this parameter words for a value, got \
-             {message:?}"
+            message, INVALID_REQUEST_MESSAGE,
+            "case {case:?}: expected EC2's fixed invalid-request sentence, got {message:?}"
+        );
+        assert!(
+            !message.contains(value),
+            "case {case:?}: the refusal must quote nothing of the request, got {message:?}"
         );
     }
 

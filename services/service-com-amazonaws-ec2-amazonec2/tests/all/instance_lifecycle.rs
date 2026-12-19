@@ -1259,8 +1259,9 @@ async fn an_unknown_resource_id_is_refused_by_every_operation() {
     let unknown = "i-00000000000000999";
 
     let cases: Vec<UnknownIdCase> = vec![
-        // `DescribeInstances` decodes a long-form id before it looks anything up, so an
-        // identifier above everything this service has issued is one it cannot decode.
+        // `DescribeInstances` and `StartInstances` decode a long-form id before they resolve
+        // anything, so an identifier above everything this service has issued is one they
+        // cannot decode.
         (
             "DescribeInstances",
             vec![p("InstanceId.1", unknown)],
@@ -1269,7 +1270,7 @@ async fn an_unknown_resource_id_is_refused_by_every_operation() {
         (
             "StartInstances",
             vec![p("InstanceId.1", unknown)],
-            "InvalidInstanceID.NotFound",
+            "InvalidInstanceID.Malformed",
         ),
         (
             "StopInstances",
@@ -1644,9 +1645,9 @@ async fn dry_run_refuses_with_412_and_changes_nothing() {
     // DryRun says "this WOULD have succeeded", so a request that would in fact have
     // been refused is refused with that reason rather than answered 412. The id
     // resolution the five id-taking operations do only reads state. Each row carries the
-    // code `DescribeInstances` answers and the code the operations that LOOK the id up
-    // answer: the describe decodes a long-form id first, so one this service never issued
-    // is malformed there while a lookup reports it absent.
+    // code the operations that DECODE a long-form id answer and the code the operations that
+    // LOOK the id up answer: a decoder resolves nothing until it has decoded the id, so one
+    // this service never issued is malformed there while a lookup reports it absent.
     let unresolvable: [(&str, &str, &str); 3] = [
         (
             "i-00000000000000999",
@@ -1669,7 +1670,7 @@ async fn dry_run_refuses_with_412_and_changes_nothing() {
     for (bad_id, described, resolved) in unresolvable {
         for (action, code) in [
             ("DescribeInstances", described),
-            ("StartInstances", resolved),
+            ("StartInstances", described),
             ("StopInstances", resolved),
             ("TerminateInstances", resolved),
         ] {

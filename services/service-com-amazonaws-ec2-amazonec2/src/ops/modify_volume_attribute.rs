@@ -155,12 +155,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `AutoEnableIO` is the one attribute member of this request, so the request
         // itself is the modification to apply — and a request that carries no attribute
-        // names nothing to modify.
+        // names nothing to modify, which EC2 answers with the parameter-combination class
+        // ([`crate::state::no_attributes_specified`]) rather than naming a parameter the
+        // caller left out.
         let Some(requested) = input.auto_enable_io.as_ref() else {
-            return Err(state::missing_parameter(format!(
-                "The request must name an attribute to modify: {}",
-                state::VOLUME_ATTRIBUTE_AUTO_ENABLE_IO
-            )));
+            return Err(state::no_attributes_specified());
         };
         // An `AttributeBooleanValue` carries one optional `Value`: the attribute named
         // without one says nothing about what to set it to. Defensive — over ec2Query a

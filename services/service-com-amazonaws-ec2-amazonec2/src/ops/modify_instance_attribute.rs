@@ -895,10 +895,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(state::fields_for_multiple_attribute_types(&named));
         }
         let [attribute] = named.as_slice() else {
-            return Err(state::missing_parameter(format!(
-                "The request must name an attribute to modify: {attributes}",
-                attributes = MODIFIABLE_INSTANCE_ATTRIBUTES.join(" | "),
-            )));
+            // A request naming the instance and no attribute at all asks for no modification:
+            // EC2 answers the parameter-combination class
+            // ([`crate::state::no_attributes_specified`]) rather than naming a parameter the
+            // caller left out, since every attribute member is optional and any ONE of them
+            // would have served.
+            return Err(state::no_attributes_specified());
         };
         let attribute = *attribute;
 

@@ -173,11 +173,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "To modify the maximum number of inbound or outbound rules, specify MaxRules. If you
         // don't specify an attribute, the request fails" (`ModifySecurityGroupAttribute`): the
         // one attribute this action writes is `MaxRules`, so a request naming no value for it
-        // has asked for no modification at all — EC2's `MissingParameter`.
+        // has asked for no modification at all — which EC2 answers with the
+        // parameter-combination class ([`state::no_attributes_specified`]) rather than naming a
+        // parameter the caller left out, the attribute member being optional.
         let Some(requested) = state::validated_security_group_max_rules(input.max_rules)? else {
-            return Err(state::missing_parameter(
-                state::missing_wire_parameter_message(state::SECURITY_GROUP_MAX_RULES_PARAMETER),
-            ));
+            return Err(state::no_attributes_specified());
         };
 
         let state_handle = state::require_service_state(&*self.engine)?;

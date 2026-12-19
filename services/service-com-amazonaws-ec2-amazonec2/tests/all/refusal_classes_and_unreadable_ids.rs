@@ -181,9 +181,9 @@ async fn a_long_form_id_the_mint_spent_on_another_kind_is_refused_before_any_loo
 
     // The same rule, over every operation that reads an INSTANCE id: the identifier the mint
     // spent on another kind is malformed, one it has issued to nothing is not found, and the
-    // short form is looked up. `DescribeInstances` DECODES the long form before it looks
-    // anything up, so for it an identifier the mint has not reached is malformed too — there
-    // is nothing to decode — which is the fourth column.
+    // short form is looked up. `DescribeInstances` and `StartInstances` DECODE the long form
+    // before they resolve anything, so for them an identifier the mint has not reached is
+    // malformed too — there is nothing to decode — which is the fourth column.
     let instance_rows: Vec<InstanceIdRow> = vec![
         (
             "the identifier of the published AMI's snapshot",
@@ -223,7 +223,7 @@ async fn a_long_form_id_the_mint_spent_on_another_kind_is_refused_before_any_loo
             } else {
                 indexed("InstanceId", &[instance_id.as_str()])
             };
-            let expected = if action == "DescribeInstances" {
+            let expected = if matches!(action, "DescribeInstances" | "StartInstances") {
                 *decoded
             } else {
                 *code

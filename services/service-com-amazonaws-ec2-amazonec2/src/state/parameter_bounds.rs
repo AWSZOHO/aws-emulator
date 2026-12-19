@@ -1365,6 +1365,30 @@ pub fn fields_for_multiple_attribute_types<E>(
     ))
 }
 
+/// EC2's sentence for a request that names no attribute to modify at all.
+///
+/// Fixed text end to end: the request states no modification, so there is no value and no
+/// member to name back. Public so a suite can assert the sentence this refusal carries without
+/// writing it out a second time.
+pub const NO_ATTRIBUTES_SPECIFIED: &str = "No attributes specified.";
+
+/// How EC2 refuses a request whose attributes are named by the MEMBERS it carries and which
+/// carries none of them: HTTP 400 [`INVALID_PARAMETER_COMBINATION`] with the fixed sentence
+/// [`NO_ATTRIBUTES_SPECIFIED`].
+///
+/// The counterpart of [`fields_for_multiple_attribute_types`], which refuses a request naming
+/// TWO of those members: what is wrong is the combination of parameters the request carries,
+/// not one parameter it left out, so EC2 answers the combination class rather than
+/// [`MISSING_PARAMETER`] — the attribute members are each optional, and the request named the
+/// resource without saying anything to change about it.
+///
+/// The ONE definition of that refusal for the modify-attribute surfaces of this service, so no
+/// two of them can word the same violation differently; nothing of the request reaches the
+/// message, so there is nothing to echo or to bound.
+pub fn no_attributes_specified<E>() -> crate::scaffolded::Scaffolded<E> {
+    invalid_parameter_combination(NO_ATTRIBUTES_SPECIFIED)
+}
+
 /// How EC2 refuses a rule number outside the numbers a NUMBERED rule set admits: `Value
 /// (<number>) for parameter ruleNumber is invalid. Rulenumber must be in range
 /// <first>..<last>`.

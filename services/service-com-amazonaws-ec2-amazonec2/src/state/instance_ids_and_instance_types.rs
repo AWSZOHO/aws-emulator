@@ -465,6 +465,55 @@ pub fn instance_id_decodes_as_one(
             .is_none_or(|identifier| store.instance_identifier_was_issued(identifier))
 }
 
+/// Whether `instance_id` is one the service can read where the LONG form is DECODED and the
+/// retired SHORT form is merely LOOKED UP: the value is inside one of the two published forms
+/// ([`instance_id_reads_as_one`]) and, where it carries the long form, it carries an
+/// identifier this service has issued ([`long_form_identifier`],
+/// [`ComAmazonawsEc2Amazonec2State::instance_identifier_was_issued`]).
+///
+/// The reading of the operations recorded answering `InvalidInstanceID.Malformed` for a
+/// long-form id that is spelled in the issued form but names no instance this service ever
+/// minted, while answering `InvalidInstanceID.NotFound` for a SHORT-form value: EC2 hands the
+/// long form out as an OBFUSCATED identifier and decodes it before it looks anything up, so a
+/// value it cannot decode is no instance id at all; the short form carries no identifier to
+/// decode, so it is looked up and reported absent, the all-zero placeholder included.
+///
+/// Between [`instance_id_reads_as_one`], which decodes nothing, and
+/// [`instance_id_decodes_as_one`], which also refuses the all-zero SHORT form — a clause that
+/// rests on the describes' own recorded evidence ([`instance_id_is_well_formed`] cites it) and
+/// not on the decoder, since the short form has nothing to unobfuscate. The long-form
+/// all-zero value is refused here all the same, by the decoder rather than by a clause of its
+/// own: no mint ever drew the null identifier, so there is nothing for it to name.
+///
+/// WHICH of the readings an operation takes is a fact of that operation, recorded by its
+/// caller ([`instance_id_reads_as_one`] states the split), so this is the reading of the
+/// operations recorded taking it, not of every instance-id reader.
+pub fn instance_id_reads_or_decodes_as_one(
+    store: &ComAmazonawsEc2Amazonec2State,
+    instance_id: &str,
+) -> bool {
+    if !instance_id_reads_as_one(instance_id) {
+        return false;
+    }
+    !instance_id_carries_the_long_form(instance_id)
+        || long_form_identifier(instance_id)
+            .is_some_and(|identifier| store.instance_identifier_was_issued(identifier))
+}
+
+/// Whether `instance_id` is printed in the LONG id form — the prefix and
+/// [`LONG_RESOURCE_ID_DIGITS`] characters — whatever those characters are.
+///
+/// Asked so that [`instance_id_reads_or_decodes_as_one`] can tell "this value carries no
+/// identifier to decode" (the retired short form) from "this value carries one this service
+/// never issued": [`long_form_identifier`] answers `None` for both, since the all-zero
+/// identifier is no identifier at all.
+fn instance_id_carries_the_long_form(instance_id: &str) -> bool {
+    instance_id
+        .strip_prefix(INSTANCE_ID_PREFIX)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|suffix| suffix.len() == LONG_RESOURCE_ID_DIGITS)
+}
+
 /// Refuse the first id of `instance_ids` this service cannot READ, BEFORE any id of the
 /// request is RESOLVED.
 ///

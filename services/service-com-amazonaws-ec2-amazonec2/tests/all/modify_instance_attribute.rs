@@ -958,7 +958,7 @@ async fn the_requests_it_refuses() {
             running.clone(),
             Vec::new(),
             400,
-            "MissingParameter",
+            "InvalidParameterCombination",
         ),
         (
             "a request that names two attributes",

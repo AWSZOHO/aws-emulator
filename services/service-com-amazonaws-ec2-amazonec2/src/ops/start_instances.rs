@@ -8,7 +8,11 @@
 //!
 //! An instance already `pending` or `running` is reported unchanged; one that is
 //! `stopping` or on its way to `terminated` is refused with `IncorrectInstanceState`.
-//! The whole batch is checked before any instance is moved.
+//! The whole batch is checked before any instance is moved: an id this service cannot read
+//! — a value outside the form EC2 issues, or a long-form value whose obfuscated identifier
+//! it never issued — is `InvalidInstanceID.Malformed` in the sentence EC2's id parser quotes
+//! the value with, ahead of the lookup that reports an id naming no instance of this Region
+//! `InvalidInstanceID.NotFound`.
 //!
 //! ## Shape of an operation
 //!
@@ -149,7 +153,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            deduplicate_ids, request_region, require_instance_record,
+            deduplicate_ids, request_region, require_decoded_instance_ids, require_instance_record,
             require_service_state, InstanceStateName, PendingTransition, MAX_RESOURCE_IDS,
             TRANSITION_DELAY,
         };
@@ -179,6 +183,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // One instance gets one answer however many times the batch names it.
         let instance_ids = deduplicate_ids(&input.instance_ids);
+
+        // EVERY id the request carries is READ before any one of them is resolved: syntax is a
+        // fact of the request where existence is a fact of the account, so an id this service
+        // cannot read is malformed wherever it sits among ids that merely name nothing. The
+        // reading DECODES the long form ([`crate::state::instance_id_decodes_as_one`]) — EC2
+        // hands it out as an obfuscated identifier, so a long-form value carrying one this
+        // service never issued names no instance at all — and this operation words every value
+        // it cannot read the way EC2's own id parser quotes it
+        // ([`Scaffolded::invalid_instance_id_malformed`]), which is the sentence its recorded
+        // contract carries. The per-id resolution below resolves what is left, so its own
+        // malformed half is never reached.
+        require_decoded_instance_ids(&store, &input.instance_ids)?;
 
         // The whole batch is checked first: EC2 refuses the call rather than starting
         // some of the instances it names.

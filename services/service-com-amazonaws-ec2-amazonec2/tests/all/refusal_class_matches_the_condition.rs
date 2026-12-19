@@ -813,7 +813,7 @@ async fn a_vpc_attribute_modify_that_names_no_attribute_is_a_parameter_combinati
             &[param("VpcId", named)],
             (
                 ec2::state::INVALID_PARAMETER_COMBINATION,
-                ec2::ops::modify_vpc_attribute::NO_ATTRIBUTES_SPECIFIED,
+                ec2::state::NO_ATTRIBUTES_SPECIFIED,
             ),
         )
         .await;
