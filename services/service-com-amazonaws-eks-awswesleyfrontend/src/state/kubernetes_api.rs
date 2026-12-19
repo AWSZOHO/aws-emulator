@@ -812,6 +812,15 @@ async fn answer(
         settle_control_plane(&state, SystemTime::now());
         settle_cluster_workloads(&state, &key, SystemTime::now());
         settle_pod_clock(&state, &key, SystemTime::now()).await;
+        // And the INSTANCES this cluster's node groups run on, where this service holds
+        // none for a group that has one: a cluster's nodes are the instances the Auto
+        // Scaling group of each of its node groups holds
+        // ([`super::register_missing_nodes`]), so they are asked for before an answer
+        // that reports a node is decided — with no store of this service held, like
+        // every other cross-service step of this address.
+        if reports_cluster_nodes(&path) {
+            super::register_missing_nodes(&state, &key, &callback).await;
+        }
         // WHAT the bearer token this request presents IS, as the service that owns
         // its credential's secret answers: the request is sent to that service with
         // this cluster's name bound into it
@@ -931,6 +940,20 @@ async fn answer(
             resource: None,
         })
     })
+}
+
+/// Whether the answer to a request addressing `path` is decided by the cluster's
+/// NODES: the node collection and one node of it, and the pods those nodes take —
+/// the scheduler places a pod on a node of the cluster, and what a pod reports about
+/// where it runs is read off that node.
+///
+/// It is read off the path alone, before the request is routed, because it decides
+/// only whether the instances behind those nodes are asked for
+/// ([`super::register_missing_nodes`]): a path this answers `false` for is served
+/// from what this service already holds, exactly as it was.
+fn reports_cluster_nodes(path: &str) -> bool {
+    path.split('/')
+        .any(|segment| segment == "nodes" || segment == "pods")
 }
 
 /// One request to a cluster's Kubernetes API address, reduced to what deciding it

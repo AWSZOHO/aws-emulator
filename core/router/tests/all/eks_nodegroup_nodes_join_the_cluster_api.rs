@@ -12,6 +12,11 @@
 //!   — a node of an ACTIVE node group has registered — and whose labels name the
 //!   node group it belongs to (`eks.amazonaws.com/nodegroup`), so a client that
 //!   asks for the nodes of one node group is answered its nodes and no others;
+//! * those instances are the ones that group holds WHENEVER it came to hold them:
+//!   a node group whose nodes are registered while Amazon EKS holds no instance for
+//!   it is asked again, so an instance a scale made the group hold — one Amazon EKS
+//!   itself did not make — is a Ready node of the cluster too, rather than leaving
+//!   a cluster reporting no node for a node group whose group holds one;
 //! * a cluster with a dependent node group cannot be deleted: `DeleteCluster` is
 //!   refused 409 `ResourceInUseException` with the sentence
 //!   `Cluster has nodegroups attached`, leaving the cluster and the node group
@@ -164,6 +169,230 @@ fn default_subnets(router: &MultiServiceRouter, runtime: &tokio::runtime::Runtim
         "setup: the account must have default subnets, got {available:?}"
     );
     vec![available[0].clone(), available[1].clone()]
+}
+
+/// The instance ids the Auto Scaling group `group_name` holds once it holds `wanted`
+/// of them, looked at again until it does.
+///
+/// A group that was just resized launches or ends instances, and nothing inside the
+/// emulator sleeps for that, so the membership is polled rather than read once.
+fn group_instance_ids_until(
+    router: &MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    what: &str,
+    group_name: &str,
+    wanted: usize,
+) -> Vec<String> {
+    for _ in 0..POLLS {
+        let held = group_instance_ids(router, runtime, group_name);
+        if held.len() == wanted {
+            return held;
+        }
+        look_again(runtime);
+    }
+    panic!(
+        "{what}: expected {wanted} instance(s) in {group_name:?}, got {:?}",
+        group_instance_ids(router, runtime, group_name)
+    );
+}
+
+/// Set the sizes of the Auto Scaling group `group_name` DIRECTLY, the way anything
+/// that scales such a group does: a scaling policy, an autoscaler, or a client
+/// acting on the group itself.
+fn scale_group(
+    router: &MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    what: &str,
+    group_name: &str,
+    size: i64,
+) {
+    let size = size.to_string();
+    let scaled = autoscaling(
+        router,
+        runtime,
+        "UpdateAutoScalingGroup",
+        &[
+            ("AutoScalingGroupName", group_name),
+            ("MinSize", &size),
+            ("MaxSize", &size),
+            ("DesiredCapacity", &size),
+        ],
+    );
+    assert_eq!(
+        scaled.status, 200,
+        "{what}: Auto Scaling must accept the new sizes of {group_name:?}, got {scaled:?}"
+    );
+}
+
+#[test]
+fn a_node_groups_nodes_are_the_instances_its_group_holds_whenever_it_came_to_hold_them() {
+    std::thread::Builder::new()
+        .name("eks-nodegroup-nodes-rejoin".to_string())
+        .stack_size(BOOT_STACK_SIZE)
+        .spawn(|| {
+            let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
+            let mut router = build_router(engine);
+            router.set_request_authentication(false);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+                .expect("a current-thread runtime");
+
+            let subnets = default_subnets(&router, &runtime);
+            let cluster = "nodegroup-nodes-rejoin";
+            let created = eks(
+                &router,
+                &runtime,
+                "POST",
+                "/clusters",
+                Some(cluster_body(cluster, &subnets)),
+            );
+            assert_eq!(
+                created.status, 200,
+                "setup: the cluster must be created, got {created:?} ({})",
+                created.message()
+            );
+            let active = read_until(
+                &runtime,
+                "the cluster to reach ACTIVE with its API server address published",
+                || eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None),
+                |answer| {
+                    answer.body["cluster"]["status"] == serde_json::json!("ACTIVE")
+                        && answer.body["cluster"]["endpoint"].is_string()
+                },
+            );
+            let endpoint = active.body["cluster"]["endpoint"]
+                .as_str()
+                .expect("the published API server address")
+                .to_string();
+
+            // The rows differ along how many instances the node group's own Auto
+            // Scaling group holds once it has been scaled out again, which is what the
+            // rule generalises over.
+            let rows: [(&str, &str, i64); 2] = [
+                ("a group scaled back out to one instance", "ng-rejoin-one", 1),
+                ("a group scaled back out to two instances", "ng-rejoin-pair", 2),
+            ];
+            for (case, nodegroup, scaled_to) in rows {
+                let answer = eks(
+                    &router,
+                    &runtime,
+                    "POST",
+                    &format!("/clusters/{cluster}/node-groups"),
+                    Some(serde_json::json!({
+                        "nodegroupName": nodegroup,
+                        "nodeRole": role_arn("eksNodeRole"),
+                        "subnets": subnets,
+                        "scalingConfig": { "minSize": 1, "maxSize": 1, "desiredSize": 1 },
+                    })),
+                );
+                assert_eq!(
+                    answer.status, 200,
+                    "case {case:?}: the node group must be created, got {answer:?} ({})",
+                    answer.message()
+                );
+                let settled = read_until(
+                    &runtime,
+                    "the node group to reach ACTIVE",
+                    || {
+                        eks(
+                            &router,
+                            &runtime,
+                            "GET",
+                            &format!("/clusters/{cluster}/node-groups/{nodegroup}"),
+                            None,
+                        )
+                    },
+                    |answer| answer.body["nodegroup"]["status"] == serde_json::json!("ACTIVE"),
+                );
+                let group_name = settled.body["nodegroup"]["resources"]["autoScalingGroups"][0]
+                    ["name"]
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case {case:?}: the node group must report its Auto Scaling group, \
+                             got {}",
+                            settled.text
+                        )
+                    })
+                    .to_string();
+                ready_nodes_until(&runtime, &endpoint, case, nodegroup, 1);
+
+                // THE GROUP IS EMPTIED THROUGH AMAZON EKS, which leaves the cluster
+                // with no node of this node group: the instances are gone from the
+                // group the node group runs on.
+                let scaled_in = eks(
+                    &router,
+                    &runtime,
+                    "POST",
+                    &format!("/clusters/{cluster}/node-groups/{nodegroup}/update-config"),
+                    Some(serde_json::json!({
+                        "scalingConfig": { "minSize": 0, "maxSize": 1, "desiredSize": 0 },
+                    })),
+                );
+                assert_eq!(
+                    scaled_in.status, 200,
+                    "case {case:?}: the node group must take the change, got {scaled_in:?} ({})",
+                    scaled_in.message()
+                );
+                read_until(
+                    &runtime,
+                    "the node group to settle the change",
+                    || {
+                        eks(
+                            &router,
+                            &runtime,
+                            "GET",
+                            &format!("/clusters/{cluster}/node-groups/{nodegroup}"),
+                            None,
+                        )
+                    },
+                    |answer| answer.body["nodegroup"]["status"] == serde_json::json!("ACTIVE"),
+                );
+                group_instance_ids_until(&router, &runtime, case, &group_name, 0);
+                ready_nodes_until(&runtime, &endpoint, case, nodegroup, 0);
+
+                // AND SCALED BACK OUT WHERE THE GROUP LIVES, by something that is not
+                // Amazon EKS: the instances it holds afterwards are the cluster's
+                // nodes just the same, each Ready and naming the instance it is.
+                scale_group(&router, &runtime, case, &group_name, scaled_to);
+                let wanted = usize::try_from(scaled_to).unwrap_or_default();
+                let instance_ids =
+                    group_instance_ids_until(&router, &runtime, case, &group_name, wanted);
+                let nodes = ready_nodes_until(&runtime, &endpoint, case, nodegroup, wanted);
+                for instance_id in &instance_ids {
+                    assert!(
+                        nodes.iter().any(|node| {
+                            node["spec"]["providerID"]
+                                .as_str()
+                                .is_some_and(|provider| provider.ends_with(instance_id))
+                        }),
+                        "case {case:?}: a Ready node must name the instance {instance_id:?} the \
+                         group holds, got {nodes:?}"
+                    );
+                }
+
+                // The node group itself was not changed by that scale: what moved is
+                // what the group holds, which is what the cluster reports as nodes.
+                let unchanged = eks(
+                    &router,
+                    &runtime,
+                    "GET",
+                    &format!("/clusters/{cluster}/node-groups/{nodegroup}"),
+                    None,
+                );
+                assert_eq!(
+                    unchanged.body["nodegroup"]["status"],
+                    serde_json::json!("ACTIVE"),
+                    "case {case:?}: the node group must stay ACTIVE, got {}",
+                    unchanged.text
+                );
+            }
+        })
+        .expect("spawn the eks nodegroup-nodes-rejoin thread")
+        .join()
+        .expect("the eks nodegroup-nodes-rejoin thread");
 }
 
 #[test]

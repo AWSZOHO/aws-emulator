@@ -395,7 +395,7 @@ pub async fn provision_nodegroup_capacity(
     // back from the services that own them: a node this service reports is an
     // instance Amazon EC2 Auto Scaling and Amazon EC2 really hold.
     if !capacity.auto_scaling_group_names.is_empty() {
-        capacity.nodes = launched_nodes(ctx, region, &group_name)
+        capacity.nodes = launched_nodes(ctx.callback(), region, &group_name)
             .await
             .unwrap_or_default();
     }
@@ -465,7 +465,91 @@ pub async fn resize_nodegroup_capacity(
         );
         return None;
     }
-    launched_nodes(ctx, region, group_name).await
+    launched_nodes(ctx.callback(), region, group_name).await
+}
+
+/// How many node groups of ONE cluster a single request asks the services that own
+/// their instances about.
+///
+/// CHOSEN rather than published, under the rule every bound of this service's data
+/// plane follows: a cluster holds up to [`MAX_NODEGROUPS_PER_CLUSTER`] node groups, and
+/// only one that has registered its nodes while this service holds no instance for it is
+/// asked at all — a node group whose instances are recorded costs nothing — so this is
+/// the backstop that keeps one request from asking an unbounded number of questions. A
+/// node group this request did not reach is reached by the next one; nothing is lost,
+/// and no instance changes, because what is recorded is what those services answered.
+pub const MAX_NODEGROUPS_ASKED_PER_REQUEST: usize = 4;
+
+/// Record, as nodes of the cluster keyed `key`, the instances the Auto Scaling groups of
+/// its node groups hold where this service holds NONE for them.
+///
+/// A managed node group IS an Auto Scaling group and a cluster's nodes ARE that group's
+/// instances ([`NodegroupCapacity::nodes`]), which this service reads back from the
+/// services that own them when a node group's capacity is created and when a change to
+/// the node group resizes it. Those are not the only instants such a group's membership
+/// changes — a scaling policy, an autoscaler or a client acting on the group itself
+/// launches instances for it too — and a read-back that answered nothing leaves this
+/// service holding no instance for a group that holds one, which would report a cluster
+/// with no node at all for as long as nothing else resized it. So a node group that has
+/// registered its nodes and has no instance recorded is ASKED AGAIN, before an answer
+/// that reports the cluster's nodes is decided.
+///
+/// Nothing is invented here: the instances are the ones Amazon EC2 Auto Scaling and
+/// Amazon EC2 answer for ([`launched_nodes`]), a group that holds none leaves the node
+/// group with none, and a service that did not answer leaves the record exactly as it
+/// stood. Idempotent, so every later request changes nothing a caller sees once the
+/// instances are recorded.
+///
+/// Call it with NO store of this service held: it awaits.
+pub async fn register_missing_nodes(
+    state: &::engine::ServiceState<ComAmazonawsEksAwswesleyfrontendState>,
+    key: &(String, String),
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+) {
+    // WHICH node groups to ask, read under the store's lock and decided before it is
+    // RELEASED: every question below is a call out to another service, which this
+    // store's guard is never held across.
+    let asked: Vec<(String, String)> = {
+        let store = state.lock();
+        store
+            .nodegroups
+            .iter()
+            .filter(|((region, cluster, _), _)| *region == key.0 && *cluster == key.1)
+            .filter(|(_, nodegroup)| {
+                nodegroup.nodes_are_registered() && nodegroup.capacity.nodes.is_empty()
+            })
+            .filter_map(|((_, _, nodegroup_name), nodegroup)| {
+                nodegroup
+                    .capacity
+                    .auto_scaling_group_names
+                    .first()
+                    .map(|group_name| (nodegroup_name.clone(), group_name.clone()))
+            })
+            .take(MAX_NODEGROUPS_ASKED_PER_REQUEST)
+            .collect()
+    };
+    for (nodegroup_name, group_name) in asked {
+        let Some(nodes) = launched_nodes(callback, &key.0, &group_name).await else {
+            continue;
+        };
+        if nodes.is_empty() {
+            continue;
+        }
+        let mut store = state.lock();
+        let Some(record) = store
+            .nodegroups
+            .get_mut(&(key.0.clone(), key.1.clone(), nodegroup_name))
+        else {
+            continue;
+        };
+        // Recorded only where this service STILL holds no instance for a node group
+        // whose nodes are registered: the lock was released for the question above, so
+        // a call that landed while it was out — a resize, a delete — has already written
+        // what IT read, and that writing stands.
+        if record.nodes_are_registered() && record.capacity.nodes.is_empty() {
+            record.capacity.nodes = nodes;
+        }
+    }
 }
 
 /// The instances the Auto Scaling group `group_name` launched, as the two
@@ -484,12 +568,12 @@ pub async fn resize_nodegroup_capacity(
 /// this service already recorded standing rather than taking the cluster's nodes
 /// away on a reading nobody made.
 async fn launched_nodes(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     group_name: &str,
 ) -> Option<Vec<NodeInstance>> {
     let endpoint = peer_endpoint("autoscaling", region)?;
-    let described = callback_client!(aws_sdk_autoscaling, ctx, endpoint, region)
+    let described = callback_client!(aws_sdk_autoscaling, callback = callback, endpoint, region)
         .describe_auto_scaling_groups()
         .auto_scaling_group_names(group_name)
         .send()
@@ -535,7 +619,7 @@ async fn launched_nodes(
         return Some(nodes);
     };
     let instance_ids: Vec<String> = nodes.iter().map(|node| node.instance_id.clone()).collect();
-    let described = callback_client!(aws_sdk_ec2, ctx, endpoint, region)
+    let described = callback_client!(aws_sdk_ec2, callback = callback, endpoint, region)
         .describe_instances()
         .set_instance_ids(Some(instance_ids))
         .send()
