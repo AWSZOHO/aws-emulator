@@ -16,6 +16,13 @@
 //! `ProjectStatus` has no in-progress member for creation, so a created project is
 //! `ACTIVE` at once and stays there: it owes the clock no transition.
 //!
+//! A project created FROM a project profile DEPLOYS the environments that profile
+//! configures, so the create records that deployment and reports its progress in
+//! `environmentDeploymentDetails`; the clock moves it on
+//! (`crate::state::settle_project_deployments`). A project created without a
+//! `projectProfileId` configures no environments, so it carries no deployment and the member
+//! is omitted for it.
+//!
 //! `membershipAssignments` are stored as the project's memberships, under the same
 //! rules `CreateProjectMembership` applies, so `ListProjectMemberships` reports them.
 //!
@@ -208,8 +215,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             caller_user_id, creator_membership, date_time, domain_not_found_message,
-            membership_from_request, now_ms, Membership, MembershipRefusal, Project,
-            DOMAIN_STATUS_AVAILABLE, MAX_MEMBERSHIPS_PER_PROJECT, PROJECT_STATUS_ACTIVE,
+            membership_from_request, now_ms, started_deployment, Membership, MembershipRefusal,
+            Project, DOMAIN_STATUS_AVAILABLE, MAX_MEMBERSHIPS_PER_PROJECT,
+            PROJECT_DEPLOYMENT_SETTLE_MS, PROJECT_STATUS_ACTIVE,
         };
 
         // Environment provisioning is a separate resource this slice of the emulator
@@ -333,6 +341,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // and every answer that reports it reports that unit.
             domain_unit_id: Some(input.domain_unit_id.unwrap_or(root_domain_unit_id)),
             project_profile_id: input.project_profile_id,
+            // Filled in below, once the profile the project names has been resolved against
+            // the domain this project is created in.
+            deployment: None,
             resource_tags: input.resource_tags.unwrap_or_default().into_iter().collect(),
             project_category: input.project_category,
             memberships: std::collections::BTreeMap::new(),
@@ -342,6 +353,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carried, in the order it carried them. An assignment naming the creator replaces
         // the designation it was given and keeps its place, by the one rule that says a
         // principal holds at most one designation in a project.
+        // A project created FROM a project profile deploys the environments that profile
+        // configures, so the create RECORDS that deployment with its first step already due;
+        // every answer that reports the project then projects its progress from the record,
+        // and the clock moves it on (`crate::state::settle_project_deployments`). A project
+        // created without a profile configures no environments and records no deployment.
+        project.deployment = project.project_profile_id.as_deref().and_then(|profile_id| {
+            store.domains.get(&input.domain_identifier).map(|domain| {
+                started_deployment(domain, profile_id, now + PROJECT_DEPLOYMENT_SETTLE_MS)
+            })
+        });
         let (owner_key, owner) = creator_membership(&created_by);
         project.put_membership(owner_key, owner);
         for (key, membership) in memberships {
@@ -377,10 +398,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .then(|| project.glossary_terms.clone()),
             domain_unit_id: project.domain_unit_id.clone(),
             project_profile_id: project.project_profile_id.clone(),
-            // No environments were configured, so there is no user parameter set and
-            // no deployment to report.
+            // `userParameters` are the per-environment parameters a create may state for
+            // the environments it deploys; a request carrying them is refused above, so a
+            // project this handler stores carries none.
             user_parameters: None,
-            environment_deployment_details: None,
+            environment_deployment_details: project.environment_deployment_details(),
             project_category: project.project_category.clone(),
         };
 

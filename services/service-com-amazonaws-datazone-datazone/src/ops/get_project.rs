@@ -4,7 +4,9 @@
 //!
 //! Reports the PERSISTED project stored under its domain. It is a reporting operation:
 //! the only write it makes is materialising a domain lifecycle step the clock already
-//! owed (see `crate::state::settle_clock`).
+//! owed (see `crate::state::settle_clock`) — which includes the step the deployment of a
+//! profile-backed project's environments owed, reported in
+//! `environmentDeploymentDetails`.
 //!
 //! ## Shape of an operation
 //!
@@ -249,7 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             domain_unit_id: project.domain_unit_id.clone(),
             project_profile_id: project.project_profile_id.clone(),
             user_parameters: None,
-            environment_deployment_details: None,
+            environment_deployment_details: project.environment_deployment_details(),
             project_category: project.project_category.clone(),
         })
     }

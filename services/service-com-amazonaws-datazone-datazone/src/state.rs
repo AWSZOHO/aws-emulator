@@ -178,6 +178,14 @@ pub use notebooks::*;
 mod project_profiles;
 pub use project_profiles::*;
 
+/// The deployment of the environments a project's project profile configures: where each of
+/// them has got to, and the overall status an answer reporting the project projects from
+/// them. A concern of its own, so it lives in its own module beside this one; everything it
+/// declares is re-exported here, so a handler reaches it as `crate::state::…` like the rest
+/// of the store.
+mod project_deployment;
+pub use project_deployment::*;
+
 /// The searchable inventory of a domain: the entries an inventory search reports, the
 /// attributes it matches, filters and sorts them on, and the evaluation of one query over
 /// them. A concern of its own, so it lives in its own module beside this one; everything it
@@ -1806,6 +1814,12 @@ pub struct Project {
     pub glossary_terms: Vec<String>,
     pub domain_unit_id: Option<String>,
     pub project_profile_id: Option<String>,
+    /// The deployment of the environments this project's project profile configures, for a
+    /// project created FROM one. `None` for a project created without a `projectProfileId`:
+    /// it configures no environments, so there is no deployment to report and every answer
+    /// that reports the project omits the member
+    /// ([`Project::environment_deployment_details`]).
+    pub deployment: Option<ProjectDeployment>,
     /// `resourceTags` as stored: the request takes a map, the response a list of
     /// `ResourceTag`, so the key order is kept stable by storing it sorted.
     pub resource_tags: BTreeMap<String, String>,
@@ -3696,8 +3710,9 @@ impl ComAmazonawsDatazoneDatazoneState {
     /// Materialise every domain lifecycle step the clock already owes at `now`: a
     /// `DELETED` domain whose span has elapsed is reaped together with its projects, a
     /// `CREATING` listing whose span has elapsed becomes `ACTIVE`, an asset ownership
-    /// transfer whose span has elapsed lands, and a subscription the subscriber withdrew
-    /// whose span has elapsed leaves the domain.
+    /// transfer whose span has elapsed lands, a subscription the subscriber withdrew
+    /// whose span has elapsed leaves the domain, and the environments a project created from
+    /// a project profile started deploying move on.
     ///
     /// This is the ONLY write a reporting operation makes, and it writes exactly what
     /// was already owed at this instant whether or not anybody called.
@@ -3753,6 +3768,10 @@ impl ComAmazonawsDatazoneDatazoneState {
             // And a subscription the subscriber withdrew has left the domain, once the
             // removal that withdrawal owes has fallen due ([`settle_subscriptions`]).
             settle_subscriptions(domain, now);
+            // And the environments a `CreateProject` from a project profile started
+            // deploying have moved on: they are being provisioned, or they have landed or
+            // failed ([`settle_project_deployments`]).
+            settle_project_deployments(domain, now);
         }
         // The lineage graph the events whose processing has just completed contribute:
         // owed at the same instant that processing finished, and in a pass of its own

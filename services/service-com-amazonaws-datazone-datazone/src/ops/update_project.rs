@@ -319,10 +319,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .then(|| project.glossary_terms.clone()),
             domain_unit_id: project.domain_unit_id.clone(),
             project_profile_id: project.project_profile_id.clone(),
-            // No environments were configured, so there is no user parameter set and
-            // no deployment to report.
+            // `userParameters` are the per-environment parameters an update may state; a
+            // request carrying them is refused above, so the stored project carries none.
             user_parameters: None,
-            environment_deployment_details: None,
+            // The deployment of the environments the project's profile configures, as it
+            // stands now: an update of the project's own members changes nothing about it,
+            // and a request that states a deployment of its own is refused above.
+            environment_deployment_details: project.environment_deployment_details(),
             project_category: project.project_category.clone(),
         })
     }
