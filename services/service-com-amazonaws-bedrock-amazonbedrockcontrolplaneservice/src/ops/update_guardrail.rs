@@ -15,6 +15,12 @@
 //! `ValidationException` (HTTP 400), so the stored key and `updatedAt` stand unchanged
 //! ([`crate::state::unresolvable_kms_key_id`]).
 //!
+//! A `contentPolicyConfig` whose filters do not go together is refused the same way and at
+//! the same point: a harmful category Guardrails evaluates on PROMPTS only carries no
+//! response-side strength, so a filter for one that names any strength but `NONE` earns the
+//! modelled `ValidationException` (HTTP 400) and the stored draft stands unchanged
+//! ([`crate::state::invalid_content_filter_strength`]).
+//!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
 //! ---
@@ -192,6 +198,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let region = crate::state::request_region(ctx.parts());
+        // A content filter for a harmful category Guardrails evaluates on PROMPTS alone has
+        // no response side to apply a strength on, so a request configuring one is refused
+        // here — ahead of every mutation, so the stored draft and its `updatedAt` stand
+        // exactly as they did ([`crate::state::invalid_content_filter_strength`]).
+        if let Some(refusal) =
+            crate::state::invalid_content_filter_strength(input.content_policy_config.as_ref())
+        {
+            return Err(
+                UpdateGuardrailErrorModeled::ValidationException(ValidationException {
+                    message: Some(refusal.to_string()),
+                })
+                .into(),
+            );
+        }
         // The key an update moves the guardrail onto has to EXIST before anything is
         // written: a `kmsKeyId` AWS KMS holds no key for is refused here, ahead of every
         // mutation, so the stored key and the draft's `updatedAt` are left exactly as they

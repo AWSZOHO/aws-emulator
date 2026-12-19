@@ -1271,8 +1271,9 @@ pub fn replicator_not_found() -> crate::ops::types::NotFoundException {
 /// The `Invalid parameter <member>` framing the service puts a detail after, with
 /// nothing after it: the member is named, and no part of the offending value is
 /// echoed back. It is NOT how a reference that resolves to nothing is reported —
-/// that is [`resource_not_found`], whose message is the service's one fixed
-/// sentence and whose parameter travels in `invalidParameter`.
+/// that is [`resource_not_found`] on the cluster-keyed families and
+/// [`replicator_not_found`] on the replicator surface, both of which state the
+/// service's absence sentence and name the parameter in `invalidParameter`.
 pub fn invalid_parameter_message(member: &str) -> String {
     format!("Invalid parameter {member}.")
 }

@@ -546,6 +546,10 @@ fn topics(count: usize) -> Value {
 
 /// `contentPolicyConfig` with `count` content filters: `GuardrailContentFilterType` carries
 /// six values and `GuardrailFilterStrength` is `[NONE, LOW, MEDIUM, HIGH]`.
+///
+/// A category Guardrails evaluates on PROMPTS only carries no response-side strength, so
+/// its row is configured with `NONE` on that side: every row here is a filter the service
+/// admits, which is what leaves the QUOTA as the only thing these fixtures can break.
 fn content_filters(count: usize) -> Value {
     const TYPES: &[&str] = &[
         "HATE",
@@ -557,10 +561,16 @@ fn content_filters(count: usize) -> Value {
     ];
     let filters: Vec<Value> = (0..count)
         .map(|index| {
+            let category = TYPES[index % TYPES.len()];
+            let output_strength = if category == "PROMPT_ATTACK" {
+                "NONE"
+            } else {
+                "MEDIUM"
+            };
             json!({
-                "type": TYPES[index % TYPES.len()],
+                "type": category,
                 "inputStrength": "HIGH",
-                "outputStrength": "MEDIUM",
+                "outputStrength": output_strength,
             })
         })
         .collect();

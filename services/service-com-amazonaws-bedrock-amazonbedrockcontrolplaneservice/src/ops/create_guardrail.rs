@@ -16,6 +16,12 @@
 //! `ValidationException` (HTTP 400), so nothing is created
 //! ([`crate::state::unresolvable_kms_key_id`]).
 //!
+//! A `contentPolicyConfig` whose filters do not go together is refused the same way and at
+//! the same point: a harmful category Guardrails evaluates on PROMPTS only carries no
+//! response-side strength, so a filter for one that names any strength but `NONE` earns the
+//! modelled `ValidationException` (HTTP 400) before an id is minted
+//! ([`crate::state::invalid_content_filter_strength`]).
+//!
 //! `TagList` admits up to 200 entries while one RESOURCE may carry at most
 //! [`crate::state::MAX_TAGS_PER_RESOURCE`], so a request whose own `tags` list is longer is
 //! refused with the modelled `TooManyTagsException` (HTTP 400) — the service's one quota
@@ -204,6 +210,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let region = crate::state::request_region(ctx.parts());
+        // A content filter for a harmful category Guardrails evaluates on PROMPTS alone has
+        // no response side to apply a strength on, so a request configuring one is refused
+        // here — ahead of every mutation, so a refused create mints no id and the name it
+        // carried names no guardrail ([`crate::state::invalid_content_filter_strength`]).
+        if let Some(refusal) =
+            crate::state::invalid_content_filter_strength(input.content_policy_config.as_ref())
+        {
+            return Err(
+                CreateGuardrailErrorModeled::ValidationException(ValidationException {
+                    message: Some(refusal.to_string()),
+                })
+                .into(),
+            );
+        }
         // A guardrail encrypted under a customer managed key can only be written once that
         // key EXISTS, which is AWS KMS's answer to give: a `kmsKeyId` it holds no key for is
         // refused here, ahead of every mutation, so a refused create mints no id and leaves

@@ -387,6 +387,14 @@ pub use enforcement::*;
 mod guardrail_publication;
 pub use guardrail_publication::*;
 
+/// The cross-member rule a guardrail's content policy is held to: which harmful categories
+/// Guardrails evaluates on prompts only, and the response-side strength a filter for one of
+/// them may carry. Here rather than in one operation's file because the two write paths
+/// ([`crate::ops::create_guardrail`], [`crate::ops::update_guardrail`]) are held to the
+/// same rule.
+mod guardrail_content_filters;
+pub use guardrail_content_filters::*;
+
 /// The projection of a stored application inference profile onto the model the inference
 /// plane resolves it to, written across on the create of a profile and withdrawn on its
 /// delete.
