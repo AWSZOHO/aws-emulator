@@ -186,13 +186,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // document in the IAM JSON policy language, which is what the shared reading
         // decides — a service that only asked whether the text parses would store `5` or
         // `[]` and report it back as the account's grant.
-        //
-        // Parsed ONCE here, because the lockout reading below asks of the same document
-        // what its statements say, and both shared readings take the parsed value.
-        let parsed = ::serde_json::from_str::<::serde_json::Value>(&input.policy_document);
-        let is_a_policy = parsed.as_ref().is_ok_and(|document| {
-            ::service_common::iam_policy::resource_policy_defect_of(document).is_none()
-        });
+        let is_a_policy = ::serde_json::from_str::<::serde_json::Value>(&input.policy_document)
+            .is_ok_and(|document| {
+                ::service_common::iam_policy::resource_policy_defect_of(&document).is_none()
+            });
         if !is_a_policy {
             return Err(
                 PutResourcePolicyErrorModeled::MalformedPolicyDocumentException(
@@ -213,9 +210,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        // The guard above answered for every text that is not a policy, so what is left is
-        // a document this service can read.
-        let document = parsed.unwrap_or(::serde_json::Value::Null);
 
         // "The resource policy document, which can be up to 5kb in size"
         // (`PutResourcePolicyRequest$PolicyDocument`): the member carries no modelled
@@ -233,17 +227,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The lockout safety check the request can waive: a document that denies the
-        // write of a resource policy to every principal would leave this API
-        // unmanageable, which is what `BypassPolicyLockoutCheck` says to accept —
-        // "use this parameter only when you … intend to prevent the principal that is
-        // making the request from making a subsequent PutResourcePolicy request".
+        // caller the write of a resource policy would leave this API unmanageable for the
+        // very principal making the change, which is what `BypassPolicyLockoutCheck` says
+        // to accept — "use this parameter only when you … intend to prevent the principal
+        // that is making the request from making a subsequent PutResourcePolicy request".
+        //
+        // The caller is the one the credential this request signed with speaks for, and
+        // the resource is the one IAM judges a call that addresses none of this service's
+        // resources against — the same two the authorization gate in front of every
+        // operation of this service reads.
         if !input.bypass_policy_lockout_check
             && crate::state::locks_out_policy_writers(
-                &document,
+                &input.policy_document,
                 &::service_common::iam_authorization::iam_action(
                     ctx.identity().signing_name(),
                     Self::NAME,
                 ),
+                crate::service::authorization::ANY_RESOURCE,
+                &crate::service::authorization::caller_principals(&*self.engine, ctx),
             )
         {
             return Err(PutResourcePolicyErrorModeled::LockoutPreventionException(
@@ -273,9 +274,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     PutResourcePolicyErrorModeled::InvalidPolicyRevisionIdException(
                         InvalidPolicyRevisionIdException {
-                            message: Some(
-                                crate::state::INVALID_POLICY_REVISION_MESSAGE.to_string(),
-                            ),
+                            message: Some(crate::state::put_revision_conflict_message(
+                                &input.policy_name,
+                            )),
                         },
                     )
                     .into(),

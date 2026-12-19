@@ -181,7 +181,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 DeleteResourcePolicyErrorModeled::InvalidPolicyRevisionIdException(
                     InvalidPolicyRevisionIdException {
-                        message: Some(crate::state::INVALID_POLICY_REVISION_MESSAGE.to_string()),
+                        message: Some(crate::state::delete_revision_conflict_message(
+                            &input.policy_name,
+                        )),
                     },
                 )
                 .into(),

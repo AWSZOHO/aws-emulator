@@ -162,6 +162,28 @@ fn addressed_arn(vendor: &str, body: &[u8]) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Every spelling a RESOURCE-based policy of this service may name the calling principal
+/// by: the principal `sts:GetCallerIdentity` reports for the credential the request signed
+/// with, the ARN of the IAM role behind an assumed-role session, and the account-wide
+/// spellings a `Deny` over its account would refuse it through
+/// ([`iam::account_principals`]).
+///
+/// Read off the SAME resolution [`authorize`] takes its principal from, so the identity a
+/// resource-policy decision is made about is the one a refusal would blame and the one the
+/// caller reads back for its own credentials. A credential that speaks for nobody — an
+/// expired session — names no spelling at all, which is what a document naming principals
+/// then decides against.
+#[must_use]
+pub fn caller_principals<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> Vec<String> {
+    let caller = caller(engine, ctx);
+    let mut principals = caller.principals;
+    principals.extend(iam::account_principals(&caller.arn));
+    principals
+}
+
 /// Authorize this request, where `operation` is the operation's own name
 /// ([`smithy_server_runtime::Operation::NAME`]) and `resource` the ARN the request ADDRESSES
 /// ([`judged_resource`]).

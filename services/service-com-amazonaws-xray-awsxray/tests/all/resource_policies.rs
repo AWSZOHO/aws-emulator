@@ -20,7 +20,14 @@
 //!   `PolicyCountLimitExceededException`, each at the bound and one past it;
 //! * a stated `PolicyRevisionId` is atomic: the revision in force goes through, `0`
 //!   means the name must still be free, and anything else is
-//!   `InvalidPolicyRevisionIdException` with the stored policy untouched;
+//!   `InvalidPolicyRevisionIdException` with the stored policy untouched, refused in
+//!   each call's own words — a put says the policy was modified, a delete that it was
+//!   modified or deleted — each naming the policy the REQUEST named;
+//! * the lockout safety check refuses a document that denies the CALLER of the request
+//!   the write of a resource policy, whichever spelling names that caller (the
+//!   wildcard, its own ARN, its account, the negated spelling), and serves one that
+//!   leaves it able to write (another principal, another action, another resource, an
+//!   allow) — unless `BypassPolicyLockoutCheck` waives the check;
 //! * a policy belongs to the Region it was stored in: the same name is free in every
 //!   other Region, and a delete addresses the account's policy in the Region the request
 //!   is signed for;
@@ -647,7 +654,7 @@ async fn a_delete_removes_the_policy_it_names_in_the_region_it_is_signed_for() {
     );
     assert_eq!(
         missing.message(),
-        Some("Policy with name two-regions does not exist"),
+        Some("The resource policy two-regions does not exist."),
         "expected the refusal to name the policy, got {missing:?}"
     );
 }
@@ -693,49 +700,126 @@ async fn the_listing_hands_out_no_cursor_so_any_token_is_refused() {
 // 6. The lockout safety check
 // =============================================================================
 
+/// The principal this emulator's own published credential speaks for — the identity
+/// `sts:GetCallerIdentity` reports for the key every call of this suite is signed with
+/// (`::service_common::caller_principal`, the one definition STS and IAM both answer
+/// from). A document naming THIS is a document naming the caller.
+fn caller_arn() -> String {
+    ::service_common::caller_principal::ambient_user_arn()
+}
+
+/// A one-statement document whose `Effect` is `effect`, naming principals at `element`
+/// (`Principal` or its complement `NotPrincipal`), covering `action` over `resource`.
+///
+/// Every row of the lockout tables below is one of these, so a row states only what it
+/// varies: the effect, the principal element and its spelling, the action and the
+/// resource.
+fn statement(
+    effect: &str,
+    element: &str,
+    principal: Value,
+    action: &str,
+    resource: &str,
+) -> String {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Sid": "PolicyWrites",
+            "Effect": effect,
+            element: principal,
+            "Action": action,
+            "Resource": resource
+        }]
+    })
+    .to_string()
+}
+
 #[tokio::test]
-async fn a_document_that_locks_every_writer_out_is_refused_unless_bypassed() {
+async fn a_document_that_locks_the_caller_out_is_refused_unless_bypassed() {
     let xray = Xray::new();
-    // Documents that deny the write of a resource policy to every principal — what
-    // `BypassPolicyLockoutCheck` exists to waive. The rows differ along the SPELLING of the
-    // wildcard principal and of the action the deny covers, which the IAM policy language
-    // writes several ways for one meaning.
+    let caller = caller_arn();
+    let account = ::engine::emulator_account_id().to_string();
+    let account_root = format!("arn:aws:iam::{account}:root");
+    // Documents that deny the CALLER of the request the write of a resource policy —
+    // what `BypassPolicyLockoutCheck` exists to waive. The rows differ along the
+    // spelling the statement names that caller by (the wildcard, bare and under a
+    // principal type and among a list; the caller's own ARN; the account that holds it,
+    // by root ARN and by id; every principal OUTSIDE a set the caller is not in) and
+    // along the action element that covers the write.
     let rows: Vec<(&str, String)> = vec![
         (
             "a bare wildcard principal",
-            json!({
-                "Version": "2012-10-17",
-                "Statement": [{
-                    "Effect": "Deny",
-                    "Principal": "*",
-                    "Action": ["xray:PutResourcePolicy"]
-                }]
-            })
-            .to_string(),
+            statement("Deny", "Principal", json!("*"), "xray:PutResourcePolicy", "*"),
         ),
         (
-            "the wildcard among a principal type's identifiers",
-            json!({
-                "Version": "2012-10-17",
-                "Statement": [{
-                    "Effect": "Deny",
-                    "Principal": { "AWS": "*" },
-                    "Action": "xray:PutResourcePolicy"
-                }]
-            })
-            .to_string(),
+            "the wildcard under a principal type",
+            statement(
+                "Deny",
+                "Principal",
+                json!({ "AWS": "*" }),
+                "xray:PutResourcePolicy",
+                "*",
+            ),
         ),
         (
             "the wildcard in a list of identifiers, denying every action of the service",
-            json!({
-                "Version": "2012-10-17",
-                "Statement": [{
-                    "Effect": "Deny",
-                    "Principal": { "AWS": ["arn:aws:iam::111111111111:root", "*"] },
-                    "Action": ["xray:*"]
-                }]
-            })
-            .to_string(),
+            statement(
+                "Deny",
+                "Principal",
+                json!({ "AWS": ["arn:aws:iam::111111111111:root", "*"] }),
+                "xray:*",
+                "*",
+            ),
+        ),
+        (
+            "the caller's own principal ARN",
+            statement(
+                "Deny",
+                "Principal",
+                json!({ "AWS": caller }),
+                "xray:PutResourcePolicy",
+                "*",
+            ),
+        ),
+        (
+            "the caller's account, by its root ARN",
+            statement(
+                "Deny",
+                "Principal",
+                json!({ "AWS": account_root }),
+                "xray:PutResourcePolicy",
+                "*",
+            ),
+        ),
+        (
+            "the caller's account, by its id",
+            statement(
+                "Deny",
+                "Principal",
+                json!({ "AWS": account }),
+                "xray:*",
+                "*",
+            ),
+        ),
+        (
+            "the caller among a list of named identifiers",
+            statement(
+                "Deny",
+                "Principal",
+                json!({ "AWS": ["arn:aws:iam::111111111111:root", caller] }),
+                "xray:PutResourcePolicy",
+                "*",
+            ),
+        ),
+        (
+            "every principal outside a set the caller is not in",
+            statement(
+                "Deny",
+                "NotPrincipal",
+                json!({ "AWS": "arn:aws:iam::111111111111:root" }),
+                "xray:PutResourcePolicy",
+                "*",
+            ),
         ),
     ];
 
@@ -744,6 +828,10 @@ async fn a_document_that_locks_every_writer_out_is_refused_unless_bypassed() {
         let refused = xray
             .call(PUT, &json!({ "PolicyName": name, "PolicyDocument": lockout }))
             .await;
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?}: expected HTTP 400, got {refused:?}"
+        );
         assert_eq!(
             refused_as(&refused),
             "LockoutPreventionException",
@@ -774,27 +862,267 @@ async fn a_document_that_locks_every_writer_out_is_refused_unless_bypassed() {
             held(&xray, "us-east-1", &name).await.is_some(),
             "case {case:?}: expected the waived put to store the policy"
         );
+        // The account holds at most five policies, so the row gives its place back
+        // rather than deciding whether the next row's put fits.
+        let removed = xray.call(DELETE, &json!({ "PolicyName": name })).await;
+        assert_eq!(
+            removed.status, 200,
+            "case {case:?}: expected the row's policy to be removed, got {removed:?}"
+        );
     }
+}
 
-    // A deny scoped to principals something NAMES leaves every other caller able to
-    // write the policy, so it is no lockout.
-    let scoped = json!({
-        "Version": "2012-10-17",
-        "Statement": [{
-            "Effect": "Deny",
-            "Principal": { "AWS": "arn:aws:iam::111111111111:root" },
-            "Action": ["xray:PutResourcePolicy"]
-        }]
-    })
-    .to_string();
-    let served = xray
-        .call(
-            PUT,
-            &json!({ "PolicyName": "scoped-deny", "PolicyDocument": scoped }),
-        )
-        .await;
-    assert_eq!(
-        served.status, 200,
-        "expected a deny naming one principal to be served, got {served:?}"
+#[tokio::test]
+async fn a_document_that_leaves_the_caller_able_to_write_is_served() {
+    let xray = Xray::new();
+    let caller = caller_arn();
+    let group = format!(
+        "arn:aws:xray:us-east-1:{}:group/elsewhere/0123456789ab",
+        ::engine::emulator_account_id()
     );
+    // Documents the lockout safety check does NOT refuse, each one statement away from a
+    // row above: the deny names another principal, or another action, or another
+    // resource; the statement grants rather than denies; the negated spelling excludes
+    // the caller itself.
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "a deny naming another account's principal",
+            statement(
+                "Deny",
+                "Principal",
+                json!({ "AWS": "arn:aws:iam::111111111111:root" }),
+                "xray:PutResourcePolicy",
+                "*",
+            ),
+        ),
+        (
+            "a deny of another action of this service",
+            statement(
+                "Deny",
+                "Principal",
+                json!({ "AWS": caller.clone() }),
+                "xray:GetGroup",
+                "*",
+            ),
+        ),
+        (
+            "a deny of the write over another resource",
+            statement(
+                "Deny",
+                "Principal",
+                json!({ "AWS": caller.clone() }),
+                "xray:PutResourcePolicy",
+                &group,
+            ),
+        ),
+        (
+            "an ALLOW of the write to the caller",
+            statement(
+                "Allow",
+                "Principal",
+                json!({ "AWS": caller.clone() }),
+                "xray:PutResourcePolicy",
+                "*",
+            ),
+        ),
+        (
+            "a deny of every principal BUT the caller",
+            statement(
+                "Deny",
+                "NotPrincipal",
+                json!({ "AWS": caller.clone() }),
+                "xray:PutResourcePolicy",
+                "*",
+            ),
+        ),
+    ];
+
+    for (index, (case, document)) in rows.iter().enumerate() {
+        let name = format!("no-lockout-{index}");
+        let served = xray
+            .call(PUT, &json!({ "PolicyName": name, "PolicyDocument": document }))
+            .await;
+        assert_eq!(
+            served.status, 200,
+            "case {case:?}: expected the put to be served, got {served:?}"
+        );
+        assert!(
+            held(&xray, "us-east-1", &name).await.is_some(),
+            "case {case:?}: expected the served put to store the policy"
+        );
+        // One policy at a time: the account holds at most five.
+        let removed = xray.call(DELETE, &json!({ "PolicyName": name })).await;
+        assert_eq!(
+            removed.status, 200,
+            "case {case:?}: expected the row's policy to be removed, got {removed:?}"
+        );
+    }
+}
+
+// =============================================================================
+// 7. What each refusal of these calls SAYS
+// =============================================================================
+
+#[tokio::test]
+async fn the_revision_conflict_refusals_name_the_policy_in_each_call_s_own_words() {
+    let xray = Xray::new();
+    let document = grant("arn:aws:iam::111111111111:root", "xray:PutTraceSegments");
+    // The names differ along what a `PolicyName` may be (`@length` 1..128, `@pattern`
+    // ^[\w+=,.@-]+$): the variable part of every sentence below is the REQUEST's own
+    // name, so one name is no more the template than another.
+    let names: [&str; 4] = ["a", "conflict.policy", "Order_66=yes", &"n".repeat(128)];
+
+    for name in names {
+        let created = xray
+            .call(PUT, &json!({ "PolicyName": name, "PolicyDocument": document }))
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "case {name:?}: expected the first put to be served, got {created:?}"
+        );
+        // Advance the revision, so the one the caller read is no longer in force.
+        let advanced = xray
+            .call(
+                PUT,
+                &json!({
+                    "PolicyName": name,
+                    "PolicyDocument": document,
+                    "PolicyRevisionId": "1"
+                }),
+            )
+            .await;
+        assert_eq!(
+            advanced.status, 200,
+            "case {name:?}: expected the second put to be served, got {advanced:?}"
+        );
+
+        // (case, the call, the revision it states, the sentence it is refused with)
+        let rows: Vec<(&str, &str, &str, String)> = vec![
+            (
+                "a put pinning a revision that has passed",
+                PUT,
+                "1",
+                format!("Another concurrent request has modified the resource policy {name}"),
+            ),
+            (
+                "a put pinning a revision nothing minted",
+                PUT,
+                "77",
+                format!("Another concurrent request has modified the resource policy {name}"),
+            ),
+            (
+                "a put stating the create-only revision of a name already held",
+                PUT,
+                "0",
+                format!("Another concurrent request has modified the resource policy {name}"),
+            ),
+            (
+                "a delete pinning a revision that has passed",
+                DELETE,
+                "1",
+                format!(
+                    "Another concurrent request has modified or deleted the resource policy {name}"
+                ),
+            ),
+            (
+                "a delete stating the create-only revision",
+                DELETE,
+                "0",
+                format!(
+                    "Another concurrent request has modified or deleted the resource policy {name}"
+                ),
+            ),
+        ];
+
+        for (case, path, revision, expected) in rows {
+            let mut request = json!({ "PolicyName": name, "PolicyRevisionId": revision });
+            if path == PUT {
+                request["PolicyDocument"] = json!(document);
+            }
+            let refused = xray.call(path, &request).await;
+            assert_eq!(
+                refused.status, 400,
+                "case {case:?} for {name:?}: expected HTTP 400, got {refused:?}"
+            );
+            assert_eq!(
+                refused_as(&refused),
+                "InvalidPolicyRevisionIdException",
+                "case {case:?} for {name:?}: expected InvalidPolicyRevisionIdException, got \
+                 {refused:?}"
+            );
+            assert_eq!(
+                refused.message(),
+                Some(expected.as_str()),
+                "case {case:?} for {name:?}: expected {expected:?}, got {:?}",
+                refused.message()
+            );
+        }
+
+        // The policy is still there, and deleting it frees the account's quota for the
+        // next name.
+        let removed = xray.call(DELETE, &json!({ "PolicyName": name })).await;
+        assert_eq!(
+            removed.status, 200,
+            "case {name:?}: expected the delete to be served, got {removed:?}"
+        );
+
+        // And a delete of a name the account no longer holds names the policy too.
+        let absent = xray.call(DELETE, &json!({ "PolicyName": name })).await;
+        assert_eq!(
+            refused_as(&absent),
+            "InvalidRequestException",
+            "case {name:?}: expected InvalidRequestException, got {absent:?}"
+        );
+        assert_eq!(
+            absent.message(),
+            Some(format!("The resource policy {name} does not exist.").as_str()),
+            "case {name:?}: expected the absent-policy sentence, got {absent:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_lockout_refusal_states_the_one_sentence_of_its_class() {
+    let xray = Xray::new();
+    // The sentence is FIXED text — the class is about the caller of this very request, so
+    // nothing of the request appears in it — which is what these rows assert: two
+    // different policy names, and two documents that reach the refusal by different
+    // spellings, are refused with ONE sentence.
+    let expected = "The new resource policy will not allow the caller of this request to call \
+                    PutResourcePolicy in the future.";
+    let rows: Vec<(&str, &str, String)> = vec![
+        (
+            "a wildcard deny",
+            "lockout.wildcard",
+            statement("Deny", "Principal", json!("*"), "xray:*", "*"),
+        ),
+        (
+            "a deny naming the caller",
+            "lockout_caller",
+            statement(
+                "Deny",
+                "Principal",
+                json!({ "AWS": caller_arn() }),
+                "xray:PutResourcePolicy",
+                "*",
+            ),
+        ),
+    ];
+
+    for (case, name, document) in rows {
+        let refused = xray
+            .call(PUT, &json!({ "PolicyName": name, "PolicyDocument": document }))
+            .await;
+        assert_eq!(
+            refused_as(&refused),
+            "LockoutPreventionException",
+            "case {case:?}: expected LockoutPreventionException, got {refused:?}"
+        );
+        assert_eq!(
+            refused.message(),
+            Some(expected),
+            "case {case:?}: expected {expected:?}, got {:?}",
+            refused.message()
+        );
+    }
 }
