@@ -13,9 +13,18 @@
 //! (CloudFormation publishes the outputs, Amazon Redshift owns the resources), so the suite
 //! lives here.
 //!
+//! For the cluster's PORT that reading is a value a client can rely on: the port a cluster
+//! accepts connections on is a property of the cluster, stated by `CreateCluster$Port` ("The
+//! port number on which the cluster accepts incoming connections. … Default: 5439",
+//! `smithy_query(query="doc", shape="CreateClusterMessage", member="Port")`) and so by the
+//! `Port` property of `AWS::Redshift::Cluster` — never a port of whatever PROCESS serves the
+//! cluster, which differs on every run. So `Fn::GetAtt <Cluster>.Endpoint.Port` and
+//! `DescribeClusters`' `Cluster$Endpoint.Port` both carry the stated port, or the documented
+//! default where the template states none.
+//!
 //! The rows differ along what the rule generalises over: whether the template states the
-//! cluster's port or leaves it unstated (the cluster publishes the socket its own database
-//! engine is served on either way), whether it declares a cluster parameter group beside
+//! cluster's port or leaves it unstated (taking the documented default), where in the
+//! published ranges a stated port falls, whether it declares a cluster parameter group beside
 //! the cluster and whether it NAMES that group or leaves CloudFormation to generate the name,
 //! which published family the group belongs to, and how the outputs read the published
 //! values — a `Ref`, an `Fn::GetAtt` of each endpoint member, and an `Fn::Sub` composing both.
@@ -43,8 +52,10 @@ const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(100);
 const PASSWORD: &str = "Cfn-Redsh1ft-Out";
 
 /// The emulator with the two services this suite exercises, mounted on ONE engine exactly as
-/// `core/router/src/lib.rs` mounts them.
-fn build_router() -> MultiServiceRouter {
+/// `core/router/src/lib.rs` mounts them — and that engine, which a case reads the cluster's
+/// own store out of to tell the port the cluster PUBLISHES from the port this process happens
+/// to serve it on ([`listener_port`]).
+fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -55,10 +66,28 @@ fn build_router() -> MultiServiceRouter {
     );
     router.register_service(
         service_com_amazonaws_redshift_redshiftserviceversion20121201::EmulatedService::new(
-            engine,
+            Arc::clone(&engine),
         ),
     );
-    router
+    (router, engine)
+}
+
+/// Where the core BOUND the listener serving the cluster `identifier`'s database, read out of
+/// the Amazon Redshift store the cluster's handlers write.
+///
+/// This is the value a published port must never be: an ephemeral socket of this process,
+/// different on every run and outside the ranges a Redshift cluster's port may fall in.
+fn listener_port(engine: &engine::InMemoryEngine, case: &str, identifier: &str) -> Option<u16> {
+    let store = service_com_amazonaws_redshift_redshiftserviceversion20121201::state::service_state(
+        engine,
+    )
+    .unwrap_or_else(|| panic!("case {case:?}: the emulator holds the Amazon Redshift store"));
+    let store = store.lock();
+    let stored = store
+        .cluster(identifier)
+        .unwrap_or_else(|| panic!("case {case:?}: the stack created the cluster {identifier:?}"));
+    let plane = stored.endpoint_plane.as_ref()?;
+    u16::try_from(plane.endpoint().port).ok()
 }
 
 /// A SigV4 `Authorization` header whose credential scope names `service`, which is what routes
@@ -191,9 +220,10 @@ struct Row {
     /// The `ClusterIdentifier` the template states.
     cluster_identifier: &'static str,
     node_type: &'static str,
-    /// The `Port` the template states, or `""` for a template that states none. Either way
-    /// the cluster is CONFIGURED on that port, while `Cluster$Endpoint` — and so the stack's
-    /// outputs — carry the socket its database is really served on.
+    /// The `Port` the template states, or `""` for a template that states none — in which
+    /// case the cluster takes the documented default. Either way that is the port the cluster
+    /// is CONFIGURED on, and so the port `Cluster$Endpoint` and the stack's outputs carry
+    /// ([`configured_port`]).
     port: &'static str,
     /// The `ParameterGroupFamily` the row's group declares, or `""` for a row that declares no
     /// parameter group at all.
@@ -243,6 +273,21 @@ const ROWS: &[Row] = &[
         group_parameters: DECLARED_PARAMETERS,
     },
 ];
+
+/// The port the cluster of `row` accepts connections on: the one its template states, or the
+/// documented default where it states none (`CreateCluster$Port`, "Default: 5439", which the
+/// Amazon Redshift crate holds as `state::DEFAULT_PORT`).
+fn configured_port(row: &Row) -> u16 {
+    if row.port.is_empty() {
+        return u16::try_from(
+            service_com_amazonaws_redshift_redshiftserviceversion20121201::state::DEFAULT_PORT,
+        )
+        .expect("the documented default port fits");
+    }
+    row.port
+        .parse::<u16>()
+        .expect("every row states a port a cluster can be configured on")
+}
 
 /// Every output key the template of `row` declares, which is the set its `Outputs` must report
 /// a value for.
@@ -322,7 +367,7 @@ fn reported_parameter<'a>(body: &'a str, name: &str) -> Option<&'a str> {
 
 #[tokio::test]
 async fn every_output_of_a_completed_redshift_stack_carries_the_value_redshift_reports() {
-    let router = build_router();
+    let (router, engine) = build_router();
 
     for row in ROWS {
         let case = row.case;
@@ -393,20 +438,32 @@ async fn every_output_of_a_completed_redshift_stack_carries_the_value_redshift_r
         let served_port = opt_element(endpoint, "Port").unwrap_or_else(|| {
             panic!("case {case:?}: no Port on the cluster's endpoint in {reported}")
         });
-        // The pair a cluster publishes is the host its database engine is served at and
-        // the port the cluster is CONFIGURED on, so what the stack publishes is read off
-        // the cluster rather than off the template; the `Port` a template declares is that
-        // same configuration, whose rule the Redshift crate's
-        // `tests/all/cluster_configured_port.rs` owns.
+        // The pair a cluster publishes is the host its database engine is served at and the
+        // port the cluster is CONFIGURED on: the one the template stated, or the documented
+        // default where it stated none. So the stack's output and the cluster's own answer
+        // both carry that value, and neither carries the ephemeral port this process bound
+        // the cluster's listener on.
+        let configured = configured_port(row);
+        let bound = listener_port(&engine, case, &identifier);
+        assert_eq!(
+            served_port,
+            configured.to_string(),
+            "case {case:?}: expected the cluster to publish the port it is configured on \
+             ({configured}), got {endpoint} (this process bound its listener on {bound:?})"
+        );
         assert_eq!(
             outputs["EndpointPort"], served_port,
             "case {case:?}: expected the published port to be the one the cluster reports, \
              got {endpoint}"
         );
-        assert!(
-            served_port.parse::<u16>().is_ok_and(|port| port != 0),
-            "case {case:?}: expected a port a client can dial, got {served_port:?}"
-        );
+        if bound.is_some_and(|bound| bound != configured) {
+            assert_ne!(
+                outputs["EndpointPort"],
+                bound.expect("the branch read a bound port").to_string(),
+                "case {case:?}: expected the stack's output to carry the cluster's own port \
+                 and not this process's listener port {bound:?}"
+            );
+        }
         // The output COMPOSED from both members is the pair, which is what a connection
         // string a consumer builds out of a stack's outputs is.
         assert_eq!(
@@ -501,7 +558,7 @@ async fn deleting_the_stack_deletes_the_cluster_and_its_parameter_group() {
         group_name: "cfn-outputs-deleted-pg",
         group_parameters: DECLARED_PARAMETERS,
     };
-    let router = build_router();
+    let (router, _engine) = build_router();
 
     let body = create_and_settle(&router, case, row.stack_name, &template_of(&row)).await;
     assert_eq!(
@@ -579,7 +636,7 @@ async fn updating_the_stack_applies_the_parameter_settings_it_now_declares() {
             r#"[{"ParameterName":"enable_user_activity_logging","ParameterValue":"false"}]"#,
         ..before
     };
-    let router = build_router();
+    let (router, _engine) = build_router();
 
     let body = create_and_settle(&router, case, before.stack_name, &template_of(&before)).await;
     assert_eq!(
