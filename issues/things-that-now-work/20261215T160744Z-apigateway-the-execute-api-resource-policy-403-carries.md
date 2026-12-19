@@ -37,3 +37,35 @@ The api id, region and account digits are per-run values; the header name and it
 2. CreateRestApi (REGIONAL) with policy = {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::<account>:root"},"Action":"execute-api:Invoke","Resource":"execute-api:/*"}]}.
 3. Add GET /probe with authorizationType=NONE and a MOCK integration returning 200, then CreateDeployment stageName='live'.
 4. GET https://<api>.execute-api.<region>.../live/probe with NO credentials. The answer is 403 with the correct {"Message": "User: anonymous is not authorized to perform: execute-api:Invoke on resource: <masked method arn> because no resource-based policy allows the execute-api:Invoke action"} body, but no x-amzn-ErrorType header; expected x-amzn-ErrorType: AccessDeniedException.
+
+## Resolution
+Cause 1 — the answer DOES carry the field; the reported absence does not reproduce anywhere the
+emulator can be observed, and the rule is now pinned end to end.
+
+The data plane names the exception class of every refusal whose class is known on the answer it
+sends (`src/service/invoke/gateway_refusal.rs::refusal_rendering` writes the error-type field from
+`GatewayRefusal::error_type`, which the resource-policy refusal carries as `AccessDeniedException`
+via `access_denied`, and `src/service/invoke/wire_response.rs::refusal_response_of_call` puts every
+rendered field on the wire). Driving exactly the steps above:
+
+- `tests/all/policy_refusal_class_on_a_verifying_front_door.rs` (new) turns request-signature
+  verification ON before anything is created, builds the api with the document attached AT CREATE
+  through signed control-plane calls, and then reads the answer to the UNSIGNED invoke off a real
+  socket: `403`, `x-amzn-errortype: AccessDeniedException`, and the single-key `Message` body with
+  the masked method ARN — on the api's own `execute-api` host and on the emulator's own
+  `/_aws/execute-api/{api-id}` address, with no credential and with one this emulator verifies,
+  while the same api with a document naming every principal is served `200` by its integration and
+  names no class at all.
+- `tests/all/served_refusal_on_a_socket.rs` already pins the same field, in bytes, for three
+  refusal classes, and `core/router/tests/all/apigateway_started_token_authorizer_gate.rs` pins it
+  on the STARTED binary over TLS for the same `ACCESS_DENIED` class. The same scenario was also
+  driven against the started binary over TLS while diagnosing this report, anonymously, on both
+  addressings: the field arrives.
+
+The only difference left from the recording is the BYTE CASING of the field NAME: this emulator
+sends `x-amzn-errortype` where the recording shows `x-amzn-ErrorType`. HTTP compares a field name
+case-insensitively, so every HTTP client reads the same value out of either; the casing is not
+something a service crate can choose, because every response field name in this tree goes through
+`http::HeaderName`, which lowercases it, for every response of every service. Spelling it as AWS
+spells it would take a change to the read-only data listener (`vendor/server/src/lib.rs`), which
+would have to preserve a field name's original case on the wire.
