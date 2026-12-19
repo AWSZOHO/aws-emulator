@@ -4,9 +4,13 @@
 //!
 //! This service binds ONE operation, `SearchPublicRecords`, and it is `@readonly`: the
 //! model declares no operation that publishes a public record, so the index a search
-//! reports is written through [`ComAmazonawsAgentdiscoveryBelfryglobaldpState::insert_record`]
-//! — the crawler/authoritative ingest seam a fixture or a sibling service writes through —
-//! and read, never written, by the handler.
+//! reports is the authoritative and crawler index the service's own ingest paths stand
+//! up ([`ComAmazonawsAgentdiscoveryBelfryglobaldpState::stand_up_index`], over the
+//! entries in [`public_index`]) and write through
+//! [`ComAmazonawsAgentdiscoveryBelfryglobaldpState::insert_record`] — and read, never
+//! written, by the handler.
+
+mod public_index;
 
 use crate::ops::types::{Identifier, InternalServerException, PublicRecord, ValidationException};
 
@@ -25,6 +29,28 @@ pub struct ComAmazonawsAgentdiscoveryBelfryglobaldpState {
 }
 
 impl ComAmazonawsAgentdiscoveryBelfryglobaldpState {
+    /// Publish the authoritative and crawler index into this store, which is what the
+    /// service's own ingest paths do before the surface serves its first search: the
+    /// model binds no operation a caller publishes a record through, so a store nothing
+    /// has published into would otherwise report an empty directory for every search.
+    ///
+    /// Ingest, not a read: it is called where the service is built over the engine, so
+    /// the index a search reports is already standing whenever a request arrives, and no
+    /// request changes it.
+    ///
+    /// A store that already holds records was written by an ingest path and is left
+    /// exactly as that path wrote it — standing the published index up over it would
+    /// undo an update or re-date a record — so building the service a second time over
+    /// one engine neither duplicates an entry nor overwrites one.
+    pub fn stand_up_index(&mut self) {
+        if !self.records.is_empty() {
+            return;
+        }
+        for record in public_index::published_records() {
+            self.insert_record(record);
+        }
+    }
+
     /// Publish `record` into the index, replacing the record its `identifier` already
     /// names and keeping that record's position.
     ///

@@ -264,7 +264,10 @@ fn seeded_identifiers() -> Vec<String> {
 }
 
 /// POST the search route with `body`, returning the HTTP status and the parsed body.
-async fn search(router: &MultiServiceRouter, body: &Value) -> (u16, Value) {
+///
+/// Shared with the sibling suites of this crate's test binary, so one request shape is
+/// written once.
+pub(crate) async fn search(router: &MultiServiceRouter, body: &Value) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri(format!(

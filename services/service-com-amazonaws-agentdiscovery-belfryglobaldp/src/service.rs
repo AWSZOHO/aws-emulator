@@ -58,7 +58,17 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
+    ///
+    /// The one operation this service binds searches a public-record index the model
+    /// gives no caller a way to publish into: the records it ranks, filters and pages
+    /// are the authoritative and crawler entries the service's own ingest paths publish.
+    /// Those paths run HERE, as the service is built over the engine, so the index is
+    /// already standing when the first request arrives and no request has to stand it
+    /// up (see [`crate::state::ComAmazonawsAgentdiscoveryBelfryglobaldpState::stand_up_index`]).
     pub fn new(engine: Arc<Eng>) -> Self {
+        if let Some(state) = crate::state::service_state(&*engine) {
+            state.lock().stand_up_index();
+        }
         Self {
             entry: crate::ServiceDefinition::new(engine),
         }
