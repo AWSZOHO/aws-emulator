@@ -152,14 +152,62 @@ const ELEMENT_CONSTRAINT_OPEN: &str = "Member must satisfy constraint: [";
 
 /// The deepest collection nesting one clause walks out of.
 ///
-/// A step out of a collection is spelled `<position>.member`, and the step a MAP entry
-/// carries is the key the CALLER chose, so a key spelled `<digits>.member` is
-/// indistinguishable from a list position by the path alone: without a ceiling, the nesting
-/// a request could ask for would grow with the length of such a key. Every list this
-/// service's inputs declare holds SCALARS (`ConfigurationCheckTypeList`, `TagKeyList`,
-/// `InstanceList`), so one step is all they can produce; the ceiling is one past that,
-/// enough to state a list of lists were the model to grow one.
+/// A step out of a collection is spelled `<position>.member`, and a MAP entry's step is the
+/// key the CALLER chose — so a key carrying that spelling inside it (`1.member`) leaves a
+/// reported path ending exactly as a list element's does. WHICH of the two a member is, is a
+/// property of the model and is read off it ([`collapsed`]), so no entry of a declared map is
+/// read as a position. A member no input shape of this service declares is left the
+/// positional reading, and the ceiling bounds what such a path can ask for: without it, the
+/// nesting would grow with the number of steps the path spells. The scalar lists this
+/// service's inputs declare (`ConfigurationCheckTypeList`, `TagKeyList`, `InstanceList`)
+/// produce one step; its lists of STRUCTURES (`FilterList`, `ApplicationCredentialList`,
+/// `ComponentInfoList`) report a member INSIDE an element, whose path does not end at a
+/// collection step and is never collapsed at all. The ceiling is one past the one step a
+/// scalar list can produce, enough to state a list of lists were the model to grow one.
 const MAX_ELEMENT_DEPTH: usize = 2;
+
+/// Every operation INPUT shape of this service, as the generated schema statics: the shapes
+/// [`collapsed`] reads a collection member's KIND off, so a step into a declared map's entry
+/// is never read as a list position.
+///
+/// All of them, not the input of the operation one refusal happened to name: the refusal seam
+/// this service also words its clauses through ([`Service::override_refusal`]) is handed the
+/// violations alone, with no operation to read an input schema off, and the two paths may not
+/// disagree about what a member IS. Regenerate with
+/// `grep -h 'const INPUT_SCHEMA' src/ops/*.rs`, which names exactly these statics; the test
+/// below fails when one is missing.
+const INPUT_SCHEMAS: &[&aws_smithy_schema::Schema] = {
+    use crate::ops::types as t;
+    &[
+        t::DELETE_RESOURCE_PERMISSION_INPUT_SCHEMA,
+        t::DEREGISTER_APPLICATION_INPUT_SCHEMA,
+        t::GET_APPLICATION_INPUT_SCHEMA,
+        t::GET_COMPONENT_INPUT_SCHEMA,
+        t::GET_CONFIGURATION_CHECK_OPERATION_INPUT_SCHEMA,
+        t::GET_DATABASE_INPUT_SCHEMA,
+        t::GET_OPERATION_INPUT_SCHEMA,
+        t::GET_RESOURCE_PERMISSION_INPUT_SCHEMA,
+        t::LIST_APPLICATIONS_INPUT_SCHEMA,
+        t::LIST_COMPONENTS_INPUT_SCHEMA,
+        t::LIST_CONFIGURATION_CHECK_DEFINITIONS_INPUT_SCHEMA,
+        t::LIST_CONFIGURATION_CHECK_OPERATIONS_INPUT_SCHEMA,
+        t::LIST_DATABASES_INPUT_SCHEMA,
+        t::LIST_OPERATION_EVENTS_INPUT_SCHEMA,
+        t::LIST_OPERATIONS_INPUT_SCHEMA,
+        t::LIST_SUB_CHECK_RESULTS_INPUT_SCHEMA,
+        t::LIST_SUB_CHECK_RULE_RESULTS_INPUT_SCHEMA,
+        t::LIST_TAGS_FOR_RESOURCE_INPUT_SCHEMA,
+        t::PUT_RESOURCE_PERMISSION_INPUT_SCHEMA,
+        t::REGISTER_APPLICATION_INPUT_SCHEMA,
+        t::START_APPLICATION_INPUT_SCHEMA,
+        t::START_APPLICATION_REFRESH_INPUT_SCHEMA,
+        t::START_CONFIGURATION_CHECKS_INPUT_SCHEMA,
+        t::STOP_APPLICATION_INPUT_SCHEMA,
+        t::TAG_RESOURCE_INPUT_SCHEMA,
+        t::UNTAG_RESOURCE_INPUT_SCHEMA,
+        t::UPDATE_APPLICATION_SETTINGS_INPUT_SCHEMA,
+    ]
+};
 
 /// This service's Smithy model, as it ships beside this crate: the one source for which of
 /// its members the model marks `@sensitive`, and so for which of them a clause states no
@@ -201,11 +249,19 @@ fn withholds_value(violation: &Violation) -> bool {
 /// The member path a clause names, and how many collection steps it walked out of to get
 /// there: `instances.1.member` is stated at `instances`, one step out.
 ///
-/// Bounded by [`MAX_ELEMENT_DEPTH`], so a path that keeps looking like an element step
-/// cannot nest a requirement without end. The element spelling itself is
+/// Nothing is walked out of a path that descends into a declared MAP ([`entry_of_a_map`]):
+/// such a path's steps are the KEY the caller chose, so `tags.1.member` is the entry `1.member`
+/// of a map and not element 1 of a list, however much the two are spelled alike. Which of the
+/// two a member is, is a property of the MODEL, read off this service's own input shapes.
+///
+/// Bounded by [`MAX_ELEMENT_DEPTH`], so a path no input shape places, and that keeps looking
+/// like an element step, cannot nest a requirement without end. The element spelling itself is
 /// `service_common::validation::list_of_element`'s, the one place in the tree that mirrors
 /// the validating walk's path bookkeeping.
 fn collapsed(path: &str) -> (&str, usize) {
+    if entry_of_a_map(path) {
+        return (path, 0);
+    }
     let mut at = path;
     let mut depth = 0;
     while depth < MAX_ELEMENT_DEPTH {
@@ -218,6 +274,29 @@ fn collapsed(path: &str) -> (&str, usize) {
         }
     }
     (at, depth)
+}
+
+/// Whether `path` names something INSIDE a map this service's inputs declare — so every
+/// segment below that member is spelled from the KEY the caller chose, and none of them is a
+/// position.
+///
+/// Read off the model rather than off the spelling, through the tree's shared reading of the
+/// generated input schemas (`service_common::validation_message::declares_map_member` over
+/// [`INPUT_SCHEMAS`]): the walk reports an entry whose VALUE failed at the map member followed
+/// by that key, and a member INSIDE an entry's value at that key followed by the same
+/// collection step a list element gets, so a key carrying digits and that step is spelled
+/// exactly like a position. Were the spelling to decide, one constraint on one member would be
+/// answered with two differently shaped clauses, the one a caller gets chosen by the text of
+/// their own key.
+fn entry_of_a_map(path: &str) -> bool {
+    match path.split_once('.') {
+        Some((member, _)) => {
+            service_common::validation_message::declares_map_member(INPUT_SCHEMAS, member)
+        }
+        // The map member ITSELF: its own constraint (the map's `@length`) is stated at it,
+        // with nothing to walk out of.
+        None => false,
+    }
 }
 
 /// What the list at `path` HELD, as a clause states it.
@@ -274,6 +353,12 @@ fn list_value(
 /// therefore ONE clause, while a member that broke two rules still states both. A
 /// constraint broken by the list ITSELF (its own `@length`) is not nested, and neither is
 /// one broken by a member INSIDE a structure element, which keeps its own full path.
+///
+/// A constraint broken by the VALUE of a MAP's entry is NOT restated that way: the entry's
+/// step is the key the caller chose rather than a position ([`collapsed`]), so the clause
+/// names the entry's own path and states that value's own requirement, un-nested and quoting
+/// the value the entry held — and two offending entries of one map are two clauses, whatever
+/// their keys are spelled like.
 ///
 /// `None` declines the whole refusal, which keeps the framework's own wording: a violation
 /// class this service has no requirement sentence for would otherwise be stated as a clause
@@ -1248,7 +1333,7 @@ mod tests {
         );
 
         let service = EmulatedService::new(Arc::new(engine::InMemoryEngine::new()));
-        for operation in operations {
+        for operation in &operations {
             assert!(
                 service.entry.routing_table().get(operation).is_some(),
                 "case {operation}: the generated table keys an operation by its shape name; \
@@ -1258,8 +1343,137 @@ mod tests {
                 service.stated.get(operation).is_some(),
                 "case {operation}: every modelled operation is served behind \
                  StatedPerOperation; this one is missing from stated_operations!, so a \
-                 list-element refusal of it quotes only the refused elements"
+                 list-element refusal of it quotes only the refused entries"
             );
         }
+
+        // And the shapes a collection member's KIND is read off cover that same surface: one
+        // input per operation, each a shape of its own. An input left out of
+        // [`INPUT_SCHEMAS`] is a member whose kind nothing can be read for, so its map
+        // entries would be read as list positions again.
+        assert_eq!(
+            INPUT_SCHEMAS.len(),
+            operations.len(),
+            "case \"the shapes a member's kind is read off\": expected one input schema per \
+             modelled operation ({}), got {}",
+            operations.len(),
+            INPUT_SCHEMAS.len()
+        );
+        let named: std::collections::BTreeSet<&str> = INPUT_SCHEMAS
+            .iter()
+            .map(|schema| schema.shape_id().shape_name())
+            .collect();
+        assert_eq!(
+            named.len(),
+            INPUT_SCHEMAS.len(),
+            "case \"the shapes a member's kind is read off\": expected every input shape once, \
+             got {named:?}"
+        );
+    }
+
+    /// RULE: a step into a MAP entry is never read as a list position, however the key is
+    /// spelled — the clause stays at the entry's own path, states that value's own
+    /// requirement un-nested, and is stated once per offending entry — while an ELEMENT of a
+    /// declared list is still restated at the list member.
+    ///
+    /// The paths are the ones the validating walk really reports a map's VALUE at: the map
+    /// member, then the key the caller chose, as that walk spells an entry whose value is what
+    /// failed. The key spellings span what the rule generalises over: a word, a position a
+    /// list could have, digits around the separator, and the collection step written out
+    /// inside the key — which makes the reported path end exactly as a list element's does.
+    /// Every one of them is a key the modelled `TagKey` expression admits
+    /// (`smithy_query(query="shape", shape="TagKey")`: `^[a-zA-Z+-=._:/]+$`, whose `+-=`
+    /// range spans `+ , - . / 0-9 : ; < =`).
+    #[test]
+    fn a_map_entry_is_never_read_as_a_list_position() {
+        use aws_smithy_schema_server::constraints::path;
+
+        // (case, the key the caller chose)
+        let keys = [
+            ("a word", "env"),
+            ("a digit, spelled like the first position", "1"),
+            ("digits, spelled like a later position", "42"),
+            ("digits around the separator", "1.1"),
+            ("a position and the collection step", "1.member"),
+            ("a later position and the collection step", "7.member"),
+            ("two positions and the collection step", "1.2.member"),
+            ("a word and the collection step", "env.member"),
+            ("a key closing with a digit", "tier1"),
+        ];
+        let over_long = "a".repeat(257);
+        for (case, key) in keys {
+            let reported = path::join(&["tags".to_string(), key.to_string()]);
+            let (at, depth) = collapsed(&reported);
+            assert_eq!(
+                (at, depth),
+                (reported.as_str(), 0),
+                "case {case:?}: expected the entry's own path, got {at:?} at depth {depth}"
+            );
+            let stated = constraint_envelope(&[violation(
+                &reported,
+                ViolationKind::MaxLength(256),
+                Some(&over_long),
+            )])
+            .expect("a constraint refusal is stated");
+            let expected = format!(
+                "1 validation error detected: Value '{over_long}' at '{reported}' failed to \
+                 satisfy constraint: Member must have length less than or equal to 256"
+            );
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+
+        // Two offending entries of one map are two clauses: the entry is what broke the rule,
+        // so neither of them is left unreported.
+        let entries: Vec<Violation> = ["1.member", "2.member"]
+            .into_iter()
+            .map(|key| {
+                violation(
+                    &path::join(&["tags".to_string(), key.to_string()]),
+                    ViolationKind::MaxLength(256),
+                    Some(&over_long),
+                )
+            })
+            .collect();
+        let stated = constraint_envelope(&entries).expect("a constraint refusal is stated");
+        assert!(
+            stated.starts_with("2 validation errors detected: "),
+            "case \"two offending entries\": expected one clause each, got {stated:?}"
+        );
+        for key in ["1.member", "2.member"] {
+            let clause = format!("at 'tags.{key}' failed to satisfy constraint");
+            assert!(
+                stated.contains(&clause),
+                "case \"two offending entries\": expected the clause {clause:?}, got {stated:?}"
+            );
+        }
+
+        // A member INSIDE an entry's value, which the same walk spells with the collection
+        // step after the key, is no list element either.
+        let descended = path::join(&[
+            "tags".to_string(),
+            path::entry("1"),
+            path::member("Name"),
+        ]);
+        let (at, depth) = collapsed(&descended);
+        assert_eq!(
+            (at, depth),
+            (descended.as_str(), 0),
+            "case \"a member inside an entry's value\": expected the member's own path, got \
+             {at:?} at depth {depth}"
+        );
+
+        // The other side of the rule: an element of a member the model declares a LIST is
+        // still stated at the list member, with the element's requirement nested.
+        let element = path::join(&["configurationCheckIds".to_string(), path::element(1)]);
+        let (at, depth) = collapsed(&element);
+        assert_eq!(
+            (at, depth),
+            ("configurationCheckIds", 1),
+            "case \"a declared list's element\": expected the list member one step out, got \
+             {at:?} at depth {depth}"
+        );
     }
 }

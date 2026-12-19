@@ -2878,7 +2878,14 @@ fn scalar_element_of<'p>(path: &'p str, input_schemas: &[&'static Schema]) -> Op
 /// ([`element_constraints_declared`]): by the member path a violation spells, over the
 /// TOP-LEVEL members of the shapes in hand, since a member schema carries its own target
 /// shape type and not the members of the shape it targets.
-fn declares_map_member(input_schemas: &[&'static Schema], collection: &str) -> bool {
+///
+/// Public because telling a map's entry from a list's position is not only the grouped entry
+/// points' problem ([`scalar_element_of`]): a service that words its own clauses and still
+/// attributes an element's broken constraint to the collection member has to make the same
+/// reading, and which of the two a member is, is a property of the MODEL that may not be read
+/// one way here and another way there.
+#[must_use]
+pub fn declares_map_member(input_schemas: &[&'static Schema], collection: &str) -> bool {
     input_schemas
         .iter()
         .flat_map(|schema| Schema::members(schema))

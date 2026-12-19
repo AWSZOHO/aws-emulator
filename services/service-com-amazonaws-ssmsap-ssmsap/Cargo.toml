@@ -13,7 +13,9 @@ smithy-model-embed = { path = "../smithy-model-embed" }
 engine = { workspace = true }
 # `validation`: the element-path spelling a constraint violation on a list's element is
 # reported under, and the walk that renders the list the caller sent — the value a clause
-# stated at the list member quotes.
+# stated at the list member quotes. `validation_message`: whether the model declares a
+# collection member a MAP, which is what tells an entry's caller-chosen key from a list
+# position.
 service-common = { path = "../common" }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
