@@ -1125,6 +1125,30 @@ pub const PREDEFINED_DEPLOYMENT_STRATEGIES: &[PredefinedStrategy] = &[
     },
 ];
 
+/// The prefix `DeploymentStrategyId`'s second alternative reserves for AppConfig's own
+/// deployment strategies (`^(^[a-z0-9]{4,7}$|^AppConfig\.[A-Za-z0-9]{9,40}$)$`, from
+/// `smithy_query(query="shape",shape="DeploymentStrategyId")`). The first alternative is
+/// the form a minted id takes (`^[a-z0-9]{4,7}$`, the `Id` shape), so the two namespaces
+/// cannot collide: no `CreateDeploymentStrategy` call can mint an id in this one.
+const PREDEFINED_STRATEGY_ID_PREFIX: &str = "AppConfig.";
+
+/// Whether `id` falls in the deployment-strategy id namespace AppConfig keeps for its own
+/// strategies, rather than the one this account's strategies are minted into.
+///
+/// The namespace is the WHOLE second alternative of the member's pattern, not only the
+/// entries [`PREDEFINED_DEPLOYMENT_STRATEGIES`] publishes: an id in it addresses
+/// AppConfig's catalogue, which this account does not own, whichever entry it names. The
+/// mutating strategy operations are the callers this exists for — each refuses such an id
+/// as immutable ([`predefined_deployment_strategy_immutable`]) rather than reporting it as
+/// a record this account is missing.
+pub fn is_predefined_strategy_id(id: &str) -> bool {
+    let Some(suffix) = id.strip_prefix(PREDEFINED_STRATEGY_ID_PREFIX) else {
+        return false;
+    };
+    // The suffix that alternative admits: `[A-Za-z0-9]{9,40}`.
+    (9..=40).contains(&suffix.len()) && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
 /// The prefix a catalogue cursor key carries for a predefined strategy, and the one it
 /// carries for a strategy this account created. `'0'` sorts before `'1'`, which is what
 /// puts the published table ahead of the account's own strategies. See
@@ -4146,16 +4170,16 @@ impl StrategyMutation {
     }
 }
 
-/// `Message` for a mutation refused because the strategy it addresses is one of
-/// AppConfig's published catalogue entries ([`PREDEFINED_DEPLOYMENT_STRATEGIES`]) rather
-/// than a record this account created.
+/// `Message` for a mutation refused because the strategy id it addresses falls in the
+/// namespace AppConfig keeps for its own strategies ([`is_predefined_strategy_id`]) rather
+/// than naming a record this account created.
 ///
 /// The sentence is built from the request: the fixed prefix `Cannot <verb> predefined
 /// Deployment Strategy ` — the kind spelled in title case as two words, the verb the
 /// refused mutation's own — followed by the `DeploymentStrategyId` the call submitted and
 /// the terminator that operation's own wording carries ([`StrategyMutation::terminator`]).
 /// Nothing of any one request is stored here: the id is echoed from the call being refused,
-/// whichever catalogue entry it names.
+/// whichever id in that namespace it names.
 pub fn predefined_deployment_strategy_immutable(
     mutation: StrategyMutation,
     deployment_strategy_id: &str,

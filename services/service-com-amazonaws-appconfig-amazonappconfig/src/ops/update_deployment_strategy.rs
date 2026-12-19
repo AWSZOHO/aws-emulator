@@ -188,16 +188,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Decided BEFORE anything is written, so a refused request patches nothing.
         //
         // Only a strategy this account created has a stored record to patch. An
-        // `AppConfig.*` strategy — the second branch of this member's own pattern, which
-        // `GetDeploymentStrategy` does answer for — is AppConfig's published catalogue
-        // entry: refusing it with the modelled 400 is what the delete of one answers too,
-        // and is honest both ways, where a 200 would claim a mutation of a catalogue this
-        // account does not own and a 404 would deny a strategy a reader still reports.
+        // `AppConfig.*` id — the second branch of this member's own pattern — addresses
+        // AppConfig's own catalogue rather than this account's records, whether or not the
+        // catalogue publishes an entry under it: refusing the whole namespace with the
+        // modelled 400 is what the delete of one answers too, and is honest both ways,
+        // where a 200 would claim a mutation of a catalogue this account does not own and
+        // a 404 would deny this account ever owns the id.
         if store
             .created_strategy_mut(&input.deployment_strategy_id)
             .is_none()
         {
-            if store.resolve_strategy(&input.deployment_strategy_id).is_some() {
+            if crate::state::is_predefined_strategy_id(&input.deployment_strategy_id) {
                 return Err(UpdateDeploymentStrategyErrorModeled::BadRequestException(
                     BadRequestException {
                         message: Some(crate::state::predefined_deployment_strategy_immutable(

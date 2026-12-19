@@ -517,9 +517,12 @@ async fn an_id_nothing_answers_to_is_not_found() {
     )
     .await;
 
-    // Rows differ along how the id fails to name a stored record, each one still inside
-    // this member's own pattern (`^(^[a-z0-9]{4,7}$|^AppConfig\.[A-Za-z0-9]{9,40}$)$`): the
-    // two forms the pattern allows, and a strategy a delete has just removed.
+    // Rows differ along how the id fails to name a stored record, each one still inside the
+    // minted branch of this member's own pattern
+    // (`^(^[a-z0-9]{4,7}$|^AppConfig\.[A-Za-z0-9]{9,40}$)$`): both ends of that branch, and
+    // a strategy a delete has just removed. The other branch is the namespace AppConfig
+    // keeps for its own strategies, where a patch is refused as immutable rather than as a
+    // miss (`predefined_deployment_strategy_namespace`).
     let deleted = create(
         &router,
         "a strategy that is then deleted",
@@ -554,10 +557,6 @@ async fn an_id_nothing_answers_to_is_not_found() {
     for (case, id) in [
         ("a minted-looking id nothing holds", "zzzzzz9".to_string()),
         ("the shortest id the pattern allows", "ab12".to_string()),
-        (
-            "a predefined-looking id AppConfig does not publish",
-            "AppConfig.NoSuchStrategy".to_string(),
-        ),
         ("a strategy a delete already removed", deleted.clone()),
     ] {
         let refused = patch(&router, &id, &json!({ "GrowthFactor": 50 })).await;

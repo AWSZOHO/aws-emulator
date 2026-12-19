@@ -7,10 +7,10 @@
 //! only field that says which refusal a delete hit. The rule under test is that each
 //! refusal carries that class's own AppConfig wording, byte for byte:
 //!
-//! * a published catalogue entry is immutable — 400 `BadRequestException` whose message is
-//!   the fixed prefix `Cannot delete predefined Deployment Strategy `, the submitted
-//!   `DeploymentStrategyId`, and the terminating full stop this operation's sentence ends
-//!   with;
+//! * an id in the namespace AppConfig keeps for its own strategies is immutable — 400
+//!   `BadRequestException` whose message is the fixed prefix `Cannot delete predefined
+//!   Deployment Strategy `, the submitted `DeploymentStrategyId`, and the terminating full
+//!   stop this operation's sentence ends with;
 //! * an id nothing answers to — 404 `ResourceNotFoundException` with the deployment
 //!   strategy kind's own not-found template, which names no account and spells the kind as
 //!   one word.
@@ -26,7 +26,7 @@ use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_appconfig_amazonappconfig::state::{
-    deployment_strategy_not_found, PREDEFINED_DEPLOYMENT_STRATEGIES,
+    deployment_strategy_not_found, is_predefined_strategy_id, PREDEFINED_DEPLOYMENT_STRATEGIES,
 };
 
 use super::appconfig_workflow::{instant_deployment_strategy, json_call, router, Answer};
@@ -159,7 +159,7 @@ async fn each_delete_outcome_carries_its_own_classs_wording() {
             id: "AppConfig.AllAtOnce",
         },
         Row {
-            case: "a predefined-looking id AppConfig does not publish",
+            case: "an id in AppConfig's namespace that the catalogue does not publish",
             create_as: None,
             id: "AppConfig.NotPublished1",
         },
@@ -171,9 +171,7 @@ async fn each_delete_outcome_carries_its_own_classs_wording() {
             Some(name) => instant_deployment_strategy(&router, name).await,
             None => row.id.to_string(),
         };
-        let is_predefined = PREDEFINED_DEPLOYMENT_STRATEGIES
-            .iter()
-            .any(|predefined| predefined.id == id);
+        let is_predefined = is_predefined_strategy_id(&id);
 
         let answer = delete_strategy(&router, &id).await;
         if row.create_as.is_some() {

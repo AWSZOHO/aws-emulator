@@ -170,24 +170,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
         // What this id answers to, decided before anything is removed: the strategy this
-        // account created, one of AppConfig's own, or nothing.
-        let (created, published) = {
+        // account created, an id in the namespace AppConfig keeps for its own strategies,
+        // or nothing.
+        let predefined = crate::state::is_predefined_strategy_id(&input.deployment_strategy_id);
+        let created = {
             let mut store = state.lock();
-            let created = store
+            store
                 .created_strategy_mut(&input.deployment_strategy_id)
-                .cloned();
-            let published = created.is_none()
-                && store.resolve_strategy(&input.deployment_strategy_id).is_some();
-            (created, published)
+                .cloned()
         };
 
-        // An `AppConfig.*` strategy — the second branch of this member's own pattern —
-        // is AppConfig's, not this account's: no `CreateDeploymentStrategy` call made it
-        // and no delete unmakes it. Refusing it with the modelled 400 is what keeps this
+        // An `AppConfig.*` id — the second branch of this member's own pattern — addresses
+        // AppConfig's catalogue, not this account's: no `CreateDeploymentStrategy` call
+        // made it and no delete unmakes it, whether or not the catalogue publishes an entry
+        // under it. Refusing the whole namespace with the modelled 400 is what keeps this
         // operation honest both ways: a 204 would claim a deletion that removed nothing,
-        // and a 404 would deny a strategy `GetDeploymentStrategy` still reports.
+        // and a 404 would deny this account ever owns the id.
         let Some(strategy) = created else {
-            if published {
+            if predefined {
                 return Err(DeleteDeploymentStrategyErrorModeled::BadRequestException(
                     BadRequestException {
                         message: Some(crate::state::predefined_deployment_strategy_immutable(

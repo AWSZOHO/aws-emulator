@@ -6,6 +6,13 @@
 //! predefined `AppConfig.*` strategies, which are deployable without a
 //! `CreateDeploymentStrategy` call. Reads only — nothing here writes.
 //!
+//! A READER resolves the strategies that exist, so an `AppConfig.*` id AppConfig publishes
+//! no strategy under is reported not found here, while a MUTATION of that same id is
+//! refused as immutable: the mutating operations refuse the whole id namespace AppConfig
+//! keeps for its own strategies ([`crate::state::is_predefined_strategy_id`]), because an
+//! id in it is one this account cannot own, whereas what a reader can report is only what
+//! the catalogue carries.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements

@@ -11,12 +11,12 @@
 //!    deployment strategy's names no account and the extension's echoes no identifier —
 //!    so one invented sentence shape cannot serve them all, and every operation that
 //!    reaches the same lookup must word it the same way.
-//! 2. A mutation naming one of AppConfig's predefined deployment strategies is refused
-//!    with a `BadRequestException` whose message is built from the request: the fixed
-//!    prefix `Cannot <verb> predefined Deployment Strategy `, the submitted
-//!    `DeploymentStrategyId`, and the terminator that operation's own wording carries —
-//!    the delete refuses with a complete sentence ending in a full stop, the patch's
-//!    wording ends at the id. The guard is about the published catalogue, so a strategy
+//! 2. A mutation naming an id in the namespace AppConfig keeps for its own deployment
+//!    strategies is refused with a `BadRequestException` whose message is built from the
+//!    request: the fixed prefix `Cannot <verb> predefined Deployment Strategy `, the
+//!    submitted `DeploymentStrategyId`, and the terminator that operation's own wording
+//!    carries — the delete refuses with a complete sentence ending in a full stop, the
+//!    patch's wording ends at the id. The guard is about that namespace, so a strategy
 //!    this account created still takes the same mutations.
 //! 3. `StartDeployment`'s in-flight guard is a `ConflictException` attributed to the
 //!    ENVIRONMENT: it names the environment and the state it currently has, and nothing
@@ -40,7 +40,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_appconfig_amazonappconfig::state::{
-    ENVIRONMENT_DEPLOYING, PREDEFINED_DEPLOYMENT_STRATEGIES,
+    is_predefined_strategy_id, ENVIRONMENT_DEPLOYING, PREDEFINED_DEPLOYMENT_STRATEGIES,
 };
 
 use super::appconfig_workflow::{
@@ -221,6 +221,11 @@ async fn a_not_found_message_is_the_looked_up_kinds_own_template() {
         // The strategy's template spells the kind as one word and ends at "could not be
         // found": it reports no account.
         let expected = format!("DeploymentStrategy with Id {unknown} could not be found.");
+        // The second branch is the namespace AppConfig keeps for its own strategies, so a
+        // MUTATION addressing it is refused as immutable rather than as a miss
+        // (`predefined_deployment_strategy_namespace`); only the readers below report an id
+        // in it as not found.
+        let mutations_are_refused_as_immutable = is_predefined_strategy_id(unknown);
         for (operation, method, uri, body) in [
             (
                 "GetDeploymentStrategy",
@@ -245,6 +250,9 @@ async fn a_not_found_message_is_the_looked_up_kinds_own_template() {
                 start_deployment_body(&profile, unknown),
             ),
         ] {
+            if mutations_are_refused_as_immutable && operation == "DeleteDeploymentStrategy" {
+                continue;
+            }
             rows.push(Lookup {
                 case: format!("{operation} on deployment strategy {unknown:?}"),
                 method,
