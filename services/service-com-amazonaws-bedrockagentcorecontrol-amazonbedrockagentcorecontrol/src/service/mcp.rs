@@ -432,7 +432,12 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
                         .await;
                         jsonrpc_result_body(
                             id,
-                            connector_call_result(answer, call.service(), call.operation()),
+                            connector_call_result(
+                                answer,
+                                call.service(),
+                                call.operation(),
+                                call.names_error_type_in_body(),
+                            ),
                         )
                     }
                     // A call the TOOL's own contract refuses is a tool failure, which MCP
@@ -1223,6 +1228,7 @@ fn connector_call_result(
     answer: rest_api_stage::StageAnswer,
     service: &str,
     operation: &str,
+    error_type_in_body: bool,
 ) -> Value {
     match answer {
         rest_api_stage::StageAnswer::Answered { status, body } => {
@@ -1235,7 +1241,13 @@ fn connector_call_result(
                 operation,
                 "the service behind a gateway connector tool did not serve the call"
             );
-            tool_error_result(dependency_failure(status, &body, service, operation))
+            tool_error_result(dependency_failure(
+                status,
+                &body,
+                service,
+                operation,
+                error_type_in_body,
+            ))
         }
         rest_api_stage::StageAnswer::Unreached(detail) => {
             ::tracing::warn!(
@@ -1267,10 +1279,20 @@ fn served(status: u16) -> bool {
 /// answer: the error TYPE the service's envelope named (as it named it, namespace and all),
 /// the SENTENCE it stated, the STATUS it answered, and the SERVICE and OPERATION the gateway
 /// called — so a caller branches on the dependency's own failure, and on which call of which
-/// service had it, and nothing here words a reason of its own. An answer that carries no
-/// such envelope states no type, so the gateway's own exception names it and the answer's
-/// text is the sentence.
-fn dependency_failure(status: u16, body: &[u8], service: &str, operation: &str) -> String {
+/// service had it, and nothing here words a reason of its own.
+///
+/// `error_type_in_body` is whether the called service's protocol names the failed shape in
+/// the BODY it answers with ([`connector::ConnectorCall::names_error_type_in_body`]), which
+/// is the document read here. An answer that carries no such name states no type: one whose
+/// protocol names it elsewhere is reported as the [`UNKNOWN_ERROR`] it is to this reading,
+/// and one whose protocol names it here but did not is named by the gateway's own exception.
+fn dependency_failure(
+    status: u16,
+    body: &[u8],
+    service: &str,
+    operation: &str,
+    error_type_in_body: bool,
+) -> String {
     let envelope: Option<Value> = ::serde_json::from_slice(body).ok();
     let envelope = envelope.filter(Value::is_object);
     let stated = |member: &str| -> Option<String> {
@@ -1281,8 +1303,12 @@ fn dependency_failure(status: u16, body: &[u8], service: &str, operation: &str) 
             .filter(|value| !value.is_empty())
             .map(str::to_string)
     };
-    let error_type = stated(::service_common::error_type_locator::SHAPE_DISCRIMINATOR)
-        .unwrap_or_else(|| DEPENDENCY_FAILED.to_string());
+    let error_type = if error_type_in_body {
+        stated(::service_common::error_type_locator::SHAPE_DISCRIMINATOR)
+            .unwrap_or_else(|| DEPENDENCY_FAILED.to_string())
+    } else {
+        UNKNOWN_ERROR.to_string()
+    };
     let error_message = stated("message")
         .or_else(|| stated("Message"))
         .unwrap_or_else(|| payload_text(body));
@@ -1310,6 +1336,11 @@ fn dependency_failure(status: u16, body: &[u8], service: &str, operation: &str) 
 const DEPENDENCY_FAILED: &str = "DependencyFailedException";
 /// See [`DEPENDENCY_FAILED`].
 const DEPENDENCY_FAILED_SEPARATOR: &str = " - ";
+
+/// The `errorType` a failed dependency is reported with when its answer names no error shape
+/// to this reading: RECORDED for a connector whose service answers a REST envelope, which
+/// names the shape outside the body this document is read from.
+const UNKNOWN_ERROR: &str = "UnknownError";
 
 
 /// What a target's unsuccessful answer is relayed as: the fixed text a gateway relays an
@@ -1928,6 +1959,7 @@ mod tests {
                 },
                 SERVICE,
                 OPERATION,
+                true,
             );
             assert_eq!(
                 result["isError"],
@@ -1961,6 +1993,7 @@ mod tests {
             },
             SERVICE,
             OPERATION,
+            true,
         );
         assert_eq!(
             served,
@@ -1978,6 +2011,7 @@ mod tests {
             rest_api_stage::StageAnswer::Unreached("nothing serves that service".to_string()),
             SERVICE,
             OPERATION,
+            true,
         );
         assert_eq!(
             unreached,
@@ -1987,6 +2021,89 @@ mod tests {
             }),
             "case \"a call nothing answered\": got {unreached}"
         );
+    }
+
+    /// RULE: the `errorType` a failed dependency is reported with is the shape its answer
+    /// names in the body this document is read from; a connector whose service answers an
+    /// envelope that names the shape elsewhere states none to this reading, and the failure
+    /// is reported as `UnknownError`.
+    #[test]
+    fn a_rest_dependency_states_no_error_type_in_the_document_it_answers() {
+        /// The service and the operation every row below is a call of: the one a
+        /// knowledge-base connector tool calls, which answers a REST envelope.
+        const SERVICE: &str = "bedrock";
+        /// See [`SERVICE`].
+        const OPERATION: &str = "Retrieve";
+        // (case, the status it answered, the body it carried, the sentence the document
+        // states)
+        //
+        // The rows differ along what the REST answer carries: the sentence alone, a body that
+        // also names a shape (which this reading does not take, because the protocol does not
+        // name it there), the other spelling of the sentence, and a body that is not JSON.
+        let rows: Vec<(&str, u16, &str, &str)> = vec![
+            (
+                "a sentence alone",
+                400,
+                r#"{"message":"1 validation error detected"}"#,
+                "1 validation error detected",
+            ),
+            (
+                "a body that also names a shape",
+                400,
+                r#"{"__type":"ValidationException","message":"1 validation error detected"}"#,
+                "1 validation error detected",
+            ),
+            (
+                "the other spelling of the sentence",
+                404,
+                r#"{"Message":"Could not find knowledge base"}"#,
+                "Could not find knowledge base",
+            ),
+            (
+                "an answer that is not JSON at all",
+                502,
+                "unreadable",
+                r#"{"content":"unreadable"}"#,
+            ),
+        ];
+        for (case, status, body, sentence) in rows {
+            let result = connector_call_result(
+                rest_api_stage::StageAnswer::Answered {
+                    status,
+                    body: body.as_bytes().to_vec(),
+                },
+                SERVICE,
+                OPERATION,
+                false,
+            );
+            assert_eq!(
+                result["isError"],
+                json!(true),
+                "case {case:?}: expected a tool failure, got {result}"
+            );
+            let text = result["content"][0]["text"].as_str().unwrap_or_default();
+            let (named, detail) = text
+                .split_once(DEPENDENCY_FAILED_SEPARATOR)
+                .unwrap_or_else(|| panic!("case {case:?}: expected a relayed failure, got {text}"));
+            assert_eq!(
+                named, DEPENDENCY_FAILED,
+                "case {case:?}: expected the failed dependency to be named, got {text}"
+            );
+            let carried: Value = ::serde_json::from_str(detail).unwrap_or_else(|error| {
+                panic!("case {case:?}: expected the failure as a document, got {error} for {detail}")
+            });
+            assert_eq!(
+                carried,
+                json!({
+                    "errorType": UNKNOWN_ERROR,
+                    "errorMessage": sentence,
+                    "statusCode": status,
+                    "service": SERVICE,
+                    "operation": OPERATION,
+                }),
+                "case {case:?}: got {carried}"
+            );
+        }
     }
 
     /// RULE: the members a call leaves out of the ones its tool's schema REQUIRES are

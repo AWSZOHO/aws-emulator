@@ -508,7 +508,7 @@ async fn a_connector_target_advertises_one_tool_per_selected_operation() {
         (
             "a connector this emulator carries nothing for",
             "other",
-            json!({"source": {"connectorId": "bedrock-knowledge-bases"}}),
+            json!({"source": {"connectorId": "salesforce"}}),
             Vec::new(),
         ),
     ];

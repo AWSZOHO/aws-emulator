@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A gateway target whose MCP tool handler is a Lambda function, across the two services
-//! that own the two halves: AgentCore Control writes the target, Lambda owns the function.
+//! A gateway target whose MCP tool handler is a Lambda function: this service writes the
+//! target, Lambda owns the function it names, and both are mounted here on one shared engine.
 //!
 //! The rule pinned here: `CreateGatewayTarget` resolves a Lambda MCP target's function
 //! against Lambda when the target is WRITTEN — the gateway has to invoke that function to
@@ -46,8 +46,8 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/service-role/mcp-exec";
 /// function — so it is a fixed, valid base64 constant rather than a built archive.
 const ZIP_FILE: &str = "UEsDBAoAAAAAAAAAAAA=";
 
-/// AgentCore Control and Lambda over ONE shared engine, as `router/src/lib.rs` mounts
-/// them, so the control plane's in-process callback reaches this very Lambda.
+/// This service and Lambda over ONE shared engine, as `router/src/lib.rs` mounts them, so
+/// the control plane's in-process callback reaches this very Lambda.
 fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();

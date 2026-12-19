@@ -126,6 +126,14 @@ service-com-amazonaws-apigateway-backplanecontrolservice = { workspace = true }
 # execution a tool starts and the callback a tool completes are that service's own
 # records.
 service-com-amazonaws-sfn-awsstepfunctions = { workspace = true }
+# Mounted beside this service in the knowledge-base-connector suite, for the same reason:
+# the knowledge base a gateway's Bedrock knowledge-bases connector is pinned to is one the
+# build-time plane really holds, the passages a tool call answers are ones an ingestion
+# really recorded in the vector store's index, and the retrieval itself is the runtime
+# plane's own answer.
+service-com-amazonaws-bedrockagent-amazonbedrockagentbuildtimelambda = { workspace = true }
+service-com-amazonaws-bedrockagentruntime-amazonbedrockagentruntimeservice = { workspace = true }
+service-com-amazonaws-s3vectors-s3vectors = { workspace = true }
 # Generates the credential-provider names the API-key-credential-provider deletion
 # suite drives its idempotence property over, from a seed it reports.
 rand = "0.9"

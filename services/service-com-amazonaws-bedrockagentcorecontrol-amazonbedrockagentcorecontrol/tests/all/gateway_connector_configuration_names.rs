@@ -498,8 +498,13 @@ async fn a_configuration_the_connector_provides_is_served_and_read_back() {
         ),
         (
             "a connector this emulator does not carry, whose tools are not known here",
-            "bedrock-knowledge-bases",
+            "salesforce",
             Some(vec![configured("retrieve", None)]),
+        ),
+        (
+            "an operation the knowledge-bases connector provides",
+            "bedrock-knowledge-bases",
+            Some(vec![configured("Retrieve", None)]),
         ),
     ];
 

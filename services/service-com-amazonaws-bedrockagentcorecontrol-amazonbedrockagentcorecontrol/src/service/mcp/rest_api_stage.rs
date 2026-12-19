@@ -134,7 +134,7 @@ const WILDCARD_SUFFIX: &str = "/*";
 ///
 /// Encoded by the `percent-encoding` crate under this set, as every other request this
 /// tree makes at a deployed stage encodes a supplied path value.
-const PATH_VALUE: &::percent_encoding::AsciiSet = &::percent_encoding::CONTROLS
+pub(super) const PATH_VALUE: &::percent_encoding::AsciiSet = &::percent_encoding::CONTROLS
     .add(b' ')
     .add(b'"')
     .add(b'#')
@@ -459,7 +459,7 @@ fn names_a_segment(value: &str) -> bool {
 
 /// One value as the component it travels in carries it: percent-encoded by the
 /// `percent-encoding` crate under `set`, so a call's own value cannot end that component.
-fn encoded(value: &str, set: &'static ::percent_encoding::AsciiSet) -> String {
+pub(super) fn encoded(value: &str, set: &'static ::percent_encoding::AsciiSet) -> String {
     ::percent_encoding::utf8_percent_encode(value, set).to_string()
 }
 

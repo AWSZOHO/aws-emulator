@@ -158,8 +158,28 @@ pub fn search_configuration<'request>(
             })
         }
         (None, Some(managed)) => {
+            // `rerankingModelType` names WHICH reranking the managed search applies: "Use
+            // CUSTOM to specify a model, MANAGED to use the service default, or NONE to
+            // disable reranking"
+            // (`smithy_query(query="doc",shape="ManagedSearchConfiguration",member="rerankingModelType")`).
+            // CUSTOM is therefore the caller's OWN reranking model, and the model it names is
+            // the one `rerankingConfiguration` carries — so a request asking for CUSTOM
+            // without one asks to rerank by a model it never named, which is a bad request
+            // whatever a service could rerank with.
+            let model_type = managed.reranking_model_type.as_deref();
+            if model_type == Some(RERANKING_MODEL_TYPE_CUSTOM)
+                && managed.reranking_configuration.is_none()
+            {
+                return Err(missing_reranking_configuration(&managed_member));
+            }
             if managed.reranking_configuration.is_some() {
                 return Err(reranking_refusal(&managed_member));
+            }
+            // Every other reranking a request can ask for is one this process cannot run, on
+            // the same terms as a `rerankingConfiguration`: the results would be reported in
+            // an order the caller asked to have replaced.
+            if model_type.is_some_and(|kind| kind != RERANKING_MODEL_TYPE_NONE) {
+                return Err(reranking_model_type_refusal(&managed_member));
             }
             Ok(SearchConfiguration {
                 results: results_bound(managed.number_of_results),
@@ -184,6 +204,40 @@ fn reranking_refusal(member: &str) -> String {
         "{member}.rerankingConfiguration: this service runs no reranking model, so the order \
          a reranker would put the results in cannot be computed; omit \
          {member}.rerankingConfiguration to take the retrieval's own order"
+    )
+}
+
+/// The sentence a managed search asking for the CALLER'S OWN reranking model earns when the
+/// request names no model to rerank with: `rerankingModelType` `CUSTOM` is the model the
+/// caller specifies, which travels in `rerankingConfiguration`, so that member is required of
+/// such a request and absent from it.
+///
+/// The sentence states the requirement the member's own documentation gives and names both
+/// members by the path the request carried them at, so a caller is told which member of its
+/// own request has to carry what.
+fn missing_reranking_configuration(member: &str) -> String {
+    format!(
+        "{member}.rerankingConfiguration is required when {member}.rerankingModelType is \
+         {RERANKING_MODEL_TYPE_CUSTOM}"
+    )
+}
+
+/// The `RerankingModelType` that asks for NO reranking, and the one that names the caller's
+/// own reranking model ("Use `CUSTOM` to specify a model, `MANAGED` to use the service
+/// default, or `NONE` to disable reranking",
+/// `smithy_query(query="shape",shape="RerankingModelType")` for the value list).
+const RERANKING_MODEL_TYPE_NONE: &str = "NONE";
+/// See [`RERANKING_MODEL_TYPE_NONE`].
+const RERANKING_MODEL_TYPE_CUSTOM: &str = "CUSTOM";
+
+/// The sentence a `rerankingModelType` asking for a reranking earns, on the same terms as
+/// [`reranking_refusal`]: the reordering it asks for is the one this process cannot compute,
+/// and the value that asks for none is what takes the retrieval's own order.
+fn reranking_model_type_refusal(member: &str) -> String {
+    format!(
+        "{member}.rerankingModelType: this service runs no reranking model, so the order a \
+         reranker would put the results in cannot be computed; supply \
+         {RERANKING_MODEL_TYPE_NONE} to take the retrieval's own order"
     )
 }
 

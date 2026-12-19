@@ -1595,6 +1595,51 @@ async fn a_leg_this_service_cannot_compute_is_refused_not_ignored() {
             }),
             "managedSearchConfiguration",
         ),
+        (
+            "a managed search reranked by the caller's own model, with no model configured",
+            json!({
+                "retrievalQuery": { "text": "launch code" },
+                "retrievalConfiguration": {
+                    "managedSearchConfiguration": { "rerankingModelType": "CUSTOM" },
+                },
+            }),
+            "managedSearchConfiguration.rerankingConfiguration",
+        ),
+        (
+            "a managed search reranked by the service's own model",
+            json!({
+                "retrievalQuery": { "text": "launch code" },
+                "retrievalConfiguration": {
+                    "managedSearchConfiguration": {
+                        "numberOfResults": 5,
+                        "rerankingModelType": "MANAGED",
+                    },
+                },
+            }),
+            "managedSearchConfiguration.rerankingModelType",
+        ),
+        (
+            "a managed search reranked by a configured model",
+            json!({
+                "retrievalQuery": { "text": "launch code" },
+                "retrievalConfiguration": {
+                    "managedSearchConfiguration": {
+                        "rerankingModelType": "CUSTOM",
+                        "rerankingConfiguration": {
+                            "type": "BEDROCK_RERANKING_MODEL",
+                            "bedrockRerankingConfiguration": {
+                                "modelConfiguration": {
+                                    "modelArn": format!(
+                                        "arn:aws:bedrock:{REGION}::foundation-model/amazon.rerank-v1:0"
+                                    ),
+                                },
+                            },
+                        },
+                    },
+                },
+            }),
+            "managedSearchConfiguration.rerankingConfiguration",
+        ),
     ];
 
     for (case, body, member) in cases {

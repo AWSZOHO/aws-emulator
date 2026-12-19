@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a gateway serves when an interceptor configured on it CANNOT RUN, across the two
-//! services that own the halves: AgentCore Control holds the gateway and its interceptor
-//! configuration, Lambda owns the function that configuration names.
+//! What a gateway serves when an interceptor configured on it CANNOT RUN: this service holds
+//! the gateway and its interceptor configuration, Lambda owns the function that configuration
+//! names, and both are mounted here on one shared engine.
 //!
 //! THE RULE: an interceptor is part of serving the call, so a call whose interceptor did not
 //! answer FAILS — it is never served as though no interceptor had been configured, which is
 //! what would let a policy a client enforces through an interceptor be skipped silently. The
-//! companion suite in the control plane's own crate (`tests/all/gateway_interceptors.rs`)
-//! pins what an interceptor that DOES run decides; here the function is one Lambda holds and
-//! cannot execute, which is a case only these two services mounted together can produce.
+//! companion suite beside this one ([`crate::gateway_interceptors`]) pins what an interceptor
+//! that DOES run decides; here the function is one Lambda holds and cannot execute.
 
 use std::sync::Arc;
 use std::time::Duration;
