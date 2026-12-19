@@ -2495,6 +2495,13 @@ pub use ssm_image_aliases::*;
 pub mod launch_template_image_references;
 pub use launch_template_image_references::*;
 
+/// The two caller-chosen TEXTS a launch-template request carries — the name it names a template
+/// by and the description it gives a version — and the refusal EC2 words for a value outside the
+/// rule each is held to, read by both sides of dispatch so one rule earns one refusal.
+/// Everything it declares is re-exported below.
+pub mod launch_template_text_refusals;
+pub use launch_template_text_refusals::*;
+
 /// The PRIMARY network interface a LAUNCH creates for the instance it stores, in the subnet
 /// the launch places it in — one method on the state, in a module of its own, beside the
 /// root volume the same launch creates.

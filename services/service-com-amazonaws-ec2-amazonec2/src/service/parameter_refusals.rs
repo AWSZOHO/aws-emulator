@@ -244,6 +244,19 @@ fn nonexistent_instance_types(
 /// this service's handlers answer for a member they resolve as absent themselves, so a caller
 /// reads one code and one wording whichever side of dispatch found the absence.
 ///
+/// A launch template NAME outside the rule the modelled `LaunchTemplateName` publishes — its
+/// `@length` or its `@pattern`, which EC2 states to a caller as one rule — is EC2's own
+/// `InvalidLaunchTemplateName.MalformedException` with the one sentence that states that whole
+/// rule ([`crate::state::INVALID_LAUNCH_TEMPLATE_NAME_MALFORMED_MESSAGE`]), keyed on the member
+/// the walk reports ([`crate::state::is_launch_template_name_member`]) so every operation that
+/// names a template by name is refused in the same words — the same answer the create whose name
+/// member carries no modelled constraint gives from inside its handler.
+///
+/// A launch template version DESCRIPTION longer than the member takes is EC2's own
+/// `InvalidParameterValue` with the sentence it words for that parameter
+/// ([`crate::state::launch_template_version_description_too_long_message`]), whose ceiling is
+/// read off the `@length` the violation reports rather than written here.
+///
 /// A value no BLOB can be read out of is the refusal here that is about the request's TEXT rather
 /// than about a modelled rule: EC2 answers its own `InvalidParameterValue` naming the parameter a
 /// caller has to fix ([`crate::state::unreadable_blob_parameter_message`], the one sentence this
@@ -745,6 +758,46 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
             Some(Refused {
                 code: crate::state::INVALID_AMI_NAME_MALFORMED.to_string(),
                 message: crate::state::INVALID_AMI_NAME_MALFORMED_MESSAGE.to_string(),
+            })
+        }
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) | ViolationKind::Pattern(_)
+            if crate::state::is_launch_template_name_member(&violation.path) =>
+        {
+            // BOTH halves of the launch-template NAME rule. The modelled `LaunchTemplateName`
+            // publishes an `@length` of 3..128 and a `@pattern` of
+            // `^[a-zA-Z0-9\(\)\.\-/_]+$`, which EC2 states to a caller as ONE rule: a value
+            // outside either half is no launch template name at all, answered with EC2's own
+            // `InvalidLaunchTemplateName.MalformedException` and the one sentence that states
+            // the whole rule ([`crate::state::INVALID_LAUNCH_TEMPLATE_NAME_MALFORMED_MESSAGE`])
+            // — the same answer the create whose name member carries no modelled constraint
+            // gives from inside the handler, so a caller reads one code and one wording
+            // whichever side of dispatch refused the name. Keyed on the MEMBER the walk reports
+            // ([`crate::state::is_launch_template_name_member`]), so every operation that names
+            // a template by name — one name or an element of a list of them — is refused
+            // identically. Nothing of the request is echoed: the sentence states the rule.
+            Some(Refused {
+                code: crate::state::INVALID_LAUNCH_TEMPLATE_NAME_MALFORMED.to_string(),
+                message: crate::state::INVALID_LAUNCH_TEMPLATE_NAME_MALFORMED_MESSAGE.to_string(),
+            })
+        }
+        ViolationKind::MaxLength(maximum)
+            if crate::state::is_launch_template_version_description_member(
+                input_being_read().as_deref(),
+                &violation.path,
+            ) =>
+        {
+            // A launch template version described with more text than the member takes: EC2
+            // answers its own `InvalidParameterValue` over the sentence it words for that
+            // parameter
+            // ([`crate::state::launch_template_version_description_too_long_message`]), which
+            // states the first length it refuses — one past the `@length` maximum this
+            // violation reports, so the ceiling comes from the model rather than from a number
+            // written here — and echoes no part of the description the request sent.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
+                message: crate::state::launch_template_version_description_too_long_message(
+                    *maximum,
+                ),
             })
         }
         ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)

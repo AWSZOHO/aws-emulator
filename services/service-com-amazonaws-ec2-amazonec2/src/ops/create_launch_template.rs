@@ -178,11 +178,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             LAUNCH_TEMPLATE_TAGGABLE_RESOURCE, LaunchTemplateSpec, MAX_CLIENT_TOKEN_CHARS,
-            MAX_LAUNCH_TEMPLATE_NAME_CHARS, MAX_LAUNCH_TEMPLATES, MAX_STORED_BYTES,
-            MAX_TAGS_PER_RESOURCE, MAX_USER_DATA_BYTES, MIN_LAUNCH_TEMPLATE_NAME_CHARS,
-            launch_template_limit_exceeded, launch_template_name_already_exists,
-            launch_template_name_is_well_formed, launch_template_payload_bytes,
-            carries_a_launch_parameter, require_service_state, validate_tag_size,
+            MAX_LAUNCH_TEMPLATES, MAX_STORED_BYTES, MAX_TAGS_PER_RESOURCE, MAX_USER_DATA_BYTES,
+            invalid_launch_template_name_malformed, launch_template_limit_exceeded,
+            launch_template_name_already_exists, launch_template_name_is_well_formed,
+            launch_template_payload_bytes, carries_a_launch_parameter, require_service_state,
+            validate_tag_size,
         };
 
         // Nothing about the launch parameters depends on the Region: a launch template carries
@@ -194,15 +194,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `CreateLaunchTemplate$LaunchTemplateName` targets a plain `String`, so the
         // boundary validator enforces nothing on it, while every member that REPORTS or
         // NAMES a template targets the modelled `LaunchTemplateName`. A name that one
-        // cannot carry is refused here rather than stored.
+        // cannot carry is refused here rather than stored, with the code and the sentence EC2
+        // answers for a value that is no launch template name at all
+        // ([`crate::state::invalid_launch_template_name_malformed`]) — the same refusal the
+        // boundary gives for the operations whose name member DOES carry that constraint, so
+        // one rule earns one answer whichever side of dispatch read the name.
         if !launch_template_name_is_well_formed(&input.launch_template_name) {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "Invalid value '{}' for launchTemplateName. \
-                 A launch template name is {MIN_LAUNCH_TEMPLATE_NAME_CHARS} to \
-                 {MAX_LAUNCH_TEMPLATE_NAME_CHARS} characters of \
-                 letters, digits and the characters ()./-_",
-                input.launch_template_name
-            )));
+            return Err(invalid_launch_template_name_malformed());
         }
         // Documented on `ClientToken`: "Constraint: Maximum 128 ASCII characters." The
         // model declares no `@length`, and the token is retained as a key of the
