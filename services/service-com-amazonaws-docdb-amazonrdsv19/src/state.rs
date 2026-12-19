@@ -430,11 +430,16 @@ pub struct DbClusterRecord {
     /// The DNS suffix shared by this cluster's endpoints and its instances' endpoints:
     /// `<token>.<region>.docdb.amazonaws.com`.
     pub endpoint_suffix: String,
-    /// The address this cluster's OWN socket answers on, published as `Endpoint` and
-    /// `ReaderEndpoint` where this emulator serves the cluster's data plane
-    /// ([`cluster_data_plane::serve_cluster`]). `None` for a cluster it serves none for, which
-    /// publishes the names Amazon DocumentDB's own zone would carry instead.
+    /// The address this cluster's OWN socket answers on, published as `Endpoint` where this
+    /// emulator serves the cluster's data plane ([`cluster_data_plane::serve_cluster`]). `None`
+    /// for a cluster it serves none for, which publishes the names Amazon DocumentDB's own zone
+    /// would carry instead.
     pub served_endpoint: Option<ServedEndpoint>,
+    /// The address the cluster's READ-ONLY socket answers on, published as `ReaderEndpoint`:
+    /// the second socket opened over the same cluster volume, whose sessions take no write
+    /// ([`cluster_data_plane::serve_cluster`]). `None` for a cluster this emulator serves no
+    /// plane for, exactly as [`Self::served_endpoint`] is.
+    pub served_reader_endpoint: Option<ServedEndpoint>,
     /// `Status`.
     pub status: String,
     /// When the `creating` -> `available` transition falls due; `None` once settled.
@@ -516,13 +521,30 @@ impl DbClusterRecord {
 
     /// `ReaderEndpoint`: the load-balanced reader endpoint.
     ///
-    /// The address this emulator answers the cluster's data plane at for a cluster it serves
-    /// one for, exactly as [`Self::endpoint`] publishes it: the read path and the write path of
-    /// one cluster are two endpoints in front of ONE plane, and the host a client dials to
-    /// reach that plane is the host this emulator answers it on. A cluster this emulator serves
-    /// no plane for keeps the name its own control plane would give it, under the published
-    /// `cluster-ro-` label, so the two names differ in that label and in nothing else.
+    /// A DIFFERENT value from [`Self::endpoint`] for every cluster: the two members front two
+    /// different paths of one cluster — the primary's, which takes writes, and the read-only
+    /// one — so a client that was handed both can tell them apart and reach each. For a cluster
+    /// this emulator serves a plane for that is the address of the cluster's own READ-ONLY
+    /// socket, which is a second socket over the same cluster volume
+    /// ([`cluster_data_plane::serve_cluster`]): the core binds every listener of a resource on
+    /// ONE interface and gives each its own port, so the read path's own PORT travels in this
+    /// value — the one `Port` member `DBCluster` carries names the WRITE path's socket, and a
+    /// client that composed it with this host would open its session on the primary and have its
+    /// writes taken rather than refused.
+    ///
+    /// A cluster this emulator serves no plane for keeps the name its own control plane would
+    /// give it, under the published `cluster-ro-` label, so the two names differ in that label
+    /// and in nothing else.
     pub fn reader_endpoint(&self) -> String {
+        if let Some(served) = &self.served_reader_endpoint {
+            if served.port == self.published_port() {
+                return served.host.clone();
+            }
+            return ::service_common::data_plane_addressing::host_port_authority(
+                &served.host,
+                u16::try_from(served.port).unwrap_or_default(),
+            );
+        }
         match &self.served_endpoint {
             Some(served) => served.host.clone(),
             None => format!("{}.cluster-ro-{}", self.identifier, self.endpoint_suffix),
@@ -876,6 +898,10 @@ pub struct ComAmazonawsDocdbAmazonrdsv19State {
     /// cluster's immutable `DbClusterResourceId` — which a rename does not move — for the same
     /// reason; see [`cluster_data_plane::serve_cluster`].
     pub cluster_data_planes: ServedDataPlanes,
+    /// The sockets this emulator has open for its clusters' READ-ONLY endpoints, keyed the same
+    /// way: the second socket of the cluster's own plane, which `ReaderEndpoint` publishes
+    /// ([`cluster_data_plane::serve_cluster`]).
+    pub cluster_reader_data_planes: ServedDataPlanes,
     /// Monotonic counter behind every minted resource id, so ids are deterministic.
     pub next_resource_id: u64,
 }

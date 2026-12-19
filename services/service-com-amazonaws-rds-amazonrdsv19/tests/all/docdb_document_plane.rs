@@ -796,10 +796,11 @@ async fn the_endpoint_answers_nothing_once_the_instance_is_deleted() {
 #[tokio::test]
 async fn a_documentdb_cluster_publishes_endpoints_that_serve_its_documents() {
     // RULE: a cluster's own endpoint members — `DBCluster$Endpoint`, "the connection endpoint
-    // for the primary instance of the DB cluster", and `DBCluster$ReaderEndpoint` — carry the
-    // ADDRESS this emulator answers that cluster's DOCUMENT wire at, one socket serving both
-    // paths under no name of the cluster's own, and the one `Port` the cluster publishes beside
-    // them completes the address a client composes, which is an address that plane answers at.
+    // for the primary instance of the DB cluster", and `DBCluster$ReaderEndpoint`, the
+    // load-balanced reader endpoint — carry the ADDRESS this emulator answers that cluster's
+    // DOCUMENT wire at, one socket per path and under no name of the cluster's own. The one
+    // `Port` the cluster publishes beside them completes the WRITE path's address, which is an
+    // address that plane answers at, and the read path's own port travels in its own member.
     // The rows span the port the create asked for: none, so the engine's documented default
     // stands, and one of its own.
     let (router, engine) = emulator_with_engine();
@@ -841,20 +842,23 @@ async fn a_documentdb_cluster_publishes_endpoints_that_serve_its_documents() {
         // The pair the cluster publishes: the ADDRESS this emulator answers its document wire
         // at, each a bare host with the port left to `Port`.
         crate::db_clusters::assert_served_address_pair(case, &writer, &reader);
-        for (member_name, host) in [("Endpoint", &writer), ("ReaderEndpoint", &reader)] {
+        for (member_name, value) in [("Endpoint", &writer), ("ReaderEndpoint", &reader)] {
+            // The HOST half of the member: the read path's carries its socket's port beside it,
+            // because the cluster's one `Port` names the write path's socket.
+            let host = ::service_common::data_plane_addressing::host_only(value).to_string();
             let resolved: Vec<std::net::SocketAddr> =
                 ::tokio::net::lookup_host((host.as_str(), 0_u16))
                     .await
                     .unwrap_or_else(|error| {
                         panic!(
-                            "case {case:?}: {member_name} {host:?} must resolve, got {error}"
+                            "case {case:?}: {member_name} {value:?} must resolve, got {error}"
                         )
                     })
                     .collect();
             assert!(
                 !resolved.is_empty() && resolved.iter().all(|address| address.ip().is_loopback()),
                 "case {case:?}: {member_name} must resolve to the interface the core bound this \
-                 cluster's listener on, got {resolved:?} for {host:?}"
+                 cluster's listener on, got {resolved:?} for {value:?}"
             );
         }
         let dialed_port: u16 = port
@@ -900,9 +904,19 @@ async fn a_documentdb_cluster_publishes_endpoints_that_serve_its_documents() {
              {inserted:?}"
         );
 
-        // The READER endpoint fronts the same plane, so a session on it finds that write.
+        // The READER endpoint fronts the same cluster volume, so a session on it — opened at
+        // the address the read path is answered at — finds that write.
+        let reader_host = ::service_common::data_plane_addressing::host_only(&reader).to_string();
+        let reader_port = ::service_common::data_plane_addressing::addressed_port(Some(&reader))
+            .and_then(|port| u16::try_from(port).ok())
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: ReaderEndpoint carries the port its own socket is answered \
+                     on, got {reader:?}"
+                )
+            });
         let mut through_reader =
-            Session::on_cluster_endpoint(&engine, case, &reader, dialed_port).await;
+            Session::on_cluster_endpoint(&engine, case, &reader_host, reader_port).await;
         through_reader
             .authenticate(case, MASTER_USER, MASTER_PASSWORD)
             .await;

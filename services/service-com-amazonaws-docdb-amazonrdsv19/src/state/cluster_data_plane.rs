@@ -284,7 +284,13 @@ impl ServedDataPlane {
         else {
             return;
         };
-        let authorities = answered_authorities(&self.endpoint.host, self.endpoint.port, Some(port));
+        let authorities = answered_authorities(
+            engine,
+            Some(&served),
+            &self.endpoint.host,
+            self.endpoint.port,
+            Some(port),
+        );
         // The new recording replaces the addresses it names; the handle held before is dropped
         // with the assignment, which withdraws only the addresses still holding ITS recording
         // — the port no longer published.
@@ -296,19 +302,56 @@ impl ServedDataPlane {
 /// whose published member carries no port of its own — that host completed with the port the
 /// control plane publishes beside it, which is the address a client composes out of the two
 /// members it was handed.
-fn answered_authorities(host: &str, port: i32, published_port: Option<i32>) -> Vec<String> {
+///
+/// The socket's own address is the server's unconditionally: the core assigned it and nothing
+/// else can hold it. The COMPOSED address is only taken when nothing else answers there, or when
+/// what answers there is this very server: that port is the one a CALLER chose
+/// (`CreateDBClusterMessage$Port`) over the one interface the core binds, so recording it
+/// unconditionally would let a cluster created later take over the address a client was handed
+/// for an earlier one and be served the wrong cluster's documents. The cluster that holds it
+/// keeps it, and a cluster whose chosen port is already another's is still reached at its own
+/// socket's address, which every one of its endpoint members publishes.
+fn answered_authorities<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    served: Option<&Arc<dyn ::service_common::dialable_data_planes::DialablePlane>>,
+    host: &str,
+    port: i32,
+    published_port: Option<i32>,
+) -> Vec<String> {
     let authority = |port: i32| {
         u16::try_from(port)
             .ok()
             .map(|port| ::service_common::data_plane_addressing::host_port_authority(host, port))
     };
-    [
-        authority(port),
-        published_port.filter(|beside| *beside != port).and_then(authority),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+    let composed = published_port
+        .filter(|beside| *beside != port)
+        .and_then(authority)
+        .filter(|composed| is_free_for(engine, served, composed));
+    [authority(port), composed].into_iter().flatten().collect()
+}
+
+/// Whether the composed address `authority` is this server's to answer at: one no plane of this
+/// emulator holds, or one `served` itself already holds (the case a control plane that MOVED the
+/// port it publishes re-records, and the case a re-opened endpoint of the same resource takes
+/// back).
+fn is_free_for<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    served: Option<&Arc<dyn ::service_common::dialable_data_planes::DialablePlane>>,
+    authority: &str,
+) -> bool {
+    let Some(planes) = ::service_common::dialable_data_planes::DialablePlanes::of(engine) else {
+        return true;
+    };
+    let host = ::service_common::data_plane_addressing::host_only(authority);
+    let Some(port) = ::service_common::data_plane_addressing::addressed_port(Some(authority))
+        .and_then(|port| u16::try_from(port).ok())
+    else {
+        return true;
+    };
+    match planes.dialable(host, port) {
+        None => true,
+        Some(dialed) => served.is_some_and(|served| Arc::ptr_eq(&dialed.plane, served)),
+    }
 }
 
 /// The sockets this emulator has open for one KIND of resource, keyed by the resource each of
@@ -494,15 +537,17 @@ pub async fn open_endpoint_data_plane<Eng: Send + Sync + 'static>(
         host: host.clone(),
         port,
     };
-    // The addresses this one server answers at ([`answered_authorities`]): the socket's own,
-    // and — for an endpoint whose published member carries no port of its own — that host
-    // completed with the port the control plane publishes beside it.
-    let authorities = answered_authorities(&host, port, published_port);
     // The server as the register of in-process planes holds it, kept on the record so the
     // addresses it answers at can be re-recorded when the control plane moves the port it
     // publishes ([`ServedDataPlane::publishes_port`]).
     let served = in_process
         .then(|| ::service_common::dialable_data_planes::served_in_process(served, upgrader));
+    // The addresses this one server answers at ([`answered_authorities`]): the socket's own,
+    // and — for an endpoint whose published member carries no port of its own — that host
+    // completed with the port the control plane publishes beside it, where no other plane of
+    // this emulator is answering there already.
+    let authorities =
+        answered_authorities(engine, served.as_ref(), &host, port, published_port);
     let dialable = served.clone().and_then(|served| {
         ::service_common::dialable_data_planes::DialablePlanes::of(engine)
             .map(|planes| planes.opening(authorities, SIGNING_NAME, &served))
@@ -676,9 +721,28 @@ pub async fn serve_cluster<Eng: Send + Sync + 'static>(
         let resource_id = resource_id.clone();
         Arc::new(move || docdb_cluster_facts(&state, documents.as_ref(), &resource_id))
     };
+    // The READ path's own facts: the same cluster, read the same way, with no write taken —
+    // which is what the wire checks a writing command against
+    // ([`commands::EndpointFacts::is_writer`]).
+    let reader_facts: FactsSource = {
+        let state = state.clone();
+        let documents = documents.clone();
+        let resource_id = resource_id.clone();
+        Arc::new(move || EndpointFacts {
+            is_writer: false,
+            ..docdb_cluster_facts(&state, documents.as_ref(), &resource_id)
+        })
+    };
     let plane =
-        open_endpoint_data_plane(engine, facts, volume, encrypted, Some(published_port)).await?;
+        open_endpoint_data_plane(engine, facts, volume.clone(), encrypted, Some(published_port))
+            .await?;
+    // The second socket over the SAME cluster volume, which `ReaderEndpoint` publishes: it
+    // carries its own port, so no pair composed from the cluster's one `Port` names it and
+    // nothing is published beside it.
+    let reader_plane =
+        open_endpoint_data_plane(engine, reader_facts, volume, encrypted, None).await;
     let endpoint = plane.endpoint().clone();
+    let reader = reader_plane.as_ref().map(|plane| plane.endpoint().clone());
     let mut store = state.lock();
     // The record publishes what the socket answers on, so every later read of the cluster
     // reports the same host.
@@ -689,8 +753,22 @@ pub async fn serve_cluster<Eng: Send + Sync + 'static>(
     // cluster no record has.
     let cluster = store.clusters.get_mut(cluster_identifier)?;
     cluster.served_endpoint = Some(endpoint.clone());
+    cluster.served_reader_endpoint = reader;
     // Keyed by the resource id, which a rename does not move, so the socket of a renamed
     // cluster is still the socket that cluster's delete closes.
     store.cluster_data_planes.insert(&resource_id, plane);
+    match reader_plane {
+        Some(reader_plane) => {
+            store
+                .cluster_reader_data_planes
+                .insert(&resource_id, reader_plane);
+        }
+        // Nothing was opened for the read path, so nothing of a previous one is kept either:
+        // the record publishes no reader address of its own and the write path's host stands
+        // for both, exactly as it did before a second socket was opened at all.
+        None => {
+            store.cluster_reader_data_planes.close(&resource_id);
+        }
+    }
     Some(endpoint)
 }

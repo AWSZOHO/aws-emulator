@@ -711,9 +711,10 @@ impl DbClusterRecord {
 
     /// The ADDRESS a client dials this cluster's READ path at: the second listener opened over
     /// the same cluster volume where this emulator opened one
-    /// ([`Self::served_reader_endpoint`]), and otherwise the address its one plane is answered at
-    /// ([`Self::write_plane_address`]) — a document wire and a plane served as an AWS API answer
-    /// both paths at one address.
+    /// ([`Self::served_reader_endpoint`], filled for a cluster's own engine wire and for its
+    /// DOCUMENT wire alike), and otherwise the address its one plane is answered at
+    /// ([`Self::write_plane_address`]) — a plane served as an AWS API answers both paths at one
+    /// address.
     ///
     /// The read path's own PORT travels in this value where it is not the cluster's published one
     /// ([`Self::published_port`]): the two paths are two SOCKETS, the model carries ONE `Port` for

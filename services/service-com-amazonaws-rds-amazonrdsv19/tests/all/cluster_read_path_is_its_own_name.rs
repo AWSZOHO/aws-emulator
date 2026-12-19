@@ -12,14 +12,16 @@
 //! (`smithy_query(query="shape",shape="DBCluster")`).
 //!
 //! WHAT each member carries is decided by where the plane it fronts is ANSWERED. A cluster whose
-//! plane this emulator serves publishes the ADDRESS that plane is answered at in both members:
-//! an endpoint member is a value a client resolves and DIALS, so a second NAME for the read path
-//! would be a host this process does not answer on. The core binds every listener of a resource
-//! on ONE interface and gives each its own port, so the two members share that one address and
-//! the READ path's member carries the port of the second socket it is answered on — the model's
-//! one `Port` names the write path's socket, so a client composing it with the reader's host
-//! would open its session on the writer. A cluster this emulator serves NO plane for has no such
-//! address, and publishes the two names the CLUSTER mints from its own identifier instead,
+//! plane this emulator serves publishes the ADDRESS that plane is answered at: an endpoint member
+//! is a value a client resolves and DIALS, so a NAME for either path would be a host this process
+//! does not answer on. The two paths are two SOCKETS — the primary's, which takes writes, and the
+//! read-only one, whether the plane is the cluster's own engine wire or the document wire — and
+//! the core binds every listener of a resource on ONE interface and gives each its own port, so
+//! the two members share that one address and the READ path's member carries the port of the
+//! second socket it is answered on: the model's one `Port` names the write path's socket, so a
+//! client composing it with the reader's host would open its session on the writer. A cluster
+//! this emulator serves NO plane for has no such address, and publishes the two names the CLUSTER
+//! mints from its own identifier instead,
 //! `<DBClusterIdentifier>.cluster-<label>` and `<DBClusterIdentifier>.cluster-ro-<label>` over
 //! one shared suffix: the names AWS publishes for it, where the `cluster-`/`cluster-ro-` label
 //! is what tells the two paths apart.
@@ -62,10 +64,10 @@ enum Plane {
     /// A listener of the cluster's OWN, speaking the engine's native wire: the published pair
     /// resolves to it and a connection is accepted there.
     OwnListener,
-    /// A plane this emulator answers at an address of its own WITHOUT a listener for this
-    /// cluster's engine: the document wire, which the suite of its own dials
-    /// (`tests/all/docdb_document_plane.rs`). The published pair still resolves to this
-    /// machine.
+    /// A plane this emulator answers at an address of its own, whose sessions the suite of its
+    /// own dials (`tests/all/docdb_document_plane.rs`): the document wire, served on two sockets
+    /// of this machine's like every other plane of a cluster's. The published pair still
+    /// resolves to this machine.
     ServedHere,
     /// No plane of this emulator's at all: the pair keeps the published AWS form, which names
     /// no host of this process's.

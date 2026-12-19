@@ -548,8 +548,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateDBCluster<E
                 token.to_ascii_lowercase()
             ),
             // The address the cluster's own socket answers on, published below once this
-            // create has opened it (`docdb::serve_cluster`).
+            // create has opened it (`docdb::serve_cluster`), beside the READ-ONLY socket's.
             served_endpoint: None,
+            served_reader_endpoint: None,
             region,
             status: docdb::STATUS_CREATING.to_string(),
             available_at: Some(::std::time::Instant::now() + docdb::PROVISIONING_DELAY),

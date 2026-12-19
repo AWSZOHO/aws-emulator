@@ -15,6 +15,46 @@ Issue-Commit: 3521b8d1e32f31d855df90aaff6760991dc84f80
 
 # DocDB 2xx payloads omit the engine-version catalog and publish loopback cluster endpoints
 
+## Resolution
+
+Both reports of this issue are served by the Amazon RDS view of the shared `rds` front door: an SDK
+DocumentDB client signs `rds`, so the resolved routing key is `rds`
+(`services/service-com-amazonaws-rds-amazonrdsv19/src/service.rs`); the DocumentDB view's own
+projections, which the causes below name, answer a `docdb`-keyed request. The fix below changes
+BOTH views, so the two cannot disagree about a cluster's endpoints.
+
+* Cause 2 (the cluster's two endpoint members): FIXED for the rule a cluster's endpoints follow —
+  the two members front two different paths of the one cluster, so they are two different values and
+  each is the address the path it fronts is answered at. A cluster whose document wire this emulator
+  serves is now given a SECOND socket over the same cluster volume whose sessions take no write, and
+  `ReaderEndpoint` publishes that socket's authority while `Endpoint` keeps the primary's. A client
+  that reads the pair can now reach the read path separately, and a write sent to it is refused
+  `NotWritablePrimary` exactly as a write to a non-writing member is.
+  RESIDUAL, and the replay keys stay red on it: the recording's shaped assertion also wants a
+  per-cluster DNS NAME rather than an address of this machine's. No such name can be published —
+  the core's listener binds an ADDRESS and this process answers no name service
+  (`vendor/server/src/listeners.rs`; `cluster_data_plane.rs` states that giving every cluster an
+  address of its own "needs a core listener that takes an address or a port, and
+  vendor/server/src/listeners.rs takes neither") — and a minted name in the engine's DNS-zone shape
+  was itself filed as the defect of the previous sweep
+  (`20261201T082215Z-docdb-publishes-cluster-and-instance-endpoint-addresses-the.md`, verdict
+  `host_not_own`). The two sweeps therefore ask for mutually exclusive values; what is published is
+  the one a client of this emulator can actually open a session on.
+* Cause 1 (the engine-version catalog): DECLINED, and its replay key is still red, for the reason
+  the same key's earlier lineage records
+  (`20261205T232551Z-...`, `20261201T082215Z-docdb-published-reference-catalogs-serve-none-of-the.md`):
+  the report answers 200 with all eight published releases, oldest first, and every element the
+  replay discloses for the first record is served with the recorded value — verified again here over
+  the XML the Amazon RDS view serves for `Engine=docdb`, which carries `Engine`, `EngineVersion`,
+  `MajorEngineVersion`, `MinorEngineVersion`, `DBParameterGroupFamily`,
+  `DBEngineVersionDescription`, `SupportedCACertificateIdentifiers`,
+  `SupportsCertificateRotationWithoutRestart`, the engine-fixed `false` capability flags and the
+  five `ValidUpgradeTarget` entries with all nine of their own elements. The replay withholds every
+  other recorded value, so what still differs cannot be located from the evidence available, and
+  nothing about the call is refused.
+
+> _Note: the sections below are the issue as filed._
+
 > _Note: this issue was identified against the code base at commit `3521b8d1e32f31d855df90aaff6760991dc84f80`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

@@ -353,6 +353,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cluster's own endpoints, and of any member still held, is closed too: a port onto a
         // cluster that is gone would answer out of nothing.
         store.cluster_data_planes.close(&record.resource_id);
+        store.cluster_reader_data_planes.close(&record.resource_id);
         for member in &record.members {
             store
                 .instance_data_planes

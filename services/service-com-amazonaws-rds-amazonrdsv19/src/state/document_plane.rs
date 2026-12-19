@@ -7,12 +7,12 @@
 //! (`src/service.rs`): an AWS SDK DocumentDB client signs `rds`, so a `CreateDBCluster` /
 //! `CreateDBInstance` with `Engine: docdb` is served HERE, and the resource it creates is an
 //! Amazon DocumentDB cluster. `DBCluster$Endpoint` is "the connection endpoint for the primary
-//! instance of the DB cluster" and an instance's `Endpoint{Address,Port}` "the connection
-//! endpoint" — so, exactly as for the engines whose SQL wires this service serves
-//! ([`super::data_plane`]), such a cluster and each of its instances is given a socket of the
-//! EMULATOR's own and publishes the address that socket answers on: a name under Amazon
-//! DocumentDB's own DNS zone resolves to nothing on the machine this emulator runs on and would
-//! be no connection endpoint at all.
+//! instance of the DB cluster", `DBCluster$ReaderEndpoint` the load-balanced reader endpoint, and
+//! an instance's `Endpoint{Address,Port}` "the connection endpoint" — so, exactly as for the
+//! engines whose SQL wires this service serves ([`super::data_plane`]), such a cluster is given
+//! TWO sockets of the EMULATOR's own, one per path it publishes an endpoint for, and each of its
+//! instances one: a name under Amazon DocumentDB's own DNS zone resolves to nothing on the
+//! machine this emulator runs on and would be no connection endpoint at all.
 //!
 //! What answers there is the ONE implementation of that wire this tree has, which the Amazon
 //! DocumentDB control plane's own crate owns
@@ -33,6 +33,36 @@ use super::{ComAmazonawsRdsAmazonrdsv19State, DbInstanceRecord, RegionalKey, Ser
 /// One instance's document-wire socket, as the store holds it. Dropping it closes the port and
 /// severs every session on it.
 pub type DocumentPlane = document_wire::ServedDataPlane;
+
+/// A CLUSTER's document-wire sockets, as the store holds them: the socket the PRIMARY's path is
+/// answered on, which takes writes, and the READ-ONLY socket the cluster's reader endpoint is
+/// answered on. Dropping it closes both ports.
+///
+/// Two sockets because the cluster publishes two endpoints in front of two different paths —
+/// `DBCluster$Endpoint` is "the connection endpoint for the primary instance of the DB cluster"
+/// and `DBCluster$ReaderEndpoint` load-balances connections across the replicas, which serve
+/// reads only — so a client handed both can tell them apart and the session it opens on each is
+/// served as that path ([`document_wire::commands::EndpointFacts`]).
+#[derive(Debug)]
+pub struct ClusterDocumentPlane {
+    /// The primary's path: writes are taken here.
+    writer: DocumentPlane,
+    /// The read-only path, or `None` when the core could not bind a second socket for it, in
+    /// which case the cluster publishes the write path's address for both members.
+    reader: Option<DocumentPlane>,
+}
+
+impl ClusterDocumentPlane {
+    /// Re-record the address a client COMPOSES from the published host and the cluster's one
+    /// `Port`, for a control plane that MOVED that port.
+    ///
+    /// Only the WRITE path has such a composed address: the cluster's `Port` names its socket,
+    /// and the read path publishes its own socket's whole authority instead
+    /// ([`published_cluster_reader`]), so no pair a caller was handed names it.
+    pub fn publishes_port<Eng: Send + Sync + 'static>(&mut self, engine: &Eng, port: i32) {
+        self.writer.publishes_port(engine, port);
+    }
+}
 
 /// The address a document-wire socket answers on, as THIS service publishes one: the host the
 /// core bound the listener to and the port it assigned, read off the plane the DocumentDB
@@ -254,7 +284,7 @@ pub async fn open_cluster_document_plane<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &::engine::ServiceState<ComAmazonawsRdsAmazonrdsv19State>,
     record: &super::DbClusterRecord,
-) -> Option<DocumentPlane> {
+) -> Option<ClusterDocumentPlane> {
     if !engine_serves_the_document_wire(&record.engine) {
         return None;
     }
@@ -275,8 +305,31 @@ pub async fn open_cluster_document_plane<Eng: Send + Sync + 'static>(
         let resource_id = record.resource_id.clone();
         Arc::new(move || cluster_facts(&state, documents.as_ref(), &resource_id))
     };
-    document_wire::open_endpoint_data_plane(engine, facts, volume, encrypted, Some(record.port))
-        .await
+    // The READ path's facts are the same cluster's, read the same way, with no write taken:
+    // `is_writer` is what the wire checks a writing command against.
+    let reader_facts: document_wire::FactsSource = {
+        let state = state.clone();
+        let documents = documents.clone();
+        let resource_id = record.resource_id.clone();
+        Arc::new(move || document_wire::commands::EndpointFacts {
+            is_writer: false,
+            ..cluster_facts(&state, documents.as_ref(), &resource_id)
+        })
+    };
+    let writer = document_wire::open_endpoint_data_plane(
+        engine,
+        facts,
+        Arc::clone(&volume),
+        encrypted,
+        Some(record.port),
+    )
+    .await?;
+    // The second socket over the SAME cluster volume, which the reader endpoint publishes. It
+    // carries its own port, so nothing is published beside it for a client to compose.
+    let reader =
+        document_wire::open_endpoint_data_plane(engine, reader_facts, volume, encrypted, None)
+            .await;
+    Some(ClusterDocumentPlane { writer, reader })
 }
 
 /// The HOST a CLUSTER whose data plane is the document wire PUBLISHES for both of its
@@ -287,8 +340,24 @@ pub async fn open_cluster_document_plane<Eng: Send + Sync + 'static>(
 /// compose is recorded as an address this same server answers at
 /// ([`open_cluster_document_plane`]).
 #[must_use]
-pub fn published_cluster_host(plane: &DocumentPlane) -> String {
-    plane.endpoint().host.clone()
+pub fn published_cluster_host(plane: &ClusterDocumentPlane) -> String {
+    plane.writer.endpoint().host.clone()
+}
+
+/// The ADDRESS a CLUSTER whose data plane is the document wire publishes for its READER
+/// endpoint: the second socket of its plane, the one whose sessions take no write.
+///
+/// A whole `host`/`port` pair, unlike the write path's: the cluster's one `Port` member names
+/// the WRITE path's socket, so the read path's own port is what this value carries — a client
+/// that composed the published `Port` with this host would open its session on the primary and
+/// have its writes taken rather than refused
+/// ([`super::DbClusterRecord::reader_endpoint`]).
+///
+/// `None` for a cluster whose second socket the core could not bind, which publishes the write
+/// path's address for both members.
+#[must_use]
+pub fn published_cluster_reader(plane: &ClusterDocumentPlane) -> Option<ServedEndpoint> {
+    plane.reader.as_ref().map(published_address)
 }
 
 /// Record the credential a client of the cluster `resource_id`'s endpoints authenticates

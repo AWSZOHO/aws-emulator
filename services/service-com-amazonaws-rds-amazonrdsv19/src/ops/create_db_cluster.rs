@@ -1500,6 +1500,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::open_cluster_document_plane(&*self.engine, &state, &record).await;
         if let Some(plane) = &document_plane {
             record.served_document_host = Some(crate::state::published_cluster_host(plane));
+            // The READ path of such a cluster is its own socket over the same cluster volume,
+            // whose sessions take no write, so the reader endpoint publishes THAT address and
+            // the two endpoint members of one cluster are two different values
+            // ([`crate::state::published_cluster_reader`]).
+            record.served_reader_endpoint = crate::state::published_cluster_reader(plane);
         }
         // The two NAMES the cluster publishes for its endpoints are also addresses the planes
         // behind them answer at, so the pair a client composes from a published name and the

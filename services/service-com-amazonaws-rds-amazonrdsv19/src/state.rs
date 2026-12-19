@@ -346,8 +346,8 @@ pub mod data_plane;
 pub mod document_plane;
 pub use document_plane::{
     engine_serves_the_document_wire, forget_cluster_documents, open_cluster_document_plane,
-    open_document_plane, published_address, published_cluster_host, record_master_credential,
-    DocumentPlane,
+    open_document_plane, published_address, published_cluster_host, published_cluster_reader,
+    record_master_credential, ClusterDocumentPlane, DocumentPlane,
 };
 // The subnets a request NAMES, resolved against the service that owns them: a subnet's
 // Availability Zone is Amazon EC2's fact, and this is the one place this crate asks for it.
@@ -873,7 +873,7 @@ pub struct ComAmazonawsRdsAmazonrdsv19State {
     /// handle held here is what keeps the port open for exactly as long as the cluster, and an
     /// entry removed from here closes it. Bounded by the per-region cluster quota, because an
     /// entry exists only for a cluster this store holds.
-    pub cluster_document_planes: BTreeMap<RegionalKey, DocumentPlane>,
+    pub cluster_document_planes: BTreeMap<RegionalKey, ClusterDocumentPlane>,
     /// The CUSTOM endpoints of DB clusters by `(region, db_cluster_endpoint_key)` — the
     /// identifier folded as `DBClusterEndpointIdentifier` documents ("this parameter is
     /// stored as a lowercase string"). Ordered, so `DescribeDBClusterEndpoints` pages

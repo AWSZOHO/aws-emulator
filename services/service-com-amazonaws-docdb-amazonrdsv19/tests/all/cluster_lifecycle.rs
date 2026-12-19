@@ -490,11 +490,15 @@ async fn the_cluster_lifecycle_is_computed_from_persisted_state() {
         "case \"create\": the cluster endpoint must be an address this emulator answers on, \
          got {endpoint:?} in {created}"
     );
-    assert_eq!(
-        text(&created, "ReaderEndpoint"),
-        endpoint,
-        "case \"create\": the reader endpoint fronts the same plane, so it is published at the \
-         address that plane is answered at, got {created}"
+    let reader = text(&created, "ReaderEndpoint");
+    assert!(
+        reader != endpoint
+            && ::service_common::data_plane_addressing::host_only(&reader)
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|host| host.is_loopback()),
+        "case \"create\": the reader endpoint fronts the cluster's OTHER path, so it is \
+         published as the address that path is answered at and differs from the writer's, got \
+         {created}"
     );
     assert_eq!(
         count(&created, "DBClusterMember"),

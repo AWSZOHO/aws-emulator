@@ -530,11 +530,11 @@ fn assert_own_endpoint_interface(case: &str, which: &str, host: &str) {
 /// ([`assert_own_endpoint_host`]).
 ///
 /// Both members therefore name ONE interface — the core binds every listener of one resource on
-/// it — so the reader's HOST is the writer's address. Where the read path is a SECOND socket (a
-/// cluster's own engine wire, whose read-only listener the core gave a port of its own) the
-/// reader carries that port, because the cluster's one `Port` names the write path's socket
-/// ([`assert_own_endpoint_authority`]); where one socket answers both paths (a document wire, a
-/// plane served as an AWS API) the two members are the same address.
+/// it — so the reader's HOST is the writer's address, and the reader carries the PORT of the
+/// second socket the read path is answered on, because the cluster's one `Port` names the write
+/// path's socket ([`assert_own_endpoint_authority`]). Every plane this emulator answers for a
+/// cluster has such a second socket: its own engine wire's read-only listener, and the document
+/// wire's.
 ///
 /// `pub(crate)` so every suite that reads such a cluster's endpoints asserts the one rule rather
 /// than a copy of it. A cluster this emulator answers NO plane for publishes the names it mints
