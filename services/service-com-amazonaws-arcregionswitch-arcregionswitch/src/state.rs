@@ -1349,6 +1349,28 @@ impl StoredExecution {
             .position(|step| step.status.as_deref() == Some(STEP_NOT_STARTED))
     }
 
+    /// Whether the clock has not reached `step` yet, so an execution-level mode switch is
+    /// still free to re-point it.
+    fn step_not_reached(step: &StepState) -> bool {
+        step.status
+            .as_deref()
+            .is_none_or(|status| status == STEP_NOT_STARTED)
+    }
+
+    /// Whether re-pointing this execution, and every step the clock has not reached, at
+    /// `mode` would change anything.
+    ///
+    /// The execution's own mode does not answer that on its own: one step can have been
+    /// re-pointed by itself (`UpdatePlanExecutionStep`), which leaves a step the clock has
+    /// not reached pointed at a mode the execution is not running, and re-pointing it is
+    /// then exactly what the switch is for.
+    pub fn mode_switch_changes(&self, mode: &str) -> bool {
+        self.mode != mode
+            || self.step_states.iter().any(|step| {
+                Self::step_not_reached(step) && step.step_mode.as_deref() != Some(mode)
+            })
+    }
+
     /// The position of the step a call that names `name` is about.
     ///
     /// A step name stands for a POSITION, not for one step: `Step$name` is a plain string,
@@ -2218,7 +2240,11 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     ///   resume, so nothing changes.
     /// * [`ExecutionUpdate::SwitchMode`] re-points it, and every step the clock has NOT
     ///   reached, at the given [`ExecutionMode`][MODE_GRACEFUL]; a step already reached
-    ///   keeps the mode it ran in. One already running that mode has nothing to switch.
+    ///   keeps the mode it ran in. Only an execution whose own mode AND every step the
+    ///   clock has not reached are pointed there already has nothing to switch
+    ///   ([`StoredExecution::mode_switch_changes`]) — the execution's mode alone does not
+    ///   decide it, since [`StepUpdate::SwitchToUngraceful`] re-points ONE step without
+    ///   moving the execution.
     ///
     /// An action that changes nothing appends no event: nothing happened to record. A
     /// `comment` the request carries is what the execution reports from then on either
@@ -2276,11 +2302,11 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 self.schedule(key, Some(now + owed));
                 Some(EVENT_EXECUTION_STARTED)
             }
-            ExecutionUpdate::SwitchMode(mode) if execution.mode != mode => {
+            ExecutionUpdate::SwitchMode(mode) if execution.mode_switch_changes(mode) => {
                 if let Some(execution) = self.executions.get_mut(key) {
                     execution.mode = mode.to_string();
                     for step in &mut execution.step_states {
-                        if step.status.as_deref() == Some(STEP_NOT_STARTED) {
+                        if StoredExecution::step_not_reached(step) {
                             step.step_mode = Some(mode.to_string());
                         }
                     }
@@ -2291,8 +2317,8 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                     EVENT_BEHAVIOR_CHANGED_TO_GRACEFUL
                 })
             }
-            // The action asks for what the execution has already reached: it is admitted,
-            // and there is nothing for it to change.
+            // The action asks for what the execution is already pointed at throughout: it
+            // is admitted, and there is nothing for it to change.
             ExecutionUpdate::Pause | ExecutionUpdate::Resume | ExecutionUpdate::SwitchMode(_) => {
                 None
             }

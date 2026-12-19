@@ -832,6 +832,191 @@ async fn a_mode_switch_re_points_the_steps_the_clock_has_not_reached() {
     );
 }
 
+/// Call `UpdatePlanExecutionStep` with `switchToUngraceful` for one step, and return its
+/// status and body. `comment` is required on this request
+/// (`UpdatePlanExecutionStepRequest$comment`).
+async fn switch_step_to_ungraceful(
+    emulator: &Emulator,
+    plan_arn: &str,
+    execution_id: &str,
+    step_name: &str,
+) -> (u16, Value) {
+    emulator
+        .call(
+            "UpdatePlanExecutionStep",
+            &json!({
+                "planArn": plan_arn,
+                "executionId": execution_id,
+                "stepName": step_name,
+                "actionToTake": "switchToUngraceful",
+                "comment": "re-point this one step",
+            }),
+        )
+        .await
+}
+
+/// One row of the mode-switch table: where the execution starts, which steps the clock has
+/// NOT reached are re-pointed on their own before the execution-level switch, and what
+/// that switch should leave behind.
+struct ModeSwitch {
+    case: &'static str,
+    /// The `mode` `StartPlanExecution` starts the execution in.
+    started_in: &'static str,
+    /// The steps re-pointed by `UpdatePlanExecutionStep`/`switchToUngraceful` first — each
+    /// one a step the clock has not reached.
+    re_pointed: &'static [&'static str],
+    /// The `UpdatePlanExecutionAction` the case then asks the execution for.
+    action: &'static str,
+    /// The `mode` the execution should report afterwards.
+    mode: &'static str,
+    /// The `stepMode` of each step afterwards, in workflow order: the clock stopped at the
+    /// first, and has not reached the two behind it.
+    step_modes: [&'static str; 3],
+    /// The event the switch should append, or none when the execution and every step the
+    /// clock has not reached were pointed at the asked-for mode already, so the action had
+    /// nothing to change.
+    event: Option<&'static str>,
+}
+
+/// RULE 3, over the SET of ways a step the clock has not reached can be pointed somewhere
+/// else: a mode switch re-points the execution AND every step the clock has not reached,
+/// whatever each of them was pointed at when the call arrived; only when they are all
+/// pointed there already does the action change nothing and append no event.
+///
+/// The execution's own mode does not decide that: `UpdatePlanExecutionStep` re-points ONE
+/// step without moving it, so an execution can report one mode while a step the clock has
+/// not reached is set to run in the other.
+#[tokio::test]
+async fn a_mode_switch_re_points_every_unreached_step_whatever_it_was_pointed_at() {
+    let table = [
+        ModeSwitch {
+            case: "one unreached step re-pointed under an execution already graceful",
+            started_in: "graceful",
+            re_pointed: &["Confirm"],
+            action: "switchToGraceful",
+            mode: "graceful",
+            step_modes: ["graceful", "graceful", "graceful"],
+            event: Some("executionBehaviorChangedToGraceful"),
+        },
+        ModeSwitch {
+            case: "both unreached steps re-pointed under an execution already graceful",
+            started_in: "graceful",
+            re_pointed: &["Confirm", "Finish"],
+            action: "switchToGraceful",
+            mode: "graceful",
+            step_modes: ["graceful", "graceful", "graceful"],
+            event: Some("executionBehaviorChangedToGraceful"),
+        },
+        ModeSwitch {
+            case: "nothing diverges from the graceful mode the execution runs",
+            started_in: "graceful",
+            re_pointed: &[],
+            action: "switchToGraceful",
+            mode: "graceful",
+            step_modes: ["graceful", "graceful", "graceful"],
+            event: None,
+        },
+        ModeSwitch {
+            case: "the switch asks for the mode one unreached step was re-pointed at",
+            started_in: "graceful",
+            re_pointed: &["Confirm"],
+            action: "switchToUngraceful",
+            mode: "ungraceful",
+            step_modes: ["graceful", "ungraceful", "ungraceful"],
+            event: Some("executionBehaviorChangedToUngraceful"),
+        },
+        ModeSwitch {
+            case: "nothing diverges from the ungraceful mode the execution runs",
+            started_in: "ungraceful",
+            re_pointed: &["Confirm"],
+            action: "switchToUngraceful",
+            mode: "ungraceful",
+            step_modes: ["ungraceful", "ungraceful", "ungraceful"],
+            event: None,
+        },
+        ModeSwitch {
+            case: "an ungraceful execution switched back to graceful",
+            started_in: "ungraceful",
+            re_pointed: &[],
+            action: "switchToGraceful",
+            mode: "graceful",
+            step_modes: ["ungraceful", "graceful", "graceful"],
+            event: Some("executionBehaviorChangedToGraceful"),
+        },
+    ];
+
+    for row in table {
+        let case = row.case;
+        let emulator = Emulator::new();
+        let plan_arn = plan_with_steps(
+            &emulator,
+            case,
+            "unreached-step-mode",
+            vec![
+                approval_step("Approve", 60),
+                approval_step("Confirm", 60),
+                approval_step("Finish", 60),
+            ],
+        )
+        .await;
+        let execution_id = start_execution(&emulator, case, &plan_arn, row.started_in).await;
+
+        // The clock reaches the first step, which stops the workflow on its approval: the
+        // two behind it are the steps it has not reached.
+        emulator.settle_ahead(EXECUTION_START_SPAN);
+        let standing = execution_state(&emulator, case, &plan_arn, &execution_id).await;
+        assert_eq!(
+            standing, "pendingManualApproval",
+            "case {case:?}: the clock should have stopped at the first step, got {standing:?}"
+        );
+
+        for step_name in row.re_pointed {
+            let (status, body) =
+                switch_step_to_ungraceful(&emulator, &plan_arn, &execution_id, step_name).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: switching {step_name} expected 200, got {status} with {body}"
+            );
+        }
+
+        // Only what the execution-level switch itself appends is under test here, so the
+        // timeline the per-step calls left behind is where the comparison starts.
+        let before = event_types(&emulator, &plan_arn, &execution_id).await;
+
+        let (status, body) = update(&emulator, &plan_arn, &execution_id, row.action, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: {} expected 200, got {status} with {body}",
+            row.action
+        );
+
+        let switched = get_execution(&emulator, case, &plan_arn, &execution_id).await;
+        assert_eq!(
+            switched["mode"],
+            json!(row.mode),
+            "case {case:?}: expected mode {:?}, got {}",
+            row.mode,
+            switched["mode"]
+        );
+        let modes = step_modes(&switched);
+        assert_eq!(
+            modes,
+            row.step_modes.to_vec(),
+            "case {case:?}: expected step modes {:?}, got {modes:?}",
+            row.step_modes
+        );
+
+        let after = event_types(&emulator, &plan_arn, &execution_id).await;
+        let appended = after.get(before.len()..).unwrap_or_default().to_vec();
+        let expected: Vec<String> = row.event.into_iter().map(str::to_string).collect();
+        assert_eq!(
+            appended, expected,
+            "case {case:?}: expected the switch to append {expected:?}, got {appended:?} \
+             (whole timeline {after:?})"
+        );
+    }
+}
+
 /// RULE 5: an execution's event timeline has a ceiling, so a caller that keeps updating
 /// one execution cannot grow this process's memory without limit; at the ceiling the
 /// oldest event is dropped and the oldest one kept is unchained.
