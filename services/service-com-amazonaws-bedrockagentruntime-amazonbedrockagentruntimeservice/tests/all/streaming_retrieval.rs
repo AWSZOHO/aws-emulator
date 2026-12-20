@@ -136,13 +136,27 @@ pub(crate) async fn stream_post(
     path: &str,
     body: Value,
 ) -> StreamReply {
+    // The access key id names no STS session, so the caller is the account's own published
+    // credential, which every operation of this service allows.
+    stream_post_as(router, "AKIDTESTONLY", path, body).await
+}
+
+/// The same POST signed in the credential scope of `access_key_id`, which is where a service
+/// reads the caller's identity from — so a suite can call as a principal whose grants decide
+/// the answer.
+pub(crate) async fn stream_post_as(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
+    path: &str,
+    body: Value,
+) -> StreamReply {
     let request = http::Request::builder()
         .method("POST")
         .uri(path)
         .header(
             "authorization",
             format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDTESTONLY/20261021/{REGION}/bedrock/\
+                "AWS4-HMAC-SHA256 Credential={access_key_id}/20261021/{REGION}/bedrock/\
                  aws4_request, SignedHeaders=host, Signature=0000"
             ),
         )
@@ -785,18 +799,6 @@ async fn an_agentic_retrieval_leg_this_service_cannot_compute_is_refused() {
                 },
             }),
             "policyConfiguration",
-        ),
-        (
-            // A memory configuration the SERVICE admits (one that says what it reads from
-            // the memory it names) is still a memory this emulator holds none of.
-            "an AgentCore memory to retrieve from",
-            json!({
-                "memoryConfiguration": {
-                    "memoryId": "Memory-abcdefghij",
-                    "sessionBinding": { "actorId": "actor-1", "sessionId": "session-1" },
-                },
-            }),
-            "memoryConfiguration",
         ),
         (
             "a retrieval instruction to apply",

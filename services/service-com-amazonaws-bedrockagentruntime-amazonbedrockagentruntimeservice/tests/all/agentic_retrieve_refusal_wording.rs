@@ -143,8 +143,9 @@ async fn an_incomplete_memory_configuration_names_the_member_and_both_alternativ
         );
     }
 
-    // A configuration that DOES say what it reads is past this rule: it is refused for the
-    // memory resource this emulator holds none of, so the sentence above belongs to the
+    // A configuration that DOES say what it reads is past this rule: the memory it names is
+    // then resolved in the plane that owns one, and a memory the account does not hold is
+    // reported as the missing resource it is — so the sentence above belongs to the
     // incompleteness class rather than to every memory configuration.
     let case = "a memory configuration naming the session to continue";
     let reply = plane
@@ -158,16 +159,21 @@ async fn an_incomplete_memory_configuration_names_the_member_and_both_alternativ
         .await;
     assert_eq!(
         reply.status,
-        400,
-        "case {case:?}: expected 400, got {} {:?}",
+        404,
+        "case {case:?}: expected 404, got {} {:?}",
         reply.status,
         String::from_utf8_lossy(&reply.body)
     );
-    assert_ne!(
+    assert_eq!(
+        reply.error_code(case),
+        "ResourceNotFoundException",
+        "case {case:?}: expected the modelled ResourceNotFoundException, got {:?}",
+        reply.message(case)
+    );
+    assert_eq!(
         reply.message(case),
-        MEMORY_SENTENCE,
-        "case {case:?}: a configuration that says what it reads is not refused for saying \
-         nothing, got {:?}",
+        "Memory not found: absentMemory-9f8e7d6c5b",
+        "case {case:?}: expected the sentence naming the memory that did not resolve, got {:?}",
         reply.message(case)
     );
 }

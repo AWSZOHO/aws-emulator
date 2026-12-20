@@ -198,18 +198,62 @@ pub struct AgenticRetrieveMemorySessionBinding {
     pub session_id: String,
 }
 
-/// One long-term memory namespace such a configuration retrieves from, declared for its
-/// PRESENCE: this emulator holds no AgentCore memory, so the filters one would narrow a
-/// memory retrieval by are never read.
+/// One long-term memory namespace such a configuration retrieves from, with the metadata
+/// expressions it narrows that read by: the whole leg is served, so every member of it is
+/// declared — a member the schema dropped would be a narrowing the caller asked for and the
+/// retrieval ignored.
 #[smithy_macros::smithy(
-    shape = "com.amazonaws.bedrockagentruntime#AgenticRetrieveMemoryRetrievalConfig",
-    unsupported = ["metadataFilters"]
+    shape = "com.amazonaws.bedrockagentruntime#AgenticRetrieveMemoryRetrievalConfig"
 )]
 #[derive(Debug, Clone, Default)]
 pub struct AgenticRetrieveMemoryRetrievalConfig {
     pub namespace: Option<String>,
     pub namespace_path: Option<String>,
     pub strategy_id: Option<String>,
+    pub metadata_filters: Option<Vec<AgenticRetrieveMemoryMetadataFilter>>,
+}
+
+/// One metadata filter expression of such a read: the key it evaluates, the relationship it
+/// states and the value it compares against (absent for the two operators that take none).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.bedrockagentruntime#AgenticRetrieveMemoryMetadataFilter"
+)]
+#[derive(Debug, Clone)]
+pub struct AgenticRetrieveMemoryMetadataFilter {
+    pub left: AgenticRetrieveMemoryMetadataFilterLeft,
+    pub operator: String,
+    pub right: Option<AgenticRetrieveMemoryMetadataFilterRight>,
+}
+
+/// The left operand of one such expression: the metadata key it evaluates.
+#[smithy_macros::smithy(
+    union_for = "com.amazonaws.bedrockagentruntime#AgenticRetrieveMemoryMetadataFilterLeft"
+)]
+#[derive(Debug, Clone)]
+pub enum AgenticRetrieveMemoryMetadataFilterLeft {
+    metadataKey(String),
+}
+
+/// The right operand of one such expression: the value the key is compared against.
+#[smithy_macros::smithy(
+    union_for = "com.amazonaws.bedrockagentruntime#AgenticRetrieveMemoryMetadataFilterRight"
+)]
+#[derive(Debug, Clone)]
+pub enum AgenticRetrieveMemoryMetadataFilterRight {
+    metadataValue(AgenticRetrieveMemoryMetadataValue),
+}
+
+/// One such value, in each form the model admits.
+#[smithy_macros::smithy(
+    union_for = "com.amazonaws.bedrockagentruntime#AgenticRetrieveMemoryMetadataValue"
+)]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum AgenticRetrieveMemoryMetadataValue {
+    stringValue(String),
+    numberValue(f64),
+    stringListValue(Vec<String>),
+    dateTimeValue(::aws_smithy_types::DateTime),
 }
 
 /// The retrieval instruction a request applies.
@@ -330,16 +374,31 @@ pub struct AgenticRetrieveFailure {
     pub message: String,
 }
 
-/// One action a step took. Only the retrieve leg is declared: this service expands no full
-/// document, reads no AgentCore memory and runs no agent-generated code, so no step of it
-/// takes an action of any other kind.
+/// One action a step took. The two legs a step of this service never takes are unsupported:
+/// this service expands no full document and runs no agent-generated code, so no step of it
+/// takes an action of either kind.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.bedrockagentruntime#AgenticRetrieveAction",
-    unsupported = ["fullDocumentExpansion", "memoryRetrieve", "codeExecution"]
+    unsupported = ["fullDocumentExpansion", "codeExecution"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct AgenticRetrieveAction {
     pub retrieve: Option<AgenticRetrieveActionDetails>,
+    pub memory_retrieve: Option<AgenticRetrieveMemoryRetrieveDetails>,
+}
+
+/// What one LONG-TERM memory retrieval the agent chose to perform read: the query it ran,
+/// the memory it ran it against, and the scope of that read.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.bedrockagentruntime#AgenticRetrieveMemoryRetrieveDetails"
+)]
+#[derive(Debug, Clone, Default)]
+pub struct AgenticRetrieveMemoryRetrieveDetails {
+    pub input_query: AgenticRetrieveMessageContent,
+    pub memory_id: String,
+    pub namespace: Option<String>,
+    pub namespace_path: Option<String>,
+    pub strategy_id: Option<String>,
 }
 
 /// What one retrieve action read: the query it ran and the retrievers it ran it against.

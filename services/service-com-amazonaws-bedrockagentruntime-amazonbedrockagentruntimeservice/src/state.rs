@@ -50,6 +50,9 @@
 /// See the module docs: what an agent alias's memory holds, and how the two memory
 /// operations resolve the alias they address.
 pub mod agent_memory;
+/// See the module docs: the AgentCore memory an agentic retrieval restores a session from,
+/// retrieves long-term records of, and persists its turn to.
+pub mod agentcore_memory;
 /// See the module docs: the agent alias an invocation reaches, what its response stream
 /// says, and the summary it leaves in that alias's memory.
 pub mod agent_invocation;
@@ -821,16 +824,39 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     operation: &str,
     resource: &str,
 ) -> Result<(), AccessDeniedException> {
+    authorize_action(
+        engine,
+        ctx,
+        &format!("{ACTION_PREFIX}:{operation}"),
+        resource,
+    )
+}
+
+/// Authorize this request to perform `action` on `resource`, where `action` is the WHOLE
+/// IAM action — the service prefix included.
+///
+/// The decision [`authorize`] takes, for a call that performs an action of ANOTHER service
+/// on that service's resource: an agentic retrieval bound to an AgentCore memory session
+/// reads and writes that session through AgentCore's own actions, so what decides whether it
+/// may is a statement about `bedrock-agentcore:<Operation>` on the memory container
+/// (`crate::state::agentcore_memory`). Everything else — who the caller is, which documents
+/// are in force on it, how the refusal is worded — is the same for both, so there is one
+/// decision here and not two.
+pub fn authorize_action<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    action: &str,
+    resource: &str,
+) -> Result<(), AccessDeniedException> {
     use ::service_common::iam_authorization as iam;
 
-    let action = format!("{ACTION_PREFIX}:{operation}");
     let caller = caller(engine, ctx);
     if caller.unbounded {
         return Ok(());
     }
     // A session carries no resource-based policy, so the identity-based decision is the
     // whole one and `NotStated` is IAM's implicit deny.
-    let request = iam::Request::new(&action, resource, &[]);
+    let request = iam::Request::new(action, resource, &[]);
     let identity = iam::identity_decision(&caller.documents, &request);
     if iam::is_allowed(identity, iam::Decision::NotStated) {
         return Ok(());

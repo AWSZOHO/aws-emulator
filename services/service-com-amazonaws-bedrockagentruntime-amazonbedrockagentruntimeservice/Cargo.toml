@@ -28,6 +28,13 @@ service-com-amazonaws-kms-trentservice = { workspace = true }
 # them: `GetDocumentContent` reports the content type and the length of the one it hands a
 # caller a URL for. Read-only.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# The two Amazon Bedrock AgentCore planes a `memoryConfiguration` of an agentic retrieval
+# names: the CONTROL plane owns the memory resource (its existence and its status), and the
+# DATA plane owns the events of its sessions and the long-term records its extraction
+# derived, which is where a retrieval restores a session from and where the turn it persists
+# is written (`state::agentcore_memory`). Only their `state` accessors are used.
+service-com-amazonaws-bedrockagentcore-amazonbedrockagentcore = { workspace = true }
+service-com-amazonaws-bedrockagentcorecontrol-amazonbedrockagentcorecontrol = { workspace = true }
 # The base-model catalogue a prompt optimization resolves its `targetModelId` against, and
 # the one sentence this emulator answers an inference surface with, from the Bedrock
 # Runtime data plane that owns both. Read-only: this service writes no part of it.

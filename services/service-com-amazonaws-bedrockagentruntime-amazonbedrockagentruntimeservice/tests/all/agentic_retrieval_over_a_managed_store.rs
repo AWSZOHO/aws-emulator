@@ -612,23 +612,58 @@ async fn a_request_past_the_iteration_ceiling_is_refused() {
 
 /// RULE: a memory configuration says WHAT the retrieval reads from the memory it names —
 /// either the session whose history is restored or the long-term namespaces the agent may
-/// retrieve from — so one that says neither is refused for that rule, whatever this emulator
-/// holds, while one that does say it is refused for the memory this emulator holds none of.
+/// retrieve from — so one that says neither is refused for that rule, whatever the AgentCore
+/// planes hold, while one that does say it is resolved against those planes and a memory the
+/// account does not hold is reported as the missing resource it is.
 #[tokio::test]
 async fn a_memory_configuration_has_to_say_what_it_reads() {
     let managed = Managed::new("agentic-memory").await;
 
-    // (case, the memoryConfiguration the request carries, the whole sentence the refusal
-    // states when the service's own rule decides it, or the member an unservable leg's
-    // refusal names)
-    let rows: Vec<(&str, Value, &str)> = vec![
+    // (case, the memoryConfiguration the request carries, the status the refusal answers,
+    // the error class it answers under, the whole sentence it states)
+    let rows: Vec<(&str, Value, u16, &str, &str)> = vec![
         (
             "a memory configuration naming neither leg",
             json!({ "memoryId": "Memory-abcdefghij" }),
+            400,
+            "ValidationException",
             // The sentence this error class is worded with on the wire, naming the member
             // and both alternatives.
             "memoryConfiguration must include at least one of sessionBinding (short-term \
              memory) or retrievalConfigs (long-term memory).",
+        ),
+        (
+            "a long-term configuration naming no namespace at all",
+            json!({
+                "memoryId": "Memory-abcdefghij",
+                "retrievalConfigs": [{ "strategyId": "strategy-1" }],
+            }),
+            400,
+            "ValidationException",
+            "memoryConfiguration.retrievalConfigs entries must specify either namespace or \
+             namespacePath.",
+        ),
+        (
+            // Six expressions, one past the bound the plane that evaluates them states: the
+            // work a read does is its expressions times the container's records, so the count
+            // is bounded before anything is resolved.
+            "a long-term configuration narrowing by more expressions than are evaluated",
+            json!({
+                "memoryId": "Memory-abcdefghij",
+                "retrievalConfigs": [{
+                    "namespace": "support/tickets",
+                    "metadataFilters": (1..=6)
+                        .map(|index| json!({
+                            "left": { "metadataKey": format!("key-{index}") },
+                            "operator": "EXISTS",
+                        }))
+                        .collect::<Vec<Value>>(),
+                }],
+            }),
+            400,
+            "ValidationException",
+            "memoryConfiguration.retrievalConfigs entries carry at most 5 metadataFilters \
+             expressions; got 6.",
         ),
         (
             "a memory configuration naming the session to continue",
@@ -636,7 +671,9 @@ async fn a_memory_configuration_has_to_say_what_it_reads() {
                 "memoryId": "Memory-abcdefghij",
                 "sessionBinding": { "actorId": "actor-1", "sessionId": "session-1" },
             }),
-            "memoryConfiguration",
+            404,
+            "ResourceNotFoundException",
+            "Memory not found: Memory-abcdefghij",
         ),
         (
             "a memory configuration naming a long-term namespace to read",
@@ -644,11 +681,13 @@ async fn a_memory_configuration_has_to_say_what_it_reads() {
                 "memoryId": "Memory-abcdefghij",
                 "retrievalConfigs": [{ "namespace": "support/tickets" }],
             }),
-            "memoryConfiguration",
+            404,
+            "ResourceNotFoundException",
+            "Memory not found: Memory-abcdefghij",
         ),
     ];
 
-    for (case, memory, stated) in rows {
+    for (case, memory, status, class, stated) in rows {
         let reply = managed
             .agentic(agentic_request(
                 QUERY,
@@ -658,20 +697,21 @@ async fn a_memory_configuration_has_to_say_what_it_reads() {
             .await;
         assert_eq!(
             reply.status,
-            400,
-            "case {case:?}: expected 400, got {} {:?}",
+            status,
+            "case {case:?}: expected {status}, got {} {:?}",
             reply.status,
             String::from_utf8_lossy(&reply.body)
         );
         assert_eq!(
             reply.error_code(case),
-            "ValidationException",
-            "case {case:?}: expected the modelled ValidationException, got {:?}",
+            class,
+            "case {case:?}: expected the modelled {class}, got {:?}",
             reply.message(case)
         );
-        assert!(
-            reply.message(case).contains(stated),
-            "case {case:?}: the refusal must state {stated:?}, got {:?}",
+        assert_eq!(
+            reply.message(case),
+            stated,
+            "case {case:?}: expected {stated:?}, got {:?}",
             reply.message(case)
         );
     }

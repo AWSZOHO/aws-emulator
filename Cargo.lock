@@ -12869,6 +12869,8 @@ dependencies = [
  "rust-stemmers",
  "serde_json",
  "service-com-amazonaws-bedrockagent-amazonbedrockagentbuildtimelambda",
+ "service-com-amazonaws-bedrockagentcore-amazonbedrockagentcore",
+ "service-com-amazonaws-bedrockagentcorecontrol-amazonbedrockagentcorecontrol",
  "service-com-amazonaws-bedrockruntime-amazonbedrockfrontendservice",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-kms-trentservice",
