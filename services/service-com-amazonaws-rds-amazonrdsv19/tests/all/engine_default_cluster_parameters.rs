@@ -122,9 +122,21 @@ fn names_no_published_domain(name: &str) -> bool {
 
 /// The cluster entries the published list bounds by NOTHING although their value is no role
 /// ARN: the Aurora MySQL ceiling on outstanding Fast Online DDL operations, which the list
-/// publishes with neither a range nor a default of its own. The NAMED exceptions, not a licence
-/// to omit a domain.
-const NO_PUBLISHED_DOMAIN: [&str; 1] = ["aurora_max_alter_table_log_entries"];
+/// publishes with neither a range nor a default of its own, and the graph engine's entries whose
+/// value is a document a caller writes (its autoscaling configuration and its lab-mode feature
+/// list), a resource it names (its inference endpoint), a switch the list publishes per DB
+/// instance class (its two caches) or a millisecond threshold the list publishes with a default
+/// and no range (its slow-query threshold). The NAMED exceptions, not a licence to omit a
+/// domain.
+const NO_PUBLISHED_DOMAIN: [&str; 7] = [
+    "aurora_max_alter_table_log_entries",
+    "neptune_autoscaling_config",
+    "neptune_lab_mode",
+    "neptune_lookup_cache",
+    "neptune_ml_endpoint",
+    "neptune_result_cache",
+    "neptune_slow_query_log_threshold",
+];
 
 /// Whether the cluster parameter `name` is one whose value is an IAM ROLE ARN — the
 /// `aurora_`/`aws_default_` parameters a cluster's Amazon S3 and machine-learning

@@ -171,7 +171,30 @@ type Published = (
 /// Source: the "DB cluster parameter group parameters" section of the Amazon Neptune User
 /// Guide, which is the catalog `src/ops/describe_engine_default_cluster_parameters.rs`
 /// publishes. `neptune_streams_expiry_days` is an entry the issue cited nothing about.
+///
+/// The graph engine's list is CLOSED — the service defines it, so the catalog is the whole of
+/// it rather than a sample — which is why every entry of the guide's table is a row here and
+/// why a name outside the table is refused as no parameter of the family. A setting the guide
+/// bounds by no published domain (a configuration document, an endpoint, a role ARN, a feature
+/// list, a cache whose default is per DB instance class) reports no `AllowedValues` and no
+/// `ParameterValue`, which the empty columns below stand for.
 const GRAPH_CLUSTER_PARAMETERS: &[Published] = &[
+    (
+        "neptune_autoscaling_config",
+        "dynamic",
+        "string",
+        "",
+        "",
+        "Autoscaling configuration for the read replicas of the cluster",
+    ),
+    (
+        "neptune_dfe_query_engine",
+        "static",
+        "string",
+        "viaQueryHint,enabled",
+        "viaQueryHint",
+        "Toggle DFE query engine",
+    ),
     (
         "neptune_enable_audit_log",
         "static",
@@ -187,6 +210,54 @@ const GRAPH_CLUSTER_PARAMETERS: &[Published] = &[
         "disabled,info,debug",
         "disabled",
         "Enable Slow query logs for Neptune",
+    ),
+    (
+        "neptune_lab_mode",
+        "static",
+        "string",
+        "",
+        "",
+        "Toggle Neptune lab mode features",
+    ),
+    (
+        "neptune_lookup_cache",
+        "static",
+        "string",
+        "",
+        "",
+        "Enable or disable the Neptune lookup cache",
+    ),
+    (
+        "neptune_ml_endpoint",
+        "dynamic",
+        "string",
+        "",
+        "",
+        "Neptune ML inference endpoint",
+    ),
+    (
+        "neptune_ml_iam_role",
+        "dynamic",
+        "string",
+        "",
+        "",
+        "IAM role ARN used for integration with Neptune ML",
+    ),
+    (
+        "neptune_result_cache",
+        "static",
+        "string",
+        "",
+        "",
+        "Enable or disable caching of query results",
+    ),
+    (
+        "neptune_slow_query_log_threshold",
+        "dynamic",
+        "integer",
+        "",
+        "5000",
+        "Slow query log threshold in milliseconds",
     ),
     (
         "neptune_streams",

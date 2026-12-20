@@ -64,11 +64,17 @@ pub(crate) const DATA_TYPES: [&str; 4] = ["boolean", "float", "integer", "string
 /// the managed service, so the published list states none for them either; the Aurora MySQL
 /// cluster-level ceiling on outstanding Fast Online DDL operations is published with no default
 /// of its own in the same way, and the session character sets are settled per CONNECTION rather
-/// than by a value the published list pins. Every other
+/// than by a value the published list pins.
+///
+/// The graph engine's cluster list carries five such entries: its autoscaling configuration and
+/// its lab-mode feature list are documents a caller writes and the engine runs without until
+/// one is written, the inference endpoint names a resource the engine has no default for, and
+/// the two caches are published as on or off per DB INSTANCE CLASS rather than at one value for
+/// the engine, so the published list pins no value for any of them. Every other
 /// published parameter must report the value its engine runs with — or, where the managed
 /// service supplies that value, the value it supplies ([`SERVICE_SUPPLIED_PARAMETERS`]); these
 /// are the NAMED exceptions, not a licence to omit one.
-pub(crate) const NO_PUBLISHED_VALUE: [&str; 12] = [
+pub(crate) const NO_PUBLISHED_VALUE: [&str; 17] = [
     "aurora_max_alter_table_log_entries",
     "auto_increment_increment",
     "auto_increment_offset",
@@ -81,6 +87,11 @@ pub(crate) const NO_PUBLISHED_VALUE: [&str; 12] = [
     "completion_type",
     "concurrent_insert",
     "host_cache_size",
+    "neptune_autoscaling_config",
+    "neptune_lab_mode",
+    "neptune_lookup_cache",
+    "neptune_ml_endpoint",
+    "neptune_result_cache",
 ];
 
 /// The published parameters the list carries no SENTENCE for, and which therefore report an

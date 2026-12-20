@@ -623,14 +623,19 @@ async fn published_range(
         "case {:?}: {}({}) must answer 200, got {status_code} {body}",
         case.case, case.defaults_describe, case.family
     );
-    let allowed = xml_texts(&body, "ParameterName")
-        .into_iter()
-        .zip(xml_texts(&body, "AllowedValues"))
-        .find(|(name, _)| name == case.parameter)
-        .map(|(_, allowed)| allowed)
+    // Read PER `<Parameter>` element rather than by zipping two flat member lists: a published
+    // catalog carries entries the engine bounds by nothing, which report no `AllowedValues` at
+    // all, so position in one list is not position in the other.
+    let allowed = body
+        .split("<Parameter>")
+        .find(|entry| {
+            xml_text(entry, "ParameterName").as_deref() == Some(case.parameter)
+        })
+        .and_then(|entry| xml_text(entry, "AllowedValues"))
         .unwrap_or_else(|| {
             panic!(
-                "case {:?}: {} must publish {}, got {body}",
+                "case {:?}: {} must publish {} with the range it bounds the value by, got \
+                 {body}",
                 case.case, case.family, case.parameter
             )
         });
