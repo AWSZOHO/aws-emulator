@@ -36,6 +36,13 @@ use crate::ops::types::{
 /// silent. Used by [`DataAutomationProjectRecord::to_project`].
 pub mod project_configuration;
 
+/// The references a project's configuration carries — the blueprints and the Data
+/// Automation libraries it names — and what a write that would persist one answers when it
+/// resolves to nothing. Used by `CreateDataAutomationProject` and
+/// `UpdateDataAutomationProject`, and by the listing filters that narrow on those same
+/// references.
+pub mod project_references;
+
 /// Which ARN addresses a taggable resource of this service, where that resource's tags
 /// live in this store, and how a tagging call changes them. Used by the `TagResource`,
 /// `UntagResource` and `ListTagsForResource` handlers.
@@ -546,25 +553,13 @@ impl DataAutomationProjectRecord {
     /// This is what a listing's blueprint filter narrows on — a project "uses" a
     /// blueprint exactly when its stored configuration references it.
     pub fn blueprint_references(&self) -> impl Iterator<Item = &BlueprintItem> {
-        let custom = self.custom_output_configuration.as_ref();
-        let direct = custom.and_then(|c| c.blueprints.as_ref());
-        let fallback = custom
-            .and_then(|c| c.document.as_ref())
-            .and_then(|d| d.fallback_blueprints.as_ref());
-        direct
-            .into_iter()
-            .flatten()
-            .chain(fallback.into_iter().flatten())
+        project_references::blueprint_references(self.custom_output_configuration.as_ref())
     }
 
     /// Every Data Automation library reference this project's configuration carries.
     /// This is what a listing's library filter narrows on.
     pub fn library_references(&self) -> impl Iterator<Item = &DataAutomationLibraryItem> {
-        self.data_automation_library_configuration
-            .as_ref()
-            .and_then(|config| config.libraries.as_ref())
-            .into_iter()
-            .flatten()
+        project_references::library_references(self.data_automation_library_configuration.as_ref())
     }
 }
 

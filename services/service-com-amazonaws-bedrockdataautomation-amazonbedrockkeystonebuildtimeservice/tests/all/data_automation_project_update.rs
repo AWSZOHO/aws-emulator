@@ -121,8 +121,13 @@ async fn read_back(router: &MultiServiceRouter, arn: &str, case: &str) -> Value 
 /// (`^arn:aws(|-cn|-us-gov):bedrock:[a-zA-Z0-9-]*:(aws|[0-9]{12}):blueprint/(bedrock-data-automation-public-[a-zA-Z0-9-_]{1,30}|[a-zA-Z0-9-]{12,36})$`,
 /// source: `smithy_query(shape="BlueprintItem")`), so a `customOutputConfiguration`
 /// row is accepted by the modelled constraints.
+///
+/// Its account field is AWS's OWN (`aws`, which the pattern admits beside a 12-digit
+/// account), so it names the managed catalog this store holds none of: a write RESOLVES
+/// every blueprint reference its configuration carries, and this store's silence about an
+/// AWS-owned blueprint is no evidence that it names nothing.
 const PUBLIC_BLUEPRINT_ARN: &str =
-    "arn:aws:bedrock:us-east-1:000000000000:blueprint/bedrock-data-automation-public-invoice";
+    "arn:aws:bedrock:us-east-1:aws:blueprint/bedrock-data-automation-public-invoice";
 
 /// One update request, as the members that make the rows differ.
 struct UpdateCase {

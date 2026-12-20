@@ -98,8 +98,12 @@ fn project_uri(arn: &str) -> String {
 /// A blueprint ARN inside the modelled `BlueprintArn` pattern (source:
 /// `smithy_query(shape="BlueprintArn")`), so a write row may carry a well-formed
 /// `customOutputConfiguration` without breaking a constraint before the lookup runs.
+///
+/// Its account field is AWS's own, so the reference also RESOLVES: this store holds no
+/// catalog of AWS-owned blueprints, so its silence about one is no evidence that the
+/// reference names nothing.
 const PUBLIC_BLUEPRINT_ARN: &str =
-    "arn:aws:bedrock:us-east-1:000000000000:blueprint/bedrock-data-automation-public-invoice";
+    "arn:aws:bedrock:us-east-1:aws:blueprint/bedrock-data-automation-public-invoice";
 
 /// ARNs that satisfy the modelled `DataAutomationProjectArn` pattern
 /// `^arn:aws(|-cn|-us-gov):bedrock:[a-zA-Z0-9-]*:(aws|[0-9]{12}):data-automation-project/[a-zA-Z0-9-]{12,36}$`

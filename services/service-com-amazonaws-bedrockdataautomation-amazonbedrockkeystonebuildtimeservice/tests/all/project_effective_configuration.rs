@@ -48,13 +48,13 @@ const REGION: &str = "us-east-1";
 /// A blueprint ARN inside the modelled `BlueprintArn` pattern (source:
 /// `smithy_query(shape="BlueprintItem")`), so a `customOutputConfiguration` row is
 /// accepted by the modelled constraints.
+///
+/// Its account field is AWS's OWN (`aws`, which the pattern admits beside a 12-digit
+/// account), so the reference also RESOLVES: a create resolves every blueprint reference
+/// its configuration carries, and this store holds no catalog of AWS-owned blueprints, so
+/// its silence about one is no evidence that the reference names nothing.
 const PUBLIC_BLUEPRINT_ARN: &str =
-    "arn:aws:bedrock:us-east-1:000000000000:blueprint/bedrock-data-automation-public-invoice";
-
-/// A library ARN inside the modelled `DataAutomationLibraryArn` pattern (source:
-/// `smithy_query(shape="DataAutomationLibraryItem")`).
-const LIBRARY_ARN: &str =
-    "arn:aws:bedrock:us-east-1:000000000000:data-automation-library/library000001";
+    "arn:aws:bedrock:us-east-1:aws:blueprint/bedrock-data-automation-public-invoice";
 
 /// A SigV4 `Authorization` header for this service's signing name (`bedrock`, per
 /// `OPERATIONS.md`).
@@ -107,6 +107,24 @@ async fn call(router: &MultiServiceRouter, method: &str, uri: &str, body: &Value
 /// `{method: PUT, uri: /data-automation-projects/, code: 201}`.
 async fn create_project(router: &MultiServiceRouter, body: &Value) -> (u16, Value) {
     call(router, "PUT", "/data-automation-projects/", body).await
+}
+
+/// `CreateDataAutomationLibrary` -> the `libraryArn` it minted, so the row that binds a
+/// library names one this store really holds: a create RESOLVES every library reference
+/// its configuration carries.
+async fn create_library(router: &MultiServiceRouter, name: &str) -> String {
+    let (status, payload) = call(
+        router,
+        "PUT",
+        "/data-automation-libraries/",
+        &json!({ "libraryName": name }),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case {name:?}: expected CreateDataAutomationLibrary 201, got {status} with {payload:?}"
+    );
+    string_at(&payload, "libraryArn", name)
 }
 
 /// The `project` structure a successful `GetDataAutomationProject` carries.
@@ -232,7 +250,7 @@ struct ConfigurationCase {
 /// `["AUDIO_CONTENT_MODERATION", "TOPIC_CONTENT_MODERATION", "TRANSCRIPT"]` and
 /// `smithy_query(shape="State")` -> `["DISABLED", "ENABLED"]` — and every row names a
 /// value the recorded case did not.
-fn configuration_cases() -> Vec<ConfigurationCase> {
+fn configuration_cases(library_arn: &str) -> Vec<ConfigurationCase> {
     vec![
         ConfigurationCase {
             case: "silent about everything",
@@ -327,7 +345,7 @@ fn configuration_cases() -> Vec<ConfigurationCase> {
             })),
             override_configuration: None,
             library_configuration: Some(json!({
-                "libraries": [ { "libraryArn": LIBRARY_ARN } ]
+                "libraries": [ { "libraryArn": library_arn } ]
             })),
         },
         ConfigurationCase {
@@ -385,7 +403,8 @@ impl ConfigurationCase {
 async fn a_project_read_reports_the_effective_configuration() {
     let (router, engine) = emulator_with_engine();
 
-    for (index, spec) in configuration_cases().into_iter().enumerate() {
+    let library = create_library(&router, "effective_configuration_library").await;
+    for (index, spec) in configuration_cases(&library).into_iter().enumerate() {
         let case = spec.case;
         let (status, created) = create_project(&router, &spec.body(index)).await;
         assert_eq!(

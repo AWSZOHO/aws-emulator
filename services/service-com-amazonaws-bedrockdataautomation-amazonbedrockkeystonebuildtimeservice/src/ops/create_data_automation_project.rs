@@ -228,6 +228,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let (kms_key_id, kms_encryption_context) =
             crate::state::encryption_members(input.encryption_configuration);
+
+        // The configuration this create would persist REFERENCES other resources of this
+        // service — the blueprints its custom output configuration names and the Data
+        // Automation library its library configuration names — so each reference is
+        // resolved against what this store holds as of the call and one that names nothing
+        // is refused rather than stored (`crate::state::project_references`). Checked
+        // BEFORE anything is minted or reserved, so a refused create leaves no record, no
+        // name reservation and no ARN sequence behind.
+        if let Some(refusal) = store.unresolved_reference_refusal(
+            input.custom_output_configuration.as_ref(),
+            input.data_automation_library_configuration.as_ref(),
+            at,
+        ) {
+            return Err(
+                CreateDataAutomationProjectErrorModeled::ValidationException(refusal).into(),
+            );
+        }
+
         let sequence = store.take_arn_sequence();
         let record = crate::state::DataAutomationProjectRecord {
             project_arn: crate::state::mint_project_arn(

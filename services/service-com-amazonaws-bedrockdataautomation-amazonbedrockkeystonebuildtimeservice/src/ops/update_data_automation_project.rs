@@ -183,6 +183,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // modification and the instant its re-started build is measured from.
         let (at, modified_at) = crate::state::now_pair();
 
+        // The project this call ADDRESSES has to be there: that is what this operation's
+        // modelled 404 answers, and it is resolved before anything the body references.
+        if !store.projects.contains_key(&input.project_arn) {
+            return Err(
+                UpdateDataAutomationProjectErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::PROJECT_ARN_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The configuration this update would persist REFERENCES other resources of this
+        // service, resolved exactly as the create resolves them: a reference that names
+        // nothing is refused and NOTHING about the project changes
+        // (`crate::state::project_references`). Resolved after the `projectArn` above,
+        // because that ARN names the resource this call addresses while these name
+        // resources its body refers to.
+        if let Some(refusal) = store.unresolved_reference_refusal(
+            input.custom_output_configuration.as_ref(),
+            input.data_automation_library_configuration.as_ref(),
+            at,
+        ) {
+            return Err(
+                UpdateDataAutomationProjectErrorModeled::ValidationException(refusal).into(),
+            );
+        }
+
         let Some(record) = store.projects.get_mut(&input.project_arn) else {
             return Err(
                 UpdateDataAutomationProjectErrorModeled::ResourceNotFoundException(
