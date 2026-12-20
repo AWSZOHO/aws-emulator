@@ -23,6 +23,14 @@
 //! does not have, or one that is not an endpoint to AppStream's streaming service, is
 //! refused `InvalidParameterValueException` (HTTP 400) and stores no stack.
 //!
+//! `AgentAccessConfig.KmsKeyArn` references another service's resource too — the customer
+//! managed key the stack's Replay Session artifacts are encrypted under — so it is resolved
+//! against the key service before anything is written
+//! ([`crate::state::replay_key_refusal`]): a create naming a key whose own policy withholds
+//! this service's `kms:DescribeKey` on it is refused `AccessDeniedException` (HTTP 400), and
+//! one naming a key the key service holds in a state that admits no cryptographic use is
+//! refused `InvalidParameterCombinationException` (HTTP 400). Either way no stack is stored.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -261,6 +269,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await
         {
             return Err(refusal.into());
+        }
+
+        // The KMS key this create would have the stack's Replay Session artifacts encrypted
+        // under is the key service's resource, so what it can be used for is resolved THERE,
+        // over the same seam and with the same discipline as the endpoints above: before
+        // this service's store is taken, and before any record is written, so a create this
+        // refuses stores no stack ([`crate::state::replay_key_refusal`]).
+        if let Some(refusal) = crate::state::replay_key_refusal(
+            ctx,
+            &region,
+            input
+                .agent_access_config
+                .as_ref()
+                .and_then(|config| config.kms_key_arn.as_deref()),
+        )
+        .await
+        {
+            let message = refusal.message();
+            return Err(if refusal.is_authorization_failure() {
+                crate::state::WireRefusal::access_denied(message).into()
+            } else {
+                CreateStackErrorModeled::InvalidParameterCombinationException(
+                    InvalidParameterCombinationException {
+                        message: Some(message),
+                    },
+                )
+                .into()
+            });
         }
 
         let mut state = state.lock();

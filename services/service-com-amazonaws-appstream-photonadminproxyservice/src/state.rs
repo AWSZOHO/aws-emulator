@@ -137,6 +137,13 @@
 //! from the request alone — an entry that names no endpoint at all, a list naming one
 //! endpoint type twice — is read before that hop is made ([`access_endpoints`]).
 //!
+//! The other thing a stack's record REFERENCES rather than holds is the KMS key its agent
+//! access configuration names — the key its Replay Session artifacts are encrypted under —
+//! which is the key service's resource: whether that key can be used at all, and whether
+//! the key's own policy admits this service's path to it, lives in its own module
+//! ([`replay_key_refusal`]) and is what every write of the reference — `CreateStack` and
+//! `UpdateStack` — asks before it stores one.
+//!
 //! What a stack's record holds for a configuration member its create did NOT name is the
 //! value the service configures itself, stated once in its own module
 //! ([`stack_defaults`]) and written into the record by the create, so the create response
@@ -152,6 +159,7 @@ mod app_block_builder_updates;
 mod entitlements;
 mod image_builders;
 mod images;
+mod replay_encryption_key;
 mod stack_attribute_conflicts;
 mod stack_defaults;
 mod theme_branding;
@@ -164,6 +172,7 @@ pub use app_block_builder_updates::*;
 pub use entitlements::*;
 pub use image_builders::*;
 pub use images::*;
+pub use replay_encryption_key::*;
 pub use stack_attribute_conflicts::*;
 pub use stack_defaults::*;
 pub use theme_branding::*;

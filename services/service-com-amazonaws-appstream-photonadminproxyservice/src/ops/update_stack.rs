@@ -24,6 +24,15 @@
 //! refused `InvalidParameterValueException` (HTTP 400) and leaves the stored endpoints
 //! exactly as they were.
 //!
+//! SETTING `AgentAccessConfig.KmsKeyArn` writes the same reference `CreateStack` writes —
+//! the customer managed key the stack's Replay Session artifacts are encrypted under — so it
+//! is resolved the same way, against the key service
+//! ([`crate::state::replay_key_refusal`]): an update naming a key whose own policy withholds
+//! this service's `kms:DescribeKey` on it is refused `AccessDeniedException` (HTTP 400), and
+//! one naming a key the key service holds in a state that admits no cryptographic use is
+//! refused `InvalidParameterCombinationException` (HTTP 400). Either way the key the stack
+//! already holds stays exactly as it was.
+//!
 //! `UpdateStack`'s own `AttributesToDelete` cannot ask for a field this request also SETS:
 //! that asks for two outcomes for one configuration, and is refused
 //! `InvalidParameterCombinationException` (HTTP 400) with AWS's sentence for the attribute
@@ -304,6 +313,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await
         {
             return Err(refusal.into());
+        }
+
+        // The KMS key this update would have the stack's Replay Session artifacts encrypted
+        // under is the key service's resource, resolved THERE before the stored record is
+        // touched: an update this refuses leaves the key the stack already references in
+        // place ([`crate::state::replay_key_refusal`]). The key judged is the one the
+        // REQUEST names, which is the reference this update would write.
+        if let Some(refusal) = crate::state::replay_key_refusal(
+            ctx,
+            &region,
+            input
+                .agent_access_config
+                .as_ref()
+                .and_then(|config| config.kms_key_arn.as_deref()),
+        )
+        .await
+        {
+            let message = refusal.message();
+            return Err(if refusal.is_authorization_failure() {
+                crate::state::WireRefusal::access_denied(message).into()
+            } else {
+                UpdateStackErrorModeled::InvalidParameterCombinationException(
+                    InvalidParameterCombinationException {
+                        message: Some(message),
+                    },
+                )
+                .into()
+            });
         }
 
         let mut state = state.lock();

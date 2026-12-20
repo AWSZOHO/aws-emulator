@@ -8,8 +8,10 @@
 //! ([`modelled_error_status`]), because the status AppStream puts on the wire for a
 //! refusal is not the one every error shape's `@httpError` trait states. AppStream
 //! refuses a value one of its members may not carry as `InvalidParameterValueException`,
-//! a shape this service's model declares for no operation, so that refusal cannot be
-//! constructed as a plain variant of an operation's `#[operation_error]` enum. It lives
+//! and a call no authority over the resource a member REFERENCES admits as
+//! `AccessDeniedException` — shapes this service's model declares for no operation, so
+//! neither refusal can be
+//! constructed as a plain variant of an operation's `#[operation_error]` enum. They live
 //! here, once, rather than in each operation's file: what a refusal looks like on the
 //! wire is a property of the service, and two operations must not word one condition two
 //! ways. An operation carries it by declaring its error channel [`Refusable`], which
@@ -119,6 +121,61 @@ impl SerializableStruct for InvalidParameterValue {
     }
 }
 
+/// The `__type` AppStream names a refusal of a call no authority on the referenced resource
+/// admits by ("AccessDeniedException"), the class an authorization failure falls in.
+///
+/// A shape this service's model declares for no operation, like the refused-member-value one
+/// above: AppStream answers it for a stack write whose `AgentAccessConfig.KmsKeyArn` names a
+/// key whose own policy withholds this service's `kms:DescribeKey` on it
+/// (`crate::state::replay_key_refusal`), which is a judgement of an authority rather than of
+/// the member's value.
+pub const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
+
+/// The status such a refusal answers with: the 400 of a client error, the status this
+/// service answers every refusal with ([`CLIENT_REFUSAL_STATUS`]).
+pub const ACCESS_DENIED_STATUS: u16 = CLIENT_REFUSAL_STATUS;
+
+/// The `message` member of the access-denied shape, under the same lower-case key as the
+/// refused-value one: neither shape is in a model, so both carry their sentence under the
+/// key this service states a non-modelled refusal's message under.
+static ACCESS_DENIED_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#AccessDeniedException$message",
+        "smithy.framework",
+        "message",
+    ),
+    ShapeType::String,
+    "message",
+    0,
+)
+.with_xml_name("message")
+.with_json_name("message");
+
+/// Schema for the access-denied shape, in the `smithy.framework` namespace for the same
+/// reason as the refused-value one above.
+static ACCESS_DENIED_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#AccessDeniedException",
+        "smithy.framework",
+        "AccessDeniedException",
+    ),
+    ShapeType::Structure,
+    &[&ACCESS_DENIED_MESSAGE],
+);
+
+/// The body of such a refusal: the one sentence it states.
+#[derive(Debug, Clone)]
+pub struct AccessDenied {
+    pub message: String,
+}
+
+impl SerializableStruct for AccessDenied {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&ACCESS_DENIED_MESSAGE, self.message.as_str())?;
+        Ok(())
+    }
+}
+
 /// A refusal this service words itself, carrying the ONE mapping from the refusal class to
 /// the wire code, the HTTP status and the body it answers with.
 #[derive(Debug)]
@@ -126,6 +183,9 @@ pub enum WireRefusal {
     /// A member value this service may not act on — an application whose `Platforms` do
     /// not include the platform of the fleet it is asked to stream on.
     InvalidParameterValue(InvalidParameterValue),
+    /// A call no authority over the resource the request references admits — a stack write
+    /// naming a KMS key whose policy withholds this service's `kms:DescribeKey` on it.
+    AccessDenied(AccessDenied),
 }
 
 impl WireRefusal {
@@ -136,10 +196,18 @@ impl WireRefusal {
         })
     }
 
+    /// The refusal of a call no authority admits, stating `message`.
+    pub fn access_denied(message: impl Into<String>) -> Self {
+        Self::AccessDenied(AccessDenied {
+            message: message.into(),
+        })
+    }
+
     /// The body this refusal serializes.
     fn as_serializable(&self) -> &dyn SerializableStruct {
         match self {
             Self::InvalidParameterValue(e) => e,
+            Self::AccessDenied(e) => e,
         }
     }
 
@@ -147,6 +215,7 @@ impl WireRefusal {
     fn variant_schema(&self) -> &'static Schema {
         match self {
             Self::InvalidParameterValue(_) => &INVALID_PARAMETER_VALUE_SCHEMA,
+            Self::AccessDenied(_) => &ACCESS_DENIED_SCHEMA,
         }
     }
 
@@ -155,6 +224,7 @@ impl WireRefusal {
     fn error_code(&self) -> &'static str {
         match self {
             Self::InvalidParameterValue(_) => INVALID_PARAMETER_VALUE_CODE,
+            Self::AccessDenied(_) => ACCESS_DENIED_CODE,
         }
     }
 
@@ -162,6 +232,7 @@ impl WireRefusal {
     fn http_status(&self) -> u16 {
         match self {
             Self::InvalidParameterValue(_) => INVALID_PARAMETER_VALUE_STATUS,
+            Self::AccessDenied(_) => ACCESS_DENIED_STATUS,
         }
     }
 
@@ -169,6 +240,7 @@ impl WireRefusal {
     fn message(&self) -> &str {
         match self {
             Self::InvalidParameterValue(e) => &e.message,
+            Self::AccessDenied(e) => &e.message,
         }
     }
 }
