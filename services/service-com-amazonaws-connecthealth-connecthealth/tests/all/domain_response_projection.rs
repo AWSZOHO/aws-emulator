@@ -9,7 +9,9 @@
 //! The recorded case (a minimal `{"name": …}` create) is one row of each table.
 //!
 //! 1. Every Domain-record response projects the domain's own owning account and its
-//!    onboarding generation out of state, and every later read reports the same values.
+//!    onboarding generation out of state, and every later read reports the same values;
+//!    the generation is the one the endpoint onboards a newly created domain through,
+//!    whatever the create asked for.
 //! 2. A response that reports a resource's tags always carries the map — EMPTY for an
 //!    untagged resource, never absent.
 //! 3. `DeleteDomain` reports the status the domain actually reached and the instant the
@@ -24,10 +26,11 @@ use serde_json::{json, Value};
 
 use super::domain_subscription_lifecycle::{error_code, string_at, Emulator};
 
-/// The onboarding generations this service records — one per provisioning path the
-/// recorded endpoint reports for a created domain (`crate::state::OnboardingGeneration`).
-/// A domain's generation is always one of these.
-const ONBOARDING_GENERATIONS: [&str; 1] = ["LEGACY"];
+/// The generation the recorded endpoint onboards a NEWLY CREATED domain through — its
+/// current provisioning generation (`crate::state::OnboardingGeneration::ONBOARDED`).
+/// Nothing in a create selects one, so every domain this service mints reports this one,
+/// whatever the create asked for, and every later read of that domain reports it too.
+const ONBOARDING_GENERATION: &str = "A2A_STREAMING";
 
 /// The RESOLUTION this service reports a timestamp at: its wire carries an epoch timestamp
 /// with at most millisecond precision, so a reported instant is the clock's own truncated to
@@ -104,10 +107,11 @@ fn account_and_generation(case: &str, label: &str, body: &Value) -> (String, Str
          the one its ARN names, got {body:?}"
     );
     let generation = string_at(body, "onboardingGeneration");
-    assert!(
-        ONBOARDING_GENERATIONS.contains(&generation.as_str()),
-        "case {case:?} ({label}): onboardingGeneration must be one of \
-         {ONBOARDING_GENERATIONS:?}, got {generation:?}"
+    assert_eq!(
+        generation, ONBOARDING_GENERATION,
+        "case {case:?} ({label}): onboardingGeneration must be the generation this \
+         endpoint onboards a created domain through, expected \
+         {ONBOARDING_GENERATION:?}, got {generation:?}"
     );
     (account_id, generation)
 }
