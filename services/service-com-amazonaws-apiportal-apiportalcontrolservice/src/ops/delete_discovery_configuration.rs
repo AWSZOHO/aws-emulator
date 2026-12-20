@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteDiscoveryConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteDiscoveryConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteDiscoveryConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: removes the account's discovery configuration — the singleton
+//! `PutDiscoveryConfiguration` writes — so a later read finds no resource again, and
+//! refuses with `ResourceNotFoundException` when the account has none to delete.
 //!
 //! ## Shape of an operation
 //!
@@ -160,18 +154,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteDiscoveryConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteDiscoveryConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteDiscoveryConfiguration"))
+        // The request carries nothing: the configuration a delete removes is the one of
+        // the account the request was signed for.
+        let _ = (&input, ctx);
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DeleteDiscoveryConfigurationErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "The service encountered an internal error. Try the request again."
+                            .to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+        store.settle(now);
+
+        // Deleting "stops any running discovery" with the configuration it ran under, so
+        // the one record this store holds for it is what goes. An account that has none
+        // has nothing to delete.
+        if store.discovery_configuration.take().is_none() {
+            return Err(
+                DeleteDiscoveryConfigurationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::DISCOVERY_CONFIGURATION_NOT_FOUND_MESSAGE
+                            .to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        Ok(DeleteDiscoveryConfigurationOutput)
     }
 }

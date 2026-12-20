@@ -10,13 +10,17 @@
 //! a page reference in its navigation order goes through, live in [`pages`]; the sharing
 //! policy a product may carry, and the reading a policy document goes through, live in
 //! [`sharing_policy`]. [`tagging`] owns the rule the ARN-addressed tagging operations
-//! share: which resource an ARN names, and how a tag set is reported.
+//! share: which resource an ARN names, and how a tag set is reported. The account's
+//! discovery configuration — the singleton the discovery operations read and write —
+//! lives in [`discovery`].
 
+mod discovery;
 mod pages;
 mod products;
 mod sharing_policy;
 mod tagging;
 
+pub use discovery::*;
 pub use pages::*;
 pub use products::*;
 pub use sharing_policy::*;
@@ -153,6 +157,13 @@ pub struct ComAmazonawsApiportalApiportalcontrolserviceState {
     /// reason. Product pages live in the [`Product`] record that owns them, so the
     /// counter — the one thing they share across products — lives here.
     pub next_product_page_seq: u64,
+    /// The account's discovery configuration, the singleton described in
+    /// [`DiscoveryConfiguration`].
+    ///
+    /// `None` until a put creates it: the configuration is "account-level", nothing
+    /// mints one implicitly, and a read of an account that never wrote one finds no
+    /// resource to report.
+    pub discovery_configuration: Option<DiscoveryConfiguration>,
 }
 
 impl ComAmazonawsApiportalApiportalcontrolserviceState {

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetDiscoveryConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetDiscoveryConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetDiscoveryConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the account's discovery configuration — the singleton
+//! `PutDiscoveryConfiguration` writes — exactly as the last put persisted it, and refuses
+//! with `ResourceNotFoundException` while no put has created one. Reads only: nothing
+//! about the configuration is written here.
 //!
 //! ## Shape of an operation
 //!
@@ -140,18 +135,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetDiscoveryConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetDiscoveryConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetDiscoveryConfiguration"))
+        // The request carries nothing: the configuration this reads is the one of the
+        // account the request was signed for, which the store holds exactly one of.
+        let _ = (&input, ctx);
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetDiscoveryConfigurationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "The service encountered an internal error. Try the request again."
+                        .to_string(),
+                },
+            )
+            .into());
+        };
+
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+        // The only write a reporting operation makes: the transitions the clock has
+        // already made due, which were owed at this instant whether or not anybody read
+        // anything.
+        store.settle(now);
+
+        // The configuration exists only from the first put onward, so an account that
+        // never wrote one has no resource to report.
+        let Some(configuration) = store.discovery_configuration.as_ref() else {
+            return Err(
+                GetDiscoveryConfigurationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::DISCOVERY_CONFIGURATION_NOT_FOUND_MESSAGE
+                            .to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        Ok(GetDiscoveryConfigurationOutput {
+            discovery_configuration: configuration.data(),
+            tags: configuration.tags(),
+        })
     }
 }
