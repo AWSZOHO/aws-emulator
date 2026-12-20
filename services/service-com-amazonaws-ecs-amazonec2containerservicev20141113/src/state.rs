@@ -4484,6 +4484,21 @@ pub struct TaskRecord {
     /// is one step of the launch, taken for whichever tasks the store holds when it starts,
     /// and a task placed after a pass collected its launches has not had it taken.
     pub secrets_retrieved: bool,
+    /// Whether the retrieval that was started for this task has ANSWERED — `true` once its
+    /// verdict has been recorded ([`settle_secret_retrievals`]), and for a launch that had
+    /// nothing to retrieve at all.
+    ///
+    /// The retrieval is a call to the service that HOLDS each value, so it is made off this
+    /// store's lock and answers after the call that started it has returned
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::record_secret_retrieval`]).
+    /// Amazon ECS retrieves a task's execution resources BEFORE any container of it starts,
+    /// so the task's own start WAITS for that answer ([`TaskRecord::launch_steps_taken`]): a
+    /// start taken while the answer was outstanding would report a task running whose
+    /// containers the agent has not been cleared to create, and the refusal that answer
+    /// carries — the stop such a launch earns — would then arrive for a task that had
+    /// already started and be dropped, leaving it running with no verdict for anything
+    /// waiting on it.
+    pub secrets_retrieval_settled: bool,
     /// The task execution role this task's image pull is made as — the one the placement
     /// resolved ([`resolved_execution_role_arn`]) — and `None` for a task whose revision
     /// and overrides name none.

@@ -791,6 +791,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // that happens once its roles are assumed and its images are fetched
                 // ([`crate::state::settle_secret_retrievals`]).
                 secrets_retrieved: false,
+                // And nothing has answered one, which is what the task's own start waits for
+                // ([`crate::state::TaskRecord::secrets_retrieval_settled`]).
+                secrets_retrieval_settled: false,
                 // The task execution role this placement resolved — the one its
                 // `overrides` name, else the revision's own — which is the principal the
                 // image pull of this task is made as

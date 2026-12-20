@@ -239,9 +239,29 @@ impl TaskRecord {
     /// clock therefore WITHHOLDS the start of such a task — a task that reports `RUNNING` is
     /// one whose containers have started, which cannot have happened before the steps that
     /// decide whether they may.
+    ///
+    /// The LAST of those steps is the retrieval of the values the task's containers take
+    /// ([`super::container_secrets`]), which ANSWERS after the call that started it has
+    /// returned: a start taken while it is outstanding would report a task running whose
+    /// containers the agent has not been cleared to create
+    /// ([`Self::execution_resources_outstanding`]).
     pub fn launch_steps_taken(&self) -> bool {
         self.launch_failure.is_some()
-            || (self.launch_roles_assumed && self.pull_started_at.is_some())
+            || (self.launch_roles_assumed
+                && self.pull_started_at.is_some()
+                && !self.execution_resources_outstanding())
+    }
+
+    /// Whether the retrieval of this task's execution resources has been STARTED and has not
+    /// answered yet ([`TaskRecord::secrets_retrieval_settled`]).
+    ///
+    /// The values a task's containers take are retrieved as one step of the launch, before any
+    /// container of the task is created, and that step ANSWERS off this store's lock — so a
+    /// launch it is outstanding for is one whose containers Amazon ECS has not been cleared to
+    /// create, and the start it is owed waits where that step does. A launch nothing started it
+    /// for has none outstanding, which is what leaves every other launch's start where it was.
+    fn execution_resources_outstanding(&self) -> bool {
+        self.secrets_retrieved && !self.secrets_retrieval_settled
     }
 }
 

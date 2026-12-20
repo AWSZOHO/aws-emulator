@@ -4214,6 +4214,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // happens once its roles are assumed and its images are fetched
             // ([`crate::state::settle_secret_retrievals`]).
             secrets_retrieved: false,
+            secrets_retrieval_settled: false,
             // The task execution role the revision this placement runs declares, which is
             // the principal its image pull is made as. A service's placement carries no
             // overrides, so the revision's own value is the resolved one.

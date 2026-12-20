@@ -56,6 +56,14 @@
 //!   document at all — stops the task at the instant it would otherwise have started, with
 //!   the stop of a task that never ran, and no container of it starts.
 //!
+//! The task's own START therefore WAITS for that second half to answer
+//! ([`TaskRecord::launch_steps_taken`], through [`TaskRecord::secrets_retrieval_settled`]):
+//! the retrieval answers after the call that started it has returned, and a start taken while
+//! it is outstanding would report a task running whose containers the agent has not been
+//! cleared to create — and the refusal the answer carries would then reach a task that had
+//! already started, where no stop is recorded for it, leaving a task whose containers never
+//! ran running with no verdict at all for whatever is waiting on it.
+//!
 //! The value is read AGAIN where the container's program starts
 //! ([`super::container_runtime`]), because nothing of it is kept in this service's store: the
 //! container's environment is built from what the owning service answers then. A value that
@@ -480,6 +488,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             let secrets = self.launched_task_secrets(&task);
             if let Some(held) = self.tasks.get_mut(&task_arn) {
                 held.secrets_retrieved = true;
+                // A launch with nothing to retrieve has nothing to wait for, so the step is
+                // ANSWERED the moment it is collected for one; every other launch's start
+                // waits for the retrieval below to answer
+                // ([`TaskRecord::secrets_retrieval_settled`]).
+                held.secrets_retrieval_settled = secrets.is_empty();
             }
             if !secrets.is_empty() {
                 retrievals.push(SecretRetrieval { task_arn, secrets });
@@ -493,20 +506,40 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// which is the same stop a resource the authorization step refused earns
     /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::record_image_pulls`]).
     ///
-    /// Only a task that is still on its way UP takes it: one that has started has its
+    /// The retrieval has ANSWERED either way, which is what the task's own start was waiting
+    /// for ([`TaskRecord::secrets_retrieval_settled`]): the step is one Amazon ECS takes
+    /// before any container of the task is created, so the start it withheld is owed from
+    /// here on — as the stop is for a launch this answer refused.
+    ///
+    /// Only a task that is still on its way UP takes that reason: one that has started has its
     /// containers already, and one that is stopping is on its way out either way.
     pub(super) fn record_secret_retrieval(&mut self, task_arn: &str, failure: Option<String>) {
+        let Some(task) = self.tasks.get_mut(task_arn) else {
+            return;
+        };
+        task.secrets_retrieval_settled = true;
         let Some(failure) = failure else {
             return;
         };
-        if let Some(task) = self.tasks.get_mut(task_arn) {
-            if task.launch_failure.is_none()
-                && task.desired_status == STATUS_RUNNING
-                && task.is_pending()
-            {
-                task.launch_failure = Some(failure);
-            }
+        if task.launch_failure.is_none()
+            && task.desired_status == STATUS_RUNNING
+            && task.is_pending()
+        {
+            task.launch_failure = Some(failure);
         }
+    }
+
+    /// The same answer, recorded for a launch whose retrieval is still OUTSTANDING.
+    ///
+    /// Test support: nothing serving a request calls this — the pass that makes the retrieval
+    /// records its own answer ([`settle_secret_retrievals`]) — and it is hidden from the crate's
+    /// docs so the state API does not advertise an answer nobody retrieved. It is here because
+    /// the retrieval answers in microseconds in process, far inside the span a task's start is
+    /// owed at, so the ORDER this rule is about — an answer that arrives after that instant — is
+    /// not an order a test can wait for.
+    #[doc(hidden)]
+    pub fn answer_outstanding_secret_retrieval(&mut self, task_arn: &str, failure: Option<String>) {
+        self.record_secret_retrieval(task_arn, failure);
     }
 }
 
@@ -532,14 +565,56 @@ pub fn settle_secret_retrievals<Eng: Send + Sync + 'static>(
     };
     let retrievals = state.lock().launches_awaiting_secret_retrieval();
     for retrieval in retrievals {
-        let recorded = ::engine::ServiceState::clone(&state);
+        // The launch is WAITING for this answer ([`AwaitedRetrieval`]), so the answer is owed
+        // whatever becomes of the work below.
+        let awaited = AwaitedRetrieval {
+            state: ::engine::ServiceState::clone(&state),
+            task_arn: retrieval.task_arn.clone(),
+            answered: false,
+        };
         let callback = callback.clone();
         runtime.spawn(async move {
             let failure = unretrievable_secret_value(&callback, &retrieval.secrets).await;
-            recorded
-                .lock()
-                .record_secret_retrieval(&retrieval.task_arn, failure);
+            awaited.answer(failure);
         });
+    }
+}
+
+/// The ANSWER one started retrieval owes the launch it was started for.
+///
+/// The task's own start waits for that answer ([`TaskRecord::secrets_retrieval_settled`]), so an
+/// answer that never arrives is a task that never starts — and the work that produces it runs
+/// outside the call that started it, where this emulator's own bounds, a panic or a runtime that
+/// goes away can end it before it answers. The answer is therefore recorded from a guard rather
+/// than from the work: a retrieval whose work ended without one reports NO failure, which is the
+/// launch going on with the values the container's own start reads again
+/// ([`fetched_environment`]) rather than a launch stopped for something nothing decided.
+struct AwaitedRetrieval {
+    /// The store the answer is recorded in.
+    state: ::engine::ServiceState<ComAmazonawsEcsAmazonec2containerservicev20141113State>,
+    /// The task it is owed for.
+    task_arn: String,
+    /// Whether it has been recorded already, which is what keeps the guard from recording a
+    /// second one over it.
+    answered: bool,
+}
+
+impl AwaitedRetrieval {
+    /// Record `failure` as the answer: `None` where every value was produced.
+    fn answer(mut self, failure: Option<String>) {
+        self.answered = true;
+        self.state
+            .lock()
+            .record_secret_retrieval(&self.task_arn, failure);
+    }
+}
+
+impl Drop for AwaitedRetrieval {
+    fn drop(&mut self) {
+        if self.answered {
+            return;
+        }
+        self.state.lock().record_secret_retrieval(&self.task_arn, None);
     }
 }
 

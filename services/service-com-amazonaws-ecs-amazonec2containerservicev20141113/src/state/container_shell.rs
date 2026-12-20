@@ -328,6 +328,10 @@ mod path_and_environment_programs;
 /// block of a stated size with no file to read one from.
 mod repeated_output;
 
+/// The forms a container's PROBE program is written in — the guards it checks its environment
+/// with, the statuses they leave and how it reports what it found.
+mod probe_programs;
+
 /// The exit status of a command that ran to success.
 const EXIT_SUCCESS: i32 = 0;
 
@@ -794,8 +798,11 @@ const PERSISTING_COMMANDS: &[&str] = &[
 /// A container's argument vector is exec'd, not interpreted, so a vector whose first word
 /// is one of these with a `-c` carries a shell program in the word after it — the form a
 /// task definition writes a script in — while every other vector names a utility and its
-/// arguments.
-const SHELL_COMMAND_NAMES: [&str; 4] = ["sh", "bash", "dash", "ash"];
+/// arguments. The names are the shared reading's
+/// ([`::service_common::posix_shell_invocation`]), which is the one grammar every service that
+/// resolves a caller's command line reads it with.
+const SHELL_COMMAND_NAMES: [&str; 4] =
+    ::service_common::posix_shell_invocation::SHELL_COMMAND_NAMES;
 
 /// Whether this container PROVIDES a program by the name `name` — whether there is anything
 /// here for a command of that name to run.
@@ -837,8 +844,11 @@ pub(super) fn provides_program(name: &str) -> bool {
 }
 
 /// The option a shell reads its PROGRAM TEXT from: `sh -c command_string`, "read commands from
-/// the command_string operand" (POSIX, `sh`).
-const SHELL_PROGRAM_OPTION: &str = "-c";
+/// the command_string operand" (POSIX, `sh`) — and whether one WORD of an invocation names it,
+/// which it does grouped with the other short options of that word as well as on its own. Both
+/// are the shared reading's ([`::service_common::posix_shell_invocation`]).
+const SHELL_PROGRAM_OPTION: &str = ::service_common::posix_shell_invocation::PROGRAM_OPTION;
+use ::service_common::posix_shell_invocation::names_the_program_option;
 
 /// How many STEPS one container run may take — one per command the walk visits and one per
 /// loop iteration. THIS NUMBER IS THE EMULATOR'S, not a quota of the service: the run
@@ -1126,6 +1136,9 @@ impl ContainerProgram {
     /// is scanned from the shell's name while its words are options, so a `-c` standing
     /// after an operand is an argument of whatever that vector runs rather than this
     /// session's program selector — the same place the shell itself stops reading options.
+    /// It is that option whether it stands ALONE or is grouped with the other short options of
+    /// the same word ([`::service_common::posix_shell_invocation::names_the_program_option`]):
+    /// `sh -ec <program>` hands over the same program `sh -e -c <program>` does.
     pub fn resolve(entry_point: Option<&[String]>, command: Option<&[String]>) -> Option<Self> {
         let mut argv: Vec<String> = Vec::new();
         argv.extend(entry_point.unwrap_or_default().iter().cloned());
@@ -1141,7 +1154,7 @@ impl ContainerProgram {
                 if !word.starts_with('-') || word == "--" {
                     break;
                 }
-                if word == SHELL_PROGRAM_OPTION {
+                if names_the_program_option(word) {
                     if let Some(text) = argv.get(index + 1) {
                         let operands = argv.get(index.saturating_add(2)..).unwrap_or_default();
                         return Some(Self::Script {

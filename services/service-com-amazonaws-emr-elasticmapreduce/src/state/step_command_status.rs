@@ -91,14 +91,19 @@ use super::*;
 ///
 /// SOURCE: POSIX's `sh -c command_string` ("read commands from the `command_string`
 /// operand"), and the Bourne-compatible shells that spell the same option the same way. A
-/// command line whose first word names one of these with [`SHELL_PROGRAM_OPTION`] carries a
-/// shell program in the word after it, which is the text that is read; a line naming anything
-/// else is the utility it names. Naming one of these starts nothing: no shell of the host is
-/// ever looked up or invoked (see this module's header).
-const SHELL_COMMAND_NAMES: [&str; 4] = ["sh", "bash", "dash", "ash"];
+/// command line whose first word names one of these with that option
+/// ([`::service_common::posix_shell_invocation::PROGRAM_OPTION`]) carries a shell program in the
+/// word after it, which is the text that is read; a line naming anything else is the utility it
+/// names. Naming one of these starts nothing: no shell of the host is ever looked up or invoked
+/// (see this module's header).
+///
+/// The names, the option and the reading of ONE option word are the shared reading's
+/// ([`::service_common::posix_shell_invocation`]): a container's `command` is resolved through
+/// the same grammar, so a correction to it is made once.
+const SHELL_COMMAND_NAMES: [&str; 4] =
+    ::service_common::posix_shell_invocation::SHELL_COMMAND_NAMES;
 
-/// The option a shell reads its program from, as POSIX spells it.
-const SHELL_PROGRAM_OPTION: &str = "-c";
+use ::service_common::posix_shell_invocation::names_the_program_option;
 
 /// How many words of a step's command line this reading walks. CHOSEN: a bound on what one
 /// step's command can cost to read, far above any real command line.
@@ -164,7 +169,7 @@ impl StepCommand {
                 if !word.starts_with('-') {
                     break;
                 }
-                if word == SHELL_PROGRAM_OPTION {
+                if names_the_program_option(word) {
                     // `sh [option...] -c <program> [name [argument...]]`: the word after the
                     // option is the program, and the words after THAT are the program's own
                     // positional parameters — `$0` the name it was invoked under and `$1`

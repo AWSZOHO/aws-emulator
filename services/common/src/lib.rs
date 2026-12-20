@@ -854,6 +854,10 @@ pub mod jsonata;
 /// program, a notebook instance's lifecycle hook — so the catalog it performs, what it
 /// fails closed on and the bounds that confine it are stated once rather than per service.
 pub mod posix_shell_session;
+/// How a COMMAND LINE hands a program to a shell: the shells that read one and the option the
+/// program text follows, grouped with the other short options of its word or standing alone —
+/// the ONE reading of that grammar, for every service that resolves a caller's command line.
+pub mod posix_shell_invocation;
 /// The value of one ARITHMETIC expansion of that session (`$((…))`), evaluated over the
 /// session's own variables and nothing else.
 pub mod posix_shell_arithmetic;
