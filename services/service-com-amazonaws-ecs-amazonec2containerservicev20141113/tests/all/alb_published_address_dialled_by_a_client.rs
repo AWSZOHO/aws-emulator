@@ -45,6 +45,14 @@
 //! crate's test target already links the three services it needs while the router's links every
 //! service of the workspace — so the rule is measured once, where it costs least to link.
 //!
+//! The last suite drives that differential for the shape a client reaches it by with NO service
+//! and NO network of its own: a task it ran itself (`RunTask`) in a default subnet of the
+//! account's default VPC, registered by the address of the interface that task was allocated,
+//! with the listener moved to a second group holding no registration for the load balancer's own
+//! answer — and the task read back across every one of those answers, because which answer a
+//! listener gives follows the target group its action names and the health of that group's
+//! registrations rather than anything about the task.
+//!
 //! Every clock-owed move is POLLED for until it holds, never slept for, and each deadline is
 //! generous: what a row asserts is that the move HAPPENS, not how fast this host runs.
 
@@ -55,7 +63,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::default_network_alb_service::{
-    elb_ok, emulator, gatewayed_vpc, paired_security_groups, Network,
+    default_network, elb_ok, emulator, gatewayed_vpc, paired_security_groups, Network,
 };
 use crate::ecs_wire::{create_cluster, ok, AWSVPC_START};
 use crate::load_balancer_target_groups::{all_texts, first_text, health_texts};
@@ -184,13 +192,14 @@ async fn network(router: &MultiServiceRouter, case: &str, label: &str) -> Networ
 }
 
 /// The `ip` target group, the load balancer in front of it and the listener that forwards to it,
-/// as the group's ARN and the address the load balancer PUBLISHED.
+/// as the group's ARN, the address the load balancer PUBLISHED and the listener's own ARN — the
+/// listener being what a later call points at ANOTHER group of the same load balancer.
 async fn front_door(
     router: &MultiServiceRouter,
     network: &Network,
     label: &str,
     case: &str,
-) -> (String, String) {
+) -> (String, String, String) {
     let group = first_text(
         &elb_ok(
             router,
@@ -231,20 +240,24 @@ async fn front_door(
         .unwrap_or_else(|| panic!("case {case:?}: the load balancer must be created"));
     let published = first_text(&balanced, "DNSName")
         .unwrap_or_else(|| panic!("case {case:?}: the load balancer publishes an address"));
-    elb_ok(
-        router,
-        "CreateListener",
-        &[
-            ("LoadBalancerArn", &balancer),
-            ("Protocol", "HTTP"),
-            ("Port", &PORT.to_string()),
-            ("DefaultActions.member.1.Type", "forward"),
-            ("DefaultActions.member.1.TargetGroupArn", &group),
-        ],
-        case,
+    let listener = first_text(
+        &elb_ok(
+            router,
+            "CreateListener",
+            &[
+                ("LoadBalancerArn", &balancer),
+                ("Protocol", "HTTP"),
+                ("Port", &PORT.to_string()),
+                ("DefaultActions.member.1.Type", "forward"),
+                ("DefaultActions.member.1.TargetGroupArn", &group),
+            ],
+            case,
+        )
+        .await,
+        "ListenerArn",
     )
-    .await;
-    (group, published)
+    .unwrap_or_else(|| panic!("case {case:?}: the listener must be created"));
+    (group, published, listener)
 }
 
 /// Register the revision a service runs: an `awsvpc`, Fargate-compatible revision whose one
@@ -388,7 +401,7 @@ async fn reaching(
     router: &MultiServiceRouter,
     case: &str,
     group: &str,
-    service_name: &str,
+    service_name: Option<&str>,
     state: &str,
     reason: Option<&str>,
 ) -> Registration {
@@ -402,7 +415,12 @@ async fn reaching(
             return reported[0].clone();
         }
         if Instant::now() >= deadline {
-            let service = describe(router, service_name, case).await;
+            let service = match service_name {
+                Some(name) => describe(router, name, case).await,
+                // A task the caller ran itself belongs to no service, so there is none to read:
+                // what the group reports is the whole account of where the registration got to.
+                None => Value::Null,
+            };
             panic!(
                 "case {case:?}: expected one registration reported {state} {reason:?}, got \
                  {reported:?}; the service reports {service}"
@@ -509,6 +527,37 @@ async fn dialled(case: &str, published: &str, request_target: &str) -> Answered 
     Answered { status, raw }
 }
 
+/// Dial the published value and assert the answer is the LOAD BALANCER's OWN: its no-target
+/// status, the `server` header a load balancer names itself in, and none of the bytes any target
+/// of this suite serves.
+///
+/// The one reading of "the load balancer answered this, not a target" in this suite, so no case
+/// can judge that differently from another.
+async fn answered_by_the_load_balancer(case: &str, published: &str) {
+    let answered = dialled(case, published, "/").await;
+    assert_eq!(
+        answered.status, NO_TARGET_STATUS,
+        "case {case:?}: expected the load balancer's own HTTP {NO_TARGET_STATUS}, got {} in {:?}",
+        answered.status, answered.raw
+    );
+    let served = answered.header(SERVER_HEADER);
+    assert_eq!(
+        served.as_deref(),
+        Some(LOAD_BALANCER_SERVER),
+        "case {case:?}: expected the load balancer's own {SERVER_HEADER} header, got {served:?} \
+         in {:?}",
+        answered.raw
+    );
+    for body in [ROOT_BODY, SECOND_BODY] {
+        assert!(
+            !answered.raw.contains(body),
+            "case {case:?}: an answer the load balancer generated carries none of the target's \
+             bytes, {body:?} was in {:?}",
+            answered.raw
+        );
+    }
+}
+
 /// Dial the published value for EVERY row and assert each answer is the one the TASK at `address`
 /// produced: its own status for the request target the row asked for, carrying the document that
 /// container wrote where the row names one, and never a status the load balancer generates for a
@@ -554,14 +603,14 @@ async fn the_published_address_is_dialled_as_it_stands_and_answers_from_the_regi
     let case = "an ALB forwarding to the ip target of one awsvpc Fargate task";
     create_cluster(&router, CLUSTER, case).await;
     let network = network(&router, case, "albdial").await;
-    let (group, published) = front_door(&router, &network, "albdial", case).await;
+    let (group, published, _listener) = front_door(&router, &network, "albdial", case).await;
     let service_name = "albdialsvc";
     let revision = register(&router, true, case).await;
     create_service(&router, &network, service_name, &revision, &group, case).await;
 
     // The registration the service owes, with the verdict that lets the load balancer send it
     // requests: polled for, never slept for.
-    let healthy = reaching(&router, case, &group, service_name, HEALTHY, None).await;
+    let healthy = reaching(&router, case, &group, Some(service_name), HEALTHY, None).await;
 
     // Every row dials the published value itself and is answered by the TASK at that address.
     answered_by_the_target(&published, &healthy.id).await;
@@ -579,29 +628,7 @@ async fn the_published_address_is_dialled_as_it_stands_and_answers_from_the_regi
     .await;
     emptied(&router, emptied_case, &group, service_name).await;
 
-    let answered = dialled(emptied_case, &published, "/").await;
-    assert_eq!(
-        answered.status, NO_TARGET_STATUS,
-        "case {emptied_case:?}: expected the load balancer's own HTTP {NO_TARGET_STATUS}, got {} \
-         in {:?}",
-        answered.status, answered.raw
-    );
-    let served = answered.header(SERVER_HEADER);
-    assert_eq!(
-        served.as_deref(),
-        Some(LOAD_BALANCER_SERVER),
-        "case {emptied_case:?}: expected the load balancer's own {SERVER_HEADER} header, got \
-         {served:?} in {:?}",
-        answered.raw
-    );
-    for body in [ROOT_BODY, SECOND_BODY] {
-        assert!(
-            !answered.raw.contains(body),
-            "case {emptied_case:?}: an answer the load balancer generated carries none of the \
-             target's bytes, {body:?} was in {:?}",
-            answered.raw
-        );
-    }
+    answered_by_the_load_balancer(emptied_case, &published).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -619,7 +646,7 @@ async fn the_published_address_fails_open_to_the_only_target_the_checks_rejected
     let case = "an ALB whose only ip target answers nothing at the path its group checks";
     create_cluster(&router, CLUSTER, case).await;
     let network = network(&router, case, "albfailopen").await;
-    let (group, published) = front_door(&router, &network, "albfailopen", case).await;
+    let (group, published, _listener) = front_door(&router, &network, "albfailopen", case).await;
     let service_name = "albfailopensvc";
     // The same container, writing the documents the rows ask for and NOTHING at the path the
     // group's health check asks for — so its registration earns the verdict those checks reach
@@ -630,7 +657,7 @@ async fn the_published_address_fails_open_to_the_only_target_the_checks_rejected
         &router,
         case,
         &group,
-        service_name,
+        Some(service_name),
         UNHEALTHY,
         Some(RESPONSE_CODE_MISMATCH),
     )
@@ -667,7 +694,7 @@ async fn the_published_address_fails_open_to_the_only_target_the_checks_rejected
         restored,
     )
     .await;
-    let healthy = reaching(&router, restored, &group, service_name, HEALTHY, None).await;
+    let healthy = reaching(&router, restored, &group, Some(service_name), HEALTHY, None).await;
     assert_eq!(
         (healthy.reason.as_str(), healthy.description.as_str()),
         ("", ""),
@@ -692,27 +719,280 @@ async fn the_published_address_fails_open_to_the_only_target_the_checks_rejected
     )
     .await;
     emptied(&router, drained, &group, service_name).await;
-    let answered = dialled(drained, &published, "/").await;
-    assert_eq!(
-        answered.status, NO_TARGET_STATUS,
-        "case {drained:?}: expected the load balancer's own HTTP {NO_TARGET_STATUS}, got {} in \
-         {:?}",
-        answered.status, answered.raw
-    );
-    let served = answered.header(SERVER_HEADER);
-    assert_eq!(
-        served.as_deref(),
-        Some(LOAD_BALANCER_SERVER),
-        "case {drained:?}: expected the load balancer's own {SERVER_HEADER} header, got \
-         {served:?} in {:?}",
-        answered.raw
-    );
-    for body in [ROOT_BODY, SECOND_BODY] {
+    answered_by_the_load_balancer(drained, &published).await;
+}
+
+/// `Task$lastStatus` of a task that is running, which is what a task holding a foreground server
+/// reports for as long as that program holds.
+const RUNNING: &str = "RUNNING";
+
+/// The names the standalone task's own front door takes: its target group, its load balancer and
+/// the second group of that load balancer which nothing is registered in.
+const STANDALONE_LABEL: &str = "albdialrun";
+const STANDALONE_EMPTY_LABEL: &str = "albdialrunempty";
+
+/// Place a STANDALONE task of `revision` — one the caller ran itself, belonging to no service —
+/// in the first subnet of `network`, and answer its ARN.
+///
+/// `assignPublicIp` is `ENABLED` because the image is held in a public registry: "if you don't
+/// specify an IP address ... the task won't have access to the internet"
+/// (`AwsVpcConfiguration$assignPublicIp`), and the fetch is what the launch waits for.
+async fn run_task(
+    router: &MultiServiceRouter,
+    network: &Network,
+    revision: &str,
+    case: &str,
+) -> String {
+    let placed = ok(
+        router,
+        "RunTask",
+        json!({
+            "cluster": CLUSTER,
+            "taskDefinition": revision,
+            "count": 1,
+            "launchType": "FARGATE",
+            "networkConfiguration": {
+                "awsvpcConfiguration": {
+                    "subnets": [network.subnets[0]],
+                    "securityGroups": [network.task_group],
+                    "assignPublicIp": "ENABLED",
+                }
+            },
+        }),
+        case,
+    )
+    .await;
+    placed["tasks"][0]["taskArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected RunTask to place one task, got {placed}"))
+        .to_string()
+}
+
+/// One task, as `DescribeTasks` reports it.
+async fn describe_task(router: &MultiServiceRouter, task_arn: &str, case: &str) -> Value {
+    let body = ok(
+        router,
+        "DescribeTasks",
+        json!({ "cluster": CLUSTER, "tasks": [task_arn] }),
+        case,
+    )
+    .await;
+    body["tasks"][0].clone()
+}
+
+/// The `privateIPv4Address` the elastic network interface attachment of `task` reports — the
+/// address a client registers such a task at — and `None` while that interface is not in place.
+fn task_address(task: &Value) -> Option<String> {
+    task["attachments"]
+        .as_array()?
+        .iter()
+        .flat_map(|attachment| attachment["details"].as_array().into_iter().flatten())
+        .find(|detail| detail["name"].as_str() == Some("privateIPv4Address"))
+        .and_then(|detail| detail["value"].as_str().map(str::to_string))
+}
+
+/// Look again at the task until it is `RUNNING` with the address of its own interface, and answer
+/// that address: both are clock-owed, so this waits for the CONDITION rather than for a span.
+async fn running_address(router: &MultiServiceRouter, task_arn: &str, case: &str) -> String {
+    let deadline = Instant::now() + AWSVPC_START + DEADLINE;
+    loop {
+        let task = describe_task(router, task_arn, case).await;
+        if task["lastStatus"].as_str() == Some(RUNNING) {
+            if let Some(address) = task_address(&task) {
+                return address;
+            }
+        }
         assert!(
-            !answered.raw.contains(body),
-            "case {drained:?}: an answer the load balancer generated carries none of the \
-             target's bytes, {body:?} was in {:?}",
-            answered.raw
+            Instant::now() < deadline,
+            "case {case:?}: expected the task {RUNNING} with the address of its own interface, \
+             last read was {task}"
         );
+        tokio::time::sleep(POLL).await;
     }
+}
+
+/// Assert the task is STILL running and still carries no stop: whatever the load balancer answers
+/// a client, the task the client placed is its own resource.
+async fn still_running(router: &MultiServiceRouter, task_arn: &str, case: &str) {
+    let task = describe_task(router, task_arn, case).await;
+    assert_eq!(
+        task["lastStatus"].as_str(),
+        Some(RUNNING),
+        "case {case:?}: expected the task to be {RUNNING} still, got {task}"
+    );
+    assert!(
+        task["stopCode"].is_null(),
+        "case {case:?}: expected no stopCode on a task whose server is still holding, got {task}"
+    );
+}
+
+/// Register `address` on the checked port as a target of `group`, the way a client registers a
+/// task it ran itself: "if the target type is ip, specify an IP address" (`TargetDescription$Id`).
+async fn register_targets(router: &MultiServiceRouter, group: &str, address: &str, case: &str) {
+    elb_ok(
+        router,
+        "RegisterTargets",
+        &[
+            ("TargetGroupArn", group),
+            ("Targets.member.1.Id", address),
+            ("Targets.member.1.Port", &PORT.to_string()),
+        ],
+        case,
+    )
+    .await;
+}
+
+/// A second `ip` target group of the same VPC, which nothing is ever registered in.
+async fn empty_target_group(
+    router: &MultiServiceRouter,
+    network: &Network,
+    label: &str,
+    case: &str,
+) -> String {
+    first_text(
+        &elb_ok(
+            router,
+            "CreateTargetGroup",
+            &[
+                ("Name", label),
+                ("Protocol", "HTTP"),
+                ("Port", &PORT.to_string()),
+                ("TargetType", "ip"),
+                ("VpcId", &network.vpc),
+                ("HealthCheckProtocol", "HTTP"),
+                ("HealthCheckPath", "/"),
+            ],
+            case,
+        )
+        .await,
+        "TargetGroupArn",
+    )
+    .unwrap_or_else(|| panic!("case {case:?}: the second target group must be created"))
+}
+
+/// Point `listener`'s default action at `group` — "the actions for the default rule"
+/// (`ModifyListener$DefaultActions`), which is what decides WHICH target group a request is
+/// forwarded to.
+async fn forwards_to(router: &MultiServiceRouter, listener: &str, group: &str, case: &str) {
+    elb_ok(
+        router,
+        "ModifyListener",
+        &[
+            ("ListenerArn", listener),
+            ("DefaultActions.member.1.Type", "forward"),
+            ("DefaultActions.member.1.TargetGroupArn", group),
+        ],
+        case,
+    )
+    .await;
+}
+
+// ---------------------------------------------------------------------------
+// RULE: which of the two answers a listener gives follows the TARGET GROUP its action names at
+// the moment of the request and the health the checks decided about that group's registrations —
+// not the task behind them: a group whose only registration the checks REJECTED still has a target
+// to send the request to, so the published address answers with that target's own bytes, while a
+// listener pointed at a group holding NO registration earns the load balancer's own 503 — and the
+// task goes on RUNNING and serving across both. It holds for a task the CLIENT ran itself
+// (`RunTask`, belonging to no service) and registered by the address of its own interface, placed
+// in the account's own DEFAULT network, which the caller creates nothing in.
+// ---------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_standalone_tasks_rejected_registration_is_failed_open_to_and_an_empty_group_is_not() {
+    let router = emulator();
+    let case = "a standalone awsvpc task registered as the only ip target of its group";
+    create_cluster(&router, CLUSTER, case).await;
+
+    // The account's OWN default VPC and two of its default subnets — created by nothing here, as
+    // a caller that built no network of its own places into — with the two security groups whose
+    // inbound rule admits the load balancer's checks on the checked port.
+    let (vpc, subnets) = default_network(&router, case).await;
+    let (load_balancer_group, task_group) =
+        paired_security_groups(&router, &vpc, STANDALONE_LABEL, case).await;
+    let network = Network {
+        vpc,
+        subnets,
+        load_balancer_group,
+        task_group,
+    };
+    let (serving, published, listener) =
+        front_door(&router, &network, STANDALONE_LABEL, case).await;
+
+    // The same container as the rows above, writing the documents they ask for and NOTHING at the
+    // path the group's health check asks for.
+    let revision = register(&router, false, case).await;
+    let task_arn = run_task(&router, &network, &revision, case).await;
+    let address = running_address(&router, &task_arn, case).await;
+
+    // The client registers the task itself: nothing else holds that address for it.
+    register_targets(&router, &serving, &address, case).await;
+    let rejected = reaching(
+        &router,
+        case,
+        &serving,
+        None,
+        UNHEALTHY,
+        Some(RESPONSE_CODE_MISMATCH),
+    )
+    .await;
+    assert_eq!(
+        (rejected.id.as_str(), rejected.description.as_str()),
+        (
+            address.as_str(),
+            format!("Health checks failed with these codes: [{TARGET_NOT_FOUND_STATUS}]").as_str()
+        ),
+        "case {case:?}: the registration must name the task's own address and be described by the \
+         status the checks got back, got {rejected:?}"
+    );
+
+    // FAIL OPEN: the group holds no target the load balancer MAY send a request to, so it routes
+    // across the one it holds — every row answered by the task itself — while that registration
+    // goes on reporting the verdict the checks reached, and the task goes on running.
+    answered_by_the_target(&published, &rejected.id).await;
+    let still = health(&router, &serving, case).await;
+    assert!(
+        still.len() == 1 && still[0].state == UNHEALTHY && still[0].reason == RESPONSE_CODE_MISMATCH,
+        "case {case:?}: the fail-open answers must not change what the checks found, got {still:?}"
+    );
+    still_running(&router, &task_arn, case).await;
+
+    // NO TARGET TO SEND IT TO: the listener is pointed at a second group of the same load
+    // balancer, which holds no registration at all — so the SAME dial is answered by the load
+    // balancer itself, carrying none of the target's bytes, while the task it stopped forwarding
+    // to is untouched: the 503 is the routing decision, not a task that went away.
+    let empty = "the listener pointed at a group holding no registration";
+    let unused = empty_target_group(&router, &network, STANDALONE_EMPTY_LABEL, empty).await;
+    forwards_to(&router, &listener, &unused, empty).await;
+    assert!(
+        health(&router, &unused, empty).await.is_empty(),
+        "case {empty:?}: the group this listener now names holds no registration"
+    );
+    answered_by_the_load_balancer(empty, &published).await;
+    still_running(&router, &task_arn, empty).await;
+
+    // RESTORED: the listener is pointed back at the group holding the task and that group's check
+    // at a path the container serves, so its checks pass, the registration returns to `healthy`
+    // with no reason at all, and the answers are the container's own again.
+    let restored = "the listener back on the group whose check the container answers";
+    forwards_to(&router, &listener, &serving, restored).await;
+    elb_ok(
+        &router,
+        "ModifyTargetGroup",
+        &[
+            ("TargetGroupArn", serving.as_str()),
+            ("HealthCheckPath", "/"),
+        ],
+        restored,
+    )
+    .await;
+    let healthy = reaching(&router, restored, &serving, None, HEALTHY, None).await;
+    assert_eq!(
+        (healthy.reason.as_str(), healthy.description.as_str()),
+        ("", ""),
+        "case {restored:?}: a healthy registration carries no reason and no description, got \
+         {healthy:?}"
+    );
+    answered_by_the_target(&published, &healthy.id).await;
+    still_running(&router, &task_arn, restored).await;
 }

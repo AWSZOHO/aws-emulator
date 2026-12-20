@@ -197,7 +197,14 @@ pub(crate) struct Network {
 
 /// The account's DEFAULT VPC and two of its default subnets, as the account's own records
 /// report them. Nothing is created here.
-async fn default_network(router: &MultiServiceRouter, case: &str) -> (String, Vec<String>) {
+///
+/// `pub(crate)` for the reason [`gatewayed_vpc`] is: the sibling suite that dials the address a
+/// load balancer published places a task the caller ran itself into that same default network,
+/// and reads it here rather than keeping a second reading of what the account's own network is.
+pub(crate) async fn default_network(
+    router: &MultiServiceRouter,
+    case: &str,
+) -> (String, Vec<String>) {
     let vpcs = ec2_form(
         router,
         "DescribeVpcs",

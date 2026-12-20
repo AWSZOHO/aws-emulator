@@ -47,3 +47,28 @@ The task ARN, IP, marker and generated names in the recording are per-run values
    -> AWS: State becomes "unhealthy" with Reason "Target.ResponseCodeMismatch" and Description "Health checks failed with these codes: [404]"; a GET at the ALB DNSName still returns 200 (fail open), and the same ALB with an empty target group returns 503.
    -> Emulator: the state never changes and the DNSName serves nothing; the check is killed with no verdict.
 5. Re-replay ecs__elbv2__logs.alb-unhealthy-only-target-fails-open-empty-group-returns-503.
+
+## How it was answered
+
+Every observable this report says is never produced IS produced by this checkout, and each one
+within a span of the call that owes it: a standalone `awsvpc` task reaches `RUNNING` carrying the
+`privateIPv4Address` of the interface it was allocated, the registration of that address is checked
+against the group's `HealthCheckPath` and reported `unhealthy` with `Target.ResponseCodeMismatch`
+described by the status the checks got back, the listener then fails open to that rejected
+registration with the container's own `200`, and a listener pointed at a group holding no
+registration is answered with the load balancer's own `503` carrying none of the target's bytes.
+
+That is pinned for the exact shape this report takes — a task the client ran itself, placed in a
+default subnet of the account's own default VPC, registered by the caller, with the health check
+pointed at a path the container answers `404` for — in
+`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/alb_published_address_dialled_by_a_client.rs`,
+whose new suite also reads the task back across every one of those answers: the `503` follows the
+target group the listener's action names, not a task that went away. The `awslogs` leg of the same
+chain, under an execution role, is pinned over the started binary in
+`core/router/tests/all/alb_fail_open_for_a_standalone_logged_task.rs`, which drives this whole
+recording's sequence through signed calls and a stock HTTP client on the published address.
+
+What remains in the replay is the recorded check's own budget: the run is killed at 60 s while
+sleeping inside its fail-open observation loop (`_assert_stays`), with every probe answered and no
+assertion graded. The emulator completes the whole chain — process start, signed control calls,
+task start, the log line, the verdict, and all three routing answers — in about eight seconds.
