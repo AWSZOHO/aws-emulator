@@ -239,17 +239,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///
 /// Every member is read off the stored record. `ValidatorTypes` is "the types of
 /// validators in the configuration profile"
-/// (`smithy_query(query="shape",shape="ConfigurationProfileSummary")`), so it reports
-/// the `Type` of each validator the profile holds — each type once, in the order the
-/// profile's validators carry them, since the member is a list of TYPES and the model
-/// bounds it at 2.
+/// (`smithy_query(query="shape",shape="ConfigurationProfileSummary")`), and
+/// `ValidatorTypeList` carries the same bound (length 0..2) as the `ValidatorList` a
+/// profile stores, so the summary reports ONE entry per stored validator — the `Type`
+/// of each, in the order the profile holds them — rather than the distinct set of
+/// types: the member is a positional projection of the profile's validators, so its
+/// length is how many validators the profile carries.
 fn summary_of(profile: &crate::state::ConfigurationProfile) -> ConfigurationProfileSummary {
-    let mut validator_types: Vec<String> = Vec::new();
-    for validator in &profile.validators {
-        if !validator_types.contains(&validator.r#type) {
-            validator_types.push(validator.r#type.clone());
-        }
-    }
+    let validator_types: Vec<String> = profile
+        .validators
+        .iter()
+        .map(|validator| validator.r#type.clone())
+        .collect();
     ConfigurationProfileSummary {
         application_id: Some(profile.application_id.clone()),
         id: Some(profile.id.clone()),

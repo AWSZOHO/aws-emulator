@@ -11,7 +11,8 @@
 //!
 //! 1. a summary reports the stored profile — `ApplicationId`, `Id`, `Name`,
 //!    `LocationUri`, `Type` as `GetConfigurationProfile` reports them, and
-//!    `ValidatorTypes` as the types of the validators the profile holds;
+//!    `ValidatorTypes` as ONE entry per validator the profile holds, in the order the
+//!    profile holds them;
 //! 2. a listing reports exactly the profiles of the application it addresses;
 //! 3. `MaxResults` bounds a page and `NextToken` resumes after it, so a walk reports
 //!    every profile exactly once at any page size;
@@ -130,8 +131,104 @@ fn validator(kind: &str, content: &str) -> Value {
     json!({ "Type": kind, "Content": content })
 }
 
-/// RULE 1: each summary reports the stored profile, and `ValidatorTypes` reports the
-/// types of the validators that profile holds.
+/// RULE 1, on `ValidatorTypes` alone: the member is a POSITIONAL projection of the
+/// profile's stored validators — one entry per validator, in the order the profile holds
+/// them — so its length is how many validators the profile carries, never the number of
+/// DISTINCT types among them.
+///
+/// `ValidatorTypeList` carries the same bound as `ValidatorList` (both `length 0..2`,
+/// `smithy_query(query="shape",shape="ConfigurationProfileSummary,ValidatorTypeList,ValidatorList")`),
+/// which is what a per-validator projection needs and a per-type one would not.
+///
+/// Rows span the validator lists a profile can hold: none, each single type, both
+/// orders of two different types, and each type twice — the repeated-type rows being the
+/// ones a projection that reports the distinct set collapses.
+#[tokio::test]
+async fn validator_types_report_one_entry_per_stored_validator() {
+    let router = router();
+    let application = create_application(&router, "validator-counts").await;
+
+    let schema = "{\"type\":\"object\"}";
+    let one = "arn:aws:lambda:us-east-1:000000000000:function:one";
+    let two = "arn:aws:lambda:us-east-1:000000000000:function:two";
+    let cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
+        ("no validators", vec![]),
+        ("one JSON_SCHEMA", vec![("JSON_SCHEMA", schema)]),
+        ("one LAMBDA", vec![("LAMBDA", one)]),
+        (
+            "JSON_SCHEMA then LAMBDA",
+            vec![("JSON_SCHEMA", schema), ("LAMBDA", one)],
+        ),
+        (
+            "LAMBDA then JSON_SCHEMA",
+            vec![("LAMBDA", one), ("JSON_SCHEMA", schema)],
+        ),
+        (
+            "two JSON_SCHEMA validators",
+            vec![("JSON_SCHEMA", schema), ("JSON_SCHEMA", "{\"type\":\"array\"}")],
+        ),
+        ("two LAMBDA validators", vec![("LAMBDA", one), ("LAMBDA", two)]),
+    ];
+
+    let mut created_by_id = Vec::new();
+    for (index, (case, validators)) in cases.iter().enumerate() {
+        let body = json!({
+            "Name": format!("profile-{index}"),
+            "LocationUri": "hosted",
+            "Type": "AWS.Freeform",
+            "Validators": validators
+                .iter()
+                .map(|(kind, content)| validator(kind, content))
+                .collect::<Vec<Value>>(),
+        });
+        let created = created_profile(&router, &application, case, &body).await;
+        let id = created
+            .get("Id")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case:?}: the created profile carries no Id"))
+            .to_string();
+        created_by_id.push(id);
+    }
+
+    let listed = list(&router, &application, &[]).await;
+    let page = items(&listed, "validator counts");
+
+    for ((case, validators), id) in cases.iter().zip(created_by_id.iter()) {
+        let summary = page
+            .iter()
+            .find(|summary| summary.get("Id").and_then(Value::as_str) == Some(id.as_str()))
+            .unwrap_or_else(|| panic!("case {case:?}: no summary for {id}: {}", listed.json()));
+        let reported: Vec<String> = summary
+            .get("ValidatorTypes")
+            .and_then(Value::as_array)
+            .map(|types| {
+                types
+                    .iter()
+                    .map(|entry| entry.as_str().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let expected: Vec<String> = validators
+            .iter()
+            .map(|(kind, _)| (*kind).to_string())
+            .collect();
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected ValidatorTypes {expected:?}, got {reported:?} in {summary}"
+        );
+        assert_eq!(
+            reported.len(),
+            validators.len(),
+            "case {case:?}: expected {} ValidatorTypes entries for {} validators, got {}",
+            validators.len(),
+            validators.len(),
+            reported.len()
+        );
+    }
+}
+
+/// RULE 1: each summary reports the stored profile, and `ValidatorTypes` reports one
+/// entry per validator that profile holds.
 #[tokio::test]
 async fn a_summary_reports_the_stored_profile_and_its_validator_types() {
     let router = router();
@@ -199,7 +296,7 @@ async fn a_summary_reports_the_stored_profile_and_its_validator_types() {
             Some(vec!["JSON_SCHEMA", "LAMBDA"]),
         ),
         (
-            "two validators of the same type report that type once",
+            "two validators of the same type report that type twice",
             json!({
                 "Name": "same-type-twice",
                 "LocationUri": "hosted",
@@ -209,7 +306,7 @@ async fn a_summary_reports_the_stored_profile_and_its_validator_types() {
                     validator("LAMBDA", "arn:aws:lambda:us-east-1:000000000000:function:two"),
                 ],
             }),
-            Some(vec!["LAMBDA"]),
+            Some(vec!["LAMBDA", "LAMBDA"]),
         ),
         (
             "name at the 1-character bound",
