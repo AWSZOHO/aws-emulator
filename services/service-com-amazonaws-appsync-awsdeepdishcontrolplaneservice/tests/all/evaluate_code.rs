@@ -984,22 +984,39 @@ async fn the_answer_the_log_and_the_error_list_are_capped() {
     );
 }
 
+/// This process's clock, as the epoch milliseconds the `util.time` family reads it as.
+fn epoch_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the clock is after the epoch")
+        .as_millis() as i64
+}
+
 /// The `util` helpers that answer with a value rather than with control flow compute it
 /// here: `util.autoId` mints a fresh identifier and `util.time` reads this process's clock.
 #[tokio::test]
 async fn the_util_helpers_that_compute_a_value_compute_it_in_the_run() {
     let router = router();
+    // Each `now*` helper is its own reading of the one clock, so the run takes the
+    // whole-second reading BETWEEN two millisecond readings: that brackets it against the
+    // same clock in program order, whatever instant the readings land on and however long
+    // the host takes between them.
     let code = format!(
         "import {{ util }} from '{UTILS}';\n\
          export function request(ctx) {{ return {{id: util.autoId(), \
          millis: util.time.nowEpochMilliSeconds(), seconds: util.time.nowEpochSeconds(), \
+         thenMillis: util.time.nowEpochMilliSeconds(), \
          at: util.time.nowISO8601()}} }}\n"
     );
 
     let mut minted = Vec::new();
     for turn in 0..3 {
         let case = format!("turn {turn}");
+        // The call is bracketed by this process's own readings of that clock, so every
+        // reading the run made lies between them for as long as the call takes.
+        let before = epoch_millis();
         let answer = evaluate(&router, &code, "{}", Some("request")).await;
+        let after = epoch_millis();
         assert_eq!(
             answer.status, 200,
             "case {case:?}: expected status 200, got {answer:?}"
@@ -1025,21 +1042,28 @@ async fn the_util_helpers_that_compute_a_value_compute_it_in_the_run() {
         );
         minted.push(id);
 
-        let now_millis = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("the clock is after the epoch")
-            .as_millis() as i64;
         let millis = result["millis"].as_i64().unwrap_or_default();
+        let then_millis = result["thenMillis"].as_i64().unwrap_or_default();
         let seconds = result["seconds"].as_i64().unwrap_or_default();
+        for (named, read) in [("millis", millis), ("thenMillis", then_millis)] {
+            assert!(
+                (before..=after).contains(&read),
+                "case {case:?}: expected {named} to be the clock this process reads, got \
+                 {read} outside {before}..={after}"
+            );
+        }
         assert!(
-            (millis - now_millis).abs() < 60_000,
-            "case {case:?}: expected the clock this process reads, got {millis} against \
-             {now_millis}"
+            millis <= then_millis,
+            "case {case:?}: expected the two readings in the order the run took them, \
+             got {millis} then {then_millis}"
         );
-        assert_eq!(
-            seconds,
-            millis / 1_000,
-            "case {case:?}: expected the seconds to be the same instant, got {result:?}"
+        // The whole-second reading was taken between those two, so it names the same instant
+        // as they do, stated in whole seconds. The two bounds are the same second unless the
+        // run crossed a second boundary while it was reading.
+        assert!(
+            (millis / 1_000..=then_millis / 1_000).contains(&seconds),
+            "case {case:?}: expected the seconds to be the same instant as the readings \
+             either side of it ({millis} and {then_millis}), got {result:?}"
         );
         let at = result["at"].as_str().unwrap_or_default();
         assert!(

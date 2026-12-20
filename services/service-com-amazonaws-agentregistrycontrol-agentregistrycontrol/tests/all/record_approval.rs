@@ -165,6 +165,73 @@ fn timestamp_key(value: &Value) -> String {
     }
 }
 
+/// The key [`timestamp_key`] builds orders instants by the INSTANT, whatever width the
+/// writer gave the fractional component — none at all included.
+#[test]
+fn the_timestamp_key_orders_instants_whatever_width_their_fraction_is_written_with() {
+    // One stretch of instants in instant order, each written the way a writer that trims a
+    // trailing zero fraction writes it: a whole second carries no fractional component, a
+    // fraction is written to whatever width it needs. `DateTimestamp` carries
+    // `@timestampFormat("date-time")`, so this string form is the one the protocol renders.
+    let ordered = [
+        "2026-12-20T00:11:28.999Z",
+        "2026-12-20T00:11:29Z",
+        "2026-12-20T00:11:29.016Z",
+        "2026-12-20T00:11:29.1Z",
+        "2026-12-20T00:11:29.100000001Z",
+        "2026-12-20T00:11:30Z",
+        "2026-12-20T00:12:00Z",
+        "2026-12-21T00:00:00Z",
+    ];
+    for pair in ordered.windows(2) {
+        let (earlier, later) = (json!(pair[0]), json!(pair[1]));
+        assert!(
+            timestamp_key(&earlier) < timestamp_key(&later),
+            "case {:?} before {:?}: expected the earlier instant to key first, got {:?} \
+             against {:?}",
+            pair[0],
+            pair[1],
+            timestamp_key(&earlier),
+            timestamp_key(&later)
+        );
+    }
+
+    // The SAME instant written at two widths keys the same, so a read that reports it one
+    // way and a write that reported it the other are one instant rather than two.
+    for (one, other) in [
+        ("2026-12-20T00:11:29Z", "2026-12-20T00:11:29.000Z"),
+        ("2026-12-20T00:11:29.1Z", "2026-12-20T00:11:29.100Z"),
+        ("2026-12-20T00:11:29.016Z", "2026-12-20T00:11:29.016000000Z"),
+    ] {
+        assert_eq!(
+            timestamp_key(&json!(one)),
+            timestamp_key(&json!(other)),
+            "case {one:?} against {other:?}: expected one instant to key one way"
+        );
+    }
+
+    // The epoch-second form a protocol may render instead sorts the same way.
+    for pair in [1_766_189_488.999_f64, 1_766_189_489.0, 1_766_189_489.016].windows(2) {
+        let (earlier, later) = (json!(pair[0]), json!(pair[1]));
+        assert!(
+            timestamp_key(&earlier) < timestamp_key(&later),
+            "case {} before {}: expected the earlier instant to key first, got {:?} against \
+             {:?}",
+            pair[0],
+            pair[1],
+            timestamp_key(&earlier),
+            timestamp_key(&later)
+        );
+    }
+
+    // Anything that is not a timestamp at all has no key.
+    assert_eq!(
+        timestamp_key(&Value::Null),
+        String::new(),
+        "case a member that carries no instant: expected no key"
+    );
+}
+
 async fn create_registry(router: &MultiServiceRouter, body: Value) -> Reply {
     call(router, "POST", "/registries", Some(body)).await
 }
