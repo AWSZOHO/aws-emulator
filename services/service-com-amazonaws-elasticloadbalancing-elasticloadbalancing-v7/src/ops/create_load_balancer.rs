@@ -309,14 +309,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let tags = collect_tags(input.tags.as_deref())?;
 
-        // The ADDRESS this load balancer publishes, and the socket a client reaches it at,
-        // composed BEFORE the store is locked because opening that socket is asynchronous.
-        // `DNSName` is "the DNS name of the load balancer" and is the ONE address a Classic
-        // client is ever handed, so what the modelled member carries is the `host:port` of the
-        // socket opened for THIS load balancer — an address of this emulator the caller that is
-        // handed it can open a connection to ([`crate::state::LoadBalancerEndpoint`]) — and only
-        // an emulator that can open no socket at all publishes the name minted for the load
-        // balancer instead. A create this request goes on to refuse drops the record again.
+        // A load balancer is a regional resource: the name must be unique, and the quota is
+        // counted, within THIS request's region. Both are read BEFORE anything is opened or
+        // stored ([`may_hold_another`]), so a create this request refuses opens no socket at
+        // all and leaves the store exactly as it found it. The lock is taken and released
+        // again around the read, because opening a socket is asynchronous and no lock is held
+        // across it.
+        may_hold_another(&state.lock(), &region, &input.load_balancer_name)?;
+
+        // The NAME this load balancer publishes, and the socket a client may reach it at.
+        // `DNSName` is "the DNS name of the load balancer", so what the modelled member carries
+        // is a port-less host name that encodes this load balancer's scheme, while the socket's
+        // own `host:port` stays out of it ([`crate::state::LoadBalancerEndpoint`]). A create
+        // this request goes on to refuse drops the socket again with the record that holds it.
         let endpoint = crate::state::open_load_balancer_endpoint(
             &*self.engine,
             ctx,
@@ -327,42 +332,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await;
 
         let mut guard = state.lock();
-        // A load balancer is a regional resource: the name must be unique, and the
-        // quota is counted, within THIS request's region. The checks READ the region's
-        // records; nothing is stored until the request is known to be acceptable, so a
-        // refusal leaves the store exactly as it found it.
-        let held = guard.load_balancers_in(&region);
-        if held.is_some_and(|records| records.contains_key(&input.load_balancer_name)) {
-            return Err(
-                CreateLoadBalancerErrorModeled::DuplicateAccessPointNameException(
-                    DuplicateAccessPointNameException {
-                        message: Some(crate::state::duplicate_load_balancer_name_message(
-                            &input.load_balancer_name,
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
-        if held.is_some_and(|records| {
-            records.len() >= crate::state::MAX_LOAD_BALANCERS_PER_REGION
-        }) {
-            return Err(CreateLoadBalancerErrorModeled::TooManyAccessPointsException(
-                TooManyAccessPointsException {
-                    message: Some(format!(
-                        "Quota of {} load balancers reached",
-                        crate::state::MAX_LOAD_BALANCERS_PER_REGION
-                    )),
-                },
-            )
-            .into());
-        }
-
-        // What this load balancer PUBLISHES as its `DNSName`: the address minted above, so every
-        // reader reports the one address for this load balancer. What is published is the address
-        // the store KEPT — the record already held under this (region, name) is the one every
-        // published address comes from — so a caller is never told an address that was withdrawn
-        // again.
+        // Read again under the lock the insert itself holds: another create may have taken the
+        // name, or the region's last slot, while this one's socket was being opened.
+        may_hold_another(&guard, &region, &input.load_balancer_name)?;
+        // What this load balancer PUBLISHES as its `DNSName`: the name minted above, so every
+        // reader reports the one name for this load balancer. What is published is the name the
+        // store KEPT — the record already held under this (region, name) is the one every
+        // published name comes from — so a caller is never told a name that was withdrawn again.
         let dns_name = guard.remember_endpoint(&region, &input.load_balancer_name, endpoint);
         // The default health check targets the instance port of the first listener.
         let health_check = crate::state::HealthCheckConfig::default_for_instance_port(
@@ -418,6 +394,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             dns_name: Some(dns_name),
         })
     }
+}
+
+/// Whether `region` may hold another load balancer named `load_balancer_name`: the name must be
+/// unused within that region, and the region must hold fewer than the documented quota.
+///
+/// A load balancer is a REGIONAL resource — one `LoadBalancerName` is unique "within your set of
+/// load balancers for the region", and the documented quota is counted per region — so both
+/// questions are asked of that region's own records. Read once before this create opens anything
+/// and once under the lock that inserts, so a refusal costs the store and the process nothing.
+fn may_hold_another(
+    store: &crate::state::ComAmazonawsElasticloadbalancingElasticloadbalancingV7State,
+    region: &str,
+    load_balancer_name: &str,
+) -> Result<(), CreateLoadBalancerError> {
+    let held = store.load_balancers_in(region);
+    if held.is_some_and(|records| records.contains_key(load_balancer_name)) {
+        return Err(
+            CreateLoadBalancerErrorModeled::DuplicateAccessPointNameException(
+                DuplicateAccessPointNameException {
+                    message: Some(crate::state::duplicate_load_balancer_name_message(
+                        load_balancer_name,
+                    )),
+                },
+            )
+            .into(),
+        );
+    }
+    if held.is_some_and(|records| records.len() >= crate::state::MAX_LOAD_BALANCERS_PER_REGION) {
+        return Err(CreateLoadBalancerErrorModeled::TooManyAccessPointsException(
+            TooManyAccessPointsException {
+                message: Some(format!(
+                    "Quota of {} load balancers reached",
+                    crate::state::MAX_LOAD_BALANCERS_PER_REGION
+                )),
+            },
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// Project the requested listeners onto stored [`crate::state::ListenerEntry`] values,

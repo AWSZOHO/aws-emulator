@@ -3,16 +3,15 @@
 //! The Classic load balancer DATA plane: how a request a client addresses to the value a
 //! load balancer published is recognised, and which registered instance it is sent to.
 //!
-//! A load balancer publishes the address a client sends traffic to —
+//! A load balancer publishes the name a client sends traffic to —
 //! `CreateAccessPointOutput$DNSName`, "the DNS name of the load balancer", reported again on
-//! every `LoadBalancerDescription` — and that address belongs to THAT load balancer
+//! every `LoadBalancerDescription` — and that name belongs to THAT load balancer
 //! ([`crate::state::LoadBalancerEndpoint`]). A client reaches it two ways, and this module is
-//! what answers either: the socket opened for that load balancer, whose `host:port` is the
-//! published value and which hands every request it accepts to this module
-//! ([`super::listener_socket`]), and a request carrying the published value as its host on an
-//! endpoint of this emulator, which is served here too, because that value names no service and
-//! the front door could resolve none from it — it would be answered
-//! `404 UnknownService` for the one address this service told the caller to use. Both go through
+//! what answers either: a request carrying the published name as its host on an endpoint of this
+//! emulator, which is served here because that name names no service and the front door could
+//! resolve none from it — it would be answered `404 UnknownService` for the one address this
+//! service told the caller to use — and the socket opened for that load balancer, which hands
+//! every request it accepts to this module ([`super::listener_socket`]). Both go through
 //! the claim ([`claims_parts`], read by `Service::can_handle`) and the serving
 //! ([`DataPlane`], handed back by `Service::override_operation`, which the router reaches
 //! before authentication — which is what lets a load balancer's own traffic, carrying no

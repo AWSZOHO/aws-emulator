@@ -2,20 +2,21 @@
 
 //! The address a Classic load balancer PUBLISHES as its `DNSName`, end to end over the wire.
 //!
-//! RULE: the value an operation publishes for a client to send a resource's own traffic to is
-//! an address THIS EMULATOR answers at for that resource, and it names ONE resource. For a
-//! Classic load balancer it is `CreateAccessPointOutput$DNSName` — "the DNS name of the load
-//! balancer", reported again on every `LoadBalancerDescription` and, where it has an alias
-//! target, as `CanonicalHostedZoneName` — and what a client DOES with it is open a connection
-//! to it, so the value is the `host:port` of the socket this emulator opened for that load
-//! balancer: a host naming the interface the core binds its listeners on, and that socket's own
-//! port, which is what tells one load balancer's address from another's.
+//! RULE: the value an operation publishes for a client to send a resource's own traffic to
+//! names ONE resource and is served by it. For a Classic load balancer it is
+//! `CreateAccessPointOutput$DNSName` — "the DNS name of the load balancer", reported again on
+//! every `LoadBalancerDescription` and, where it has an alias target, as
+//! `CanonicalHostedZoneName` — and what a client DOES with it is resolve it and carry it as the
+//! `Host` of its traffic, so the value is a DNS host name: port-less and dotted, carrying the
+//! fixed `internal-` text only for the scheme whose name resolves to private addresses. The
+//! `host:port` of the socket this emulator opened for the load balancer is no host name and
+//! stays out of the member.
 //!
-//! So each case here reads the published value and then USES it the way a client does: it opens
-//! a TCP connection to that very value, and carries it as the `Host` of an unsigned request
-//! through the emulator's own front door, and the answer must be that load balancer's own — the
-//! status a Classic load balancer answers when it has no registered instance to send a request
-//! to, which an address nothing serves cannot answer at all.
+//! So each case here reads the published value and then USES it the way a client does: it
+//! carries it verbatim as the `Host` of an unsigned request through the emulator's own front
+//! door, and on a connection opened to that load balancer's own socket, and the answer must be
+//! that load balancer's own — the status a Classic load balancer answers when it has no
+//! registered instance to send a request to, which a name nothing serves cannot answer at all.
 //!
 //! The rows span what the rule generalises over: how the scheme was named (absent, the
 //! explicit `internet-facing`, the explicit `internal`), the region (including one no
@@ -35,8 +36,8 @@ use std::time::{Duration, Instant};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::wire::{
-    assert_published_address, call, dialled_authority, emulator_with_engine, kid_text, members,
-    param, parse,
+    assert_published_address, call, dialled_authority, emulator_with_engine, front_door_status,
+    kid_text, members, param, parse,
 };
 
 /// The status a load balancer with no registered instance it may send the request to answers,
@@ -200,19 +201,6 @@ async fn described(
     )
 }
 
-/// Send one unsigned HTTP request through the emulator's own front door, carrying `host` as
-/// the request's `Host` — which is what a client inside this process does with an address it
-/// read off the control plane — and answer the status.
-async fn through_the_front_door(router: &MultiServiceRouter, host: &str) -> u16 {
-    let request = http::Request::builder()
-        .method("GET")
-        .uri(format!("http://{host}/"))
-        .header("host", host)
-        .body(bytes::Bytes::new())
-        .expect("the data-plane request is well formed");
-    router.dispatch(request).await.status().as_u16()
-}
-
 /// Open a TCP connection to `authority` — the socket this emulator opened for one load
 /// balancer — speak one HTTP/1.1 request on it carrying `host` (the name that load balancer
 /// published) and answer the status it was answered with, or `None` when nothing accepted the
@@ -246,10 +234,10 @@ async fn dialled_status(authority: &str, host: &str, path: &str) -> Option<u16> 
         .and_then(|code| code.parse::<u16>().ok())
 }
 
-/// RULE: every load balancer publishes, as its `DNSName`, the address of the socket this
-/// emulator opened for it — the same value a describe reports and, for a load balancer that has
-/// an alias target, `CanonicalHostedZoneName` carries — and a client that addresses that value,
-/// by dialling it as it stands or by carrying it on this emulator's own endpoint, is answered
+/// RULE: every load balancer publishes, as its `DNSName`, a host name of its own — the same
+/// value a describe reports and, for a load balancer that has an alias target,
+/// `CanonicalHostedZoneName` carries — and a client that carries that value as the `Host` of its
+/// traffic, on this emulator's own endpoint or on that load balancer's own socket, is answered
 /// by that very load balancer.
 #[tokio::test]
 async fn every_load_balancer_publishes_an_address_of_its_own() {
@@ -259,26 +247,27 @@ async fn every_load_balancer_publishes_an_address_of_its_own() {
         let case = row.what;
         let dns = create(&router, row).await;
         assert_published_address(case, &dns);
-        // And it is THIS load balancer's own socket that was published.
+        // The socket this emulator opened for THIS load balancer, which the published name
+        // does not carry: a `host:port` is no host name.
         let socket = dialled_authority(&engine, row.region, row.name);
-        assert_eq!(
+        assert_ne!(
             dns, socket,
-            "case {case:?}: the published address must be the socket opened for this load \
-             balancer, got {dns:?}"
+            "case {case:?}: the published name must not be the socket's own authority"
         );
 
-        // A client that dials the published value reaches this load balancer: nothing is
-        // registered, so what it answers is its own "no instance to send this to".
-        let dialled = dialled_status(&dns, &dns, "/").await;
+        // A client that carries the published value as its `Host` on a connection to that
+        // socket reaches this load balancer: nothing is registered, so what it answers is its
+        // own "no instance to send this to".
+        let dialled = dialled_status(&socket, &dns, "/").await;
         assert_eq!(
             dialled,
             Some(NO_INSTANCE),
-            "case {case:?}: a connection to the published address {dns:?} must be answered \
+            "case {case:?}: a request carrying the published name {dns:?} must be answered \
              by the load balancer, got {dialled:?}"
         );
         // And so is a request that carries it as its `Host` through this emulator's own front
         // door, which is the address an in-process client already reaches.
-        let front_door = through_the_front_door(&router, &dns).await;
+        let front_door = front_door_status(&router, &dns).await;
         assert_eq!(
             front_door, NO_INSTANCE,
             "case {case:?}: the published address must be served at the emulator's own \
@@ -378,7 +367,7 @@ async fn a_deleted_load_balancers_published_address_stops_answering() {
          got {answered:?}",
         going.what
     );
-    let through = through_the_front_door(&router, &going_address).await;
+    let through = front_door_status(&router, &going_address).await;
     assert_ne!(
         through, NO_INSTANCE,
         "case {:?}: no load balancer may answer for a deleted one's address",
@@ -508,45 +497,49 @@ async fn create_named(router: &MultiServiceRouter, row: &NameRow) -> String {
     })
 }
 
-/// RULE: the value published as `DNSName` is an address a client can DIAL AS IT STANDS — the
-/// `host:port` of the socket this emulator opened for THAT load balancer, with no scheme, no
-/// path and nothing of this emulator's routing beside it — every reader reports the same value,
+/// RULE: the value published as `DNSName` is a DNS HOST NAME — port-less and dotted, with no
+/// scheme, no path and nothing of this emulator's routing beside it — whose fixed `internal-`
+/// text is carried when and only when `Scheme` is `internal`, so a client tells an internal load
+/// balancer from an internet-facing one by the name alone. Every reader reports the same value,
 /// and no two load balancers publish one.
 ///
-/// It is the only handle a Classic client is given, so it has to parse as the address a client
-/// opens a connection to: a socket address of the interface the core binds its listeners on,
-/// carrying that socket's own port. WHICH load balancer a client was handed it for is the
-/// ADDRESS's to say, not a label's — one address answers for one load balancer — and whether
-/// that load balancer is `internal` is `Scheme`'s own member, reported beside it.
+/// It is the only handle a Classic client is given, so it has to be a value a client can resolve
+/// and carry as a `Host`: the load balancer answers for it at the endpoint this emulator is
+/// reached on. The prefix comes from the SCHEME and not from the load balancer's own name, which
+/// is why two rows below are named with the `internal-` text themselves.
 #[tokio::test]
-async fn the_published_dns_name_is_a_dialable_address_of_this_emulator() {
-    let (router, engine) = emulator_with_engine();
+async fn the_published_dns_name_is_a_host_name_that_encodes_the_scheme() {
+    let (router, _engine) = emulator_with_engine();
     let mut published: Vec<String> = Vec::new();
     for row in NAME_ROWS {
         let case = row.what;
         let created = create_named(&router, row).await;
 
-        // The shape of an address of this emulator: no scheme, no path, one case, a port, and
-        // a host naming the interface the core binds on — never a zone AWS serves.
+        // The shape of a host name: no port, no scheme, no path, one case, one DNS label per
+        // dotted part — never a zone AWS serves.
         assert_published_address(case, &created);
-        // It parses as the socket address a client opens a connection to, and that socket is
-        // the one this emulator opened for THIS load balancer.
-        let address = created.parse::<SocketAddr>().unwrap_or_else(|error| {
-            panic!("case {case:?}: the published value must be an address: {error} in {created:?}")
-        });
+        // The `internal-` text is the scheme's, so it sits AHEAD of the load balancer's own
+        // name and is carried by the `internal` scheme alone.
+        let label = service_common::data_plane_addressing::dns_label(row.name);
+        let internal = row.scheme == Some("internal");
+        let expected_start = match internal {
+            true => format!("internal-{label}-"),
+            false => format!("{label}-"),
+        };
         assert!(
-            address.port() != 0,
-            "case {case:?}: the published address carries the socket's own port, got {created:?}"
+            created.starts_with(&expected_start),
+            "case {case:?}: expected a name beginning {expected_start:?}, got {created:?}"
         );
-        assert_eq!(
-            created,
-            dialled_authority(&engine, row.region, row.name),
-            "case {case:?}: the published address must be the socket opened for this load \
-             balancer"
-        );
+        if !internal {
+            assert!(
+                !created.starts_with(&format!("internal-{expected_start}")),
+                "case {case:?}: only an internal load balancer carries the \"internal-\" \
+                 prefix, got {created:?}"
+            );
+        }
 
-        // Every reader reports that same address, and the load balancer ANSWERS there: nothing
-        // is registered, so what answers is its own "no instance to send this to" — an address
+        // Every reader reports that same name, and the load balancer ANSWERS for it: nothing
+        // is registered, so what answers is its own "no instance to send this to" — a name
         // nothing served would not answer at all.
         let (reported, alias) = described(
             &router,
@@ -558,7 +551,7 @@ async fn the_published_dns_name_is_a_dialable_address_of_this_emulator() {
         assert_eq!(
             reported.as_deref(),
             Some(created.as_str()),
-            "case {case:?}: a describe must report the address the create published, got \
+            "case {case:?}: a describe must report the name the create published, got \
              {reported:?}"
         );
         let expected_alias = (row.scheme != Some("internal")).then(|| created.clone());
@@ -566,27 +559,27 @@ async fn the_published_dns_name_is_a_dialable_address_of_this_emulator() {
             alias, expected_alias,
             "case {case:?}: expected CanonicalHostedZoneName {expected_alias:?}, got {alias:?}"
         );
-        let answered = through_the_front_door(&router, &created).await;
+        let answered = front_door_status(&router, &created).await;
         assert_eq!(
             answered, NO_INSTANCE,
-            "case {case:?}: the published address {created:?} must be served by the load \
+            "case {case:?}: the published name {created:?} must be served by the load \
              balancer, got {answered}"
         );
         published.push(created);
     }
 
-    // The address answers for ONE load balancer, so no two of them share it.
+    // The name answers for ONE load balancer, so no two of them share it.
     let distinct: BTreeSet<&String> = published.iter().collect();
     assert_eq!(
         distinct.len(),
         NAME_ROWS.len(),
-        "each load balancer must publish an address of its own, got {published:?}"
+        "each load balancer must publish a name of its own, got {published:?}"
     );
 }
 
 /// RULE, the per-region half: one `LoadBalancerName` names a different load balancer in each
-/// region, so each of them publishes an address of its own — one load balancer, one socket of
-/// this emulator, and no address answering for two of them.
+/// region, and the region is one label of the name each of them publishes, so no two of them
+/// publish one name.
 #[tokio::test]
 async fn one_name_in_two_regions_publishes_two_addresses() {
     let (router, _engine) = emulator_with_engine();
@@ -614,11 +607,12 @@ async fn one_name_in_two_regions_publishes_two_addresses() {
 }
 
 /// RULE, the STORE half: the region and the name of a load balancer select a record WITHIN one
-/// store — this service's own on the engine the control plane wrote to — and never globally. So
-/// each emulator publishes its OWN socket for a load balancer of one name in one region, and
-/// that socket hands what it accepts back to the emulator that opened it: two emulators of one
-/// process holding the same name in the same region answer out of their own records alone, and
-/// one holding no such record answers for the other's address not at all.
+/// store — this service's own on the engine the control plane wrote to — and never globally. The
+/// NAME a load balancer publishes is a function of its account, region and name, so two
+/// emulators of one process holding the same name in the same region publish the same name; each
+/// answers for it out of its OWN records, each on a socket of its own that hands what it accepts
+/// back to the emulator that opened it, and one holding no such record answers for the other's
+/// name not at all.
 #[tokio::test]
 async fn a_published_address_is_answered_only_out_of_the_store_that_minted_it() {
     let row = NameRow {
@@ -632,16 +626,16 @@ async fn a_published_address_is_answered_only_out_of_the_store_that_minted_it() 
     let (router_elsewhere, engine_elsewhere) = emulator_with_engine();
     let here = create_named(&router_here, &row).await;
     let elsewhere = create_named(&router_elsewhere, &row).await;
-    assert_ne!(
+    assert_eq!(
         here, elsewhere,
-        "case {:?}: each emulator publishes the socket IT opened for its own record",
+        "case {:?}: one account, region and name mint one published name",
         row.what
     );
 
     // Each emulator answers for its own record: the sockets opened for the two load balancers
-    // are two, and a connection to either is served by the load balancer its own create
-    // stored — nothing is registered with either, so each answers its own "no instance to send
-    // this to".
+    // are two, and a request carrying the published name on either is served by the load
+    // balancer its own create stored — nothing is registered with either, so each answers its
+    // own "no instance to send this to".
     let socket_here = dialled_authority(&engine_here, row.region, row.name);
     let socket_elsewhere = dialled_authority(&engine_elsewhere, row.region, row.name);
     assert_ne!(
@@ -649,19 +643,22 @@ async fn a_published_address_is_answered_only_out_of_the_store_that_minted_it() 
         "case {:?}: each emulator opens a socket of its own for its own record",
         row.what
     );
-    for (which, published) in [("here", &here), ("elsewhere", &elsewhere)] {
-        let dialled = dialled_status(published, published, "/").await;
+    for (which, socket, published) in [
+        ("here", &socket_here, &here),
+        ("elsewhere", &socket_elsewhere, &elsewhere),
+    ] {
+        let dialled = dialled_status(socket, published, "/").await;
         assert_eq!(
             dialled,
             Some(NO_INSTANCE),
-            "case {:?} ({which}): the published address must be served by the load balancer its \
+            "case {:?} ({which}): the published name must be served by the load balancer its \
              own create stored, got {dialled:?}",
             row.what
         );
     }
 
-    // And an address only ONE of them published is answered by that one alone: the other holds
-    // no record under that region and name, so its front door serves the address not at all.
+    // And a name only ONE of them published is answered by that one alone: the other holds
+    // no record under that region and name, so its front door serves the name not at all.
     let only_here = create_named(
         &router_here,
         &NameRow {
@@ -671,13 +668,13 @@ async fn a_published_address_is_answered_only_out_of_the_store_that_minted_it() 
         },
     )
     .await;
-    let served_here = through_the_front_door(&router_here, &only_here).await;
+    let served_here = front_door_status(&router_here, &only_here).await;
     assert_eq!(
         served_here, NO_INSTANCE,
         "case \"a load balancer only one emulator holds\": its own emulator must serve its \
          address, got {served_here}"
     );
-    let served_elsewhere = through_the_front_door(&router_elsewhere, &only_here).await;
+    let served_elsewhere = front_door_status(&router_elsewhere, &only_here).await;
     assert_ne!(
         served_elsewhere, NO_INSTANCE,
         "case \"a load balancer only one emulator holds\": an emulator holding no such record \

@@ -325,6 +325,22 @@ pub(crate) async fn settle_ec2_transition() {
     ::tokio::time::sleep(TRANSITION_DELAY + Duration::from_millis(200)).await;
 }
 
+/// Send one unsigned HTTP request through the emulator's OWN front door, carrying `host` as the
+/// request's `Host` — which is what a client that resolved a published DNS name does, since that
+/// name leads to the address this emulator is reached at — and answer the status.
+///
+/// Here, once, because every suite that addresses a published name at the emulator's own
+/// endpoint sends the same request.
+pub(crate) async fn front_door_status(router: &MultiServiceRouter, host: &str) -> u16 {
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(format!("http://{host}/"))
+        .header("host", host)
+        .body(Bytes::new())
+        .expect("the data-plane request is well formed");
+    router.dispatch(request).await.status().as_u16()
+}
+
 /// One answer a client read off a connection it DIALLED: the status line's status, the body
 /// after the headers, and the `Set-Cookie` field the answer carried.
 ///
@@ -529,8 +545,9 @@ pub(crate) fn emulator_with_ec2_served_at(
 /// The `host:port` a client dials one load balancer at, read off this service's own store.
 ///
 /// Every load balancer is given a socket of its own, and this is the address the CORE says that
-/// socket is dialable at — the same value the load balancer publishes as its `DNSName` under
-/// every bind that names one address, which is the bind these suites run under.
+/// socket is dialable at. It is NOT what the load balancer publishes as its `DNSName`: a
+/// `host:port` is no host name, so the published value is the name minted for the load balancer
+/// and a client that opens a connection carries that name as the request's `Host`.
 pub(crate) fn dialled_authority(
     engine: &Arc<engine::InMemoryEngine>,
     region: &str,
@@ -548,41 +565,59 @@ pub(crate) fn dialled_authority(
         })
 }
 
-/// RULE: a load balancer publishes, as its `DNSName`, the `host:port` of the SOCKET this
-/// emulator opened for that load balancer — the one address a Classic client is ever handed,
-/// and one it can DIAL as it stands: no scheme and no path, a port of its own, and a host
-/// naming the interface this emulator's listeners are bound on, which is the workspace's one
-/// reading of an address a service published for a plane it serves on a core listener of its
-/// own (`service_common::data_plane_addressing::authority_names_a_bound_socket`). It is never a
-/// host in a zone AWS serves, which resolves nowhere near this process or, worse, at genuine
-/// AWS infrastructure.
+/// RULE: a load balancer publishes, as its `DNSName`, a DNS HOST NAME — "the DNS name of the
+/// load balancer" — and a host name carries no port, no scheme and no path: one DNS label per
+/// dotted part, written in one case. It is never a host in a zone AWS serves, which resolves
+/// nowhere near this process or, worse, at genuine AWS infrastructure, and never the `host:port`
+/// of the socket this emulator opened for the load balancer, which is no host name at all
+/// ([`dialled_authority`]'s question).
 ///
-/// Asserted here, once, because every suite that reads a published address reads the same
-/// value: `DNSName` on the create, on every `DescribeLoadBalancers`, and
-/// `CanonicalHostedZoneName` beside it. WHICH load balancer's socket it is, is
-/// [`dialled_authority`]'s question.
+/// Asserted here, once, because every suite that reads a published name reads the same value:
+/// `DNSName` on the create, on every `DescribeLoadBalancers`, and `CanonicalHostedZoneName`
+/// beside it. WHAT the name is built from — the `internal-` prefix for the `internal` scheme,
+/// the load balancer's own name, the generated id and the region — is
+/// `published_dns_name_is_a_host_name.rs`'s question.
 pub(crate) fn assert_published_address(case: &str, published: &str) {
     assert!(
         !published.contains("://") && !published.contains('/'),
-        "case {case:?}: the published DNSName is an address, not a URL, got {published:?}"
+        "case {case:?}: the published DNSName is a host name, not a URL, got {published:?}"
     );
     assert_eq!(
         published,
         published.to_ascii_lowercase(),
         "case {case:?}: the published DNSName is written in one case, got {published:?}"
     );
+    assert!(
+        service_common::data_plane_addressing::addressed_port(Some(published)).is_none(),
+        "case {case:?}: the published DNSName carries no port, got {published:?}"
+    );
+    assert!(
+        published.parse::<std::net::IpAddr>().is_err(),
+        "case {case:?}: the published DNSName is a name, not an IP address, got {published:?}"
+    );
     for suffix in service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES {
         assert!(
-            !service_common::data_plane_addressing::host_only(published).ends_with(suffix),
+            !published.ends_with(suffix),
             "case {case:?}: the published DNSName must not sit in a zone AWS serves, got \
              {published:?}"
         );
     }
+    let labels: Vec<&str> = published.split('.').collect();
     assert!(
-        service_common::data_plane_addressing::authority_names_a_bound_socket(published),
-        "case {case:?}: the published DNSName must be a host:port of a socket this emulator is \
-         reached at, got {published:?}"
+        labels.len() > 1,
+        "case {case:?}: the published DNSName is a dotted host name, got {published:?}"
     );
+    for label in labels {
+        assert!(
+            !label.is_empty()
+                && label.len() <= service_common::data_plane_addressing::MAX_DNS_LABEL_LENGTH
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
+            "case {case:?}: every part of the published DNSName is a DNS label, got {label:?} \
+             in {published:?}"
+        );
+    }
 }
 
 /// One form field.

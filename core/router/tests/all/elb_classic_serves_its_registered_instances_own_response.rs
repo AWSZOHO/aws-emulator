@@ -456,9 +456,10 @@ fn dialled(
 /// The `host:port` the socket of the load balancer `name` answers at, read off the Classic
 /// service's own store.
 ///
-/// Every load balancer is given a socket of its own, and what it PUBLISHES as its `DNSName` is
-/// that socket's address — so this is the same value the responses carry, read from the store
-/// where a case needs it without a response to hand.
+/// Every load balancer is given a socket of its own beside the NAME it publishes as its
+/// `DNSName`: a client that resolves that name reaches this emulator, and a client that opens a
+/// connection reaches this socket and carries the published name as its `Host`. So this is the
+/// address a case dials, read from the store where a case needs it without a response to hand.
 fn socket_authority(engine: &Arc<InMemoryEngine>, region: &str, name: &str) -> String {
     let state = service_state(&**engine).expect("the Classic service's own store");
     let guard = state.lock();
