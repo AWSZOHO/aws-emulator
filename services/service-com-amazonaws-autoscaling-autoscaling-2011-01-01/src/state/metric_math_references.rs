@@ -36,9 +36,14 @@
 //! expression when the series behind the policy is resolved — so this crate grows no second
 //! grammar and the two cannot disagree about what an expression names. The rule on top of it —
 //! which reference of an expression the array does not define
-//! ([`cloudwatch::state::metric_math::undefined_reference`]) — and the sentence such a reference is
-//! reported with ([`cloudwatch::state::metric_math::id_not_found`]) are that module's too, so the
-//! two services that ask about one array report one answer.
+//! ([`cloudwatch::state::metric_math::undefined_reference`]) — is that module's too, so the two
+//! services that ask about one array read one answer.
+//!
+//! What each service REPORTS for such an array is its own: the service that owns the language
+//! answers for the expression it was asked to evaluate, while this service refuses the PUT of a
+//! policy with one sentence per metric specification ([`metric_data_query_problem_message`]) —
+//! which specification could not be read, and the call to investigate it with, and nothing of what
+//! the array stated.
 //!
 //! Two forms refer to no id of the array and are therefore not judged here: a Metrics Insights
 //! query, which "can contain either a Metrics Insights query, or a metric math expression"
@@ -165,24 +170,56 @@ pub fn undefined_reference(queries: &[NamedQuery<'_>]) -> Option<UndefinedRefere
     None
 }
 
-/// The sentence a put whose metric math refers to an id its own specification does not define is
-/// refused with.
+/// WHICH metric specification of a policy an array of metric data queries belongs to, as the
+/// sentence a refusal of that array names it.
 ///
-/// Not worded here: it is the sentence the service that OWNS this language states for exactly this
-/// condition ([`cloudwatch::state::metric_math::expression_error`] around
-/// [`cloudwatch::state::metric_math::id_not_found`]) — the expression at fault, then the id that
-/// could not be resolved in it — so the two callers of one language report one wording. Both
-/// variable parts are read off the REQUEST: the `Id` of the query that carries the expression, and
-/// the id that expression referred to.
+/// This service words one sentence per metric specification, so the specification is what the
+/// refusal carries rather than anything the request wrote
+/// ([`metric_data_query_problem_message`]). Each name is the specification the model names
+/// (`PredictiveScalingMetricSpecification`'s customized scaling, load and capacity metrics, and a
+/// target-tracking configuration's customized metric), read without the trailing `specification`
+/// the sentence leaves off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetricSpecification {
+    /// A predictive policy's `CustomizedCapacityMetricSpecification`.
+    CustomizedCapacity,
+    /// Its `CustomizedLoadMetricSpecification`.
+    CustomizedLoad,
+    /// Its `CustomizedScalingMetricSpecification`.
+    CustomizedScaling,
+    /// A target-tracking configuration's `CustomizedMetricSpecification`.
+    Customized,
+}
+
+impl MetricSpecification {
+    /// The specification as the refusal of its array names it.
+    #[must_use]
+    pub const fn stated_name(self) -> &'static str {
+        match self {
+            Self::CustomizedCapacity => "customized capacity metric",
+            Self::CustomizedLoad => "customized load metric",
+            Self::CustomizedScaling => "customized scaling metric",
+            Self::Customized => "customized metric",
+        }
+    }
+}
+
+/// The sentence a put whose metric math does not resolve against its own specification is refused
+/// with: WHICH specification carried the array that could not be read, and the call the caller
+/// investigates it with.
 ///
-/// What that service appends when IT answers — the service, status and request id of the metrics
-/// call it relays — is not appended here: this service makes no such call, so there is no answer
-/// of one to name.
+/// Fixed text around nothing of the request: what the array stated — the `Id` of the query whose
+/// expression made the reference, and the id it could not resolve — is deliberately NOT named, so
+/// a caller keying on the refusal reads one sentence per specification however the array was
+/// written. The language this service reads such an array with is CloudWatch's own, and so is the
+/// call this sentence hands the caller to resolve the array with.
 #[must_use]
-pub fn undefined_metric_id_message(found: &UndefinedReference) -> String {
-    cloudwatch::state::metric_math::expression_error(
-        &found.query_id,
-        &cloudwatch::state::metric_math::id_not_found(&found.referenced_id),
+pub fn metric_data_query_problem_message(specification: MetricSpecification) -> String {
+    format!(
+        "The MetricDataQuery object for the {} has a problem or incorrect syntax. Verify that the \
+         object is valid by using the CloudWatch GetMetricData API to investigate the issue and \
+         try again.",
+        specification.stated_name()
     )
 }
 
@@ -332,22 +369,38 @@ mod tests {
         );
     }
 
-    /// RULE: the sentence names the query that carries the expression and the id it could not
-    /// resolve, and nothing else of the request.
+    /// RULE: the refusal names WHICH metric specification carried the array that could not be
+    /// read, and nothing the request wrote — one fixed sentence per specification.
+    ///
+    /// The rows are every specification a policy carries such an array in.
     #[test]
-    fn the_refusal_names_the_query_and_the_id_it_could_not_resolve() {
-        let rows = [("e1", "m2"), ("backlogPerInstance", "queueLength")];
-        for (query_id, referenced_id) in rows {
-            let found = UndefinedReference {
-                query_id: query_id.to_string(),
-                referenced_id: referenced_id.to_string(),
-            };
-            let message = undefined_metric_id_message(&found);
+    fn the_refusal_names_the_specification_and_no_value_of_the_request() {
+        let rows = [
+            (MetricSpecification::CustomizedCapacity, "customized capacity metric"),
+            (MetricSpecification::CustomizedLoad, "customized load metric"),
+            (MetricSpecification::CustomizedScaling, "customized scaling metric"),
+            (MetricSpecification::Customized, "customized metric"),
+        ];
+        for (specification, stated) in rows {
+            let message = metric_data_query_problem_message(specification);
             assert_eq!(
                 message,
-                format!("Error in expression '{query_id}': ID '{referenced_id}' not found"),
-                "case {query_id:?}: unexpected refusal sentence, got {message:?}"
+                format!(
+                    "The MetricDataQuery object for the {stated} has a problem or incorrect \
+                     syntax. Verify that the object is valid by using the CloudWatch GetMetricData \
+                     API to investigate the issue and try again."
+                ),
+                "case {specification:?}: unexpected refusal sentence, got {message:?}"
             );
+            // Nothing of the array that was refused: not the id of the query carrying the
+            // expression, and not the id it could not resolve.
+            for written in ["backlog_per_instance", "instance_count", "e1", "m2"] {
+                assert!(
+                    !message.contains(written),
+                    "case {specification:?}: the sentence must name no value of the request, but \
+                     it carries {written:?}: {message:?}"
+                );
+            }
         }
     }
 }

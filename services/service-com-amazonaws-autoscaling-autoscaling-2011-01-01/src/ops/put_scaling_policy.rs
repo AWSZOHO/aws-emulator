@@ -618,14 +618,25 @@ const TARGET_TRACKING_QUERIES_PATH: &str =
     "targetTrackingConfiguration.customizedMetricSpecification.metrics";
 
 /// The wire path of each customized metric specification of a predictive policy, as a refusal of
-/// its array names it: the capacity, load and scaling metrics, in the order they are read.
-const PREDICTIVE_QUERIES_PATHS: [&str; 3] = [
-    "predictiveScalingConfiguration.metricSpecifications.customizedCapacityMetricSpecification\
-     .metricDataQueries",
-    "predictiveScalingConfiguration.metricSpecifications.customizedLoadMetricSpecification\
-     .metricDataQueries",
-    "predictiveScalingConfiguration.metricSpecifications.customizedScalingMetricSpecification\
-     .metricDataQueries",
+/// its array names it, with the specification that refusal names: the capacity, load and scaling
+/// metrics, in the order they are read.
+const PREDICTIVE_QUERIES_PATHS: [(&str, crate::state::metric_math_references::MetricSpecification);
+    3] = [
+    (
+        "predictiveScalingConfiguration.metricSpecifications.customizedCapacityMetricSpecification\
+         .metricDataQueries",
+        crate::state::metric_math_references::MetricSpecification::CustomizedCapacity,
+    ),
+    (
+        "predictiveScalingConfiguration.metricSpecifications.customizedLoadMetricSpecification\
+         .metricDataQueries",
+        crate::state::metric_math_references::MetricSpecification::CustomizedLoad,
+    ),
+    (
+        "predictiveScalingConfiguration.metricSpecifications.customizedScalingMetricSpecification\
+         .metricDataQueries",
+        crate::state::metric_math_references::MetricSpecification::CustomizedScaling,
+    ),
 ];
 
 /// Refuse a put whose METRIC MATH does not resolve: an array carrying more metric data queries
@@ -652,6 +663,7 @@ fn check_metric_math(
             check_metric_math_references(
                 queries.len(),
                 TARGET_TRACKING_QUERIES_PATH,
+                references::MetricSpecification::Customized,
                 &references::of_target_tracking_queries(queries),
             )?;
         }
@@ -678,13 +690,16 @@ fn check_metric_math(
                     .as_ref()
                     .map(|customized| customized.metric_data_queries.as_slice()),
             ];
-            for (queries, member) in arrays.into_iter().zip(PREDICTIVE_QUERIES_PATHS) {
+            for (queries, (member, specification)) in
+                arrays.into_iter().zip(PREDICTIVE_QUERIES_PATHS)
+            {
                 let Some(queries) = queries else {
                     continue;
                 };
                 check_metric_math_references(
                     queries.len(),
                     member,
+                    specification,
                     &references::of_metric_data_queries(queries),
                 )?;
             }
@@ -693,14 +708,16 @@ fn check_metric_math(
     Ok(())
 }
 
-/// Refuse ONE array of metric data queries carried at `member`: first for its SIZE, before any of
-/// it is parsed, then for a reference no query of it defines.
+/// Refuse ONE array of metric data queries carried at `member` by the `specification` it belongs
+/// to: first for its SIZE, before any of it is parsed, then for a reference no query of it defines.
 ///
 /// One check for every array a policy carries, so a reference is resolved the same way whichever
-/// specification wrote it.
+/// specification wrote it, and the refusal names that specification rather than anything the array
+/// stated ([`crate::state::metric_math_references::metric_data_query_problem_message`]).
 fn check_metric_math_references(
     stated: usize,
     member: &str,
+    specification: crate::state::metric_math_references::MetricSpecification,
     queries: &[crate::state::metric_math_references::NamedQuery<'_>],
 ) -> Result<(), PutScalingPolicyError> {
     use crate::state::metric_math_references as references;
@@ -710,10 +727,12 @@ fn check_metric_math_references(
             stated, member,
         )));
     }
-    match references::undefined_reference(queries) {
-        Some(found) => Err(refuse(references::undefined_metric_id_message(&found))),
-        None => Ok(()),
+    if references::undefined_reference(queries).is_some() {
+        return Err(refuse(references::metric_data_query_problem_message(
+            specification,
+        )));
     }
+    Ok(())
 }
 
 /// Refuse a target-tracking configuration that cannot name one metric to track, or that

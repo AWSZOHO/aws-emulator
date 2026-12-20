@@ -15,6 +15,11 @@
 //! defines is refused with HTTP 400 `ValidationError` and NO policy is created, while one whose
 //! references all resolve is served and reads back.
 //!
+//! The SENTENCE of that refusal is fixed text per metric specification: it names which
+//! specification carried the array that could not be read and the CloudWatch call to investigate
+//! it with, and no value the request wrote — not the `Id` of the query carrying the expression, and
+//! not the id that expression could not resolve.
+//!
 //! Why it matters: an unresolvable expression can never be evaluated, so a policy accepted with
 //! one is dead configuration that silently never scales — and a caller that relies on the refusal
 //! to catch a typo in a metric id ships the typo.
@@ -124,12 +129,16 @@ async fn described_policies(router: &MultiServiceRouter, group: &str) -> Vec<Str
     tag_values(&body, "PolicyName")
 }
 
-/// The whole message a put whose expression names an undefined id is refused with: fixed text
-/// around the TWO ids the request carried — the expression at fault, and the id that could not be
-/// resolved in it. Spelled out here rather than taken from the crate, so the assertion does not
-/// take the handler's own word for the sentence.
-fn undefined_metric_id_message(query_id: &str, referenced_id: &str) -> String {
-    format!("Error in expression '{query_id}': ID '{referenced_id}' not found")
+/// The whole message a put whose metric math does not resolve is refused with: fixed text naming
+/// the metric SPECIFICATION whose array could not be read, with nothing of the request in it.
+/// Spelled out here rather than taken from the crate, so the assertion does not take the handler's
+/// own word for the sentence.
+fn metric_data_query_problem_message(specification: &str) -> String {
+    format!(
+        "The MetricDataQuery object for the {specification} has a problem or incorrect syntax. \
+         Verify that the object is valid by using the CloudWatch GetMetricData API to investigate \
+         the issue and try again."
+    )
 }
 
 /// One metric data query that RETRIEVES a series, written at `prefix` with the member names the
@@ -181,6 +190,16 @@ enum Array {
 }
 
 impl Array {
+    /// The metric specification a refusal of this array names.
+    fn stated_specification(self) -> &'static str {
+        match self {
+            Self::PredictiveCapacity => "customized capacity metric",
+            Self::PredictiveLoad => "customized load metric",
+            Self::PredictiveScaling => "customized scaling metric",
+            Self::TargetTracking => "customized metric",
+        }
+    }
+
     /// The policy type a policy carrying this array is put as.
     fn policy_type(self) -> &'static str {
         match self {
@@ -303,8 +322,9 @@ const ROWS: &[Row] = &[
 ];
 
 /// RULE: a put is served exactly when every id its metric math refers to is defined by a metric
-/// data query of the same metric specification, and refused — `ValidationError`, naming the query
-/// and the id it could not resolve, with no policy created — when one is not.
+/// data query of the same metric specification, and refused — `ValidationError`, naming the metric
+/// specification whose array could not be read and no value of the request, with no policy created
+/// — when one is not.
 #[tokio::test]
 async fn a_metric_math_expression_resolves_against_its_own_specification() {
     let router = emulator();
@@ -352,10 +372,22 @@ async fn a_metric_math_expression_resolves_against_its_own_specification() {
                 );
                 assert_eq!(
                     message,
-                    undefined_metric_id_message(query_id, referenced_id),
-                    "case {:?}: expected the undefined-id sentence, got {message:?}",
-                    row.case
+                    metric_data_query_problem_message(row.array.stated_specification()),
+                    "case {:?}: expected the MetricDataQuery sentence for the {} \
+                     specification, got {message:?}",
+                    row.case,
+                    row.array.stated_specification()
                 );
+                // The sentence carries nothing the array stated: neither the query that made
+                // the reference nor the id it could not resolve.
+                for written in [query_id, referenced_id] {
+                    assert!(
+                        !message.contains(written),
+                        "case {:?}: the refusal must name no value of the request, but it \
+                         carries {written:?}: {message:?}",
+                        row.case
+                    );
+                }
                 assert!(
                     arn.is_empty(),
                     "case {:?}: a refused put must answer no PolicyARN, got {arn:?}",
@@ -421,8 +453,8 @@ async fn the_expression_is_resolved_before_the_group_is() {
     );
     assert_eq!(
         message,
-        undefined_metric_id_message("e1", "m2"),
-        "case \"an absent group and an unresolvable expression\": expected the undefined-id \
+        metric_data_query_problem_message(Array::PredictiveLoad.stated_specification()),
+        "case \"an absent group and an unresolvable expression\": expected the MetricDataQuery \
          sentence rather than the absent-group one, got {message:?}"
     );
     assert!(
@@ -472,9 +504,9 @@ async fn an_id_defined_in_another_specification_resolves_to_nothing() {
     );
     assert_eq!(
         message,
-        undefined_metric_id_message("e1", "m1"),
-        "case \"an id defined in another specification\": expected the undefined-id sentence, got \
-         {message:?}"
+        metric_data_query_problem_message(Array::PredictiveCapacity.stated_specification()),
+        "case \"an id defined in another specification\": expected the MetricDataQuery sentence \
+         for the capacity specification, got {message:?}"
     );
     assert!(
         arn.is_empty(),
