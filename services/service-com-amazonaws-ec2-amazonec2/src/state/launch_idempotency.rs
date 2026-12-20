@@ -66,20 +66,16 @@ pub struct LaunchClaim {
 /// A deterministic digest of the launch `input` describes, ignoring the two members that are
 /// not part of the launch: the `ClientToken` itself and `DryRun`.
 ///
-/// The request's own debug rendering is what is digested: it carries every member of the
-/// resolved launch, so no member can be left out of the comparison by omission here, and a
-/// launch that differs in any of them digests differently. The standard library's hasher,
-/// seeded by its own default rather than randomly, so the digest is a pure function of the
-/// launch — the same launch always claims the same value, which is what makes a replay
-/// recognisable. Nothing here is a secret and nothing depends on a digest being unforgeable.
+/// The digest itself is the one every replayed request of this service is compared by
+/// ([`super::idempotent_request_digest`]), so a launch's claim and a launch template's cannot
+/// drift apart: the request's own debug rendering is hashed, which carries every member of the
+/// resolved launch, so no member can be left out of the comparison by omission here, and a launch
+/// that differs in any of them digests differently. What belongs HERE is which members a LAUNCH is
+/// compared without.
 #[must_use]
 pub fn launch_parameters_digest(input: &RunInstancesInput) -> u64 {
-    use ::std::hash::{Hash, Hasher};
-
     let mut compared = input.clone();
     compared.client_token = None;
     compared.dry_run = None;
-    let mut hasher = ::std::hash::DefaultHasher::new();
-    format!("{compared:?}").hash(&mut hasher);
-    hasher.finish()
+    super::idempotent_request_digest(&compared)
 }

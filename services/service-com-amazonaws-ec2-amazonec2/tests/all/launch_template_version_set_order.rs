@@ -243,7 +243,7 @@ async fn one_response_carries_the_versions_in_descending_version_number_order() 
             held: 5,
             default_version: 4,
             selection: vec![p("MinVersion", "2")],
-            expected: vec![5, 4, 3],
+            expected: vec![5, 4, 3, 2],
         },
         OrderRow {
             case: "five versions held, bounded above",

@@ -212,6 +212,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let version_number = held_launch_template_version(record, default_version)?
             .ok_or_else(|| default_launch_template_version_not_found(default_version))?;
 
+        // Idempotency: one ClientToken names the one modification it made OF THE TEMPLATE it
+        // named, so a repeat of the SAME request answers with what that modification answered
+        // and applies nothing, while the same token carrying DIFFERENT parameters asks for a
+        // modification the token never named — a default version the caller is not retrying but
+        // CHANGING — and is refused `IdempotentParameterMismatch`
+        // ([`crate::state::modify_launch_template_idempotent_parameter_mismatch`], which words
+        // the class as EC2 words it for THIS operation) rather than applied a second time. The
+        // comparison is over the whole request, digested
+        // ([`crate::state::modify_launch_template_digest`]); the claim is keyed by the template
+        // the modification named, exactly as a version create's token is, so the same token
+        // against another template is a request about that template.
+        let requested = crate::state::modify_launch_template_digest(&input);
+        let claimed = input.client_token.as_deref().and_then(|token| {
+            store
+                .launch_template_modification_client_tokens
+                .get(&(launch_template_id.clone(), token.to_string()))
+                .cloned()
+        });
+        if claimed
+            .as_ref()
+            .is_some_and(|claim| claim.parameters != requested)
+        {
+            return Err(crate::state::modify_launch_template_idempotent_parameter_mismatch());
+        }
+
+        // A claim this call would RECORD is caller-chosen text this store keeps for as long as
+        // the template stands, and a template may be modified any number of times under any
+        // number of tokens — so the byte budget is asked about it before the write, exactly as a
+        // create asks about the record it would store. A replay records nothing further and so
+        // clears this.
+        let claim_bytes = match (&claimed, input.client_token.as_deref()) {
+            (None, Some(token)) => {
+                crate::state::launch_template_modification_payload_bytes(token)
+            }
+            _ => 0,
+        };
+        if store.would_exceed_stored_bytes(claim_bytes) {
+            return Err(crate::state::launch_template_limit_exceeded(format!(
+                "This emulator holds {} of at most {} bytes of caller-supplied data, so it \
+                 cannot store this modification's {claim_bytes} bytes",
+                store.stored_bytes(),
+                crate::state::MAX_STORED_BYTES
+            )));
+        }
+
         // DryRun sits AFTER every parameter has been validated and every read-only check
         // made, and BEFORE the first write: the flag asks whether the request WOULD have
         // succeeded, so one that would have been refused is refused with that reason instead,
@@ -220,20 +265,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(Scaffolded::dry_run_operation());
         }
 
-        // The modification itself is idempotent — the stored default version is the one the
-        // request names, whatever it was before — so no `ClientToken` is retained: a repeat of
-        // the request stores the same fact and answers with the same template, which is what a
-        // token would have been kept to guarantee.
+        // A REPLAY is answered, not applied: a token names the one modification it was spent
+        // on, so a repeat of that request answers with what the first one answered and writes
+        // NOTHING — the default version another call has since set is left where that call put
+        // it rather than moved back under it by a retry. The answer is the stored template with
+        // the default version THIS token made default, which is what the first call reported.
         //
-        // The response is the STORED template, as the write leaves it, so this call and every
-        // later reader report the same one.
-        let launch_template = store
-            .set_default_launch_template_version(&launch_template_id, version_number)
-            .ok_or_else(|| {
-                Scaffolded::internal_error(format!(
-                    "launch template '{launch_template_id}' resolved but was not stored"
-                ))
-            })?;
+        // A FRESH request is applied, and the response is the STORED template as the write
+        // leaves it, so this call and every later reader report the same one.
+        let launch_template = match claimed {
+            Some(claim) => {
+                let mut answered = store
+                    .launch_templates
+                    .get(&launch_template_id)
+                    .map(|record| record.template.clone())
+                    .ok_or_else(|| {
+                        Scaffolded::internal_error(format!(
+                            "launch template '{launch_template_id}' resolved but was not stored"
+                        ))
+                    })?;
+                answered.default_version_number = Some(claim.minted);
+                answered
+            }
+            None => {
+                let launch_template = store
+                    .set_default_launch_template_version(&launch_template_id, version_number)
+                    .ok_or_else(|| {
+                        Scaffolded::internal_error(format!(
+                            "launch template '{launch_template_id}' resolved but was not stored"
+                        ))
+                    })?;
+                if let Some(token) = input.client_token.as_deref() {
+                    store.record_launch_template_modification(
+                        &launch_template_id,
+                        token,
+                        crate::state::LaunchTemplateClaim {
+                            minted: version_number,
+                            parameters: requested,
+                        },
+                    );
+                }
+                launch_template
+            }
+        };
         Ok(ModifyLaunchTemplateOutput {
             launch_template: Some(launch_template),
         })

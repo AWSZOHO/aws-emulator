@@ -226,6 +226,8 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             launch_templates: BTreeMap::new(),
             launch_template_client_tokens: HashMap::new(),
             launch_template_version_client_tokens: HashMap::new(),
+            // Nor has it modified one, so no token names a default version it moved.
+            launch_template_modification_client_tokens: HashMap::new(),
             id_counter: 0,
             volumes: BTreeMap::new(),
             volume_client_tokens: HashMap::new(),

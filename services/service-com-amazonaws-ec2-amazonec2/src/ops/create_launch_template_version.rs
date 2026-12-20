@@ -282,17 +282,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )?;
 
         // Idempotency: one ClientToken names the one version it created OF THE TEMPLATE it
-        // named, so a repeat of the same request answers with that version instead of
+        // named, so a repeat of the SAME request answers with that version instead of
         // creating a second one, and the same token against another template is a request
-        // about that template rather than a replay of this one. Looked up here and answered
-        // below the DryRun check, because a replay stores nothing and so clears the ceilings
-        // a fresh create has to.
-        let replayed = input.client_token.as_deref().and_then(|token| {
+        // about that template rather than a replay of this one. The same token carrying
+        // DIFFERENT parameters is not that request at all: it names a version the caller never
+        // asked for, so it is refused `IdempotentParameterMismatch`
+        // ([`crate::state::launch_template_idempotent_parameter_mismatch`]) rather than
+        // answered with the stored version or stored a second time — the comparison being over
+        // the whole request, digested
+        // ([`crate::state::create_launch_template_version_digest`]). Looked up here and
+        // answered below the DryRun check, because a replay stores nothing and so clears the
+        // ceilings a fresh create has to.
+        let requested = crate::state::create_launch_template_version_digest(&input);
+        let claimed = input.client_token.as_deref().and_then(|token| {
             store
                 .launch_template_version_client_tokens
                 .get(&(launch_template_id.clone(), token.to_string()))
-                .copied()
+                .cloned()
         });
+        if claimed
+            .as_ref()
+            .is_some_and(|claim| claim.parameters != requested)
+        {
+            return Err(crate::state::launch_template_idempotent_parameter_mismatch());
+        }
+        let replayed = claimed.map(|claim| claim.minted);
 
         // "If you specify this parameter, the new version inherits the launch parameters
         // from the source version … If you omit this parameter, the new version contains
@@ -397,9 +411,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         ))
                     })?;
                 if let Some(token) = input.client_token.clone() {
-                    store
-                        .launch_template_version_client_tokens
-                        .insert((launch_template_id.clone(), token), version_number);
+                    store.launch_template_version_client_tokens.insert(
+                        (launch_template_id.clone(), token),
+                        crate::state::LaunchTemplateClaim {
+                            minted: version_number,
+                            parameters: requested,
+                        },
+                    );
                 }
                 version_number
             }

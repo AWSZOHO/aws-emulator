@@ -1845,8 +1845,8 @@ impl ComAmazonawsEc2Amazonec2State {
         // number that is no longer stored.
         record.template.latest_version_number = record.versions.keys().next_back().copied();
         self.launch_template_version_client_tokens
-            .retain(|(minted, _), number| {
-                minted != launch_template_id || *number != version_number
+            .retain(|(minted, _), claim| {
+                minted != launch_template_id || claim.minted != version_number
             });
         self.release_stored_bytes(released);
         Some(removed)
@@ -1877,6 +1877,37 @@ impl ComAmazonawsEc2Amazonec2State {
         Some(record.template.clone())
     }
 
+    /// Record what one `ModifyLaunchTemplate` `ClientToken` claimed of the launch template
+    /// `launch_template_id` names: the version it made default and the digest of the request it
+    /// was spent with, so a repeat of that request is answered rather than applied and a reuse of
+    /// the token for another modification is refused.
+    ///
+    /// The caller-chosen bytes the entry retains are charged to the store's budget here, in one
+    /// place ([`launch_template_modification_payload_bytes`]): a template may be modified any
+    /// number of times under any number of tokens, so [`MAX_STORED_BYTES`] is the only thing
+    /// bounding how many claims this map can hold — the writer asks
+    /// [`Self::would_exceed_stored_bytes`] first and refuses a modification it has no room to
+    /// record. A key the map already holds is charged nothing further: the claim it replaces was
+    /// charged when it was recorded.
+    pub fn record_launch_template_modification(
+        &mut self,
+        launch_template_id: &str,
+        client_token: &str,
+        claim: LaunchTemplateClaim<i64>,
+    ) {
+        let charge = launch_template_modification_payload_bytes(client_token);
+        if self
+            .launch_template_modification_client_tokens
+            .insert(
+                (launch_template_id.to_string(), client_token.to_string()),
+                claim,
+            )
+            .is_none()
+        {
+            self.add_stored_bytes(charge);
+        }
+    }
+
     /// The id of the launch template this account holds under `name`, if it holds one.
     ///
     /// A scan of the store, which [`MAX_LAUNCH_TEMPLATES`] bounds; a name names at most one
@@ -1893,18 +1924,29 @@ impl ComAmazonawsEc2Amazonec2State {
     /// (`DeleteLaunchTemplate`) and they live on the one record this removes — and answer
     /// it as it was last reported.
     ///
-    /// Every `CreateLaunchTemplate` client token that named it goes too: a token must never
-    /// answer with a template that is no longer stored. The bytes the record held go back
-    /// to the store's budget.
+    /// Every launch-template client token that named it goes too — the `CreateLaunchTemplate`
+    /// token that minted it, and the `CreateLaunchTemplateVersion` and `ModifyLaunchTemplate`
+    /// tokens spent on it: a token must never answer with a template that is no longer stored.
+    /// The bytes the record held go back to the store's budget, and so do the bytes each
+    /// recorded modification was charged ([`Self::record_launch_template_modification`]).
     pub fn remove_launch_template(
         &mut self,
         launch_template_id: &str,
     ) -> Option<LaunchTemplateRecord> {
         let record = self.launch_templates.remove(launch_template_id)?;
         self.launch_template_client_tokens
-            .retain(|_, minted| minted != launch_template_id);
+            .retain(|_, claim| claim.minted != launch_template_id);
         self.launch_template_version_client_tokens
             .retain(|(minted, _), _| minted != launch_template_id);
+        let released_modifications: usize = self
+            .launch_template_modification_client_tokens
+            .keys()
+            .filter(|(minted, _)| minted == launch_template_id)
+            .map(|(_, token)| launch_template_modification_payload_bytes(token))
+            .sum();
+        self.launch_template_modification_client_tokens
+            .retain(|(minted, _), _| minted != launch_template_id);
+        self.release_stored_bytes(released_modifications);
         self.release_stored_bytes(record.payload_bytes);
         Some(record)
     }

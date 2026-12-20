@@ -369,13 +369,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Idempotency: one ClientToken names the one template it created, so a repeat of
-        // the same request answers with that template instead of creating a second one.
-        // Looked up here and answered below the DryRun check, because a replay stores
-        // nothing and so clears the ceilings a fresh create has to.
+        // the SAME request answers with that template instead of creating a second one, while
+        // the same token carrying DIFFERENT parameters names a template the caller never asked
+        // for and is refused `IdempotentParameterMismatch`
+        // ([`crate::state::launch_template_idempotent_parameter_mismatch`]) — the comparison
+        // being over the whole request, digested
+        // ([`crate::state::create_launch_template_digest`]). Looked up here and answered below
+        // the DryRun check, because a replay stores nothing and so clears the ceilings a fresh
+        // create has to.
+        let requested = crate::state::create_launch_template_digest(&input);
         let replayed = match input.client_token.as_deref() {
             Some(token) => store.launch_template_client_tokens.get(token).cloned(),
             None => None,
         };
+        if replayed
+            .as_ref()
+            .is_some_and(|claim| claim.parameters != requested)
+        {
+            return Err(crate::state::launch_template_idempotent_parameter_mismatch());
+        }
+        let replayed = replayed.map(|claim| claim.minted);
 
         // Every remaining check is READ-ONLY, and a replay clears them all by storing
         // nothing.
@@ -423,9 +436,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ))
                 })?;
                 if let Some(token) = input.client_token.clone() {
-                    store
-                        .launch_template_client_tokens
-                        .insert(token, launch_template_id.clone());
+                    store.launch_template_client_tokens.insert(
+                        token,
+                        crate::state::LaunchTemplateClaim {
+                            minted: launch_template_id.clone(),
+                            parameters: requested,
+                        },
+                    );
                 }
                 launch_template_id
             }

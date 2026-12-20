@@ -1204,16 +1204,17 @@ mod describe_launch_template_versions {
                 versions(&["1", "$Latest"]),
                 vec![5, 1],
             ),
-            // "The version number AFTER WHICH to describe launch template versions"
-            // (`MinVersion`) against "the version number UP TO WHICH to describe launch
-            // template versions" (`MaxVersion`): the lower edge is exclusive and the upper
-            // edge inclusive, so a bound pair names the half-open range after Min through Max.
-            ("MinVersion alone", vec![p("MinVersion", "3")], vec![5, 4]),
+            // "The version number after which to describe launch template versions"
+            // (`MinVersion`) against "the version number up to which to describe launch
+            // template versions" (`MaxVersion`): the pair bounds the range of version numbers
+            // reported and each edge is one of the versions in its own range, so a bound pair
+            // names the closed range Min through Max.
+            ("MinVersion alone", vec![p("MinVersion", "3")], vec![5, 4, 3]),
             ("MaxVersion alone", vec![p("MaxVersion", "2")], vec![2, 1]),
             (
                 "both bounds",
                 vec![p("MinVersion", "2"), p("MaxVersion", "4")],
-                vec![4, 3],
+                vec![4, 3, 2],
             ),
             (
                 "a bound past the versions held",
@@ -1221,14 +1222,19 @@ mod describe_launch_template_versions {
                 Vec::new(),
             ),
             (
-                "the first version is reported only when MinVersion is below it",
+                "a MinVersion below every version held reports them all",
                 vec![p("MinVersion", "0"), p("MaxVersion", "5")],
                 vec![5, 4, 3, 2, 1],
             ),
             (
-                "MinVersion names the last version left out",
-                vec![p("MinVersion", "1"), p("MaxVersion", "5")],
+                "MinVersion names the oldest version reported",
+                vec![p("MinVersion", "2"), p("MaxVersion", "5")],
                 vec![5, 4, 3, 2],
+            ),
+            (
+                "one version named as both edges at once",
+                vec![p("MinVersion", "4"), p("MaxVersion", "4")],
+                vec![4],
             ),
             (
                 "MaxVersion names the newest version reported",

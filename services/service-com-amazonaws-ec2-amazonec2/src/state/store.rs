@@ -2947,17 +2947,30 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// Every launch template the account holds, by `LaunchTemplateId`, each with its
     /// versions — see the module docs.
     pub launch_templates: BTreeMap<String, LaunchTemplateRecord>,
-    /// A `CreateLaunchTemplate` `ClientToken` and the launch template id it minted, so a
-    /// repeat of the same request answers with that template instead of creating a second
-    /// one. Cleared for a template a delete removes, so the token cannot name a template
-    /// that is gone.
-    pub launch_template_client_tokens: HashMap<String, String>,
-    /// A `CreateLaunchTemplateVersion` `ClientToken` and the version number it minted, keyed
-    /// by the launch template the create named, so a repeat of the same request answers with
-    /// that version instead of creating a second one — and a token reused against ANOTHER
-    /// template never answers with this one's version. Cleared with the template a delete
-    /// removes, so the token cannot name a version that is gone.
-    pub launch_template_version_client_tokens: HashMap<(String, String), i64>,
+    /// A `CreateLaunchTemplate` `ClientToken` and what it claimed — the launch template id it
+    /// minted and the digest of the request it was spent with
+    /// ([`LaunchTemplateClaim`]) — so a repeat of the SAME request answers with that template
+    /// instead of creating a second one, and the same token with other parameters is refused
+    /// rather than answered with a template the caller did not ask for. Cleared for a template a
+    /// delete removes, so the token cannot name a template that is gone.
+    pub launch_template_client_tokens: HashMap<String, LaunchTemplateClaim<String>>,
+    /// A `CreateLaunchTemplateVersion` `ClientToken` and what it claimed — the version number it
+    /// minted and the digest of the request it was spent with — keyed by the launch template the
+    /// create named, so a repeat of the SAME request answers with that version instead of
+    /// creating a second one, the same token with other parameters is refused, and a token reused
+    /// against ANOTHER template never answers with this one's version. Cleared with the version
+    /// or the template a delete removes, so the token cannot name a version that is gone.
+    pub launch_template_version_client_tokens: HashMap<(String, String), LaunchTemplateClaim<i64>>,
+    /// A `ModifyLaunchTemplate` `ClientToken` and what it claimed — the version number it made
+    /// the template's default one and the digest of the request it was spent with — keyed by the
+    /// launch template the modification named, exactly as the version creates' tokens are. Both
+    /// halves of a token's contract are read off it: a repeat of the SAME request is ANSWERED
+    /// rather than applied again, so a default version another call has since set stays where
+    /// that call put it, and a request reusing the token to make a DIFFERENT version default is
+    /// refused rather than applied, so a retrying client cannot move the version instances
+    /// launch from. Cleared with the template a delete removes.
+    pub launch_template_modification_client_tokens:
+        HashMap<(String, String), LaunchTemplateClaim<i64>>,
     /// Monotonic source of generated resource-id suffixes, so an id is unique within a
     /// run and deterministic across runs.
     pub id_counter: u64,

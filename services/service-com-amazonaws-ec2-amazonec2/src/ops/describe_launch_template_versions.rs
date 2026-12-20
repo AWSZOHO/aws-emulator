@@ -290,12 +290,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let limit = usize::try_from(limit).unwrap_or(0);
 
-        // "The version number AFTER WHICH to describe launch template versions"
-        // (`MinVersion`) and "the version number UP TO WHICH to describe launch template
-        // versions" (`MaxVersion`): the two bounds are not symmetric, and each is read as
-        // the member documents it — the lower edge is the version the range starts after,
-        // so the version it names is NOT reported, and the upper edge is the last version
-        // reported.
+        // "The version number after which to describe launch template versions"
+        // (`MinVersion`) and "the version number up to which to describe launch template
+        // versions" (`MaxVersion`): the pair bounds the RANGE of version numbers reported, and
+        // a bound is one of the versions in its own range — a request bounded below at a
+        // version reports that version, and so does one bounded above at it, so naming the
+        // same number as both edges reports exactly that version.
         let min_version = version_bound(input.min_version.as_deref(), "minVersion")?;
         let max_version = version_bound(input.max_version.as_deref(), "maxVersion")?;
 
@@ -527,7 +527,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if budget.exhausted() {
                     break 'templates;
                 }
-                if min_version.is_some_and(|min| number <= min)
+                if min_version.is_some_and(|min| number < min)
                     || max_version.is_some_and(|max| number > max)
                 {
                     continue;

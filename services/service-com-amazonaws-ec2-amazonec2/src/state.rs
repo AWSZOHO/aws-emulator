@@ -2908,6 +2908,14 @@ pub mod instance_hibernation;
 pub mod launch_idempotency;
 pub use launch_idempotency::*;
 
+/// What one launch-template `ClientToken` claimed — what the request it named minted and the
+/// digest of the parameters it was spent with — so a replay answers that same thing and a request
+/// reusing the token with other parameters is refused. A SUBMODULE for the same reason
+/// [`image_usage_reports`] is one, and `pub use` keeps every name reachable as
+/// `crate::state::<name>`.
+pub mod launch_template_idempotency;
+pub use launch_template_idempotency::*;
+
 /// The Spot PRICE of an instance type in one Availability Zone: the market price a Spot
 /// Instance request's maximum price is weighed against and the one `DescribeSpotPriceHistory`
 /// reports a history of — one derivation, so a bid a client chose off the history is judged
