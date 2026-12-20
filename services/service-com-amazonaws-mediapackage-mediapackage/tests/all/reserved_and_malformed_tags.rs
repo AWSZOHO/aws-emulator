@@ -190,7 +190,8 @@ fn assert_refusal(case: &str, status: u16, error: &Value, member: &str, names: &
         "case {case:?}: expected a message, got {error:?}"
     );
     let reported = error
-        .pointer(&format!("/errors/{member}"))
+        // The entry is the list of reasons for the member: its first (and only) one.
+        .pointer(&format!("/errors/{member}/0"))
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();

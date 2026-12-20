@@ -11,9 +11,9 @@
 //!    whose `message` states the failure. A refusal the service reports AGAINST A KEY
 //!    carries an `errors` object keyed by the thing that was wrong as well, and the
 //!    sentence states the same key and reason, so a client reading either half reads the
-//!    same failure. An entry's VALUE says which step refused the request: the request
-//!    validator reports the one requirement a member failed, as a bare string;
-//!    everything decided against state reports a list of reasons for its key. A refusal
+//!    same failure. An entry's VALUE is the LIST of reasons for its key, whichever step
+//!    refused the request — the request validator reporting the one requirement a member
+//!    failed states it as a one-element list. A refusal
 //!    the service words as ONE sentence of its own reports no key, so its body carries
 //!    `message` alone.
 //! 2. WHICH ERROR. A request ADDRESSING a resource by id that this service does not hold
@@ -137,14 +137,12 @@ fn error_code(body: &Value) -> String {
         .to_string()
 }
 
-/// Which step of the service refused the request, and so how its `errors` entry reports
-/// the reason: the request VALIDATOR reports the one requirement a member failed as a
-/// bare string; anything decided against STATE reports a list of reasons for its key; and
-/// a class the service words as ONE sentence of its own reports no entry at all.
+/// Which step of the service refused the request: the request VALIDATOR and everything
+/// decided against STATE both report their reasons as a list under the key they are about,
+/// and a class the service words as ONE sentence of its own reports no entry at all.
 #[derive(Clone, Copy)]
 enum Reported {
-    Requirement,
-    Reasons,
+    Keyed,
     Sentence,
 }
 
@@ -194,8 +192,7 @@ async fn assert_envelope(router: &MultiServiceRouter, row: &Refusal) {
     // key's reasons the way the refusing step reports them — and nothing at all when the
     // refusal is the service's own sentence, which is about no key.
     let expected_errors = match row.reported {
-        Reported::Requirement => json!({ row.key: row.reason.clone() }),
-        Reported::Reasons => json!({ row.key: [row.reason.clone()] }),
+        Reported::Keyed => json!({ row.key: [row.reason.clone()] }),
         Reported::Sentence => Value::Null,
     };
     let errors = body.get("errors").unwrap_or(&Value::Null).clone();
@@ -292,7 +289,7 @@ async fn addressing_a_resource_the_service_does_not_hold_is_a_keyed_404() {
                 status: 404,
                 code: "NotFoundException",
                 key: "channel",
-                reported: Reported::Reasons,
+                reported: Reported::Keyed,
                 reason: missing_channel.clone(),
             });
         }
@@ -306,7 +303,7 @@ async fn addressing_a_resource_the_service_does_not_hold_is_a_keyed_404() {
             status: 404,
             code: "NotFoundException",
             key: "channel",
-            reported: Reported::Reasons,
+            reported: Reported::Keyed,
             reason: missing_channel.clone(),
         });
         rows.push(Refusal {
@@ -317,7 +314,7 @@ async fn addressing_a_resource_the_service_does_not_hold_is_a_keyed_404() {
             status: 404,
             code: "NotFoundException",
             key: "channel",
-            reported: Reported::Reasons,
+            reported: Reported::Keyed,
             reason: missing_channel.clone(),
         });
         // The tagging operations address a resource by ARN, whose resource id the SERVICE
@@ -348,7 +345,7 @@ async fn addressing_a_resource_the_service_does_not_hold_is_a_keyed_404() {
                 status: 404,
                 code: "NotFoundException",
                 key: "originEndpoint",
-                reported: Reported::Reasons,
+                reported: Reported::Keyed,
                 reason: missing_endpoint.clone(),
             });
         }
@@ -360,7 +357,7 @@ async fn addressing_a_resource_the_service_does_not_hold_is_a_keyed_404() {
             status: 404,
             code: "NotFoundException",
             key: "originEndpoint",
-            reported: Reported::Reasons,
+            reported: Reported::Keyed,
             reason: missing_endpoint.clone(),
         });
         rows.push(Refusal {
@@ -429,7 +426,7 @@ async fn a_request_member_naming_an_unresolvable_resource_is_a_keyed_422() {
                 status: 422,
                 code: "UnprocessableEntityException",
                 key: "channelId",
-                reported: Reported::Reasons,
+                reported: Reported::Keyed,
                 reason: "not found".to_string(),
             });
         }
@@ -466,7 +463,7 @@ async fn a_create_on_an_id_already_in_use_names_the_resource_in_the_way() {
                 status: 422,
                 code: "UnprocessableEntityException",
                 key: "channel",
-                reported: Reported::Reasons,
+                reported: Reported::Keyed,
                 reason: format!("with id={id} already exists"),
             },
         )
@@ -487,7 +484,7 @@ async fn a_create_on_an_id_already_in_use_names_the_resource_in_the_way() {
                 status: 422,
                 code: "UnprocessableEntityException",
                 key: "originEndpoint",
-                reported: Reported::Reasons,
+                reported: Reported::Keyed,
                 reason: format!("with id={id}-endpoint already exists"),
             },
         )
@@ -522,7 +519,7 @@ async fn a_delete_blocked_by_children_reports_how_many_and_of_what() {
                 status: 422,
                 code: "UnprocessableEntityException",
                 key: "channel",
-                reported: Reported::Reasons,
+                reported: Reported::Keyed,
                 reason: format!("cannot be deleted because {children} attached to it"),
             },
         )
@@ -587,7 +584,7 @@ async fn a_page_size_outside_the_enforced_bound_is_a_keyed_422() {
                     status: 422,
                     code: "UnprocessableEntityException",
                     key: "maxResults",
-                    reported: Reported::Requirement,
+                    reported: Reported::Keyed,
                     reason: page_size_reason(),
                 },
             )
@@ -605,7 +602,7 @@ async fn a_page_size_outside_the_enforced_bound_is_a_keyed_422() {
                 status: 422,
                 code: "UnprocessableEntityException",
                 key: "maxResults",
-                reported: Reported::Requirement,
+                reported: Reported::Keyed,
                 reason: page_size_reason(),
             },
         )
@@ -622,7 +619,7 @@ async fn a_page_size_outside_the_enforced_bound_is_a_keyed_422() {
                 status: 422,
                 code: "UnprocessableEntityException",
                 key: "maxResults",
-                reported: Reported::Requirement,
+                reported: Reported::Keyed,
                 reason: page_size_reason(),
             },
         )
@@ -698,7 +695,7 @@ async fn an_input_the_service_will_not_accept_is_a_modelled_422() {
         status: 422,
         code: "UnprocessableEntityException",
         key: "id",
-        reported: Reported::Requirement,
+        reported: Reported::Keyed,
         reason: "is required".to_string(),
     });
     rows.push(Refusal {
@@ -709,7 +706,7 @@ async fn an_input_the_service_will_not_accept_is_a_modelled_422() {
         status: 422,
         code: "UnprocessableEntityException",
         key: "channelId",
-        reported: Reported::Requirement,
+        reported: Reported::Keyed,
         reason: "is required".to_string(),
     });
     // A caller-sized member past the bound this service stores: the same envelope, keyed
@@ -722,7 +719,7 @@ async fn an_input_the_service_will_not_accept_is_a_modelled_422() {
         status: 422,
         code: "UnprocessableEntityException",
         key: "description",
-        reported: Reported::Requirement,
+        reported: Reported::Keyed,
         reason: "may be at most 1024 characters, got 1025".to_string(),
     });
     // And an identifier the service cannot read as one of its own ARNs: a value in the
@@ -741,12 +738,176 @@ async fn an_input_the_service_will_not_accept_is_a_modelled_422() {
             status: 422,
             code: "UnprocessableEntityException",
             key: "resourceArn",
-            reported: Reported::Requirement,
+            reported: Reported::Keyed,
             reason: "must be a MediaPackage channel or origin endpoint ARN".to_string(),
         });
     }
 
     for row in &rows {
         assert_envelope(&router, row).await;
+    }
+}
+
+/// One keyed refusal to provoke: the request, and the `errors` key it must be reported
+/// against.
+struct Keyed {
+    /// What this row is, for the assertion messages.
+    case: &'static str,
+    method: &'static str,
+    uri: String,
+    body: Option<Value>,
+    /// The resource type or request member the failure is about.
+    key: &'static str,
+}
+
+/// RULE 1, the STRUCTURE of a keyed entry: whichever step of the service refused the
+/// request, the entry under its key is a JSON LIST of reason strings — a refusal stating
+/// ONE requirement reports a one-element list, never a bare string — and the sentence is
+/// those reasons after the key they are about. The rows span both refusing steps (the
+/// request validator reading the request, and everything decided against the store)
+/// across five operations and every key kind this service reports, so one client code
+/// path reads every refusal this service answers.
+#[tokio::test]
+async fn every_keyed_refusal_reports_its_reasons_as_a_json_list() {
+    let router = emulator();
+    seed_channel(&router, "live-channel").await;
+    seed_endpoint(&router, "live-channel", "live-endpoint").await;
+
+    let rows = vec![
+        // Decided by the request VALIDATOR, which reports the one requirement a member
+        // failed: a declared enum, a required member, a declared length, a bound this
+        // service enforces on a query parameter, a member the operation does not accept,
+        // and a member the service needs that the request sent empty.
+        Keyed {
+            case: "a value outside a declared enum",
+            method: "POST",
+            uri: "/origin_endpoints".to_string(),
+            body: Some(json!({
+                "id": "enum-endpoint",
+                "channelId": "live-channel",
+                "hlsPackage": { "playlistType": "vod" }
+            })),
+            key: "hlsPackage.playlistType",
+        },
+        Keyed {
+            case: "a required member the request leaves out",
+            method: "POST",
+            uri: "/channels".to_string(),
+            body: Some(json!({ "description": "no id at all" })),
+            key: "id",
+        },
+        Keyed {
+            case: "a member past its declared length",
+            method: "POST",
+            uri: "/channels".to_string(),
+            body: Some(json!({ "id": "over-long", "description": "d".repeat(1_025) })),
+            key: "description",
+        },
+        Keyed {
+            case: "a page size outside the bound",
+            method: "GET",
+            uri: "/channels?maxResults=0".to_string(),
+            body: None,
+            key: "maxResults",
+        },
+        Keyed {
+            case: "a body member the operation does not accept",
+            method: "POST",
+            uri: "/channels".to_string(),
+            body: Some(json!({ "id": "undeclared", "notAMember": "x" })),
+            key: "notAMember",
+        },
+        Keyed {
+            case: "a member the service needs, sent empty",
+            method: "POST",
+            uri: "/origin_endpoints".to_string(),
+            body: Some(json!({
+                "id": "cmaf-endpoint",
+                "channelId": "live-channel",
+                "cmafPackage": { "hlsManifests": [] }
+            })),
+            key: "cmafPackage.hlsManifests",
+        },
+        // Decided against STATE: a resource the request addressed, an id already in use, a
+        // reference that cannot be resolved, and children blocking a delete.
+        Keyed {
+            case: "a channel the service does not hold",
+            method: "GET",
+            uri: "/channels/absent".to_string(),
+            body: None,
+            key: "channel",
+        },
+        Keyed {
+            case: "a create on an id already in use",
+            method: "POST",
+            uri: "/channels".to_string(),
+            body: Some(json!({ "id": "live-channel" })),
+            key: "channel",
+        },
+        Keyed {
+            case: "a member naming a channel the service cannot resolve",
+            method: "POST",
+            uri: "/origin_endpoints".to_string(),
+            body: Some(json!({
+                "id": "orphan-endpoint",
+                "channelId": "no-such-channel",
+                "hlsPackage": {}
+            })),
+            key: "channelId",
+        },
+        Keyed {
+            case: "a delete blocked by the children holding the channel",
+            method: "DELETE",
+            uri: "/channels/live-channel".to_string(),
+            body: None,
+            key: "channel",
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        let (status, _, body) = call(&router, row.method, &row.uri, row.body.as_ref()).await;
+        assert!(
+            (400..500).contains(&status),
+            "case {case:?}: expected a client refusal, got {status} {body:?}"
+        );
+        let Some(errors) = body.get("errors").and_then(Value::as_object) else {
+            panic!("case {case:?}: expected an errors object, got {body:?}")
+        };
+        assert_eq!(
+            errors.keys().map(String::as_str).collect::<Vec<&str>>(),
+            vec![row.key],
+            "case {case:?}: expected the failure keyed by {:?} alone, got {body:?}",
+            row.key
+        );
+        // THE RULE: the entry is a list of reason strings, whichever step refused the
+        // request — so a client indexing the key reads a sequence of reasons and never a
+        // string it would have to read character by character.
+        let entry = errors.get(row.key).unwrap_or(&Value::Null);
+        let Some(reasons) = entry.as_array() else {
+            panic!(
+                "case {case:?}: expected errors.{} to be a list of reasons, got {entry}",
+                row.key
+            )
+        };
+        assert!(
+            !reasons.is_empty()
+                && reasons
+                    .iter()
+                    .all(|reason| reason.as_str().is_some_and(|text| !text.is_empty())),
+            "case {case:?}: every reason must be a non-empty string, got {entry}"
+        );
+        // And the sentence states the same reasons after the same key, so the two halves
+        // of the body cannot disagree.
+        let expected_message = reasons
+            .iter()
+            .map(|reason| format!("{} {}", row.key, reason.as_str().unwrap_or_default()))
+            .collect::<Vec<String>>()
+            .join("; ");
+        assert_eq!(
+            body.get("message").and_then(Value::as_str),
+            Some(expected_message.as_str()),
+            "case {case:?}: expected message {expected_message:?}, got {body:?}"
+        );
     }
 }

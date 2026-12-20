@@ -25,9 +25,11 @@
 //!    endpoints that use SPEKE 2.0 ... You must disable key rotation for this endpoint by
 //!    setting keyRotationIntervalSeconds to 0"
 //!    (`smithy_query(query="doc",shape="com.amazonaws.mediapackage#EncryptionContractConfiguration",model_path="services/service-com-amazonaws-mediapackage-mediapackage/smithy-model/com-amazonaws-mediapackage-mediapackage.json")`),
-//!    so a contract asked for beside a live key rotation, or on a packaging format that does
-//!    not use SPEKE 2.0, is refused; a key rotation asked for WITHOUT a contract is bounded
-//!    by the shared duration floor alone and stored.
+//!    so a contract asked for on a packaging format that does not use SPEKE 2.0, or without
+//!    that member set to 0, is refused: disabling the rotation is what the caller has to
+//!    ask for, so an OMITTED interval leaves the service's own rotation in place and breaks
+//!    the requirement exactly as a non-zero one does. A key rotation asked for WITHOUT a
+//!    contract is bounded by the shared duration floor alone and stored.
 //!
 //! Neither is a modelled constraint — `AdMarkers` is a plain enum, the interval and the
 //! rotation target the bare `__integer` with no `@range`, and the contract is an optional
@@ -147,7 +149,7 @@ async fn refused_on_create(
     );
     assert_eq!(
         refusal.pointer(&format!("/errors/{member}")),
-        Some(&json!(requirement)),
+        Some(&json!([requirement])),
         "case {case:?}: the refusal must be keyed by {member:?} and state the requirement, \
          got {refusal:?}"
     );
@@ -463,15 +465,19 @@ fn contract_member(block: &str) -> String {
 }
 
 /// Key rotations a contract must refuse: every interval that leaves rotation ENABLED — the
-/// smallest one, the quarter-hour the issue reported, a day and the largest `__integer`.
-const ENABLED_ROTATIONS: &[i32] = &[1, 900, 86_400, i32::MAX];
-
-/// Key rotations a contract must accept: none asked for at all, and the value that disables
-/// rotation.
-const DISABLED_ROTATIONS: &[Option<i32>] = &[
+/// smallest one, the quarter-hour the issue reported, a day and the largest `__integer` —
+/// and the member left out altogether, which asks for no disabling at all.
+const ENABLED_ROTATIONS: &[Option<i32>] = &[
     None,
-    Some(state::DISABLED_KEY_ROTATION_INTERVAL_SECONDS),
+    Some(1),
+    Some(900),
+    Some(86_400),
+    Some(i32::MAX),
 ];
+
+/// The key rotation a contract must accept: the value that disables rotation, which is what
+/// the documentation tells the caller to set.
+const DISABLED_ROTATIONS: &[Option<i32>] = &[Some(state::DISABLED_KEY_ROTATION_INTERVAL_SECONDS)];
 
 #[tokio::test]
 async fn an_encryption_contract_beside_enabled_key_rotation_is_refused_on_create() {
@@ -480,8 +486,12 @@ async fn an_encryption_contract_beside_enabled_key_rotation_is_refused_on_create
 
     for format in FORMATS.iter().filter(|format| format.speke_2_0) {
         for (presets, rotation) in ENABLED_ROTATIONS.iter().enumerate() {
-            let case = format!("{} contract rotation {rotation}", format.block);
-            let body = encryption_body(format, Some(contract(presets)), Some(*rotation));
+            let case = format!("{} contract rotation {rotation:?}", format.block);
+            let body = encryption_body(
+                format,
+                Some(contract(presets % types::PRESET_SPEKE20_AUDIO_VALUES.len())),
+                *rotation,
+            );
             refused_on_create(
                 &router,
                 &case,
@@ -531,7 +541,7 @@ async fn an_encryption_contract_on_a_format_without_speke_2_0_is_refused_on_crea
             DISABLED_ROTATIONS
                 .iter()
                 .copied()
-                .chain(ENABLED_ROTATIONS.iter().map(|seconds| Some(*seconds)))
+                .chain(ENABLED_ROTATIONS.iter().copied())
                 .collect()
         } else {
             vec![None]
@@ -561,7 +571,7 @@ async fn key_rotation_without_an_encryption_contract_is_stored_on_every_format()
     create_channel(&router, CHANNEL_ID).await;
 
     for format in FORMATS.iter().filter(|format| format.rotates_keys) {
-        for rotation in ENABLED_ROTATIONS {
+        for rotation in ENABLED_ROTATIONS.iter().flatten() {
             let case = format!("{} no contract rotation {rotation}", format.block);
             let body = encryption_body(format, None, Some(*rotation));
             let created = accepted_on_create(&router, &case, &body).await;
@@ -618,6 +628,12 @@ const UPDATES: &[Update] = &[
         requirement: state::disabled_key_rotation_requirement,
     },
     Update {
+        case: "dash contract with the rotation not disabled at all",
+        body: || encryption_body(&FORMATS[1], Some(contract(2)), None),
+        member: || rotation_member("dashPackage"),
+        requirement: state::disabled_key_rotation_requirement,
+    },
+    Update {
         case: "hls contract on a format without speke 2.0",
         body: || encryption_body(&FORMATS[0], Some(contract(1)), Some(0)),
         member: || contract_member("hlsPackage"),
@@ -671,7 +687,7 @@ async fn a_refused_update_leaves_the_stored_endpoint_alone() {
         );
         assert_eq!(
             refusal.pointer(&format!("/errors/{}", (update.member)())),
-            Some(&json!((update.requirement)())),
+            Some(&json!([(update.requirement)()])),
             "case {:?}: the refusal must be keyed by {:?} and state the requirement, \
              got {refusal:?}",
             update.case,

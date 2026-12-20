@@ -24,6 +24,17 @@
 //!    `Invalid NextToken`, which is the whole sentence: it names neither the token nor the
 //!    listing, so the rows span all three listings crossed with every way a token can fail
 //!    to be one that enumeration issued, and each asserts the SAME text.
+//! 3. A VALUE OUTSIDE A DECLARED ENUM. A member whose value is not one the model's enum
+//!    declares is refused with `<member path> must be in: ['<v1>', '<v2>', …]` — fixed text
+//!    followed by the bracketed, single-quoted list of that enum's values in the order the
+//!    model declares them. The variable parts are the member path and its own enum, so the
+//!    rows span every enum member of a `CreateOriginEndpoint` body, at each nesting depth
+//!    the request reaches, crossed with the forms an illegal token takes.
+//! 4. A MEMBER THE SERVICE NEEDS, NOT SUPPLIED. A member the service requires that the
+//!    request left out — or sent as an EMPTY collection, which carries no value and so is
+//!    read as not supplied — is refused with `<member path> must be specified`: fixed text
+//!    with no bound and no count in it, so a client can tell "you left this out" from "you
+//!    sent too few".
 //!
 //! Every case drives real HTTP through the `MultiServiceRouter` — the same dispatch the
 //! served emulator uses — over ONE engine carrying both MediaPackage's store and IAM's, so
@@ -31,6 +42,7 @@
 //! `tests/all/channel_lifecycle.rs` and `tests/all/harvest_job_rejections.rs` own.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_mediapackage_mediapackage::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::{call, error_code, CROSS_ACCOUNT_HARVEST_ROLE, REGION};
@@ -493,4 +505,344 @@ async fn every_listing_states_the_same_sentence_in_every_region() {
             crate::channel_lifecycle::call_in(&router, "us-west-2", "GET", &uri, None).await;
         assert_sentence(&case, status, &refusal, INVALID_NEXT_TOKEN_MESSAGE);
     }
+}
+
+// ---------------------------------------------------------------------------
+// 3. A value outside a declared enum
+// ---------------------------------------------------------------------------
+
+/// A SPEKE key provider carrying a SPEKE 2.0 encryption contract of `audio` and `video`.
+///
+/// Both presets are `@required` on `EncryptionContractConfiguration`
+/// (`smithy_query(query="shape",shape="com.amazonaws.mediapackage#EncryptionContractConfiguration")`),
+/// so each row supplies the other preset with a value its own enum declares and the request
+/// reaches the enum rule rather than a missing-member refusal.
+fn speke_contract(audio: &str, video: &str) -> Value {
+    let mut provider = speke(CROSS_ACCOUNT_HARVEST_ROLE);
+    provider
+        .as_object_mut()
+        .expect("a SPEKE key provider is a JSON object")
+        .insert(
+            "encryptionContractConfiguration".to_string(),
+            json!({ "presetSpeke20Audio": audio, "presetSpeke20Video": video }),
+        );
+    provider
+}
+
+/// One enum member a `CreateOriginEndpoint` body can carry.
+struct EnumMember {
+    /// The member's wire path, which is the sentence's first variable part.
+    path: &'static str,
+    /// The values the member's enum declares, IN THE ORDER THE MODEL DECLARES THEM — the
+    /// sentence's second variable part.
+    values: &'static [&'static str],
+    /// A packaging configuration carrying `token` at exactly this member.
+    body: fn(&str) -> Value,
+}
+
+/// Every enum member a `CreateOriginEndpoint` body reaches, with its own value list.
+///
+/// Source for each list, values in declaration order:
+/// `smithy_query(query="shape",shape="com.amazonaws.mediapackage#AdMarkers,com.amazonaws.mediapackage#AdsOnDeliveryRestrictions,com.amazonaws.mediapackage#PlaylistType,com.amazonaws.mediapackage#StreamOrder,com.amazonaws.mediapackage#EncryptionMethod,com.amazonaws.mediapackage#UtcTiming,com.amazonaws.mediapackage#ManifestLayout,com.amazonaws.mediapackage#Profile,com.amazonaws.mediapackage#SegmentTemplateFormat,com.amazonaws.mediapackage#PresetSpeke20Video,com.amazonaws.mediapackage#PresetSpeke20Audio",model_path="services/service-com-amazonaws-mediapackage-mediapackage/smithy-model/com-amazonaws-mediapackage-mediapackage.json")`.
+/// The rows span the nesting depths a request reaches — a member of the packaging block, of
+/// its stream selection, of its encryption, and of the encryption contract two levels
+/// further down — because the rule is one renderer's, not one member's.
+const ENUM_MEMBERS: &[EnumMember] = &[
+    EnumMember {
+        path: "hlsPackage.adMarkers",
+        values: &["NONE", "SCTE35_ENHANCED", "PASSTHROUGH", "DATERANGE"],
+        body: |token| json!({ "hlsPackage": { "adMarkers": token } }),
+    },
+    EnumMember {
+        path: "hlsPackage.adsOnDeliveryRestrictions",
+        values: &["NONE", "RESTRICTED", "UNRESTRICTED", "BOTH"],
+        body: |token| json!({ "hlsPackage": { "adsOnDeliveryRestrictions": token } }),
+    },
+    EnumMember {
+        path: "hlsPackage.playlistType",
+        values: &["NONE", "EVENT", "VOD"],
+        body: |token| json!({ "hlsPackage": { "playlistType": token } }),
+    },
+    EnumMember {
+        path: "hlsPackage.streamSelection.streamOrder",
+        values: &[
+            "ORIGINAL",
+            "VIDEO_BITRATE_ASCENDING",
+            "VIDEO_BITRATE_DESCENDING",
+        ],
+        body: |token| json!({ "hlsPackage": { "streamSelection": { "streamOrder": token } } }),
+    },
+    EnumMember {
+        path: "hlsPackage.encryption.encryptionMethod",
+        values: &["AES_128", "SAMPLE_AES"],
+        body: |token| {
+            json!({
+                "hlsPackage": {
+                    "encryption": {
+                        "encryptionMethod": token,
+                        "spekeKeyProvider": speke(CROSS_ACCOUNT_HARVEST_ROLE)
+                    }
+                }
+            })
+        },
+    },
+    EnumMember {
+        path: "dashPackage.utcTiming",
+        values: &["NONE", "HTTP-HEAD", "HTTP-ISO", "HTTP-XSDATE"],
+        body: |token| json!({ "dashPackage": { "utcTiming": token } }),
+    },
+    EnumMember {
+        path: "dashPackage.manifestLayout",
+        values: &["FULL", "COMPACT", "DRM_TOP_LEVEL_COMPACT"],
+        body: |token| json!({ "dashPackage": { "manifestLayout": token } }),
+    },
+    EnumMember {
+        path: "dashPackage.profile",
+        values: &["NONE", "HBBTV_1_5", "HYBRIDCAST", "DVB_DASH_2014"],
+        body: |token| json!({ "dashPackage": { "profile": token } }),
+    },
+    EnumMember {
+        path: "dashPackage.segmentTemplateFormat",
+        values: &[
+            "NUMBER_WITH_TIMELINE",
+            "TIME_WITH_TIMELINE",
+            "NUMBER_WITH_DURATION",
+        ],
+        body: |token| json!({ "dashPackage": { "segmentTemplateFormat": token } }),
+    },
+    EnumMember {
+        path: "dashPackage.encryption.spekeKeyProvider.encryptionContractConfiguration\
+               .presetSpeke20Video",
+        values: &[
+            "PRESET-VIDEO-1",
+            "PRESET-VIDEO-2",
+            "PRESET-VIDEO-3",
+            "PRESET-VIDEO-4",
+            "PRESET-VIDEO-5",
+            "PRESET-VIDEO-6",
+            "PRESET-VIDEO-7",
+            "PRESET-VIDEO-8",
+            "SHARED",
+            "UNENCRYPTED",
+        ],
+        body: |token| {
+            json!({
+                "dashPackage": {
+                    "encryption": {
+                        "keyRotationIntervalSeconds": 0,
+                        "spekeKeyProvider": speke_contract("PRESET-AUDIO-1", token)
+                    }
+                }
+            })
+        },
+    },
+    EnumMember {
+        path: "cmafPackage.encryption.spekeKeyProvider.encryptionContractConfiguration\
+               .presetSpeke20Audio",
+        values: &[
+            "PRESET-AUDIO-1",
+            "PRESET-AUDIO-2",
+            "PRESET-AUDIO-3",
+            "SHARED",
+            "UNENCRYPTED",
+        ],
+        body: |token| {
+            json!({
+                "cmafPackage": {
+                    "hlsManifests": [{ "id": "child" }],
+                    "encryption": {
+                        "keyRotationIntervalSeconds": 0,
+                        "spekeKeyProvider": speke_contract(token, "PRESET-VIDEO-1")
+                    }
+                }
+            })
+        },
+    },
+];
+
+/// A value no member's enum above declares, so it is illegal wherever it is sent. It is a
+/// value of ANOTHER of this model's enums (`AdTriggers`), which is how a caller most often
+/// gets this wrong.
+const FOREIGN_TOKEN: &str = "SPLICE_INSERT";
+
+/// The requirement MediaPackage states for a value outside `values`: fixed text, then the
+/// bracketed list of the enum's values, each single-quoted, in declaration order.
+fn enum_requirement(values: &[&str]) -> String {
+    let quoted: Vec<String> = values.iter().map(|value| format!("'{value}'")).collect();
+    format!("must be in: [{}]", quoted.join(", "))
+}
+
+/// A `CreateOriginEndpoint` body: the packaging `configuration` plus the two ids a create
+/// needs.
+fn create_body(configuration: &Value, id: &str) -> Value {
+    let mut body = configuration.clone();
+    let object = body
+        .as_object_mut()
+        .expect("every row's configuration is a JSON object");
+    object.insert("id".to_string(), json!(id));
+    object.insert("channelId".to_string(), json!(CHANNEL_ID));
+    body
+}
+
+#[tokio::test]
+async fn a_value_outside_a_declared_enum_is_refused_with_the_services_value_list() {
+    let router = emulator();
+    create_channel(&router).await;
+
+    for (index, member) in ENUM_MEMBERS.iter().enumerate() {
+        let requirement = enum_requirement(member.values);
+        let sentence = format!("{} {requirement}", member.path);
+        // The forms an illegal token takes: the declared value in the wrong case, a value
+        // of another enum, a token of this service's vocabulary that the enum does not
+        // declare, and no value at all. The sentence is the same for every one of them,
+        // because it states the member and its enum and nothing the caller sent.
+        let tokens = [
+            member.values[0].to_lowercase(),
+            FOREIGN_TOKEN.to_string(),
+            "NOT_A_DECLARED_VALUE".to_string(),
+            String::new(),
+        ];
+        for (token_index, token) in tokens.iter().enumerate() {
+            let case = format!("{} = {token:?}", member.path);
+            let id = format!("enum-{index}-{token_index}");
+            let (status, refusal) = call(
+                &router,
+                "POST",
+                "/origin_endpoints",
+                Some(&create_body(&(member.body)(token), &id)),
+            )
+            .await;
+            assert_sentence(&case, status, &refusal, &sentence);
+            assert_eq!(
+                refusal.pointer(&format!("/errors/{}", member.path)),
+                Some(&json!([requirement.clone()])),
+                "case {case:?}: the refusal must be keyed by {:?} and state \
+                 [{requirement:?}], got {refusal:?}",
+                member.path
+            );
+            // The sentence states the member and its enum, never the refused value.
+            assert!(
+                token.is_empty() || !sentence.contains(token.as_str()),
+                "case {case:?}: the sentence must not echo the refused value, got \
+                 {sentence:?}"
+            );
+            // A refused create stores nothing.
+            let (status, described) =
+                call(&router, "GET", &format!("/origin_endpoints/{id}"), None).await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: a refused create must store no endpoint, got {status} \
+                 {described:?}"
+            );
+        }
+
+        // The control: the same body carrying a value the enum DOES declare is not refused
+        // for this member at all, so the rows above are about the value and not the member.
+        let id = format!("enum-accepted-{index}");
+        let (_, answered) = call(
+            &router,
+            "POST",
+            "/origin_endpoints",
+            Some(&create_body(&(member.body)(member.values[0]), &id)),
+        )
+        .await;
+        assert_eq!(
+            answered.pointer(&format!("/errors/{}", member.path)),
+            None,
+            "case {:?} = {:?}: a declared value must not be refused, got {answered:?}",
+            member.path,
+            member.values[0]
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. A member the service needs, not supplied
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_member_the_request_did_not_supply_is_refused_as_not_specified() {
+    let router = emulator();
+    create_channel(&router).await;
+    let baseline = "not-specified-baseline";
+    create_endpoint(&router, baseline).await;
+
+    let sentence = format!(
+        "{} {}",
+        state::CMAF_HLS_MANIFESTS_MEMBER,
+        state::MUST_BE_SPECIFIED
+    );
+    // The ways a request supplies no manifest list: left out, sent empty, and sent empty
+    // beside members the package does carry — the service reads all three as "not
+    // supplied".
+    let configurations = [
+        ("the list left out", json!({ "cmafPackage": {} })),
+        (
+            "the list sent empty",
+            json!({ "cmafPackage": { "hlsManifests": [] } }),
+        ),
+        (
+            "the list sent empty beside other members",
+            json!({
+                "cmafPackage": { "hlsManifests": [], "segmentDurationSeconds": 4 }
+            }),
+        ),
+    ];
+
+    for (index, (label, configuration)) in configurations.iter().enumerate() {
+        // Both writes read the same requirement, so neither can word it its own way.
+        let requests = [
+            (
+                format!("create with {label}"),
+                "POST".to_string(),
+                "/origin_endpoints".to_string(),
+                create_body(configuration, &format!("not-specified-{index}")),
+            ),
+            (
+                format!("update with {label}"),
+                "PUT".to_string(),
+                format!("/origin_endpoints/{baseline}"),
+                configuration.clone(),
+            ),
+        ];
+        for (case, method, uri, body) in requests {
+            let (status, refusal) = call(&router, &method, &uri, Some(&body)).await;
+            assert_sentence(&case, status, &refusal, &sentence);
+            assert_eq!(
+                refusal.pointer(&format!("/errors/{}", state::CMAF_HLS_MANIFESTS_MEMBER)),
+                Some(&json!([state::MUST_BE_SPECIFIED])),
+                "case {case:?}: the refusal must be keyed by {:?} and state \
+                 [{:?}], got {refusal:?}",
+                state::CMAF_HLS_MANIFESTS_MEMBER,
+                state::MUST_BE_SPECIFIED
+            );
+            // Fixed text: a member that was not supplied is reported without a bound or a
+            // count, which is what distinguishes it from a collection that is too short.
+            let message = refusal
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            assert!(
+                !message.chars().any(|character| character.is_ascii_digit()),
+                "case {case:?}: the sentence states no bound and no count, got {message:?}"
+            );
+        }
+    }
+
+    // The control: a package that DOES supply a manifest list is stored, so the refusals
+    // above are about the missing value and not about CMAF packaging.
+    let (status, created) = call(
+        &router,
+        "POST",
+        "/origin_endpoints",
+        Some(&create_body(
+            &json!({ "cmafPackage": { "hlsManifests": [{ "id": "child" }] } }),
+            "not-specified-accepted",
+        )),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "a CMAF package supplying a manifest list must be stored, got {status} {created:?}"
+    );
 }

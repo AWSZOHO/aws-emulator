@@ -105,7 +105,7 @@ fn assert_refused(case: &str, status: u16, refusal: &Value, member: &str, requir
     );
     assert_eq!(
         refusal.pointer(&format!("/errors/{member}")),
-        Some(&json!(requirement)),
+        Some(&json!([requirement])),
         "case {case:?}: the refusal must be keyed by {member:?} and state {requirement:?}, \
          got {refusal:?}"
     );
@@ -763,7 +763,7 @@ async fn a_cmaf_package_that_publishes_no_manifest_is_refused() {
             state::CMAF_HLS_MANIFESTS_MEMBER,
             // The service's own sentence, so the suite cannot restate the rule differently
             // from what the handler answers.
-            &state::cmaf_manifests_requirement(0),
+            state::MUST_BE_SPECIFIED,
         );
         assert_not_stored(&router, &format!("create {case}"), &id).await;
 
@@ -780,7 +780,7 @@ async fn a_cmaf_package_that_publishes_no_manifest_is_refused() {
             status,
             &refusal,
             state::CMAF_HLS_MANIFESTS_MEMBER,
-            &state::cmaf_manifests_requirement(0),
+            state::MUST_BE_SPECIFIED,
         );
         assert_unchanged(&router, &update, baseline_id, &stored).await;
     }

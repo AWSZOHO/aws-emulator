@@ -142,7 +142,9 @@ fn refusal_requirement(case: &str, status: u16, body: &Value, member: &str, key:
         "case {case:?}: expected UnprocessableEntityException, got {body:?}"
     );
     let reported = body
-        .pointer(&format!("/errors/{member}"))
+        // The entry is the list of reasons for the member, so the requirement is its
+        // first (and only) element.
+        .pointer(&format!("/errors/{member}/0"))
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();

@@ -204,8 +204,8 @@ pub const MAX_STRING_CHARS: usize = 1024;
 // A MediaPackage error body carries `message` AND an `errors` object keyed by the
 // thing that was wrong — a RESOURCE TYPE when the request addressed a resource that is
 // missing or in the way, a REQUEST MEMBER when a value is one the service will not
-// accept — reporting that key's reasons (`crate::scaffolded::Reasons` describes the two
-// shapes a recorded body uses). The sentence is built from the same reasons
+// accept — reporting that key's reasons as a list. The
+// sentence is built from the same reasons
 // (`<key> <reason>`), so it is derived from the request rather than written twice; see
 // [`crate::scaffolded::ServiceError`], which owns the envelope.
 //
@@ -349,6 +349,31 @@ pub fn member_invalid(member: &str, requirement: impl Into<String>) -> ServiceEr
     ServiceError::unprocessable_member(member, requirement)
 }
 
+/// The requirement a member the SERVICE needs states when the request supplied no value
+/// for it.
+///
+/// Entirely fixed text, naming nothing but the member the envelope keys it by: the service
+/// reports "you did not give me this" without a bound or an observed count, which is what
+/// lets a client tell a missing member from a value that is out of range. This is the
+/// wording for a member the service needs for the configuration the request named — the
+/// CMAF manifest list ([`CMAF_HLS_MANIFESTS_MEMBER`]) is the one such member today. A
+/// member the MODEL declares `@required` is a different refusal, worded by
+/// [`constraint_requirement`]'s `MissingRequiredMember` branch (`is required`, as the
+/// recorded refusals of `CreateChannel`'s and `CreateOriginEndpoint`'s own required
+/// members state it), because the framework finds that one while READING the request.
+pub const MUST_BE_SPECIFIED: &str = "must be specified";
+
+/// `UnprocessableEntityException` (422) for a member the SERVICE needs for the
+/// configuration the request named, and the request did not supply.
+///
+/// A member whose value the request left out, or sent EMPTY — an empty collection carries
+/// no value, so the service treats it as not supplied rather than as a collection that is
+/// too short, and states [`MUST_BE_SPECIFIED`] for both. A member the MODEL declares
+/// `@required` is refused elsewhere; see [`MUST_BE_SPECIFIED`].
+pub fn member_not_specified(member: &str) -> ServiceError {
+    member_invalid(member, MUST_BE_SPECIFIED)
+}
+
 /// `UnprocessableEntityException` (422) for a body member the operation's input shape does
 /// NOT declare.
 ///
@@ -389,7 +414,10 @@ pub fn constraint_requirement(kind: &ViolationKind) -> String {
             format!("must satisfy the pattern {pattern}")
         }
         ViolationKind::EnumValue(values) => {
-            format!("must be one of {}", values.join(", "))
+            // The service states a refused enum value as the bracketed, single-quoted list
+            // of the values its enum declares, in the order the model declares them.
+            let accepted: Vec<String> = values.iter().map(|value| format!("'{value}'")).collect();
+            format!("must be in: [{}]", accepted.join(", "))
         }
         ViolationKind::UniqueItems => "must not carry a repeated entry".to_string(),
         // `ViolationKind` is `#[non_exhaustive]`: a constraint class added to the
@@ -1182,36 +1210,26 @@ fn origin_endpoint_arn_members<'a>(
     members
 }
 
-/// The fewest child HLS manifests a CMAF package may publish.
+/// The fewest child HLS manifests a stored CMAF package carries.
 ///
 /// `CmafPackage$HlsManifests` is "a list of HLS manifest configurations" and an endpoint's
 /// CMAF playback URL ends in one of those child manifests
 /// ([`cmaf_manifest_url`]), so a package carrying none publishes nothing for the playback
-/// URL to serve. One is therefore the minimum, and the model's own absence of a `@length`
-/// on the list is why this is the service's rule rather than a modelled constraint.
+/// URL to serve — which is why the service reads a package that names none as one that did
+/// not supply the member at all ([`require_cmaf_hls_manifests`]). The model declares no
+/// `@length` on the list, so this is the service's own rule rather than a modelled
+/// constraint.
 pub const MIN_CMAF_HLS_MANIFESTS: usize = 1;
 
 /// The member a refused CMAF manifest list is reported against, as the wire names it.
 pub const CMAF_HLS_MANIFESTS_MEMBER: &str = "cmafPackage.hlsManifests";
 
-/// The requirement a CMAF manifest list carrying `count` manifests failed: the minimum, in
-/// the wording every other bounded collection here uses.
-///
-/// Built here rather than written at the one call site, so the sentence and the minimum
-/// cannot disagree and the suite asserting it reads the service's own words. The noun agrees
-/// with the minimum, so raising [`MIN_CMAF_HLS_MANIFESTS`] does not produce
-/// "at least 2 manifest".
-pub fn cmaf_manifests_requirement(count: usize) -> String {
-    let manifests = if MIN_CMAF_HLS_MANIFESTS == 1 {
-        "manifest"
-    } else {
-        "manifests"
-    };
-    format!("must carry at least {MIN_CMAF_HLS_MANIFESTS} {manifests}, got {count}")
-}
-
 /// Refuse a `CmafPackage` that publishes no child manifest at all — an empty
 /// `HlsManifests` list, or none.
+///
+/// A list the request sent EMPTY carries no manifest configuration, so the service reads it
+/// exactly as a list the request left out and reports the member as not supplied
+/// ([`member_not_specified`]) rather than as a list below a bound.
 ///
 /// Judged only when the request names a CMAF package: a request that names another
 /// packaging format carries no CMAF manifest list to be short.
@@ -1221,12 +1239,8 @@ pub fn require_cmaf_hls_manifests(
     let Some(package) = cmaf_package else {
         return Ok(());
     };
-    let count = package.hls_manifests.as_ref().map_or(0, Vec::len);
-    if count < MIN_CMAF_HLS_MANIFESTS {
-        return Err(member_invalid(
-            CMAF_HLS_MANIFESTS_MEMBER,
-            cmaf_manifests_requirement(count),
-        ));
+    if package.hls_manifests.as_ref().is_none_or(Vec::is_empty) {
+        return Err(member_not_specified(CMAF_HLS_MANIFESTS_MEMBER));
     }
     Ok(())
 }
@@ -1407,18 +1421,19 @@ const KEY_ROTATION_MEMBER: &str = "encryption.keyRotationIntervalSeconds";
 const ENCRYPTION_CONTRACT_MEMBER: &str =
     "encryption.spekeKeyProvider.encryptionContractConfiguration";
 
-/// The requirement a key-rotation interval failed by being asked for beside a SPEKE 2.0
+/// The requirement a key-rotation interval failed by being left enabled beside a SPEKE 2.0
 /// encryption contract.
 ///
 /// `EncryptionContractConfiguration`'s documentation states "You must disable key rotation
 /// for this endpoint by setting keyRotationIntervalSeconds to 0"
 /// (`smithy_query(query="doc",shape="com.amazonaws.mediapackage#EncryptionContractConfiguration",model_path="services/service-com-amazonaws-mediapackage-mediapackage/smithy-model/com-amazonaws-mediapackage-mediapackage.json")`),
 /// so the contract and a live rotation cannot be stored together: the keys the contract
-/// names are the keys the endpoint encrypts with, and a rotation would replace them.
+/// names are the keys the endpoint encrypts with, and a rotation would replace them. The
+/// value the rule requires is fixed text of the requirement, not a value from the request.
 pub fn disabled_key_rotation_requirement() -> String {
     format!(
-        "must be {DISABLED_KEY_ROTATION_INTERVAL_SECONDS} when \
-         encryptionContractConfiguration is specified"
+        "must be {DISABLED_KEY_ROTATION_INTERVAL_SECONDS} to support speke v2 encryption \
+         contracts"
     )
 }
 
@@ -1513,7 +1528,14 @@ fn has_encryption_contract(provider: &SpekeKeyProvider) -> bool {
 
 /// Refuse an OriginEndpoint create or update whose SPEKE 2.0 encryption contract is asked
 /// for in a configuration that cannot serve it: on a packaging format that does not use
-/// SPEKE 2.0, or beside key rotation the same block leaves enabled.
+/// SPEKE 2.0, or beside key rotation the same block does not disable.
+///
+/// Disabling the rotation is something the request has to ASK for — the documentation says
+/// to disable it "by setting keyRotationIntervalSeconds to 0", so the member has to carry
+/// that value; a block that leaves it out leaves the rotation the service performs by
+/// default in place and breaks the requirement exactly as a non-zero interval does. A
+/// format whose `Encryption` declares no key-rotation member at all never reaches this
+/// question: it does not use SPEKE 2.0 either, so its contract is already refused above.
 ///
 /// Every encryption block the request carries is judged
 /// ([`origin_endpoint_encryption_blocks`]), in the request's own member order, so one
@@ -1540,7 +1562,7 @@ pub fn check_origin_endpoint_encryption_contracts(
         }
         if block
             .key_rotation_interval_seconds
-            .is_some_and(|seconds| seconds != DISABLED_KEY_ROTATION_INTERVAL_SECONDS)
+            .is_none_or(|seconds| seconds != DISABLED_KEY_ROTATION_INTERVAL_SECONDS)
         {
             return Err(member_invalid(
                 &format!("{}.{KEY_ROTATION_MEMBER}", block.block),

@@ -37,13 +37,13 @@ const CHANNEL: &str = "floor-channel";
 /// is refused and the floor itself is stored.
 const BELOW_FLOOR: i32 = state::MIN_DURATION_SECONDS - 1;
 
-/// The one requirement sentence a refused duration states, built from the service's own
-/// floor rather than restated here.
+/// The `errors` entry a refused duration carries: the list holding the one requirement
+/// sentence it states, built from the service's own floor rather than restated here.
 fn requirement() -> Value {
-    json!(format!(
+    json!([format!(
         "must be greater than or equal to {}",
         state::MIN_DURATION_SECONDS
-    ))
+    )])
 }
 
 /// One case: the member path the refusal must be keyed by, and the body that carries
