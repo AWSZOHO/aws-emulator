@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateSubscriptionRequest
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateSubscriptionRequest`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateSubscriptionRequest::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Revises an ask for access that is still open: the reason it was made for is REPLACED
+//! with the one this call carries, and the record is stamped with the caller that revised
+//! it and the instant it did. An ask a decision has already settled takes no revision.
 //!
 //! ## Shape of an operation
 //!
@@ -179,18 +173,126 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateSubscriptionRequest` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateSubscriptionRequestErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateSubscriptionRequest"))
+        use crate::state::{
+            cannot_update_message, caller_user_id, now_ms, subscription_request_view, ResourceKind,
+        };
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateSubscriptionRequestErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // revision is denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(UpdateSubscriptionRequestErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // The prerequisites, read under the same lock the write takes: a domain already on
+        // its way out holds no request to revise, a request this domain does not hold is as
+        // absent as one nothing created — the liveness and miss notions
+        // `GetSubscriptionRequestDetails` applies, so the read and the revision agree about
+        // which asks exist — and an ask a decision has already settled is no longer open to
+        // change, so the ask CONFLICTS with the status the request carries NOW, read from
+        // the store, and nothing about the request is written.
+        {
+            let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+                UpdateSubscriptionRequestErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::Domain.not_found_message(),
+                    },
+                )
+            })?;
+            let request = domain
+                .subscription_requests
+                .get(&input.identifier)
+                .ok_or_else(|| {
+                    UpdateSubscriptionRequestErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: ResourceKind::SubscriptionRequest.not_found_message(),
+                        },
+                    )
+                })?;
+            if !request.awaits_a_decision() {
+                return Err(UpdateSubscriptionRequestErrorModeled::ConflictException(
+                    ConflictException {
+                        message: cannot_update_message(&request.status),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // Derived from the caller's own credential scope, never from the request body:
+        // whoever revised the ask is who last updated it.
+        let revised_by = caller_user_id();
+        // The request was found under this same lock just above, so it is still there; an
+        // impossible disappearance is reported as a server fault rather than answered as
+        // though the revision had been recorded.
+        let lost = || -> Self::Error {
+            UpdateSubscriptionRequestErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the subscription request disappeared while it was being updated"
+                        .to_string(),
+                },
+            )
+            .into()
+        };
+        // The revision itself, taken on a request that was still awaiting a decision.
+        store
+            .domains
+            .get_mut(&input.domain_identifier)
+            .and_then(|domain| domain.subscription_requests.get_mut(&input.identifier))
+            .ok_or_else(lost)?
+            .revise_reason(input.request_reason, revised_by, now);
+
+        // Built from the record that was actually stored, so a 200 can never report a
+        // reason this call did not persist.
+        let domain = store
+            .domains
+            .get(&input.domain_identifier)
+            .ok_or_else(lost)?;
+        let request = domain
+            .subscription_requests
+            .get(&input.identifier)
+            .ok_or_else(lost)?;
+        let rendered = subscription_request_view(domain, request).ok_or_else(|| {
+            UpdateSubscriptionRequestErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store lost a listing a subscription request records"
+                        .to_string(),
+                },
+            )
+        })?;
+        Ok(UpdateSubscriptionRequestOutput {
+            id: rendered.id,
+            created_by: rendered.created_by,
+            updated_by: rendered.updated_by,
+            domain_id: rendered.domain_id,
+            status: rendered.status,
+            created_at: rendered.created_at,
+            updated_at: rendered.updated_at,
+            request_reason: rendered.request_reason,
+            subscribed_principals: rendered.subscribed_principals,
+            subscribed_listings: rendered.subscribed_listings,
+            reviewer_id: rendered.reviewer_id,
+            decision_comment: rendered.decision_comment,
+            existing_subscription_id: rendered.existing_subscription_id,
+            metadata_forms: rendered.metadata_forms,
+            default_subscribed_location: rendered.default_subscribed_location,
+        })
     }
 }

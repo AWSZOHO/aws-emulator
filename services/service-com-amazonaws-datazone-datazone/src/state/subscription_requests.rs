@@ -99,6 +99,24 @@ pub fn cannot_reject_message(status: &str) -> String {
     format!("Cannot reject a subscription request with status {status}")
 }
 
+/// The `ConflictException` message `UpdateSubscriptionRequest` refuses a request that is
+/// no longer PENDING with.
+///
+/// A decided ask is settled, so a revision of it CONFLICTS with the status the stored
+/// request carries — which is the 409 the operation models (smithy_query
+/// operation="UpdateSubscriptionRequest") and the error code the service answers such a call
+/// with. Fixed text followed by ONE variable part read from the store — the status the
+/// request carries NOW — worded as this service words the sibling refusal of an operation
+/// on an already-resolved subscription request ([`cannot_reject_message`]), so an
+/// already-accepted request and an already-rejected one each name their own. RECORDED
+/// behaviour: the recording pins the 409 and the code; the model states nothing about which
+/// stored statuses still admit a revision, and no recording of this refusal's own wording is
+/// available, so a later one can correct it (the trade [`super::cannot_revoke_message`]
+/// makes).
+pub fn cannot_update_message(status: &str) -> String {
+    format!("Cannot update a subscription request with status {status}")
+}
+
 impl SubscriptionRequest {
     /// Whether this request is still awaiting a decision, i.e. whether a decision
     /// operation may take one on it. The one rule both decision handlers ask, so neither
@@ -115,6 +133,11 @@ impl SubscriptionRequest {
     /// operation="AcceptSubscriptionRequest,RejectSubscriptionRequest"), and the service
     /// refuses a decision on a request that is no longer PENDING rather than reporting it
     /// as a repeat.
+    ///
+    /// It is also what a REVISION of the ask asks ([`Self::revise_reason`]): a settled ask
+    /// is no longer open to change, so `UpdateSubscriptionRequest` refuses one that is no
+    /// longer awaiting a decision with the `ConflictException` it models
+    /// ([`cannot_update_message`]).
     pub fn awaits_a_decision(&self) -> bool {
         self.status == SUBSCRIPTION_REQUEST_STATUS_PENDING
     }
@@ -136,6 +159,20 @@ impl SubscriptionRequest {
         self.reviewer_id = Some(reviewer.clone());
         self.decision_comment = decision_comment;
         self.updated_by = Some(reviewer);
+        self.updated_at_ms = now;
+    }
+
+    /// Revise the ask itself: replace the reason it was made for with `request_reason`,
+    /// recording `updated_by` as the caller that revised it and `now` as the instant.
+    ///
+    /// `requestReason` is the WHOLE of what an update carries (smithy_query
+    /// operation="UpdateSubscriptionRequest"), so every other member of the ask — who it was
+    /// made for, which listing revision it is against, its metadata forms, its asset scopes
+    /// and permissions, and the status it carries — is left exactly as it was stored, and the
+    /// reason REPLACES the stored one rather than being appended to it.
+    pub fn revise_reason(&mut self, request_reason: String, updated_by: String, now: i64) {
+        self.request_reason = request_reason;
+        self.updated_by = Some(updated_by);
         self.updated_at_ms = now;
     }
 }
