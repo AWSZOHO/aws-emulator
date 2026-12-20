@@ -126,6 +126,11 @@ pub use batching::*;
 mod added_tags;
 pub use added_tags::*;
 
+/// The ALPHABET a tag VALUE may be drawn from, judged wherever a call submits one, and the
+/// sentence a value outside it is refused with.
+mod tag_value;
+pub use tag_value::*;
+
 /// The tag keys an untag call lists, judged as the keys the call REMOVES: the element
 /// shape's declared length, and the report a key outside it is refused with.
 mod removed_tag_keys;
@@ -3316,9 +3321,16 @@ pub fn is_reserved_tag_key(candidate: &str) -> bool {
 }
 
 /// Whether `candidate` is a well-formed `TagKey`: between [`TAG_KEY_MIN_LEN`] and
-/// [`TAG_KEY_MAX_LEN`] characters drawn from the alphabet `TagKey`'s modelled pattern
-/// admits (`[ a-zA-Z+-=._:/]`, whose `+-=` range also admits the digits and `,;<`),
-/// and not under the reserved prefix ([`is_reserved_tag_key`]).
+/// [`TAG_KEY_MAX_LEN`] characters drawn from the alphabet the service states a key's
+/// grammar as — letters, numbers, spaces and `+ - = . _ : /`
+/// ([`invalid_tag_key_message`]) — and not under the reserved prefix
+/// ([`is_reserved_tag_key`]).
+///
+/// The alphabet is that stated set rather than `TagKey`'s expression read character by
+/// character: `[ a-zA-Z+-=._:/]`'s `+-=` run is a regex RANGE, so it spans `,`, `;` and `<`
+/// besides the digits the service does admit, and a key carrying one of those three stands
+/// outside the set the service names while satisfying the expression. A tag VALUE's own
+/// expression carries the same range, and [`is_tag_value`] reads it the same way.
 ///
 /// A map KEY is not checked by the request boundary (only map values and the entry
 /// count are), so the service enforces the key's own rule — the same split
@@ -3327,9 +3339,21 @@ pub fn is_tag_key(candidate: &str) -> bool {
     let length = candidate.chars().count();
     (TAG_KEY_MIN_LEN..=TAG_KEY_MAX_LEN).contains(&length)
         && !is_reserved_tag_key(candidate)
-        && candidate
-            .chars()
-            .all(|character| matches!(character, ' ' | '_' | 'a'..='z' | 'A'..='Z' | '+'..='='))
+        && candidate.chars().all(|character| {
+            matches!(
+                character,
+                ' ' | '0'..='9'
+                    | 'a'..='z'
+                    | 'A'..='Z'
+                    | '_'
+                    | '.'
+                    | ':'
+                    | '/'
+                    | '='
+                    | '+'
+                    | '-'
+            )
+        })
 }
 
 /// AppSync's fixed text for a tag key under the prefix AWS reserves, carried by

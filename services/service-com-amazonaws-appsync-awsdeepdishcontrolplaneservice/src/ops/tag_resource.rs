@@ -184,14 +184,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The entry COUNT and every VALUE are refused by the request boundary against
-        // the modelled bounds before this handler runs; a map KEY is not covered there,
-        // so a key's own bounds, alphabet and reserved prefix are enforced here — each
-        // ground worded as the service words it (`crate::state::tag_key_refusal`).
+        // The entry COUNT and every value's LENGTH are refused by the request boundary
+        // against the modelled bounds before this handler runs; a map KEY is not covered
+        // there, and a value's ALPHABET cannot be (the value shape's expression admits
+        // characters the service refuses, see `crate::state::tag_value_refusal`), so a key's
+        // own bounds, alphabet and reserved prefix and a value's alphabet are enforced here
+        // — each ground worded as the service words it
+        // (`crate::state::tag_key_refusal`, `crate::state::tag_value_refusal`).
         // Checked before anything is written, so a refused call leaves the stored tags
         // as they were.
         for key in input.tags.keys() {
             if let Some(message) = crate::state::tag_key_refusal(key) {
+                return Err(TagResourceErrorModeled::BadRequestException(BadRequestException {
+                    message: Some(message),
+                    ..Default::default()
+                })
+                .into());
+            }
+        }
+        for value in input.tags.values() {
+            if let Some(message) = crate::state::tag_value_refusal(value) {
                 return Err(TagResourceErrorModeled::BadRequestException(BadRequestException {
                     message: Some(message),
                     ..Default::default()

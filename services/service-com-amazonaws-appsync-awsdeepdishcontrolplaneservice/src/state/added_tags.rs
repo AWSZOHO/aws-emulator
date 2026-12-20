@@ -28,9 +28,15 @@
 //!   ([`crate::state::tag_key_refusal`]) — the same sentence the tag write and the untag
 //!   state, because it is one rule about one alphabet wherever a key is submitted.
 //!
+//! The map's VALUES are judged here too, against the ALPHABET a tag may hold
+//! ([`crate::state::tag_value_refusal`]): a value satisfying `TagValue`'s expression can
+//! still stand outside the set the service states, because that expression's `+-=` run is a
+//! regex range, so the boundary's walk over the values cannot be the whole judgement (see
+//! that module). The value's declared `@length` is the boundary's, and is not re-read here.
+//!
 //! Shared by every operation whose input carries a `TagMap` beside the resource it creates
 //! (`CreateApi`, `CreateGraphqlApi`, `CreateChannelNamespace`, `CreateDomainName`), so one
-//! unusable key is refused one way whichever resource the call mints.
+//! unusable key or value is refused one way whichever resource the call mints.
 
 use std::collections::HashMap;
 
@@ -48,8 +54,9 @@ fn tag_key_length_admitted(key: &str) -> bool {
     (TAG_KEY_MIN_LEN..=TAG_KEY_MAX_LEN).contains(&key.chars().count())
 }
 
-/// The refusal text for a create whose `tags` carry a key no tag could be addressed by, or
-/// `None` for a map whose every key is one — a request carrying no tags at all included.
+/// The refusal text for a create whose `tags` carry a key no tag could be addressed by, or a
+/// value no tag could hold, or `None` for a map every entry of which is a tag the service
+/// stores — a request carrying no tags at all included.
 ///
 /// A key outside `TagKey`'s declared `@length` states the report at the added-tags member:
 /// ONE clause whatever key got it wrong and however many keys did, which is what a clause
@@ -67,14 +74,30 @@ fn tag_key_length_admitted(key: &str) -> bool {
 /// ([`super::tag_key_refusal`]), and is stated after the report: a key the length rule
 /// already refuses is not diagnosed twice. The keys are weighed in KEY order, so a map
 /// getting two of them wrong is refused the same way on every call.
+///
+/// A VALUE outside the alphabet a tag may hold is refused last, in that same key order, with
+/// the one sentence that states that alphabet ([`super::tag_value_refusal`]) — the same
+/// sentence an out-of-alphabet key takes, because a tag's grammar is one rule however the
+/// offending text reached the service.
 pub fn added_tags_refusal(tags: Option<&HashMap<String, String>>) -> Option<String> {
     let tags = tags?;
     if let Some(report) = added_tags_length_report(tags) {
         return Some(report);
     }
-    let mut keys: Vec<&str> = tags.keys().map(String::as_str).collect();
-    keys.sort_unstable();
-    keys.into_iter().find_map(super::tag_key_refusal)
+    let mut entries: Vec<(&str, &str)> = tags
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    entries.sort_unstable();
+    if let Some(refusal) = entries
+        .iter()
+        .find_map(|(key, _)| super::tag_key_refusal(key))
+    {
+        return Some(refusal);
+    }
+    entries
+        .into_iter()
+        .find_map(|(_, value)| super::tag_value_refusal(value))
 }
 
 /// The report for a `tags` map carrying a key outside `TagKey`'s declared `@length`, or
@@ -227,6 +250,40 @@ mod tests {
             assert!(
                 refusal.is_none(),
                 "case {case:?}: expected no refusal, got {refusal:?}"
+            );
+        }
+    }
+
+    /// RULE: a create whose map carries a VALUE outside the alphabet a tag may hold is
+    /// refused with the sentence that states that alphabet, whichever entry of the map holds
+    /// it.
+    ///
+    /// The rows differ along the character that puts the value outside the set — the three
+    /// marks the declared expression's `+-=` range admits by accident, and one outside the
+    /// range as well — the position of the offending entry in the map, and how many entries
+    /// the map holds.
+    #[test]
+    fn a_value_outside_the_alphabet_states_the_tag_grammar() {
+        let rows: &[(&str, Vec<(&str, &str)>)] = &[
+            ("a semicolon in the only entry", vec![("team", "team;a")]),
+            ("a comma in the only entry", vec![("stage", "beta,gamma")]),
+            ("an angle bracket in the only entry", vec![("stage", "beta<1")]),
+            ("an asterisk in the only entry", vec![("stage", "beta*")]),
+            (
+                "an offending value after a well-formed entry",
+                vec![("alpha", "fine"), ("zeta", "bad;value")],
+            ),
+            (
+                "an offending value before a well-formed entry",
+                vec![("alpha", "bad;value"), ("zeta", "fine")],
+            ),
+        ];
+        for (case, pairs) in rows {
+            let refusal = added_tags_refusal(Some(&tags(pairs)));
+            assert_eq!(
+                refusal.as_deref(),
+                Some(crate::state::INVALID_TAG_VALUE_MESSAGE),
+                "case {case:?}: expected the tag grammar, got {refusal:?}"
             );
         }
     }
