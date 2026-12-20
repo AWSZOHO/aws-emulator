@@ -311,7 +311,7 @@ impl Session {
     /// EXACT published authority has to be the one this cache's own plane is held under, which is
     /// asserted before the dial: an endpoint carrying anything else fails here, naming what it
     /// published. A cache CLUSTER's endpoint is the pair its own socket answers at, which this
-    /// register holds as well and [`Self::on_a_host_socket`] dials as an ordinary client does.
+    /// register holds as well and every client of a cache endpoint reaches one through.
     pub(crate) async fn open(
         engine: &Arc<InMemoryEngine>,
         case: &str,
@@ -344,15 +344,21 @@ impl Session {
         }
     }
 
-    /// Open a plaintext session on `address:port` over an ORDINARY SOCKET of this machine, at the
-    /// loopback interface the control plane published the pair on.
+    /// Open a plaintext session on `address:port` as a SECOND client of the published pair, after
+    /// asserting the address is one of this machine's own.
     ///
-    /// The client every caller outside this process has: a cache CLUSTER is served at one socket
-    /// serving its one node, so what it publishes is the pair that socket answers at, and a
-    /// connection opened to exactly that pair is accepted there. The core binds its listeners on
-    /// the operator-chosen interface — loopback by default — so the address handed out is one of
-    /// this machine's own, which is asserted before the dial rather than assumed.
-    pub(crate) async fn on_a_host_socket(case: &str, address: &str, port: u16) -> Self {
+    /// A cache's endpoint carries the port its ENGINE was configured to accept connections on,
+    /// which is no port of this process's own sockets, so the pair is reached through the register
+    /// of the planes this emulator serves — the way the code this emulator runs inside the cache's
+    /// VPC opens a connection to one. The core binds its listeners on the operator-chosen interface
+    /// — loopback by default — so the address handed out is one of this machine's own, which is
+    /// asserted before the dial rather than assumed.
+    pub(crate) async fn as_a_second_client(
+        engine: &Arc<InMemoryEngine>,
+        case: &str,
+        address: &str,
+        port: u16,
+    ) -> Self {
         let published: std::net::IpAddr = address.parse().unwrap_or_else(|error| {
             panic!(
                 "case {case:?}: the published endpoint {address}:{port} must be an address of \
@@ -364,17 +370,7 @@ impl Session {
             "case {case:?}: the published endpoint {address}:{port} must name the interface the \
              core binds its listeners on"
         );
-        let conn = tokio::net::TcpStream::connect(("127.0.0.1", port)) // the loopback literal that address names
-            .await
-            .unwrap_or_else(|error| {
-                panic!(
-                    "case {case:?}: the published endpoint {address}:{port} must accept a \
-                     connection from an ordinary client of this machine, got {error}"
-                )
-            });
-        Self {
-            conn: Box::new(conn),
-        }
+        Self::open(engine, case, address, port).await
     }
 
     /// Send one command as the array of bulk strings every client library sends, and read the
@@ -1160,10 +1156,10 @@ fn the_depth_parameter_bounds_what_the_slow_log_keeps_and_not_what_was_delivered
         .expect("the suite's thread finishes");
 }
 
-/// The cache the ordinary-client test drives: a standalone cluster recording every command and
+/// The cache the second-client test drives: a standalone cluster recording every command and
 /// delivering its slow log, as JSON, into a group of its own.
 const HOST_SOCKET_ROW: Row = Row {
-    case: "a cache cluster an ordinary client of this machine dials",
+    case: "a cache cluster a second client of its published pair dials",
     id: "slowlog-host-socket",
     kind: Kind::CacheCluster,
     threshold: EVERY_COMMAND,
@@ -1242,10 +1238,10 @@ async fn awaited_delivery_status(
     }
 }
 
-/// RULE: the pair a cache CLUSTER publishes for its node is the pair the socket serving it answers
-/// at, so a client that cannot reach an in-process register — every client outside this process —
-/// opens a connection at exactly what the control plane handed it and is served the cache's own
-/// engine there; and the command it issues is recorded by that node and delivered into the
+/// RULE: the pair a cache CLUSTER publishes for its node carries the port its ENGINE was configured
+/// on, at an address this emulator answers at for that node, so a client that opens a connection at
+/// exactly what the control plane handed it is served the cache's own engine there; and the command
+/// it issues is recorded by that node and delivered into the
 /// CloudWatch Logs group its slow-log configuration names for as long as that configuration is
 /// active, and not while it has been asked for no longer.
 ///
@@ -1292,7 +1288,7 @@ fn a_command_an_ordinary_client_issues_at_the_published_endpoint_is_delivered_wh
                 // The key every arm's marker verb reads, written over the client's own socket:
                 // the write is what the read-only verbs below have something to report on.
                 let key = format!("key-of-{}", row.id);
-                let mut writer = Session::on_a_host_socket(case, &address, port).await;
+                let mut writer = Session::as_a_second_client(&engine, case, &address, port).await;
                 assert_eq!(
                     writer.command(case, &["SET", &key, "a value"]).await,
                     Resp::Status("OK".to_string()),
@@ -1314,7 +1310,8 @@ fn a_command_an_ordinary_client_issues_at_the_published_endpoint_is_delivered_wh
                     }
                     // A connection of this arm's own, opened over an ordinary socket at exactly
                     // the pair the control plane published.
-                    let mut session = Session::on_a_host_socket(&arm_case, &address, port).await;
+                    let mut session =
+                        Session::as_a_second_client(&engine, &arm_case, &address, port).await;
                     let sent: Vec<&str> = match verb {
                         "GETRANGE" => vec!["GETRANGE", &key, "0", "-1"],
                         _ => vec![verb, &key],

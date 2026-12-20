@@ -1329,15 +1329,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(engine == crate::state::ENGINE_VALKEY);
         // `Durability` reports the setting the request asked for, and
         // `EffectiveDurability` what it resolves to; see
-        // `crate::state::EFFECTIVE_DURABILITY_ASYNC`.
-        let durability = input
-            .durability
-            .unwrap_or_else(|| crate::state::DURABILITY_DEFAULT.to_string());
-        let effective_durability = if durability == crate::state::DURABILITY_DEFAULT {
-            crate::state::EFFECTIVE_DURABILITY_ASYNC.to_string()
-        } else {
-            durability.clone()
-        };
+        // `crate::state::EFFECTIVE_DURABILITY_ASYNC`. A create that asked for
+        // NO durability setting makes none: both members are optional with no
+        // default, so such a group reports neither until one is set
+        // (`crate::state::ReplicationGroupRecord::durability`).
+        let durability = input.durability;
+        let effective_durability = durability.as_deref().map(|durability| {
+            match durability == crate::state::DURABILITY_DEFAULT {
+                true => crate::state::EFFECTIVE_DURABILITY_ASYNC.to_string(),
+                false => durability.to_string(),
+            }
+        });
 
         // "Default: the default cache parameter group for the specified engine":
         // the derived default is resolved through the SAME stored map as a named

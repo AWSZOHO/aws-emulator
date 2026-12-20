@@ -1008,19 +1008,16 @@ fn group_member<'store>(
 /// itself answers on.
 ///
 /// `engine_port` is the port the cache's ENGINE accepts connections on for a cache whose
-/// endpoints must be told apart by ADDRESS rather than by port — every member of a replication
-/// group, which is several nodes over several sockets, each of which AWS gives an endpoint name
-/// of its own. Such an endpoint publishes that port at an address of its own
-/// ([`own_node_address`]), and a client inside the cache's VPC reaches it through the register
-/// recorded below.
+/// endpoints carry it — every cache cluster and every member of a replication group, which
+/// `Endpoint$Port` reports as "the port number that the cache engine is listening on" and whose
+/// value is the `Port` the create configured. Such an endpoint publishes that port at an address of
+/// its own ([`own_node_address`]), because the port no longer tells one endpoint of the account
+/// from another, and a client reaches it through the register recorded below.
 ///
-/// `None` for a cache this emulator serves at ONE socket — a standalone cache cluster, a
-/// serverless cache's role — which publishes the pair that socket ANSWERS at: the port the core
-/// assigned it, which is the port this cache's engine really listens on (`Endpoint$Port`, "the
-/// port number that the cache engine is listening on"), at the address the core says it is
-/// dialable at. Nothing collides there, and the pair is one an ORDINARY socket of this machine
-/// opens a connection to, so the cache is reachable by every client that was handed it rather
-/// than by an in-process one alone.
+/// `None` for a cache this emulator serves at a socket whose PORT is the one it publishes — a
+/// serverless cache's role, which no request configures a port for — which publishes the pair that
+/// socket ANSWERS at: the port the core assigned it, at the address the core says it is dialable
+/// at.
 pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &::engine::ServiceState<super::ComAmazonawsElasticacheAmazonelasticachev9State>,
@@ -1097,20 +1094,19 @@ pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
         .unwrap_or_else(|| i32::from(listener.port()));
     // WHAT the control plane publishes, and WHERE this cache then answers.
     //
+    // For an endpoint whose port the create CONFIGURED — every cache cluster and every member of a
+    // replication group, whose `Endpoint$Port` is the port its engine accepts connections on — that
+    // port at an ADDRESS of this endpoint's own ([`own_node_address`]): the port is a property of
+    // the CACHE rather than of this process's sockets, so it no longer tells one endpoint of the
+    // account from another and the address is what does. A client reaches that pair through the
+    // register below, which is the vantage point such an endpoint is reachable from.
+    //
     // The pair THIS SOCKET answers on — the port the core assigned it, at the host above — for an
-    // endpoint that is the cache's ONLY one: a standalone cache cluster is served by one socket
-    // serving its one node, so the pair that socket answers at is the pair a client is handed, and
+    // endpoint whose port is the socket's own: a serverless cache's role, which no request
+    // configures a port for, so the port the core assigned is the port its engine listens on, and
     // an ORDINARY SOCKET of this machine reaches it. Under a bind that took every local address of
     // the interface such an endpoint is published at an address of its own in the loopback block,
     // which accepts a connection there too ([`publishes_an_address_of_its_own`]).
-    //
-    // For an endpoint whose port the create CONFIGURED and whose SIBLINGS are endpoints of the same
-    // cache — every member of a replication group, which is several nodes over several sockets —
-    // that port at an ADDRESS of this endpoint's own ([`own_node_address`]): such a cache has to
-    // tell its nodes apart by address, the way AWS gives each node an endpoint name of its own, and
-    // the port is then the same number on every one of them. A client inside the cache's VPC
-    // reaches that pair through the register below, which is the vantage point those endpoints are
-    // reachable from.
     //
     // Both the socket's own pair and the published one are recorded below as addresses this one
     // server answers at, so a client reaching either is reaching this cache and the pair it was
@@ -1301,7 +1297,7 @@ pub async fn serve_cache_cluster_holding<Eng: Send + Sync + 'static>(
     let identity = CacheIdentity::CacheCluster {
         cache_cluster_id: cache_cluster_id.to_string(),
     };
-    let (tls, in_vpc) = {
+    let (tls, in_vpc, engine_port) = {
         let store = state.lock();
         let Some(cluster) = store.cache_clusters.get(cache_cluster_id) else {
             return;
@@ -1314,16 +1310,25 @@ pub async fn serve_cache_cluster_holding<Eng: Send + Sync + 'static>(
         (
             cluster.transit_encryption_enabled.unwrap_or(false),
             cluster.cache_subnet_group_name.is_some(),
+            cluster.engine_port,
         )
     };
-    // A STANDALONE cluster is served by this one socket serving its one node, so it publishes the
-    // pair that socket answers at and nothing of the cache collides there: no endpoint of its own
-    // needs an address to be told apart by, and the pair is one an ordinary socket of this machine
-    // dials ([`open_cache_data_plane`]). Its names inside the account's VPC are recorded as
-    // addresses this same plane answers at ([`in_vpc_authorities`]), for the client there that
-    // resolved one.
-    let Some(plane) =
-        open_cache_data_plane(engine, state, identity.clone(), tls, keyspace, in_vpc, None).await
+    // The cluster's endpoints carry the port its ENGINE accepts connections on — the `Port` the
+    // create configured — at an ADDRESS of this cache's own, because that port is a property of
+    // the cache and not of this process's sockets ([`open_cache_data_plane`], which records the
+    // published pair as one this emulator answers at). Its names inside the account's VPC are
+    // recorded as addresses this same plane answers at ([`in_vpc_authorities`]), for the client
+    // there that resolved one.
+    let Some(plane) = open_cache_data_plane(
+        engine,
+        state,
+        identity.clone(),
+        tls,
+        keyspace,
+        in_vpc,
+        Some(engine_port),
+    )
+    .await
     else {
         return;
     };

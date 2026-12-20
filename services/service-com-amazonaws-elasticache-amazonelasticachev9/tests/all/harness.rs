@@ -341,66 +341,22 @@ pub fn assert_own_endpoint(case: &str, what: &str, address: &str, port: Option<&
     );
 }
 
-/// The DNS zone the names of the cache `id`'s endpoints sit under inside the
-/// account's VPC: the zone a replication group shares with its members, and the
-/// Region's own zone for a standalone cache cluster.
-///
-/// Read off this service's own store, so a suite asserts against the zone the
-/// handlers publish in rather than against a second spelling of it. `id` is a
-/// `ReplicationGroupId` or a `CacheClusterId`; a member cluster of a group is
-/// answered its group's zone, which is the zone its own name sits under.
-pub fn cache_name_zone(emulator: &Emulator, id: &str) -> String {
-    emulator.with_state(|store| {
-        if let Some(group) = store.replication_groups.get(id) {
-            return state::vpc_cache_node_names::group_zone(group);
-        }
-        let cluster = store
-            .cache_clusters
-            .get(id)
-            .unwrap_or_else(|| panic!("the cache {id} a suite created must be stored"));
-        match cluster.replication_group_id.as_deref() {
-            Some(group) => state::vpc_cache_node_names::group_zone_of(
-                group,
-                &cluster.region,
-                &cluster.announced_base,
-            ),
-            None => state::vpc_cache_node_names::cluster_zone(cluster),
-        }
-    })
-}
-
 /// Assert that the host `address` is what the cache that published it reports
-/// for an endpoint of its own.
+/// for an endpoint of its own: an address THIS EMULATOR answers at for that
+/// endpoint ([`is_own_host`]).
 ///
-/// `Endpoint$Address` is "the DNS hostname of the cache node", so a cache placed
-/// in a VPC of the account publishes the NAME that VPC's own resolver answers for
-/// the endpoint — a name under the zone its cache shares (`in_vpc_zone`), never
-/// an address literal. A cache in NO VPC of the account is named by no resolver
-/// of this emulator at all, so it publishes a host this emulator itself answers
-/// at ([`is_own_host`]).
-pub fn assert_published_cache_host(
-    case: &str,
-    what: &str,
-    address: &str,
-    in_vpc_zone: Option<&str>,
-) {
-    let Some(zone) = in_vpc_zone else {
-        assert!(
-            is_own_host(address) && address.parse::<::std::net::IpAddr>().is_ok(),
-            "case {case:?}: {what} of a cache in no VPC of the account must be an address this \
-             emulator answers at, got {address:?}"
-        );
-        return;
-    };
+/// `Endpoint$Address` is "the DNS hostname of the cache node" — "the information
+/// required for client programs to connect to a cache node" — so what a cache
+/// publishes has to be a host a client dialling it verbatim reaches. No resolver
+/// a client of this emulator has answers a name this service composes, so every
+/// endpoint of a cache this emulator SERVES is published at an address of its own
+/// instead. The name that endpoint answers at inside the account's VPC stands
+/// beside it, resolved there to the same plane, and is what the suites asking
+/// that question assert.
+pub fn assert_published_cache_host(case: &str, what: &str, address: &str) {
     assert!(
-        address.parse::<::std::net::IpAddr>().is_err(),
-        "case {case:?}: {what} must be the DNS hostname its VPC resolves, got the address \
-         literal {address:?}"
-    );
-    assert!(
-        address.ends_with(&format!(".{zone}")) || address == zone,
-        "case {case:?}: {what} must be a name under the zone {zone} this service answers for in \
-         the account's VPC, got {address:?}"
+        is_own_host(address) && address.parse::<::std::net::IpAddr>().is_ok(),
+        "case {case:?}: {what} must be an address this emulator answers at, got {address:?}"
     );
 }
 

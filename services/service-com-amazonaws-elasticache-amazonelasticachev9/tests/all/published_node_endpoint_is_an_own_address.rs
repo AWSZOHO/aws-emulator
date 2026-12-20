@@ -3,15 +3,14 @@
 //! WHAT `DescribeCacheClusters` publishes as a cache node's `Endpoint$Address`, for a node this
 //! emulator serves an engine for.
 //!
-//! RULE: `Endpoint$Address` is "the DNS hostname of the cache node", and WHICH of the two forms a
-//! node publishes follows from what the client handed it can reach. A MEMBER of a replication group
-//! placed in a VPC of the account carries the port its group configured for the cache engine, which
-//! no socket of this process answers, so it is reachable from inside that VPC alone and is
-//! published as the NAME that VPC's resolver answers for the node — and so is a node this emulator
-//! serves no engine for at all (a Memcached node), which has no pair a connection to it would be
-//! accepted at either. A node of a STANDALONE cluster this emulator serves is served at one socket
-//! whose pair every client of this machine dials, so it publishes that pair. Either way the value
-//! is the node's own and no two nodes of the account share one, and a client that takes
+//! RULE: `Endpoint$Address` is "the DNS hostname of the cache node" — "the information required for
+//! client programs to connect to a cache node" — so a node this emulator serves an engine for is
+//! published at an ADDRESS this emulator answers at for that node, carrying the port its cache's
+//! engine was configured to accept connections on, whatever the cache's placement: no resolver a
+//! client of this emulator has answers a name this service composes, so a name is no address to
+//! dial. A node this emulator serves NO engine for at all (a Memcached node) has no plane whose
+//! address could be published and keeps the name the account's VPC resolves for it. Either way the
+//! value is the node's own and no two nodes of the account share one, and a client that takes
 //! `Address`:`Port` verbatim reaches that node's own engine.
 //!
 //! The rows span what the rule generalises over: whether the cluster is a MEMBER of a replication
@@ -35,8 +34,8 @@ use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 use crate::cache_cluster_lifecycle::{account_subnet_ids, subnet_group_params};
 use crate::cache_data_plane::{command, open_in_vpc, Resp};
 use crate::harness::{
-    cache_name_zone, every_pending_change_due_in, params, poll_replication_group_available,
-    poll_until, Emulator, Reply, REGION, TEST_NODE_TYPE,
+    every_pending_change_due_in, params, poll_replication_group_available, poll_until, Emulator,
+    Reply, REGION, TEST_NODE_TYPE,
 };
 
 /// The cache subnet group the placed caches of this suite sit in.
@@ -268,20 +267,25 @@ async fn read_endpoints(emulator: &Emulator, case: &str, id: &str) -> BTreeMap<S
         .collect()
 }
 
-/// Whether the nodes of the cache of `row` are published as the NAMES their VPC resolves: a member
-/// of a replication group placed in one, whose endpoint carries the port the group configured for
-/// its engine, and a node this emulator serves no engine for, which has no pair at all — while a
-/// standalone cluster this emulator serves publishes the pair its own socket answers at.
+/// Whether the nodes of the cache of `row` are published as the NAMES their VPC resolves: a node
+/// this emulator serves no engine for, which has no plane whose address could be published at all
+/// — while every node it does serve publishes the address its own plane answers at.
 fn publishes_its_vpc_name(row: &Row) -> bool {
-    row.placed && (row.group || !row.served)
+    row.placed && !row.served
 }
 
 /// The name the VPC a placed cache sits in resolves for the node `cache_node_id` of the cluster
-/// `cluster`: that node's own name under the zone its cache shares, read off this service's own
-/// store so the suite asserts against the zone the handlers publish in.
+/// `cluster`: that node's own name under the zone its cache's names sit in, read off this
+/// service's own store through the projection it composes that name by, so the suite asserts
+/// against the name the handlers answer for rather than against a second spelling of it.
 fn in_vpc_node_name(emulator: &Emulator, cluster: &str, cache_node_id: &str) -> String {
-    let zone = cache_name_zone(emulator, cluster);
-    state::vpc_cache_node_names::node_host_in(&zone, cluster, cache_node_id)
+    emulator.with_state(|store| {
+        let record = store
+            .cache_clusters
+            .get(cluster)
+            .unwrap_or_else(|| panic!("the cache {cluster} a suite created must be stored"));
+        state::vpc_cache_node_names::cluster_node_host(record, cache_node_id)
+    })
 }
 
 #[tokio::test]
@@ -313,12 +317,12 @@ async fn a_served_nodes_published_endpoint_is_an_address_this_emulator_answers_a
                         row.case
                     );
                 } else {
-                    // A node served at a socket whose pair every client of this machine dials
-                    // publishes that pair.
+                    // A node this emulator serves is published at the address its own plane
+                    // answers at.
                     let parsed: IpAddr = address.parse().unwrap_or_else(|_| {
                         panic!(
-                            "case {:?}: {what} is served at a socket of this machine, so it must \
-                             publish the address that socket answers at, got the name {address:?}",
+                            "case {:?}: {what} is served by this emulator, so it must publish an \
+                             address this emulator answers at, got the name {address:?}",
                             row.case
                         )
                     });
@@ -442,11 +446,16 @@ async fn a_member_added_after_the_create_publishes_an_own_address_too() {
         .unwrap_or_else(|| panic!("case {case:?}: the scale must add a member, got {members:?}"));
 
     for (node, address, port) in published_nodes(&emulator, case, added).await {
-        let name = in_vpc_node_name(&emulator, added, &node);
-        assert_eq!(
-            address, name,
-            "case {case:?}: the added member's node {node} sits in the account's VPC, so it must \
-             publish the name that VPC resolves for it, got {address:?}"
+        let parsed: IpAddr = address.parse().unwrap_or_else(|_| {
+            panic!(
+                "case {case:?}: the added member's node {node} is served by this emulator, so it \
+                 must publish an address this emulator answers at, got the name {address:?}"
+            )
+        });
+        assert!(
+            parsed.is_loopback(),
+            "case {case:?}: the added member's node {node} must publish an address of the \
+             interface this emulator's listeners are bound on, got {address:?}"
         );
         let mut session = open_in_vpc(&emulator, case, &address, &port).await;
         let answered = command(case, &mut session, &["CLUSTER", "MYID"]).await;

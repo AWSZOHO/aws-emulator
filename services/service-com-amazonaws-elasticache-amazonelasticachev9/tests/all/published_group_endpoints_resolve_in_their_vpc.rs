@@ -2,20 +2,18 @@
 
 //! What a client does with the endpoints a replication-group read handed it, taken VERBATIM.
 //!
-//! RULE: `Endpoint$Address` is "the DNS hostname of the cache node", so every endpoint of a
-//! replication group placed in a VPC of the account — each member's
-//! `NodeGroupMember$ReadEndpoint` ("the information required for client programs to connect to a
-//! node for read operations") and the shard's `PrimaryEndpoint` / `ReaderEndpoint` — is published
-//! as a DNS hostname, and the value as published:
+//! RULE: `Endpoint$Address` is "the DNS hostname of the cache node" — "the information required
+//! for client programs to connect to a cache node" — so every endpoint of a replication group,
+//! each member's `NodeGroupMember$ReadEndpoint` ("the information required for client programs to
+//! connect to a node for read operations") and the shard's `PrimaryEndpoint` / `ReaderEndpoint`, is
+//! published as a host THIS EMULATOR answers at for that endpoint, and the value as published
+//! ACCEPTS a connection at the pair it carries, served by this group's own engine.
 //!
-//! * RESOLVES inside that VPC, to at least one address and to nothing but the addresses the
-//!   group's own nodes hold on their interfaces there — a member's own endpoint to exactly ONE
-//!   address, that node's;
-//! * ACCEPTS a connection at the pair that was published, served by this group's own engine.
-//!
-//! A group in NO VPC of the account is named by no resolver of this emulator at all, so its
-//! endpoints are published as the host its planes answer at instead, which the same client dials
-//! the same way. Nothing a group publishes is a value its holder cannot use.
+//! For a group placed in a VPC of the account the name that endpoint answers at INSIDE that VPC
+//! stands beside the published address: it RESOLVES there to at least one address and to nothing
+//! but the addresses the group's own nodes hold on their interfaces — a member's own name to exactly
+//! ONE address, that node's. Nothing a group publishes is a value its holder cannot use, and no name
+//! this service composes is published in place of an address a client can dial.
 //!
 //! What this suite adds to its siblings: [`crate::in_vpc_replication_group_node_names`] and
 //! [`crate::placed_group_nodes_publish_resolvable_names`] read the names this service COMPOSES for
@@ -46,7 +44,7 @@ use state::ec2_cache_node_interfaces::{interface_description, CACHE_INTERFACE_RE
 use crate::cache_cluster_lifecycle::{account_subnet_ids, subnet_group_params};
 use crate::cache_data_plane::{command, open_in_vpc, Resp};
 use crate::harness::{
-    assert_published_cache_host, cache_name_zone, every_pending_change_due_in, params,
+    assert_published_cache_host, every_pending_change_due_in, params,
     poll_replication_group_available, Emulator, Reply, REGION, TEST_NODE_TYPE,
 };
 
@@ -163,15 +161,26 @@ struct Published {
     /// `Some((cache cluster id, cache node id))` for a member's own read endpoint, `None` for an
     /// endpoint of the GROUP's — a role, which no member owns.
     member: Option<(String, String)>,
+    /// `Some(label)` for an endpoint of a ROLE's, which ElastiCache gives that label
+    /// (`master` / `replica`), `None` for a member's own.
+    role: Option<&'static str>,
 }
 
 /// Every endpoint the read `described` publishes for the group of `row`: the shard's two role
 /// endpoints and each member's own read endpoint.
 fn published_endpoints(row: &Row, described: &Reply) -> Vec<Published> {
     let mut endpoints: Vec<Published> = Vec::new();
-    for (what, path) in [
-        ("the writer endpoint", "NodeGroup/PrimaryEndpoint"),
-        ("the reader endpoint", "NodeGroup/ReaderEndpoint"),
+    for (what, path, label) in [
+        (
+            "the writer endpoint",
+            "NodeGroup/PrimaryEndpoint",
+            state::vpc_cache_node_names::WRITER_LABEL,
+        ),
+        (
+            "the reader endpoint",
+            "NodeGroup/ReaderEndpoint",
+            state::vpc_cache_node_names::READER_LABEL,
+        ),
     ] {
         let [address, port] = ["Address", "Port"].map(|member| {
             described
@@ -189,6 +198,7 @@ fn published_endpoints(row: &Row, described: &Reply) -> Vec<Published> {
             address,
             port,
             member: None,
+            role: Some(label),
         });
     }
     let clusters = described.all("NodeGroupMember/CacheClusterId");
@@ -210,6 +220,7 @@ fn published_endpoints(row: &Row, described: &Reply) -> Vec<Published> {
             address: addresses[index].to_string(),
             port: ports[index].to_string(),
             member: Some((clusters[index].to_string(), nodes[index].to_string())),
+            role: None,
         });
     }
     endpoints
@@ -251,6 +262,32 @@ fn answered(emulator: &Emulator, vpc_id: &str, name: &str) -> Option<InVpcNameAn
         .answer(vpc_id, name)
 }
 
+/// The name ONE endpoint of the group `group_id` answers at inside the VPC it was placed in: the
+/// member's own name for a member's read endpoint, and the role's own name for a role endpoint.
+///
+/// Read off this service's own store through the projection it composes those names by, so a suite
+/// asserts against the names the handlers answer for rather than against a second spelling of them.
+fn in_vpc_name(
+    emulator: &Emulator,
+    group_id: &str,
+    member: Option<&(String, String)>,
+    role: Option<&'static str>,
+) -> String {
+    emulator.with_state(|store| {
+        let group = store
+            .replication_groups
+            .get(group_id)
+            .unwrap_or_else(|| panic!("the group {group_id} a suite created must be stored"));
+        match (member, role) {
+            (Some((cluster, node)), _) => {
+                state::vpc_cache_node_names::node_host(group, cluster, node)
+            }
+            (None, Some(label)) => state::vpc_cache_node_names::role_host(group, label),
+            (None, None) => panic!("every published endpoint is a member's or a role's"),
+        }
+    })
+}
+
 #[tokio::test]
 async fn every_published_group_endpoint_resolves_and_answers_where_it_was_published() {
     let emulator = Emulator::new();
@@ -259,7 +296,6 @@ async fn every_published_group_endpoint_resolves_and_answers_where_it_was_publis
     for row in ROWS {
         let described = available_group(&emulator, row).await;
         let endpoints = published_endpoints(row, &described);
-        let zone = row.placed.then(|| cache_name_zone(&emulator, row.id));
         // The addresses the group's OWN nodes hold in the account's network, which is the set every
         // name of this group may answer with and nothing beyond it.
         let interfaces = interface_addresses(&emulator, row.case).await;
@@ -291,27 +327,30 @@ async fn every_published_group_endpoint_resolves_and_answers_where_it_was_publis
                 address,
                 port,
                 member,
+                role,
             } = endpoint;
-            // WHAT was published: the name the group's VPC resolves where it was placed in one,
-            // and the host this emulator's own planes answer at where it was not.
-            assert_published_cache_host(row.case, what, address, zone.as_deref());
+            // WHAT was published: a host this emulator answers at for the endpoint, which is what
+            // a client dials verbatim.
+            assert_published_cache_host(row.case, what, address);
 
             if row.placed {
-                // STEP ONE a client takes with a hostname: resolve it, inside the VPC the cache
-                // runs in. Every address it answers with is one of this group's own nodes', and a
-                // member's own endpoint answers exactly the one address that node holds.
-                let resolved = answered(&emulator, &vpc, address);
+                // STEP ONE a client INSIDE the VPC takes: resolve the name that endpoint answers
+                // at there, read through the projection this service composes it by. Every
+                // address it answers with is one of this group's own nodes', and a member's own
+                // name answers exactly the one address that node holds.
+                let name = in_vpc_name(&emulator, row.id, member.as_ref(), *role);
+                let resolved = answered(&emulator, &vpc, &name);
                 let addresses = match resolved {
                     Some(InVpcNameAnswer::Addresses(addresses)) => addresses,
                     other => panic!(
-                        "case {:?}: {what}, published as {address}, must resolve inside {vpc} to \
+                        "case {:?}: {what}, named {name} inside {vpc}, must resolve there to \
                          the node(s) it names, got {other:?}",
                         row.case
                     ),
                 };
                 assert!(
                     !addresses.is_empty(),
-                    "case {:?}: {what}, published as {address}, must answer with an address of \
+                    "case {:?}: {what}, named {name}, must answer with an address of \
                      the node it names",
                     row.case
                 );

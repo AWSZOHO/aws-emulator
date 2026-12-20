@@ -28,20 +28,21 @@ use super::*;
 /// How long a shard reconfiguration of a replication group stays under way
 /// before the clock owes the group `available` again.
 ///
-/// Unlike [`CLUSTER_TRANSITION`], which is the span of the CALL that started the
-/// work, this one out-lasts the call on purpose: ElastiCache carries out one
-/// shard reconfiguration of a group at a time and refuses a second while one is
-/// under way, and that refusal is observable only while the group is still
-/// `modifying` — which is what makes two reshards released together resolve to
-/// exactly one winner. It is the window that exclusion needs, and nothing more:
-/// a caller polling the group reaches `available` from the read that follows it.
-///
-/// It covers the span the admitting call itself spends being admitted
-/// ([`RESHARD_ADMISSION_SPAN`]) AND leaves the group `modifying` for about as
-/// long again after that call has answered, which is the window in which the
-/// refusal on the PUBLISHED status ([`replication_group_modify_state_refusal`])
-/// is what a caller reads.
-pub const RESHARD_WORK: Duration = Duration::from_millis(750);
+/// The span of the WORK rather than of the call that started it: ElastiCache
+/// carries out one shard reconfiguration of a group at a time and refuses a
+/// second while one is under way, and that refusal is observable only while the
+/// group is still `modifying` — which is what makes two reshards released
+/// together resolve to exactly one winner. It also has to out-last the round trip
+/// a client takes to LOOK: a reshard is a transition a caller polls for, and a
+/// window that closed before its first poll would hide the transient status the
+/// mutating call answered with from every reader of it. So it is the same span
+/// every other transient phase of this service takes ([`CLUSTER_TRANSITION`],
+/// whose note states why the span is chosen and non-zero), which covers the span
+/// the admitting call itself spends being admitted ([`RESHARD_ADMISSION_SPAN`])
+/// several times over and leaves the group `modifying` for the rest of it after
+/// that call has answered — the window in which the refusal on the PUBLISHED
+/// status ([`replication_group_modify_state_refusal`]) is what a caller reads.
+pub const RESHARD_WORK: Duration = CLUSTER_TRANSITION;
 
 /// How long ElastiCache spends ADMITTING a shard reconfiguration on a
 /// replication group before the call that asked for it answers: the window in

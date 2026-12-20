@@ -3,21 +3,24 @@
 //! WHERE a replication group's nodes and roles are PUBLISHED, and what the DNS of the VPC they
 //! were placed in answers for their names.
 //!
-//! RULE: `Endpoint$Address` is "the DNS hostname of the cache node", so every endpoint of a
-//! replication group placed in a VPC of the account is PUBLISHED as the name that VPC's resolver
-//! answers for it — each MEMBER at the node's own name (`NodeGroupMember$ReadEndpoint`), one per
-//! node, so N nodes are N backends, and each ROLE of a cluster mode disabled group at the role's
-//! own name, which belongs to the group rather than to a member and is answered by whichever member
-//! holds the role when a connection is opened. A group in NO VPC of the account is named by no
-//! resolver of this emulator, so it publishes the address its own plane answers at instead.
+//! RULE: `Endpoint$Address` is "the DNS hostname of the cache node" — the information a client
+//! program needs in order to connect — so every endpoint of a replication group is PUBLISHED as an
+//! address THIS EMULATOR answers at for it: each MEMBER at an address of its own
+//! (`NodeGroupMember$ReadEndpoint`), one per node, so N nodes are N backends, and each ROLE of a
+//! cluster mode disabled group at the role's own address, which belongs to the group rather than to
+//! a member and is answered by whichever member holds the role when a connection is opened. A name
+//! this service composes is published for nothing: no resolver a client of this emulator has
+//! answers one.
 //!
-//! What those NAMES resolve to is the resolver of the VPC the group was placed in: a node's own
-//! name answers with the private address that node's interface holds there — one `A` record per node, inside the CIDR of the
+//! BESIDE those addresses, a group placed in a VPC of the account is NAMED there, and what those
+//! names resolve to is the resolver of that VPC: a node's own name answers with the private address
+//! that node's interface holds there — one `A` record per node, inside the CIDR of the
 //! subnet of the Availability Zone the node sits in
 //! (`NodeGroupMember$PreferredAvailabilityZone`, "the name of the Availability Zone in which the
 //! node is located") — and the writer name answers the address of the member holding the primary
 //! role while the reader name answers the addresses a read is served from, so what each resolves to
-//! follows the roles the group holds NOW. A name under a group's own zone that names no node of it
+//! follows the roles the group holds NOW. A client inside the VPC that resolves one reaches the
+//! same plane the published address does. A name under a group's own zone that names no node of it
 //! does not exist, a name under no group's zone is not this service's to answer, and a group a
 //! delete has begun on names nothing at all.
 //!
@@ -351,12 +354,21 @@ async fn every_node_of_a_group_in_a_vpc_is_published_at_an_address_and_named_by_
 
         for member in &members {
             let what = format!("{}'s read endpoint", member.cache_cluster_id);
-            // What is PUBLISHED for that node: the NAME the VPC's resolver answers for it, which
-            // is what `Endpoint$Address` carries and what a client inside the VPC resolves.
+            // What is PUBLISHED for that node: an ADDRESS this emulator answers at for it, which
+            // is what a client dials verbatim — never a name this service composed, which no
+            // resolver a client of this emulator has would answer.
+            let published: ::std::net::IpAddr =
+                member.read_endpoint.parse().unwrap_or_else(|_| {
+                    panic!(
+                        "case {:?}: {what} must be an address this emulator answers at, got the \
+                         name {:?}",
+                        row.case, member.read_endpoint
+                    )
+                });
             assert!(
-                member.read_endpoint.parse::<::std::net::IpAddr>().is_err(),
-                "case {:?}: {what} must be the DNS hostname its VPC resolves, got the address \
-                 literal {:?}",
+                published.is_loopback(),
+                "case {:?}: {what} must be an address of the interface this emulator's listeners \
+                 are bound on, got {:?}",
                 row.case,
                 member.read_endpoint
             );
@@ -371,11 +383,6 @@ async fn every_node_of_a_group_in_a_vpc_is_published_at_an_address_and_named_by_
             // exactly ONE address: the one this node's own interface holds, inside the subnet
             // of the zone the node sits in.
             let node_name = node_host_in(&zone, &member.cache_cluster_id, &member.cache_node_id);
-            assert_eq!(
-                member.read_endpoint, node_name,
-                "case {:?}: {what} must be the node's own name under the group's zone",
-                row.case
-            );
             let answers = resolved(&emulator, row.case, &vpc, &node_name);
             assert_eq!(
                 answers.len(),
@@ -421,28 +428,30 @@ async fn every_node_of_a_group_in_a_vpc_is_published_at_an_address_and_named_by_
             by_member.insert(member.cache_cluster_id.clone(), address);
 
             // And the published endpoint is one a client INSIDE the VPC really reaches that
-            // node's own engine at, dialled exactly as it was published.
-            let mut session = dialed_in_vpc_from(
-                &emulator,
-                row.case,
-                &member.read_endpoint,
-                &member.read_port,
-                None,
-            )
-            .await
-            .unwrap_or_else(|error| {
-                panic!(
-                    "case {:?}: {what}, {}:{}, must accept a connection, got {error}",
-                    row.case, member.read_endpoint, member.read_port
-                )
-            });
-            let answered = command(row.case, &mut session, &["PING"]).await;
-            assert_eq!(
-                answered,
-                Resp::Status("PONG".to_string()),
-                "case {:?}: {what} must answer PING, got {answered:?}",
-                row.case
-            );
+            // node's own engine at, dialled exactly as it was published — and so is the NAME that
+            // VPC resolves for the node, which answers the same plane.
+            for (dialled, how) in [
+                (member.read_endpoint.as_str(), "as it was published"),
+                (node_name.as_str(), "by the name its VPC resolves"),
+            ] {
+                let mut session =
+                    dialed_in_vpc_from(&emulator, row.case, dialled, &member.read_port, None)
+                        .await
+                        .unwrap_or_else(|error| {
+                            panic!(
+                                "case {:?}: {what}, dialled {how} at {dialled}:{}, must accept a \
+                                 connection, got {error}",
+                                row.case, member.read_port
+                            )
+                        });
+                let answered = command(row.case, &mut session, &["PING"]).await;
+                assert_eq!(
+                    answered,
+                    Resp::Status("PONG".to_string()),
+                    "case {:?}: {what}, dialled {how}, must answer PING, got {answered:?}",
+                    row.case
+                );
+            }
         }
 
         // The ROLE endpoints are addresses of the group's own — one per role, so the writer and
@@ -464,23 +473,17 @@ async fn every_node_of_a_group_in_a_vpc_is_published_at_an_address_and_named_by_
             .text("NodeGroup/ReaderEndpoint/Address")
             .unwrap_or_else(|| panic!("case {:?}: the shard must publish a reader", row.case));
         for (role, address) in [("writer", writer), ("reader", reader)] {
+            let published: ::std::net::IpAddr = address.parse().unwrap_or_else(|_| {
+                panic!(
+                    "case {:?}: the {role} endpoint must be an address this emulator answers at, \
+                     got the name {address:?}",
+                    row.case
+                )
+            });
             assert!(
-                address.parse::<::std::net::IpAddr>().is_err(),
-                "case {:?}: the {role} endpoint must be the DNS hostname its VPC resolves, got \
-                 the address literal {address:?}",
-                row.case
-            );
-            assert_eq!(
-                address,
-                role_host_in(
-                    &zone,
-                    match role {
-                        "writer" => WRITER_LABEL,
-                        _ => READER_LABEL,
-                    }
-                ),
-                "case {:?}: the {role} endpoint must be that role's own name under the group's \
-                 zone",
+                published.is_loopback(),
+                "case {:?}: the {role} endpoint must be an address of the interface this \
+                 emulator's listeners are bound on, got {address:?}",
                 row.case
             );
         }

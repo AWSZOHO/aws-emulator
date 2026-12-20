@@ -899,11 +899,19 @@ pub struct ReplicationGroupRecord {
     pub user_group_ids: Vec<String>,
     pub log_delivery_configurations: Vec<LogDeliveryRecord>,
     /// One of `Durability`'s values (`default | async | sync | disabled`), as
-    /// the request set it.
-    pub durability: String,
+    /// the request set it — and `None` for a group no request has ever set a
+    /// durability setting on.
+    ///
+    /// `ReplicationGroup$Durability` and `ReplicationGroup$EffectiveDurability`
+    /// are optional members with no default, so a group that HAS no durability
+    /// setting reports neither of them: member presence is what tells a client
+    /// whether durability was ever configured at all. The pair appears together,
+    /// once a create or a modify has set one.
+    pub durability: Option<String>,
     /// One of `EffectiveDurability`'s values (`async | sync | disabled`): what
-    /// [`ReplicationGroupRecord::durability`] resolves to.
-    pub effective_durability: String,
+    /// [`ReplicationGroupRecord::durability`] resolves to, and `None` beside a
+    /// durability setting that was never made.
+    pub effective_durability: Option<String>,
     /// The tags `CreateReplicationGroup` was given; see
     /// [`CacheClusterRecord::tags`].
     pub tags: Vec<(String, String)>,
@@ -993,23 +1001,19 @@ impl ReplicationGroupRecord {
         ))
     }
 
-    /// The address the endpoint of the role `label` is published at: the DNS name that role
-    /// answers at inside the VPC the group was placed in
-    /// ([`vpc_cache_node_names::role_host_in`]), and an address of this emulator's own derived
-    /// from the name ElastiCache gives the role for a group in no VPC of the account, which no
-    /// resolver of this emulator answers for.
+    /// The address the endpoint of the role `label` is published at: an address of this
+    /// emulator's OWN, derived from the name ElastiCache gives that role, because no resolver a
+    /// client of this emulator has answers a name this service composes — a published endpoint
+    /// is an address a connection to it is accepted at, and the role's own address is what this
+    /// emulator answers for it ([`crate::state::role_routing`] routes it to the member holding
+    /// the role, and the name that role answers at inside the group's VPC answers the same
+    /// router).
     ///
     /// The ONE mapping from the label ElastiCache gives a role to the address this emulator
     /// publishes for it, so the address a read reports for a role
     /// ([`NodeGroupRecord::primary_endpoint`]) and the address the register of served planes
     /// holds that role's router under ([`crate::state::role_routing`]) cannot drift apart.
     pub(super) fn role_endpoint_address_of(&self, label: &str) -> String {
-        if self.cache_subnet_group_name.is_some() {
-            return vpc_cache_node_names::role_host_in(
-                &vpc_cache_node_names::group_zone(self),
-                label,
-            );
-        }
         match label == vpc_cache_node_names::WRITER_LABEL {
             true => self.primary_endpoint_address(),
             false => self.reader_endpoint_address(),
@@ -1343,8 +1347,8 @@ impl ReplicationGroupRecord {
             transit_encryption_mode: self.transit_encryption_mode.clone(),
             cluster_mode: Some(self.cluster_mode.clone()),
             engine: Some(self.engine.clone()),
-            durability: Some(self.durability.clone()),
-            effective_durability: Some(self.effective_durability.clone()),
+            durability: self.durability.clone(),
+            effective_durability: self.effective_durability.clone(),
             // This group's own delete-protection flag, which every projection
             // of a group carries; see
             // [`ReplicationGroupRecord::delete_protection`].
@@ -1410,8 +1414,8 @@ pub struct NewReplicationGroup {
     pub ip_discovery: Option<String>,
     pub user_group_ids: Vec<String>,
     pub log_delivery_configurations: Vec<LogDeliveryRecord>,
-    pub durability: String,
-    pub effective_durability: String,
+    pub durability: Option<String>,
+    pub effective_durability: Option<String>,
     pub tags: Vec<(String, String)>,
     pub now: SystemTime,
     /// See [`ReplicationGroupRecord::announced_base`].

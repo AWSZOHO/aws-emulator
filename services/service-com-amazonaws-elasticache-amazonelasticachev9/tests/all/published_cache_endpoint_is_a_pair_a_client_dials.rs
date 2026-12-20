@@ -1,40 +1,39 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The pair a CACHE CLUSTER's endpoints publish, and that an ordinary client dialling exactly that
-//! pair reaches the cache's engine.
+//! The pair a CACHE CLUSTER's endpoints publish, and that a client dialling exactly that pair
+//! reaches the cache's engine.
 //!
 //! RULE: an endpoint a service publishes for a resource's data plane is a pair a connection to that
 //! resource is ACCEPTED at, dialled exactly as it was published, with nothing resolving, rewriting
 //! or re-spelling it on the way (`Endpoint`, "represents the information required for client
-//! programs to connect to a cache node"). A cache CLUSTER is served at ONE socket serving its one
-//! node, so every endpoint it publishes — each `CacheNode$Endpoint` and its
-//! `ConfigurationEndpoint` — carries the pair THAT SOCKET answers at: the port the core assigned
-//! it, which is the port this cache's engine is listening on (`Endpoint$Port`, "the port number
-//! that the cache engine is listening on"), at the address the core says that socket is dialable
-//! at. No endpoint of such a cache collides there, so the pair published is the pair an ORDINARY
-//! socket of this machine opens a connection to — the cache is reachable by every client that was
-//! handed its endpoint, not by an in-process client alone — and what answers there is this cache's
-//! own engine over this cache's own keyspace.
+//! programs to connect to a cache node"). Every endpoint a cache CLUSTER publishes — each
+//! `CacheNode$Endpoint` and its `ConfigurationEndpoint` — carries the port that cluster's ENGINE
+//! accepts connections on: the `Port` the create configured ("the port number on which each of the
+//! cache nodes accepts connections"), or the engine's own default where the create named none,
+//! which is the port `Endpoint$Port` reports ("the port number that the cache engine is listening
+//! on"), at an ADDRESS of that cache's own. The port belongs to the CACHE and not to this process's
+//! sockets, so what tells one cache's endpoints from another's is the address each carries, and the
+//! pair is reached through the register of the planes this emulator serves.
 //!
 //! The rows span what the rule generalises over: whether the create NAMED a `Port` and whether that
 //! port is the engine's own default or one of the client's choosing, which ENGINE the cluster runs
 //! (both spellings of the engine this emulator serves a RESP wire for), and whether the cluster was
 //! PLACED in a VPC of the account (a cache subnet group over the account's own subnets, guarded by
-//! a security group Amazon EC2 minted) or in no VPC at all. The port the create configured stays
-//! what it is a property of the ENGINE for — the port the security-group rules guarding the cluster
-//! are read against, which is why each row's rule names it — and
-//! [`crate::published_cache_endpoint_carries_the_configured_port`] is the sibling rule for a
-//! REPLICATION GROUP, whose members are several nodes over several sockets and so are told apart by
-//! the address each carries.
+//! a security group Amazon EC2 minted) or in no VPC at all. That port is also the port the
+//! security-group rules guarding the cluster are read against, which is why each row's rule names
+//! it — and [`crate::published_cache_endpoint_carries_the_configured_port`] is the sibling rule for
+//! a REPLICATION GROUP, whose members are several nodes over several sockets.
 //!
-//! The second test is the other half of the rule: a client that captured a cluster's endpoint is
-//! handed a pair THIS boot's socket accepts a connection at — two boots of the emulator each bind
-//! their own sockets, and each publishes its own.
+//! The second test is the other half of the rule: the published port carries nothing of the RUN
+//! serving the cluster — two boots of the emulator, each binding its own sockets, publish the same
+//! configured port for the same cluster, and each boot's pair is reachable on that boot.
 //!
-//! Every session here goes over an ordinary socket of this machine
-//! ([`crate::cache_data_plane::open`], which holds the published address to one naming this
-//! machine's own interface), opened at exactly what the control plane published. Nothing reaches
-//! into the service's state, and nothing waits a fixed time for a status.
+//! Every session here is opened at the EXACT pair the control plane published, through the register
+//! of the planes this emulator serves ([`crate::cache_data_plane::open_in_vpc`], which asserts that
+//! the published authority is the one this cache's own plane is held under) — the way the code this
+//! emulator runs inside the cache's VPC, the vantage point an endpoint carrying a port no socket of
+//! this process was assigned is reachable from, opens one. Nothing reaches into the service's
+//! state, and nothing waits a fixed time for a status.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -42,7 +41,7 @@ use std::time::Duration;
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
 use crate::cache_cluster_lifecycle::{account_subnet_ids, subnet_group_params};
-use crate::cache_data_plane::{command, node_endpoint, open, Resp};
+use crate::cache_data_plane::{command, node_endpoint, open_in_vpc, Resp};
 use crate::harness::{
     every_pending_change_due_in, params, poll_until, Emulator, Reply, REGION, TEST_NODE_TYPE,
 };
@@ -151,12 +150,13 @@ async fn available_cluster(emulator: &Emulator, row: &Row, security_group: &str)
     .await
 }
 
-/// Assert every `Port` the read `reply` carries is ONE port — the port the cluster's own socket
-/// answers on, which is the same on every endpoint that read publishes because they are all that
-/// one socket's — and that it is a port at all rather than a placeholder.
+/// Assert every `Port` the read `reply` carries is the port the cluster's ENGINE accepts
+/// connections on — the same figure on every endpoint that read publishes, because it is one
+/// property of the cluster — and answer it.
 ///
 /// `where_from` names the read, so a failure says WHICH projection published the wrong port.
-fn assert_one_socket_port_everywhere(row: &Row, where_from: &str, reply: &Reply) -> String {
+fn assert_every_port_is_the_engines(row: &Row, where_from: &str, reply: &Reply) -> String {
+    let expected = engine_port(row).to_string();
     let ports = reply.all("Port");
     assert!(
         !ports.is_empty(),
@@ -164,22 +164,15 @@ fn assert_one_socket_port_everywhere(row: &Row, where_from: &str, reply: &Reply)
         row.case,
         reply.body
     );
-    let published = ports[0].to_string();
-    assert!(
-        published.parse::<u16>().is_ok_and(|port| port > 0),
-        "case {:?} ({where_from}): a published endpoint carries the port its socket answers on, \
-         got {ports:?}",
-        row.case
-    );
     for port in &ports {
         assert_eq!(
-            *port, published,
-            "case {:?} ({where_from}): every endpoint of one cluster is that one socket's, so it \
-             carries one port ({published}), got {ports:?}",
+            *port, expected,
+            "case {:?} ({where_from}): every endpoint must carry the port the cluster's engine \
+             accepts connections on ({expected}), got {ports:?}",
             row.case
         );
     }
-    published
+    expected
 }
 
 /// Create the cache subnet group the placed rows sit in and the security group guarding them, with
@@ -213,7 +206,7 @@ async fn placement(emulator: &Emulator, group_name: &str) -> String {
 }
 
 #[tokio::test]
-async fn every_cluster_endpoint_is_a_pair_an_ordinary_client_dials_and_is_served_at() {
+async fn every_cluster_endpoint_is_a_pair_a_client_dials_and_is_served_at() {
     let emulator = Emulator::new();
     let security_group = placement(&emulator, "dialable-pair-cache").await;
 
@@ -222,7 +215,7 @@ async fn every_cluster_endpoint_is_a_pair_an_ordinary_client_dials_and_is_served
     let mut endpoints: BTreeMap<String, String> = BTreeMap::new();
     for row in ROWS {
         let described = available_cluster(&emulator, row, &security_group).await;
-        let published = assert_one_socket_port_everywhere(row, "the cluster's own read", &described);
+        let published = assert_every_port_is_the_engines(row, "the cluster's own read", &described);
         let (address, port) = node_endpoint(&emulator, row.case, row.id).await;
         assert_eq!(
             port, published,
@@ -238,10 +231,10 @@ async fn every_cluster_endpoint_is_a_pair_an_ordinary_client_dials_and_is_served
             row.case
         );
 
-        // The dial: an ORDINARY socket of this machine, at exactly the pair that was published,
-        // and what answers it is this cluster's own engine.
+        // The dial: at exactly the pair that was published, and what answers it is this cluster's
+        // own engine.
         let case = format!("{:?}: {what}", row.case);
-        let mut session = open(&case, &address, &port).await;
+        let mut session = open_in_vpc(&emulator, &case, &address, &port).await;
         let answered = command(row.case, &mut session, &["PING"]).await;
         assert_eq!(
             answered,
@@ -254,7 +247,7 @@ async fn every_cluster_endpoint_is_a_pair_an_ordinary_client_dials_and_is_served
 
         // And a SECOND connection to that same pair reads what the first one wrote: the endpoint
         // is served out of THIS cluster's own keyspace, not a fresh one per connection.
-        let mut again = open(&case, &address, &port).await;
+        let mut again = open_in_vpc(&emulator, &case, &address, &port).await;
         let read = command(row.case, &mut again, &["GET", &key]).await;
         assert_eq!(
             read,
@@ -266,12 +259,13 @@ async fn every_cluster_endpoint_is_a_pair_an_ordinary_client_dials_and_is_served
     }
 }
 
-/// RULE, the other half: the pair a cluster publishes is one THIS boot's own socket accepts a
-/// connection at. Two boots of the emulator each open their own listeners, on ports the core
-/// assigns per boot — the difference between one run and the next for a client that captured a
-/// cluster's endpoint once — and the pair each boot publishes is dialable on that boot.
+/// RULE, the other half: the port a cluster publishes is a property of the CLUSTER and carries
+/// nothing of the run serving it. Two boots of the emulator each open their own listeners, on ports
+/// the core assigns per boot — the difference between one run and the next for a client that
+/// captured a cluster's endpoint once — and the port both of them publish for the same cluster is
+/// the port its create configured, at a pair each boot answers at.
 #[tokio::test]
-async fn every_boot_publishes_a_pair_its_own_socket_answers_at() {
+async fn every_boot_publishes_the_configured_port_at_a_pair_it_answers_at() {
     // Each boot builds its own engine, so each binds its own sockets.
     let boots = [
         ("the first boot", Emulator::new()),
@@ -281,11 +275,11 @@ async fn every_boot_publishes_a_pair_its_own_socket_answers_at() {
     for (boot, emulator) in &boots {
         let security_group = placement(emulator, "per-boot-cache").await;
         let described = available_cluster(emulator, row, &security_group).await;
-        assert_one_socket_port_everywhere(row, boot, &described);
+        assert_every_port_is_the_engines(row, boot, &described);
         let (address, port) = node_endpoint(emulator, row.case, row.id).await;
         let what = format!("{boot}, the node endpoint of {}", row.id);
         let case = format!("{:?}: {what}", row.case);
-        let mut session = open(&case, &address, &port).await;
+        let mut session = open_in_vpc(emulator, &case, &address, &port).await;
         let answered = command(row.case, &mut session, &["PING"]).await;
         assert_eq!(
             answered,

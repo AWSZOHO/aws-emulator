@@ -161,33 +161,59 @@ pub fn cluster_zone(cluster: &CacheClusterRecord) -> String {
 /// hostname "will always have … in it" (`CacheCluster$ConfigurationEndpoint`).
 pub const CONFIGURATION_LABEL: &str = "cfg";
 
-/// The hostname a cluster's CONFIGURATION endpoint is published at: the cluster's own label,
-/// [`CONFIGURATION_LABEL`] and the `zone` its names share ([`cluster_zone_of`]).
+/// The hostname a cluster's CONFIGURATION endpoint is published at: the cluster's own id, the
+/// label ElastiCache GENERATED for that cluster, [`CONFIGURATION_LABEL`] and the `zone` its
+/// names share ([`cluster_zone_of`]).
+///
+/// That is the form `CacheCluster$ConfigurationEndpoint` documents — "the configuration endpoint
+/// will always have .cfg in it. Example: `mem-3.9dvc4r.cfg.usw2.cache.amazonaws.com:11211`" —
+/// where the cluster's id is the FIRST label, the generated per-cluster label
+/// ([`CacheClusterRecord::dns_label`]) the SECOND and `cfg` the invariant THIRD, whatever the
+/// zone the rest of the name sits in.
 ///
 /// The one statement of that form, so the name this module composes and the name the in-VPC
 /// answer below reads back are one form — and it can never be a node's own name, which carries
-/// the node's id in its first label instead.
+/// the node's id where this one carries `cfg`.
 #[must_use]
-pub fn configuration_host_in(zone: &str, cache_cluster_id: &str) -> String {
-    format!(
-        "{}.{CONFIGURATION_LABEL}.{zone}",
-        addressing::dns_label(cache_cluster_id)
-    )
+pub fn configuration_host_in(zone: &str, cache_cluster_id: &str, dns_label: &str) -> String {
+    cluster_host_in(zone, cache_cluster_id, dns_label, CONFIGURATION_LABEL)
 }
 
 /// [`configuration_host_in`] for a cluster this store holds.
 #[must_use]
 pub fn configuration_host(cluster: &CacheClusterRecord) -> String {
-    configuration_host_in(&cluster_zone(cluster), &cluster.cache_cluster_id)
-}
-
-/// [`node_host_in`] for a STANDALONE cluster this store holds.
-#[must_use]
-pub fn cluster_node_host(cluster: &CacheClusterRecord, cache_node_id: &str) -> String {
-    node_host_in(
+    configuration_host_in(
         &cluster_zone(cluster),
         &cluster.cache_cluster_id,
+        &cluster.dns_label,
+    )
+}
+
+/// The hostname ONE node of a STANDALONE cluster is published at: the same form as that
+/// cluster's configuration endpoint with the NODE's own id in the third label, which is where
+/// ElastiCache puts it (`mem-3.9dvc4r.0001.usw2.cache.amazonaws.com`).
+#[must_use]
+pub fn cluster_node_host(cluster: &CacheClusterRecord, cache_node_id: &str) -> String {
+    cluster_host_in(
+        &cluster_zone(cluster),
+        &cluster.cache_cluster_id,
+        &cluster.dns_label,
         cache_node_id,
+    )
+}
+
+/// The ONE form a standalone cluster's names take: its own id, the label ElastiCache generated
+/// for it, and `third` — `cfg` for its configuration endpoint, a node's own id for a node.
+///
+/// Each of the three caller-supplied parts is folded through the tree's one reading of a value
+/// as a DNS label ([`addressing::dns_label`]), because here they become labels of a host this
+/// service publishes.
+fn cluster_host_in(zone: &str, cache_cluster_id: &str, dns_label: &str, third: &str) -> String {
+    format!(
+        "{}.{}.{}.{zone}",
+        addressing::dns_label(cache_cluster_id),
+        addressing::dns_label(dns_label),
+        addressing::dns_label(third)
     )
 }
 
@@ -312,13 +338,13 @@ pub(super) fn cluster_authorities(
     }
     let zone = cluster_zone(cluster);
     authorities_at(
-        [configuration_host_in(&zone, cache_cluster_id)]
+        [configuration_host_in(&zone, cache_cluster_id, &cluster.dns_label)]
             .into_iter()
             .chain(
                 cluster
                     .nodes
                     .iter()
-                    .map(|node| node_host_in(&zone, cache_cluster_id, &node.cache_node_id)),
+                    .map(|node| cluster_node_host(cluster, &node.cache_node_id)),
             ),
         port,
     )

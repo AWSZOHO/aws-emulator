@@ -424,16 +424,15 @@ async fn a_published_cache_endpoint_serves_the_server_side_scripting_family() {
 }
 
 /// RULE, the other half: the family is served to EVERY client the published endpoint accepts a
-/// connection from — a client dialling the pair the control plane published over an ordinary
-/// socket of this machine reaches the same interpreter over the same keyspace as one inside the
-/// cache's own VPC.
+/// connection from — a SECOND client dialling the pair the control plane published reaches the same
+/// interpreter over the same keyspace as the first.
 #[tokio::test]
-async fn an_ordinary_client_of_the_published_endpoint_runs_a_script_too() {
+async fn a_second_client_of_the_published_endpoint_runs_a_script_too() {
     let emulator = Emulator::new();
     let id = "scripts-dialled";
     let (address, port) = available_cache(&emulator, id, "redis").await;
-    let case = "an ordinary socket of this machine";
-    let mut session = crate::cache_data_plane::open(case, &address, &port).await;
+    let case = "a second client of the published pair";
+    let mut session = open_in_vpc(&emulator, case, &address, &port).await;
     let ran = command(case, &mut session, &["EVAL", "return 1", "0"]).await;
     assert_eq!(
         ran,

@@ -993,12 +993,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `EffectiveDurability` what it resolves to; see
         // `crate::state::EFFECTIVE_DURABILITY_ASYNC`.
         if let Some(durability) = input.durability.clone() {
-            group.effective_durability = if durability == crate::state::DURABILITY_DEFAULT {
-                crate::state::EFFECTIVE_DURABILITY_ASYNC.to_string()
-            } else {
-                durability.clone()
-            };
-            group.durability = durability;
+            group.effective_durability = Some(match durability == crate::state::DURABILITY_DEFAULT {
+                true => crate::state::EFFECTIVE_DURABILITY_ASYNC.to_string(),
+                false => durability.clone(),
+            });
+            group.durability = Some(durability);
         }
 
         // The auth-token update is the one change `ApplyImmediately` does not

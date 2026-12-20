@@ -6,11 +6,12 @@
 //! node" and its `Address` is "the DNS hostname of the cache node", so every address a read
 //! publishes (`NodeGroup$PrimaryEndpoint`, `NodeGroup$ReaderEndpoint`,
 //! `NodeGroupMember$ReadEndpoint`, and the `ConfigurationEndpoint` of a group whose keyspace is
-//! partitioned) is the HOSTNAME the VPC the group was placed in resolves for that endpoint, at the
-//! port `Port` reports ("the port number that the cache engine is listening on") — and a group in
-//! no VPC of the account, which no resolver of this emulator names, publishes a host this emulator
-//! itself answers at instead. Either way the published pair is dialled VERBATIM by whoever was
-//! handed it and reaches that group's own engine.
+//! partitioned) is a host THIS EMULATOR answers at for that endpoint, at the port `Port` reports
+//! ("the port number that the cache engine is listening on") — never a name no resolver a client of
+//! this emulator has would answer. The published pair is dialled VERBATIM by whoever was handed it
+//! and reaches that group's own engine. The name the endpoint answers at inside the VPC the group
+//! was placed in stands beside it ([`crate::published_group_endpoints_resolve_in_their_vpc`]),
+//! resolved there to the same plane.
 //!
 //! The rows span what the rule generalises over: whether the group was PLACED in a VPC of the
 //! account (the placement that decides whether its nodes are named in one at all), how many
@@ -29,7 +30,7 @@ use std::time::Duration;
 use crate::cache_cluster_lifecycle::{account_subnet_ids, subnet_group_params};
 use crate::cache_data_plane::{command, open_in_vpc, Resp};
 use crate::harness::{
-    assert_published_cache_host, cache_name_zone, every_pending_change_due_in, params,
+    assert_published_cache_host, every_pending_change_due_in, params,
     poll_replication_group_available, Emulator, Reply, TEST_NODE_TYPE,
 };
 
@@ -210,13 +211,6 @@ fn published_endpoints(row: &Row, described: &Reply) -> Vec<(String, String, Str
     endpoints
 }
 
-/// The zone the names of the group of `row` sit under inside the account's VPC, for a row that was
-/// placed in one — and `None` for a row in no VPC of the account, whose endpoints no resolver of
-/// this emulator answers for.
-fn in_vpc_zone(emulator: &Emulator, row: &Row) -> Option<String> {
-    row.placed.then(|| cache_name_zone(emulator, row.id))
-}
-
 #[tokio::test]
 async fn every_published_group_endpoint_names_a_host_this_emulator_answers_at() {
     let emulator = Emulator::new();
@@ -225,7 +219,6 @@ async fn every_published_group_endpoint_names_a_host_this_emulator_answers_at() 
     for row in ROWS {
         let described = available_group(&emulator, row).await;
         let endpoints = published_endpoints(row, &described);
-        let zone = in_vpc_zone(&emulator, row);
         assert!(
             !endpoints.is_empty(),
             "case {:?}: the group must publish an endpoint, got {}",
@@ -234,7 +227,7 @@ async fn every_published_group_endpoint_names_a_host_this_emulator_answers_at() 
         );
 
         for (what, address, port) in &endpoints {
-            assert_published_cache_host(row.case, what, address, zone.as_deref());
+            assert_published_cache_host(row.case, what, address);
             let parsed: Option<u16> = port.parse().ok();
             assert!(
                 parsed.is_some_and(|port| port > 0),
@@ -303,7 +296,6 @@ async fn a_modify_read_back_publishes_the_same_hosts_as_the_read() {
     let row = &ROWS[0];
     let described = available_group(&emulator, row).await;
     let read = published_endpoints(row, &described);
-    let zone = in_vpc_zone(&emulator, row);
 
     let modified = emulator
         .call(
@@ -321,7 +313,7 @@ async fn a_modify_read_back_publishes_the_same_hosts_as_the_read() {
         row.case, modified.status, modified.body
     );
     for (what, address, port) in published_endpoints(row, &modified) {
-        assert_published_cache_host(row.case, &what, &address, zone.as_deref());
+        assert_published_cache_host(row.case, &what, &address);
         assert!(
             read.iter()
                 .any(|(_, published, served)| *published == address && *served == port),

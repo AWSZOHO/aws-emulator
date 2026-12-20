@@ -187,10 +187,15 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             .insert(vpc_cache_node_names::cache_zone_of_base(
                 &new.announced_base,
             ));
+        // The label ElastiCache generates for this cluster, which every endpoint name it
+        // publishes carries between the cluster's own id and the rest of the name; see
+        // [`CacheClusterRecord::dns_label`].
+        let dns_label = self.mint_dns_token();
         let endpoint_address = CacheClusterRecord::configuration_endpoint_address(
             &new.cache_cluster_id,
             &new.region,
             &new.announced_base,
+            &dns_label,
             cache_clusters::publishes_in_vpc_names(
                 &new.engine,
                 new.cache_subnet_group_name.as_deref(),
@@ -216,6 +221,7 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             pending_event: Some(EVENT_CACHE_CLUSTER_PROVISIONING_COMPLETE),
             created_at: new.now,
             announced_base: new.announced_base,
+            dns_label,
             endpoint_address,
             endpoint_port: new.port,
             // The port the ENGINE accepts connections on, which the socket's own port never

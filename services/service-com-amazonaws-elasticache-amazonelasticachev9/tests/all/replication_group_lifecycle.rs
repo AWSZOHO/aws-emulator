@@ -297,10 +297,6 @@ async fn a_created_replication_group_is_read_back_from_persisted_state() {
             ("ReplicationGroup/SnapshotRetentionLimit", "0"),
             ("ReplicationGroup/AuthTokenEnabled", "false"),
             ("ReplicationGroup/TransitEncryptionEnabled", "false"),
-            // `Durability` reports what the request asked for, and
-            // `EffectiveDurability` what it resolves to.
-            ("ReplicationGroup/Durability", "default"),
-            ("ReplicationGroup/EffectiveDurability", "async"),
             (
                 "ReplicationGroup/Description",
                 "an emulated replication group",
@@ -310,6 +306,21 @@ async fn a_created_replication_group_is_read_back_from_persisted_state() {
                 described.text(field),
                 Some(expected),
                 "case {case:?}: {field} must report the stored value, got {:?}",
+                described.text(field)
+            );
+        }
+        // `Durability` and `EffectiveDurability` are optional members with no default, so a group
+        // created without a durability setting reports NEITHER: member presence is what tells a
+        // client whether durability was ever configured.
+        for field in [
+            "ReplicationGroup/Durability",
+            "ReplicationGroup/EffectiveDurability",
+        ] {
+            assert_eq!(
+                described.text(field),
+                None,
+                "case {case:?}: a group created with no durability setting must report no \
+                 {field}, got {:?}",
                 described.text(field)
             );
         }
