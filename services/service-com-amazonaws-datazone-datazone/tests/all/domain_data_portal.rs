@@ -13,6 +13,9 @@
 //! on (a loopback literal with a port, a name with another port, a bracketed IPv6 literal, and
 //! the base of an emulator served on no port at all) and the domains whose portal is published
 //! (several per emulator, one of them named with characters a document has to escape).
+//!
+//! The address is served like every other request to this emulator: the router authenticates
+//! the caller before the route reads a stored domain, which the last test here pins.
 
 use super::harness::Emulator;
 use serde_json::{json, Value};
@@ -275,7 +278,6 @@ async fn the_portal_page_follows_the_stored_domain() {
 /// How long a poll of a clock-owed transition keeps looking: generous, so a loaded or slow
 /// host still reaches the condition, and the test never asserts on how long it took.
 const POLL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
-
 /// How long one poll waits before looking again.
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
 
@@ -304,5 +306,75 @@ async fn poll_until_status(dz: &Emulator, url: &str, wanted: u16) -> bool {
             return false;
         }
         tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// One router serving DataZone alone, with request authentication as `authenticated` says.
+///
+/// Built here rather than through [`Emulator`], which never registers an authenticator: what
+/// the test below is about is the authentication step itself.
+fn router_with_authentication(authenticated: bool) -> smithy_server_runtime::MultiServiceRouter {
+    let engine: std::sync::Arc<engine::InMemoryEngine> =
+        std::sync::Arc::new(engine::InMemoryEngine::new());
+    let mut router = smithy_server_runtime::MultiServiceRouter::new();
+    router.register_service(service_com_amazonaws_datazone_datazone::EmulatedService::new(
+        engine,
+    ));
+    router.set_request_authentication(authenticated);
+    router
+}
+
+/// Fetch `url` from `router` the way a client holding a published address does: the address
+/// as published, carrying no credential and no target header, and answer the status.
+async fn status_of_anonymous_fetch(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    url: &str,
+) -> u16 {
+    let parsed: http::Uri = url.parse().expect("a published URL parses as a URI");
+    let authority = parsed
+        .authority()
+        .map(|authority| authority.as_str().to_string())
+        .unwrap_or_default();
+    let target = parsed
+        .path_and_query()
+        .map(|path| path.as_str().to_string())
+        .unwrap_or_else(|| "/".to_string());
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(target)
+        .header("host", authority)
+        .body(bytes::Bytes::new())
+        .expect("a valid request");
+    router.dispatch(request).await.status().as_u16()
+}
+
+/// RULE: a portal address is a request to this emulator like any other, so with request
+/// authentication ON a caller that presents no credential is REFUSED there — the page is read
+/// only for a caller the emulator verified — while the same address answers from the store
+/// when authentication is off.
+///
+/// The rows differ along whether authentication is on, so the refusal is attributable to the
+/// missing credential rather than to the address; the address itself names a well-formed
+/// domain id, which is the only part of it a caller controls.
+#[tokio::test]
+async fn a_portal_address_is_refused_to_a_caller_that_presents_no_credential() {
+    // (case, authentication, the status an anonymous fetch answers)
+    let rows: [(&str, bool, u16); 2] = [
+        ("request authentication on", true, 403),
+        ("request authentication off", false, 404),
+    ];
+    let url = published_portal_url(
+        smithy_server_runtime::UNSERVED_URL_BASE,
+        "dzd_portalauth00001",
+    );
+
+    for (case, authenticated, expected) in rows {
+        let router = router_with_authentication(authenticated);
+        let status = status_of_anonymous_fetch(&router, &url).await;
+        assert_eq!(
+            status, expected,
+            "case {case:?}: expected an anonymous fetch of {url:?} to answer {expected}, got \
+             {status}"
+        );
     }
 }

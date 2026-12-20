@@ -21,8 +21,12 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   correctly. This service DOES take it, for two: the data portal address a domain
+//!   reports, which no modelled operation names and which is served through this seam so the
+//!   router AUTHENTICATES its caller before the page is read (see [`data_portal`]), and the
+//!   one constraint clause whose wording depends on the BINDING that carried the value it
+//!   refused, which the refusal seam below cannot see (see [`ranged_body_members`]); every
+//!   other request resolves through the generated routing table.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. This service DOES take it, for the one part of a
 //!   constraint violation's sentence the shared renderer cannot derive: the form a
@@ -78,6 +82,10 @@ pub mod validation_message;
 /// publishes on its own endpoint.
 pub mod data_portal;
 
+/// The one constraint clause whose wording depends on where the request carried the value it
+/// refused: a `@range` broken by a member the BODY carried.
+mod ranged_body_members;
+
 /// The `com-amazonaws-datazone-datazone` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -88,9 +96,32 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// This service's wire protocol, built ONCE here because
     /// [`Service::override_protocol`] hands back a borrow of it.
     protocol: rest_json_error_body::DataZoneRestJson,
-    /// The shared engine, for the ONE answer this file serves itself rather than through an
-    /// operation: the data portal page of a stored domain ([`data_portal`]).
-    engine: Arc<Eng>,
+    /// The portal plane as an operation the router authenticates and runs, holding the shared
+    /// engine for the page it renders ([`data_portal`]).
+    data_portal: data_portal::DataPortalRoute<Eng>,
+    /// The front that states the value a `@range` clause refused when the BODY carried it,
+    /// one per operation whose model can carry such a member — see [`ranged_body_members`].
+    ranged_body_front: std::collections::HashMap<&'static str, Box<dyn ErasedOperation>>,
+}
+
+/// One [`ranged_body_members::RangedBodyMembers`] per operation named, keyed by the
+/// operation's own `Operation::NAME` — the key the router resolves a request to, read off the
+/// operation rather than spelled out, so an operation cannot be registered under a key the
+/// router will not resolve.
+macro_rules! ranged_body_front {
+    ($($op:ty),+ $(,)?) => {{
+        let mut front: std::collections::HashMap<&'static str, Box<dyn ErasedOperation>> =
+            std::collections::HashMap::new();
+        $(
+            front.insert(
+                <$op as smithy_server_runtime::Operation>::NAME,
+                Box::new(ranged_body_members::RangedBodyMembers::<$op>(
+                    ::std::marker::PhantomData,
+                )) as Box<dyn ErasedOperation>,
+            );
+        )+
+        front
+    }};
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -101,8 +132,32 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             protocol: rest_json_error_body::DataZoneRestJson::new(),
-            engine,
+            data_portal: data_portal::DataPortalRoute::new(engine),
+            // Every operation whose model can carry a `@range` member in the REQUEST BODY:
+            // the five searches, which take `maxResults` there, and the graph query, whose
+            // `match` clauses carry `relationPattern.maxPathLength`. Which binding carried a
+            // refused value is read off the operation's own input schema
+            // (`ranged_body_members::carried_in_the_body`), so this list decides only which
+            // operations are served through the front, never how a clause is worded.
+            ranged_body_front: ranged_body_front![
+                crate::ops::search::Search<Eng>,
+                crate::ops::search_group_profiles::SearchGroupProfiles<Eng>,
+                crate::ops::search_listings::SearchListings<Eng>,
+                crate::ops::search_types::SearchTypes<Eng>,
+                crate::ops::search_user_profiles::SearchUserProfiles<Eng>,
+                crate::ops::query_graph::QueryGraph<Eng>,
+            ],
         }
+    }
+
+    /// The operation key the router resolves `req` to: the MODEL's own protocol's, read
+    /// through the generated entry, which is where this service's route table lives — the
+    /// protocol this service overrides carries none (see [`rest_json_error_body`]).
+    fn routing_key<'r>(&self, req: &'r aws_smithy_runtime_api::http::Request) -> Option<&'r str> {
+        smithy_server_runtime::ErasedServiceDefinition::wire_protocol(&self.entry, req)
+            .protocol()
+            .routing_key(req)
+            .ok()
     }
 }
 
@@ -115,14 +170,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn can_handle(&self, parts: &http::request::Parts) -> bool {
-        // The data portal a domain reports (`portalUrl`) is opened by whatever browser,
-        // probe or test holds that URL: anonymously, with no credential scope and no target
-        // header naming this service — only the path this service itself minted, under the
-        // plane segment that is this service's alone. A fetch of exactly that path is
-        // therefore claimed whatever host the client addressed, so the portal is reachable at
-        // the address the domain advertised; the key a signed request resolves names no
-        // service for an endpoint reached by address, which is the only address a client on
-        // this machine can reach.
+        // The data portal a domain reports (`portalUrl`) is addressed by its PATH: the path
+        // this service itself minted, under the plane segment that is this service's alone,
+        // on whatever host the client reached this emulator at. A request for it may resolve
+        // no routing key of its own — a client holding a URL addresses it by address, which
+        // names no service — so this claim is what decides that this service's model,
+        // protocol and envelope answer it. It opens no surface: `can_handle` only selects the
+        // service, and the router then authenticates the request against the schemes the
+        // operation it resolves declares, which for this path is the portal route's own SigV4
+        // ([`data_portal::DataPortalRoute::auth_schemes`]).
         if data_portal::claimed(parts) {
             return true;
         }
@@ -143,8 +199,27 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // correctly; `None` (the default) lets the generated routing table resolve
         // it. `req` is the whole request, so a decision that depends on the body —
         // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        //
+        // TAKEN for two requests. The data portal a domain reports (`portalUrl`) addresses a
+        // path this service minted and no modelled operation names, so it is served by the
+        // route in [`data_portal`] — through this seam rather than the routing-error one,
+        // because the router authenticates the operation it resolved here before running it,
+        // which is what puts the stored domain that page renders behind the emulator's own
+        // front door.
+        if data_portal::addressed(req) {
+            return Some(&self.data_portal);
+        }
+        // And for the one constraint clause whose wording depends on the binding that
+        // carried the value it refused: an operation that can carry a `@range` member in the
+        // body is served through its [`ranged_body_members`] front, so such a value outside
+        // its range is refused with the value stated, which the refusal seam below — handed
+        // the violations and no request — cannot tell from a query parameter's refusal.
+        // Every other request, and every request that front finds nothing to state, resolves
+        // through the generated routing table unchanged.
+        let routing_key = self.routing_key(req)?;
+        self.ranged_body_front
+            .get(routing_key)
+            .map(::std::convert::AsRef::as_ref)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -159,6 +234,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // other clause, and withholding a `@sensitive` member's value — stays the
         // framework's, and a refusal reporting no pattern keeps its wording untouched,
         // which is what `None` asks for.
+        //
+        // This seam is handed the violations and no request, so the one clause whose
+        // wording depends on the binding that carried the value — a `@range` broken by a
+        // body member — is worded ahead of it by [`ranged_body_members`], where the
+        // operation is known.
         validation_message::reworded(refusal)
     }
 
@@ -170,22 +250,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // modeled operation — neither `override_operation` nor the generated
         // routing table resolved it.
         //
-        // The ONE address this service serves that the Smithy model does not describe: the
-        // data portal of a stored domain, which `portalUrl` publishes for a client to
-        // follow. It is answered here because the router consults this seam before it
-        // authenticates anything, which is how AWS serves its own portal host —
-        // unauthenticated, and as a web page rather than a modelled API call.
-        if let Some(served) = data_portal::answer(&*self.engine, req) {
-            return Some(served);
-        }
-        //
-        // For every OTHER unrouted request the STATUS, the headers and the wording stay the
-        // generated entry's: this service states nothing of its own about a request it does
-        // not serve. Only the BODY is this service's, and by the same rule every other
-        // failure of it follows ([`rest_json_error_body`]): a `restJson1` failure names its
-        // error shape in `x-amzn-errortype`, so its body carries the shape's own members and
-        // no discriminator. The shared pre-dispatch renderer writes one for every service it
-        // serves, and this is the seam that owns a routing failure's answer here.
+        // The STATUS, the headers and the wording stay the generated entry's: this service
+        // states nothing of its own about a request it does not serve. Only the BODY is this
+        // service's, and by the same rule every other failure of it follows
+        // ([`rest_json_error_body`]): a `restJson1` failure names its error shape in
+        // `x-amzn-errortype`, so its body carries the shape's own members and no
+        // discriminator. The shared pre-dispatch renderer writes one for every service it
+        // serves, and this is the seam that owns a routing failure's answer here. (The one
+        // address this service serves that the model does not describe — a domain's data
+        // portal — is answered through `override_operation` instead, so that the router
+        // authenticates its caller; see [`data_portal`].)
         Some(rest_json_error_body::with_served_error_body(
             smithy_server_runtime::ErasedServiceDefinition::routing_error_response(
                 &self.entry,

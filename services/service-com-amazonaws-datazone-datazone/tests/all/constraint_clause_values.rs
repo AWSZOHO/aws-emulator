@@ -2,13 +2,21 @@
 
 //! What a DataZone constraint clause other than a reported `@pattern` STATES.
 //!
-//! RULE 1 — a clause about a length bound, a value range or an enum value set states the
-//! requirement and the member path alone: the value it refused is not inlined, whatever
-//! kind of value it was (a string, a number, or a collection, whose rendering is a count).
-//! The reported `@pattern` is the one clause of this service that shows a value at all, and
-//! [`crate::identifier_pattern_refusals`] is where that one is pinned.
+//! RULE 1 — a clause about a length bound, an enum value set or a value range states the
+//! requirement and the member path alone, whatever kind of value it refused (a string, a
+//! number, or a collection, whose rendering is a count) — with ONE exception: a `@range`
+//! clause about a member the request carried in its BODY states the rejected value as it was
+//! sent, which is the second rule below. The reported `@pattern` is the other clause of this
+//! service that shows a value, and [`crate::identifier_pattern_refusals`] is where that one
+//! is pinned.
 //!
-//! RULE 2 — an enum clause LISTS its value set in the order the service states it, which is
+//! RULE 2 — a value outside a modelled `@range` is stated in the clause when the BODY carried
+//! the member (`Value '<v>' at '<member>' …`) and withheld when the model binds that member to
+//! the request URI (`Value at '<member>' …`): the live wire states it for the searches, which
+//! take `maxResults` in the body, and withholds it for the listings, which bind the same
+//! member of the same shape `@httpQuery("maxResults")`.
+//!
+//! RULE 3 — an enum clause LISTS its value set in the order the service states it, which is
 //! the order the model declares the enum's members, except for the one set the live wire
 //! lists differently (`TypesSearchScope`, whose refusal names the lineage scope first).
 //! Nothing is alphabetised.
@@ -95,12 +103,22 @@ struct Row {
     requirement: String,
 }
 
-/// The whole `message` a refusal of ONE member states: the envelope over one clause, whose
-/// only variable parts are the member and the requirement.
+/// The whole `message` a refusal of ONE member states when the clause names the member
+/// alone: the envelope over one clause, whose only variable parts are the member and the
+/// requirement.
 fn expected_message(member: &str, requirement: &str) -> String {
     format!(
         "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
          {requirement}"
+    )
+}
+
+/// The same envelope when the clause STATES the value it refused: the value exactly as the
+/// request sent it, before the member it is about.
+fn expected_message_stating(member: &str, rejected: &str, requirement: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{rejected}' at '{member}' failed to satisfy \
+         constraint: {requirement}"
     )
 }
 
@@ -200,8 +218,9 @@ fn rows() -> Vec<Row> {
             rejected: long_token,
             requirement: "Member must have length less than or equal to 8192".to_string(),
         },
-        // A NUMBER's range, at each bound, on each operation that takes the member — in a
-        // query parameter and in the body.
+        // A NUMBER's range, at each bound, on the operations whose model binds the member to
+        // the query string. The same bound broken in a request BODY is the stating half of
+        // the rule ([`body_carried_rows`]).
         Row {
             case: "a maxResults above the modelled range (ListDataSources)",
             method: "GET",
@@ -225,16 +244,7 @@ fn rows() -> Vec<Row> {
             requirement: "Member must have value greater than or equal to 1".to_string(),
         },
         Row {
-            case: "the same bound on a member that arrives in the body (SearchTypes)",
-            method: "POST",
-            uri: format!("/v2/domains/{DOMAIN}/types-search"),
-            body: Some(search_types_body(json!({ "maxResults": 51 }))),
-            member: "maxResults",
-            rejected: "51".to_string(),
-            requirement: "Member must have value less than or equal to 50".to_string(),
-        },
-        Row {
-            case: "the same bound on a third operation (QueryGraph)",
+            case: "the page size of a graph query, which the URI carries (QueryGraph)",
             method: "POST",
             uri: format!("/v2/domains/{DOMAIN}/graph/query?maxResults=100"),
             body: Some(json!({ "match": [
@@ -246,6 +256,132 @@ fn rows() -> Vec<Row> {
             requirement: "Member must have value less than or equal to 50".to_string(),
         },
     ]
+}
+
+/// Every call RULE 2's stating half is asserted over: a `@range` the BODY carried the
+/// member of. SOURCE for every binding named: `smithy_query(query="operation",
+/// operation="Search,SearchGroupProfiles,SearchListings,SearchTypes,SearchUserProfiles")`
+/// reports `maxResults` with no binding trait on each, and
+/// `smithy_query(query="shape", shape="RelationPattern")` reports `maxPathLength`
+/// `@range` 1..5 inside the graph query's `match`.
+fn body_carried_rows() -> Vec<Row> {
+    vec![
+        // The recorded case, at each bound of the range.
+        Row {
+            case: "a maxResults above the modelled range (SearchUserProfiles)",
+            method: "POST",
+            uri: format!("/v2/domains/{DOMAIN}/search-user-profiles"),
+            body: Some(json!({ "userType": "DATAZONE_IAM_USER", "maxResults": 51 })),
+            member: "maxResults",
+            rejected: "51".to_string(),
+            requirement: "Member must have value less than or equal to 50".to_string(),
+        },
+        Row {
+            case: "a maxResults below the modelled range (SearchUserProfiles)",
+            method: "POST",
+            uri: format!("/v2/domains/{DOMAIN}/search-user-profiles"),
+            body: Some(json!({ "userType": "DATAZONE_IAM_USER", "maxResults": 0 })),
+            member: "maxResults",
+            rejected: "0".to_string(),
+            requirement: "Member must have value greater than or equal to 1".to_string(),
+        },
+        // A value far past the bound: the clause states what was sent, not the bound.
+        Row {
+            case: "a maxResults far above the modelled range (SearchUserProfiles)",
+            method: "POST",
+            uri: format!("/v2/domains/{DOMAIN}/search-user-profiles"),
+            body: Some(json!({ "userType": "DATAZONE_IAM_USER", "maxResults": 1000 })),
+            member: "maxResults",
+            rejected: "1000".to_string(),
+            requirement: "Member must have value less than or equal to 50".to_string(),
+        },
+        // The same member, in the body of every other operation that carries it there.
+        Row {
+            case: "the same member in another search's body (SearchTypes)",
+            method: "POST",
+            uri: format!("/v2/domains/{DOMAIN}/types-search"),
+            body: Some(search_types_body(json!({ "maxResults": 51 }))),
+            member: "maxResults",
+            rejected: "51".to_string(),
+            requirement: "Member must have value less than or equal to 50".to_string(),
+        },
+        Row {
+            case: "the same member in the inventory search's body (Search)",
+            method: "POST",
+            uri: format!("/v2/domains/{DOMAIN}/search"),
+            body: Some(json!({ "searchScope": "ASSET", "maxResults": 51 })),
+            member: "maxResults",
+            rejected: "51".to_string(),
+            requirement: "Member must have value less than or equal to 50".to_string(),
+        },
+        Row {
+            case: "the same member in the listing search's body (SearchListings)",
+            method: "POST",
+            uri: format!("/v2/domains/{DOMAIN}/listings/search"),
+            body: Some(json!({ "maxResults": 51 })),
+            member: "maxResults",
+            rejected: "51".to_string(),
+            requirement: "Member must have value less than or equal to 50".to_string(),
+        },
+        Row {
+            case: "the same member in the group search's body (SearchGroupProfiles)",
+            method: "POST",
+            uri: format!("/v2/domains/{DOMAIN}/search-group-profiles"),
+            body: Some(json!({ "groupType": "DATAZONE_SSO_GROUP", "maxResults": 51 })),
+            member: "maxResults",
+            rejected: "51".to_string(),
+            requirement: "Member must have value less than or equal to 50".to_string(),
+        },
+        // A range member NESTED inside a body member: a structure travels in the body, so
+        // everything below a member is carried there too.
+        Row {
+            case: "a range member nested in a match clause (QueryGraph)",
+            method: "POST",
+            uri: format!("/v2/domains/{DOMAIN}/graph/query"),
+            body: Some(json!({ "match": [
+                entity_clause("somelineagenode"),
+                json!({ "relationPattern": {
+                    "relationType": "LINEAGE",
+                    "relationDirection": "OUT",
+                    "maxPathLength": 6,
+                } }),
+            ] })),
+            member: "match.2.member.relationPattern.maxPathLength",
+            rejected: "6".to_string(),
+            requirement: "Member must have value less than or equal to 5".to_string(),
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_range_clause_states_the_value_a_body_member_carried() {
+    let dz = Emulator::new();
+
+    for Row {
+        case,
+        method,
+        uri,
+        body,
+        member,
+        rejected,
+        requirement,
+    } in body_carried_rows()
+    {
+        let answer = dz.call(method, &uri, body).await;
+        assert_eq!(
+            (answer.status, answer.error_code.as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: a value outside its modelled range is refused as input, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+        let message = answer.s("message");
+        let expected = expected_message_stating(member, &rejected, &requirement);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+    }
 }
 
 #[tokio::test]

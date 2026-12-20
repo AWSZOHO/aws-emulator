@@ -55,3 +55,19 @@ Model: GetDomainOutput.portalUrl: String, doc "The URL of the data portal for th
 2. GET /v2/domains/{domainId} and read portalUrl — same form.
 3. POST /v2/domains/{domainId}/search-user-profiles with userType=DATAZONE_IAM_USER and maxResults=51 — the 400 ValidationException message omits the "Value '51'" clause AWS includes.
 4. Replay datazone-asset-filter-update-and-list step setup#2, then the steps in trace_ids (datazone-domain-tags-added-overwritten-and-removed#task#10 and datazone-iam-role-user-profile-register-and-get#task#9).
+
+## Resolution
+Cause 3 (the maxResults ValidationException message) is FIXED: a clause refusing a value
+outside a modelled `@range` now states the rejected value as the request sent it when the
+member arrived in the request BODY, and keeps naming the member alone when the model binds
+that member to the request URI — the two halves the corpus records of the same member
+(SearchUserProfiles in the body, ListDataSources as `@httpQuery("maxResults")`).
+
+Causes 1 and 2 (the domain's `portalUrl`) are DECLINED, so their two Issue-Keys still
+diverge on replay and are not fixed. The host the recording carries is an environment value,
+and this emulator's environment is the endpoint the caller is talking to: a URL an operation
+hands a caller to follow has to lead back to this emulator (AGENTS.md), which is what the
+current value does and what this emulator actually serves that address from. The recorded
+`<domainId>.datazone.<region>.on.aws` host was itself filed and fixed as a defect
+(`host_not_own`) in 20261109T180500Z-datazone-domain-responses-return-a-portalurl-on-the.md,
+so the two findings cannot both be satisfied by any one value.

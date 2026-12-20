@@ -39,8 +39,12 @@
 //! RULE 4 — every OTHER constraint: a clause about anything but a pattern — a length bound,
 //! a value range, an enum value set, repeated items — states the requirement and the member
 //! alone. The rejected value is NOT inlined, whatever the member and however the value was
-//! rendered, so a collection and a number are reported the same way a string is. A pattern
-//! clause (RULE 2) is the one clause of this service that shows a value at all.
+//! rendered, so a collection and a number are reported the same way a string is. Two clauses
+//! of this service show a value at all: a reported pattern (RULE 2), and the one
+//! [`super::ranged_body_members`] words — a `@range` clause about a member the request
+//! carried in its BODY, which [`worded`] takes as the predicate it is handed rather than
+//! deciding here, because which binding carried a value is the OPERATION's and a refusal
+//! rendered from the violations alone cannot name it.
 //!
 //! RULE 5 — the value set an enum clause LISTS: the values in the order the service states
 //! them, which is the order the model declares its members except for the sets
@@ -48,13 +52,14 @@
 //! from this checkout's model snapshot. Nothing is sorted: a set is listed, never
 //! alphabetised.
 //!
-//! Applied at the two places a DataZone refusal reports a pattern, so the two cannot
+//! Applied wherever a DataZone refusal of the input is worded, so no two of them can
 //! drift: [`reworded`], which this service hands
 //! [`smithy_server_runtime::Service::override_refusal`] for every violation the request
-//! boundary finds, and [`pattern_violation_message`], for the one pattern the boundary
-//! cannot check itself — `FormTypeName` needs look-around, which the boundary's regex
-//! engine does not offer, so `CreateFormType` checks that member in its own handler and
-//! reports it through here.
+//! boundary finds; [`worded`], which [`super::ranged_body_members`] calls for the one
+//! operation-dependent clause above; and [`pattern_violation_message`], for the one pattern
+//! the boundary cannot check itself — `FormTypeName` needs look-around, which the
+//! boundary's regex engine does not offer, so `CreateFormType` checks that member in its own
+//! handler and reports it through here.
 
 use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use ::aws_smithy_schema_server::envelope;
@@ -288,6 +293,46 @@ fn worded_here(violation: &Violation) -> bool {
     }
 }
 
+/// The whole `message` of a refusal this service words from `violations`, with
+/// `states_its_value` naming the clauses that KEEP the value they refused — the one
+/// exception to RULE 4, which [`super::ranged_body_members`] owns because it needs the
+/// operation the request named.
+///
+/// Every other clause is worded exactly as [`reworded`] words it, so the two renderings of
+/// one violation cannot drift: a pattern in whole-value form with an opaque member's value
+/// withheld (RULES 1 and 2), and the member alone for everything else (RULES 3, 4 and 5).
+#[must_use]
+pub fn worded(
+    violations: &[Violation],
+    states_its_value: &dyn Fn(&Violation) -> bool,
+) -> Option<Refused> {
+    let reported: Vec<Violation> = violations
+        .iter()
+        .map(|violation| match &violation.kind {
+            ViolationKind::Pattern(modelled) => pattern_violation(
+                &violation.path,
+                modelled,
+                // A member the framework marked `@sensitive` keeps its value withheld
+                // whatever its pattern states, so the marking is carried through rather
+                // than re-derived from the pattern alone.
+                violation
+                    .value
+                    .as_deref()
+                    .filter(|_| !violation.sensitive),
+            ),
+            // A clause that states the value it refused keeps it exactly as the request
+            // carried it; only the value set an enum lists is restated (RULE 5).
+            _ if states_its_value(violation) => in_stated_enum_order(violation, STATED_VALUE_SETS),
+            // RULES 3, 4 and 5: every clause but a pattern's names the member alone.
+            _ => member_alone(violation),
+        })
+        .collect();
+    Some(Refused {
+        code: VALIDATION_EXCEPTION.to_string(),
+        message: envelope(&reported)?,
+    })
+}
+
 /// How this service states a refusal the framework made before any handler ran, or `None`
 /// to keep the framework's own wording.
 ///
@@ -305,28 +350,11 @@ pub fn reworded(refusal: &Refusal) -> Option<Refused> {
     if !violations.iter().any(worded_here) {
         return None;
     }
-    let reported: Vec<Violation> = violations
-        .iter()
-        .map(|violation| match &violation.kind {
-            ViolationKind::Pattern(modelled) => pattern_violation(
-                &violation.path,
-                modelled,
-                // A member the framework marked `@sensitive` keeps its value withheld
-                // whatever its pattern states, so the marking is carried through rather
-                // than re-derived from the pattern alone.
-                violation
-                    .value
-                    .as_deref()
-                    .filter(|_| !violation.sensitive),
-            ),
-            // RULES 3, 4 and 5: every clause but a pattern's names the member alone.
-            _ => member_alone(violation),
-        })
-        .collect();
-    Some(Refused {
-        code: VALIDATION_EXCEPTION.to_string(),
-        message: envelope(&reported)?,
-    })
+    // This seam is handed the violations and nothing else, so no clause rendered here can
+    // state which binding carried the value it refused: every one of them names the member
+    // alone (RULE 4). The clause that does state its value is worded by
+    // [`super::ranged_body_members`], ahead of this seam, where the operation is known.
+    worded(violations, &|_| false)
 }
 
 #[cfg(test)]
