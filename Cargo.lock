@@ -25240,6 +25240,7 @@ dependencies = [
  "html-escape",
  "http",
  "ipnet",
+ "md-5 0.10.6",
  "percent-encoding",
  "psl",
  "regex",
