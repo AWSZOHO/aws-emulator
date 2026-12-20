@@ -211,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // lookup: the caller built a bad identifier, which is a different answer from a queue
         // this account and region do not hold, and the member's own expression admits values
         // that address no queue at all ([`crate::state::queue_arn_form_refusal`]).
-        if let Some(message) = crate::state::queue_arn_form_refusal(&input.queue_arn) {
+        if let Some(message) = crate::state::queue_arn_form_refusal(&region, &input.queue_arn) {
             audit(&akid, &region, "refused");
             return Err(
                 RestoreDeadLetterQueueRecordsErrorModeled::InvalidArgumentException(
@@ -233,7 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .queue_by_arn_mut(now, &region, &input.queue_arn)
                 .ok_or_else(|| {
                     audit(&akid, &region, "refused");
-                    not_found(crate::state::queue_not_found_message(&input.queue_arn))
+                    not_found(crate::state::QUEUE_NOT_FOUND_MESSAGE.to_string())
                 })?;
             for entry in &input.entries {
                 let handle = entry.receipt_handle.clone();
@@ -244,9 +244,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 } else {
                     failed.push(RestoreDeadLetterQueueRecordsErrorEntry {
                         receipt_handle: handle,
-                        error_code: crate::state::ENTRY_ERROR_CODE_NOT_FOUND.to_string(),
+                        error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT.to_string(),
                         error_message: Some(
-                            crate::state::RECEIPT_HANDLE_NOT_FOUND_MESSAGE.to_string(),
+                            crate::state::RECEIPT_HANDLE_NOT_VALID_MESSAGE.to_string(),
                         ),
                     });
                 }

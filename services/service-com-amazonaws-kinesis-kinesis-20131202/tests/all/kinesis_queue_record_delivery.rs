@@ -948,9 +948,9 @@ async fn a_queue_delivers_its_streams_records_and_an_acknowledged_record_is_not_
     );
     assert_eq!(
         failed["Failed"][0]["ErrorCode"].as_str(),
-        Some("ResourceNotFoundException"),
+        Some("InvalidArgumentException"),
         "case \"a handle the queue never issued\": expected the entry reported under the \
-         not-found code, got {failed}"
+         invalid-argument code, got {failed}"
     );
     assert_eq!(
         failed["Failed"][0]["ReceiptHandle"].as_str(),

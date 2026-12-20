@@ -277,10 +277,11 @@ fn input_schemas() -> Vec<&'static Schema> {
 /// stream creation echoes the value it carried — the same name, the same target shape and the
 /// same constraint class, stated differently because they are two members. A channel's name, a
 /// channel's ARN, a channel listing's stream filter, a destination's expected bucket owner, a
-/// destination's table bucket ARN and
+/// destination's table bucket ARN, a queue's ARN and
 /// a delivery destination's error output prefix
 /// are withheld wherever they appear: a refusal of a `ChannelName` or a `ChannelARN` outside
-/// its expression — or past its length — of a `StreamFilter` outside its length, and of an
+/// its expression — or past its length — of a `QueueARN` outside its expression, of a
+/// `StreamFilter` outside its length, and of an
 /// `ExpectedBucketOwner`, a `TableBucketARN` or an `ErrorOutputPrefix` outside its length or
 /// its expression names the member and the
 /// requirement alone. The expected owner is "the Amazon Web Services account ID of the expected
@@ -308,6 +309,7 @@ const WITHHELD_VALUE_MEMBERS: &[(Option<&str>, &str)] = &[
     (None, "channelName"),
     (None, "errorOutputPrefix"),
     (None, "expectedBucketOwner"),
+    (None, "queueARN"),
     (None, "streamFilter"),
     (None, "tableBucketARN"),
     (

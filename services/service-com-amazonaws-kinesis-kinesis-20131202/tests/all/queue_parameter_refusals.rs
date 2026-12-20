@@ -17,7 +17,7 @@
 //! * a receive parameter outside its `@range` names the value as submitted, the member as the API
 //!   spells it and the interval the member admits;
 //! * a `QueueARN` that is no well-formed queue ARN names the parameter and the part of the ARN
-//!   grammar the value breaks.
+//!   grammar the value breaks, and one outside the member's own `@length` names that length.
 //!
 //! The operations of the queue CONTROL plane (`CreateQueue`, `DeleteQueue`, `DescribeQueue`,
 //! `UpdateQueue`, `ListQueues`) declare `ValidationException` themselves and keep the shared
@@ -69,9 +69,19 @@ fn range_message(parameter: &str, value: i64, min: i64, max: i64) -> String {
 }
 
 /// AWS's sentence for a `QueueARN` refused on its form at the request BOUNDARY, where the member's
-/// own `@length` or `@pattern` excludes the value: the parameter and the reason, with no value.
+/// own `@length` excludes the value: the parameter and the reason, with no value.
 fn arn_form_message(reason: &str) -> String {
     format!("Value for parameter QueueARN is invalid. Reason: {reason}")
+}
+
+/// The shared constraint envelope's sentence for a `QueueARN` outside the member's own
+/// `@pattern`: the member and the expression it had to match, with the ARN withheld the way this
+/// service withholds every identifier it keeps out of its error text.
+fn envelope_pattern_message(expression: &str) -> String {
+    format!(
+        "1 validation error detected: Value at 'queueARN' failed to satisfy constraint: Member \
+         must satisfy regular expression pattern: {expression}"
+    )
 }
 
 /// A queue ARN in the form the model's own expression admits
@@ -247,23 +257,29 @@ async fn a_receive_parameter_outside_its_range_is_refused_with_the_interval() {
     }
 }
 
-/// A `QueueARN` the member's own expression or length will not admit is refused with the part of
-/// the queue ARN grammar it breaks, over both receives and every batch operation.
+/// A `QueueARN` outside the member's own `@length` is refused with that LENGTH requirement, and
+/// one outside its own `@pattern` keeps the shared constraint envelope — over both receives and
+/// every batch operation.
 ///
-/// The rows differ along which part of the grammar is broken: the fixed segments every ARN
-/// carries, the account id, and the queue name — each case a value the member's modelled
-/// `@pattern` (`^arn:aws.*:kinesis:.*:\d{12}:queue/\S+$`) or its `@length` of 1..2048 excludes, so
-/// every one is refused at the request boundary.
+/// The rows differ along which bound of the member is broken and how: a value the member's
+/// modelled `@pattern` (`^arn:aws.*:kinesis:.*:\d{12}:queue/\S+$`) excludes — no ARN at all,
+/// another service's, a resource of another kind, an account segment that is not 12 digits, a
+/// name carrying a separator — and a value past its `@length` of 1..2048.
 #[tokio::test]
-async fn a_malformed_queue_arn_is_refused_with_the_part_of_the_grammar_it_breaks() {
+async fn a_queue_arn_outside_the_members_own_bounds_is_refused_for_that_bound() {
     let emulator = Emulator::new();
 
-    // Each row: the case, the ARN, and the reason clause AWS states for it.
-    let cases: Vec<(&str, String, &str)> = vec![
+    // The expression the envelope names, as the front door publishes it: the member's `@pattern`
+    // without the anchors of a whole-value match.
+    let expression = r"arn:aws.*:kinesis:.*:\d{12}:queue/\S+";
+
+    // Each row: the case, the ARN, the error code it earns, and the message that states the bound.
+    let cases: Vec<(&str, String, &str, String)> = vec![
         (
             "a value that is no ARN at all",
             "not-an-arn".to_string(),
-            "invalid ARN.",
+            VALIDATION_EXCEPTION,
+            envelope_pattern_message(expression),
         ),
         (
             "another service's ARN",
@@ -271,7 +287,8 @@ async fn a_malformed_queue_arn_is_refused_with_the_part_of_the_grammar_it_breaks
                 "arn:aws:firehose:{REGION}:{}:queue/q",
                 engine::EMULATOR_ACCOUNT_ID
             ),
-            "invalid ARN.",
+            VALIDATION_EXCEPTION,
+            envelope_pattern_message(expression),
         ),
         (
             "a resource that is not a queue",
@@ -279,17 +296,14 @@ async fn a_malformed_queue_arn_is_refused_with_the_part_of_the_grammar_it_breaks
                 "arn:aws:kinesis:{REGION}:{}:stream/s",
                 engine::EMULATOR_ACCOUNT_ID
             ),
-            "invalid ARN.",
+            INVALID_ARGUMENT_EXCEPTION,
+            arn_form_message("resource must start with 'queue/'."),
         ),
         (
             "an account id of thirteen digits",
             format!("arn:aws:kinesis:{REGION}:0000000000000:queue/q"),
-            "account ID must be 12 digits.",
-        ),
-        (
-            "an account id that is not digits",
-            format!("arn:aws:kinesis:{REGION}:00000000000x:queue/q"),
-            "account ID must be 12 digits.",
+            VALIDATION_EXCEPTION,
+            envelope_pattern_message(expression),
         ),
         (
             "a queue name carrying a separator",
@@ -297,15 +311,19 @@ async fn a_malformed_queue_arn_is_refused_with_the_part_of_the_grammar_it_breaks
                 "arn:aws:kinesis:{REGION}:{}:queue/a queue",
                 engine::EMULATOR_ACCOUNT_ID
             ),
-            "queue name contains invalid characters.",
+            VALIDATION_EXCEPTION,
+            envelope_pattern_message(expression),
         ),
         (
+            // The member's own `@length` of 1..2048 is its own bound, and the surface states it
+            // as the parameter error it declares.
             "a queue name padded past the member's own length",
             queue_arn(&"q".repeat(2048)),
-            "queue name contains invalid characters.",
+            INVALID_ARGUMENT_EXCEPTION,
+            arn_form_message("must have length less than or equal to 2048."),
         ),
     ];
-    for (case, arn, reason) in cases {
+    for (case, arn, expected_code, expected) in cases {
         for operation in RECEIVE_OPERATIONS {
             let case = format!("{operation}/{case}");
             let (status, response) = emulator.call(operation, &json!({ "QueueARN": arn })).await;
@@ -315,10 +333,9 @@ async fn a_malformed_queue_arn_is_refused_with_the_part_of_the_grammar_it_breaks
             );
             let code = error_code(&response);
             assert_eq!(
-                code, INVALID_ARGUMENT_EXCEPTION,
-                "case {case}: expected {INVALID_ARGUMENT_EXCEPTION}, got {code:?} in {response}"
+                code, expected_code,
+                "case {case}: expected {expected_code}, got {code:?} in {response}"
             );
-            let expected = arn_form_message(reason);
             let message = error_message(&response);
             assert_eq!(
                 message, expected,
@@ -339,8 +356,8 @@ async fn a_malformed_queue_arn_is_refused_with_the_part_of_the_grammar_it_breaks
             );
             let code = error_code(&response);
             assert_eq!(
-                code, INVALID_ARGUMENT_EXCEPTION,
-                "case {case}: expected {INVALID_ARGUMENT_EXCEPTION}, got {code:?} in {response}"
+                code, expected_code,
+                "case {case}: expected {expected_code}, got {code:?} in {response}"
             );
         }
     }

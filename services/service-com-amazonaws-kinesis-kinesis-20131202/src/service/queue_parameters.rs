@@ -33,11 +33,15 @@
 //!   `must_be_between_if_provided`, whose bounds come off the model through
 //!   `service_common::validation_message::declared_range`, since a violation carries only the
 //!   bound the value missed);
-//! * the QUEUE the request addresses: a `QueueARN` the member's own `@length` or `@pattern` will
-//!   not admit is refused with the part of the queue ARN grammar it breaks
-//!   ([`crate::state::queue_arn_form_refusal`]) — the same sentence a HANDLER states for a
-//!   malformed ARN that expression does admit, since the defect is the same one and which layer
-//!   caught it is not the caller's business.
+//! * the QUEUE the request addresses: a `QueueARN` outside the member's own `@length` is refused
+//!   with that length requirement, the value withheld, and one that IS an ARN of this service
+//!   naming a resource of another kind with the resource a queue is addressed by
+//!   ([`crate::state::queue_arn_resource_refusal`]). Every other value the member's own
+//!   `@pattern` excludes keeps the shared constraint envelope ([`super::validation`]), which
+//!   names the member and the expression it had to match; an ARN that expression ADMITS and no
+//!   queue of this request can be resolved by is answered by the handler behind this layer
+//!   ([`crate::state::queue_arn_form_refusal`]), which states the part of the queue ARN grammar
+//!   it breaks.
 //!
 //! What is ENFORCED is still the model's and still the framework's: the violations handed here
 //! are the ones that walk found ([`super::stated_refusal`]), so this cannot refuse a request
@@ -59,7 +63,7 @@ use ::aws_smithy_schema::Schema;
 use ::aws_smithy_schema_server::constraints::{path, Violation, ViolationKind};
 use ::service_common::validation_message::{
     batch_entry_count_refusal, declared_range, empty_batch_refusal, list_item_count,
-    must_be_between_if_provided, parameter_value_refusal,
+    must_be_between_if_provided, parameter_value_refusal, withheld_parameter_value_refusal,
 };
 use ::smithy_server_runtime::{Operation, Refused};
 
@@ -126,25 +130,48 @@ pub(super) fn refusal<O: Operation>(violations: &[Violation]) -> Option<Refused>
 fn stated(input: &Schema, violation: &Violation) -> Option<String> {
     batch_size(violation)
         .or_else(|| parameter_range(input, violation))
-        .or_else(|| queue_arn_form(violation))
+        .or_else(|| queue_arn_length(violation))
+        .or_else(|| queue_arn_resource(violation))
 }
 
-/// The sentence for a `QueueARN` the member's own `@length` or `@pattern` will not admit: the
-/// parameter it arrived in and the part of the queue ARN grammar the value breaks, with the value
-/// withheld ([`crate::state::queue_arn_form_refusal`]) — the same sentence a HANDLER states for a
-/// malformed ARN that expression does admit, since the defect is the same one and which layer
-/// caught it is not the caller's business.
-fn queue_arn_form(violation: &Violation) -> Option<String> {
+/// The sentence for a `QueueARN` that is an ARN of this service naming a resource of another
+/// KIND: the resource a queue is addressed by
+/// ([`crate::state::queue_arn_resource_refusal`]), with the value withheld. Every other value the
+/// member's `@pattern` excludes is `None` here and keeps the shared constraint envelope, which
+/// names the member and the expression it had to match.
+fn queue_arn_resource(violation: &Violation) -> Option<String> {
     if violation.path != path::member(QUEUE_ARN) {
         return None;
     }
-    if !matches!(
-        violation.kind,
-        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) | ViolationKind::Pattern(_)
-    ) {
+    if !matches!(violation.kind, ViolationKind::Pattern(_)) {
         return None;
     }
-    crate::state::queue_arn_form_refusal(violation.value.as_deref()?)
+    crate::state::queue_arn_resource_refusal(violation.value.as_deref()?)
+}
+
+/// The sentence for a `QueueARN` outside the member's OWN `@length`: the length requirement the
+/// value had to satisfy, with the value withheld.
+///
+/// The member's length is its own bound, so a value that breaks it is answered for that bound
+/// and the value is not echoed: it is the one thing about the request already known to be too
+/// long to quote. A value the member's `@pattern` excludes is NOT stated here — it keeps the
+/// shared constraint envelope, which names the member and the expression it had to match — while
+/// an ARN that expression admits and no queue can be resolved by is answered by the HANDLER
+/// ([`crate::state::queue_arn_form_refusal`]).
+fn queue_arn_length(violation: &Violation) -> Option<String> {
+    if violation.path != path::member(QUEUE_ARN) {
+        return None;
+    }
+    let requirement = match &violation.kind {
+        ViolationKind::MaxLength(maximum) => {
+            format!("must have length less than or equal to {maximum}.")
+        }
+        ViolationKind::MinLength(minimum) => {
+            format!("must have length greater than or equal to {minimum}.")
+        }
+        _ => return None,
+    };
+    Some(withheld_parameter_value_refusal(QUEUE_ARN, &requirement))
 }
 
 /// The sentence for a batch outside the `Entries` member's own `@length`: the count sentence for

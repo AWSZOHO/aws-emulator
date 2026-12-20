@@ -233,7 +233,7 @@ fn one_look(
     ) {
         Ok(records) => Ok(records),
         Err(crate::state::QueueReceiveFailure::NotFound) => Err(not_found(
-            crate::state::queue_not_found_message(&input.queue_arn),
+            crate::state::QUEUE_NOT_FOUND_MESSAGE.to_string(),
         )),
         Err(crate::state::QueueReceiveFailure::NotDelivering { .. }) => Ok(Vec::new()),
     }
@@ -282,7 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // lookup: the caller built a bad identifier, which is a different answer from a queue
         // this account and region do not hold, and the member's own expression admits values
         // that address no queue at all ([`crate::state::queue_arn_form_refusal`]).
-        if let Some(message) = crate::state::queue_arn_form_refusal(&input.queue_arn) {
+        if let Some(message) = crate::state::queue_arn_form_refusal(&region, &input.queue_arn) {
             return Err(
                 ReceiveQueueRecordsErrorModeled::InvalidArgumentException(
                     InvalidArgumentException {

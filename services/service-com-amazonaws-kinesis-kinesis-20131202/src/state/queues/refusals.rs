@@ -12,21 +12,39 @@ pub fn visibility_timeout(visibility_timeout_seconds: i32) -> Duration {
     Duration::from_secs(u64::try_from(visibility_timeout_seconds).unwrap_or_default())
 }
 
+/// How an operation of the queue RECORD surface — the five batch operations and the two
+/// receives, the ones that act on a queue's records — states that this account and region hold
+/// no queue under the ARN the request named.
+///
+/// FIXED text: the sentence carries no part of the request and no part of this emulator's state
+/// — neither the resource identifier the `QueueARN` named nor the account serving it — so a
+/// queue that was never created, one whose removal has fallen due and one addressed in another
+/// region, under another account or in another partition are all refused in the same words, and
+/// the answer tells a caller nothing about what this account holds.
+///
+/// The queue CONTROL plane states the same miss in the sentence this service words a missing
+/// resource of its own with ([`queue_not_found_message`]): what a refusal says is the recorded
+/// answer of the operation it reached, and the two families answer differently.
+pub const QUEUE_NOT_FOUND_MESSAGE: &str = "The specified queue does not exist.";
+
 /// The resource identifier the `QueueARN` `identifier` carries — the segment after
-/// `queue/`, which is what names the queue in a refusal, since "the resource identifier in
-/// the ARN is generated when the queue is created and is not derived from QueueName"
-/// (`QueueDescription$QueueARN`) and the ARN is the only identifier a request addresses a
-/// queue by.
+/// `queue/`, which is what names the queue in a refusal that names one, since "the resource
+/// identifier in the ARN is generated when the queue is created and is not derived from
+/// QueueName" (`QueueDescription$QueueARN`) and the ARN is the only identifier a request
+/// addresses a queue by.
 pub fn queue_resource_in(identifier: &str) -> &str {
     identifier
         .rsplit_once('/')
         .map_or(identifier, |(_, resource)| resource)
 }
 
-/// How an operation states that this account and region hold no queue under the ARN the
-/// request named, worded the way this service words that error class for the other kinds of
-/// resource it holds ([`channel_not_found_message`]). Built FROM the request and the account
-/// serving it.
+/// How an operation of the queue CONTROL plane — the create, the reads, the update and the
+/// delete — states that this account and region hold no queue under the ARN the request named,
+/// worded the way this service words that error class for the other kinds of resource it holds
+/// ([`channel_not_found_message`]). Built FROM the request and the account serving it.
+///
+/// The record surface answers its own, fixed sentence for the same miss
+/// ([`QUEUE_NOT_FOUND_MESSAGE`]).
 pub fn queue_not_found_message(identifier: &str) -> String {
     format!(
         "Queue {} under account {} not found.",
@@ -146,19 +164,21 @@ pub fn stream_has_queues_for_mode_change_message(stream_name: &str) -> String {
     )
 }
 
-/// How a batch entry states that the receipt handle it carried names no record the queue is
-/// tracking: a handle is issued per delivery, so one from a delivery that is over, one of
-/// another queue and one the service never issued all name no record. Built FROM the request,
-/// and it quotes no handle back: the entry it is reported in already carries the handle.
-pub const RECEIPT_HANDLE_NOT_FOUND_MESSAGE: &str =
-    "The receipt handle is not one this queue issued for a record it is tracking.";
+/// How a batch entry states that the receipt handle it carried is not one it can act on: a
+/// handle is issued per delivery, so one from a delivery that is over, one of another queue and
+/// one the service never issued are alike not a handle this queue holds a record under.
+///
+/// FIXED text, and it quotes no handle back: the entry it is reported in already carries the
+/// handle the request sent.
+pub const RECEIPT_HANDLE_NOT_VALID_MESSAGE: &str = "The receipt handle is not valid.";
 
-/// The `ErrorCode` a batch entry carries when its receipt handle names no record: one of
-/// "ResourceNotFoundException, InvalidArgumentException, ThrottlingException, or
-/// InternalFailureException" (`AcknowledgeQueueRecordsErrorEntry$ErrorCode`), and the one of
-/// them that names a resource that is not there.
-pub const ENTRY_ERROR_CODE_NOT_FOUND: &str = "ResourceNotFoundException";
-
+/// The `ErrorCode` a batch entry carries when its receipt handle is not one the queue holds a
+/// record under: one of "ResourceNotFoundException, InvalidArgumentException,
+/// ThrottlingException, or InternalFailureException"
+/// (`AcknowledgeQueueRecordsErrorEntry$ErrorCode`), and the one of them that is about the VALUE
+/// the entry carried — the queue the request named was found, so what the entry reports is its
+/// own argument and not a missing resource.
+pub const ENTRY_ERROR_CODE_INVALID_ARGUMENT: &str = "InvalidArgumentException";
 
 /// The stored instant the timestamp `at` a REQUEST carried names, or `None` when that
 /// timestamp names no instant this emulator can hold.

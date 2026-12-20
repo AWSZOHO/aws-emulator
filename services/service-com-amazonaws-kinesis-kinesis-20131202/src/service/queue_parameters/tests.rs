@@ -278,23 +278,33 @@ fn a_receive_parameter_outside_its_range_is_stated_with_the_interval() {
     }
 }
 
-/// RULE: a `QueueARN` the member's own `@length` or `@pattern` will not admit is stated as the
-/// modelled parameter error, naming the part of the queue ARN grammar the value breaks and no
-/// value — over both receives and every batch operation of the surface.
+/// RULE: a `QueueARN` the member's own `@pattern` excludes keeps the shared constraint envelope —
+/// which names the member and the expression it had to match — unless it IS an ARN of this
+/// service naming a resource of another KIND, which is a defect this service can name: over both
+/// receives and every batch operation of the surface.
 #[test]
-fn a_malformed_queue_arn_is_stated_with_the_grammar_it_breaks() {
-    // Each row: the ARN, and the reason clause the grammar answers for it
-    // (`crate::state::queue_arn_form_reason`, walked over the whole grammar in that module's
-    // own tests).
-    let cases: &[(&str, &str)] = &[
-        ("not-an-arn", "invalid ARN."),
+fn a_queue_arn_outside_its_expression_keeps_the_envelope_unless_its_resource_is_nameable() {
+    // Each row: an ARN the member's `@pattern` excludes, and the sentence it earns here — `None`
+    // where the refusal keeps the shared constraint envelope.
+    let cases: &[(&str, Option<&str>)] = &[
+        ("not-an-arn", None),
+        ("arn:aws:firehose:us-west-2:000000000000:queue/q", None),
+        ("arn:aws:kinesis:us-west-2:0000000000000:queue/q", None),
+        ("arn:aws:kinesis:us-west-2:000000000000:queue/a queue", None),
         (
-            "arn:aws:kinesis:us-west-2:0000000000000:queue/q",
-            "account ID must be 12 digits.",
+            "arn:aws:kinesis:us-west-2:000000000000:stream/s",
+            Some("resource must start with 'queue/'."),
         ),
         (
-            "arn:aws:kinesis:us-west-2:000000000000:queue/a queue",
-            "queue name contains invalid characters.",
+            // A resource segment that carries no `<type>/<name>` at all cannot be named as a
+            // resource of another kind, so it keeps the envelope with every other value the
+            // expression excludes.
+            "arn:aws:kinesis:us-west-2:000000000000:a-queue",
+            None,
+        ),
+        (
+            "arn:aws:kinesis:us-west-2:000000000000:queue/",
+            Some("missing queue name."),
         ),
     ];
     let operations: Vec<(&str, Stated)> = batch_operations()
@@ -311,28 +321,77 @@ fn a_malformed_queue_arn_is_stated_with_the_grammar_it_breaks() {
                 Some(arn),
             )];
             let actual = stated(&violations);
-            let expected = Refused {
+            let expected = reason.map(|reason| Refused {
                 code: INVALID_ARGUMENT_EXCEPTION.to_owned(),
                 message: format!("Value for parameter QueueARN is invalid. Reason: {reason}"),
-            };
+            });
             assert_eq!(
-                actual,
-                Some(expected.clone()),
+                actual, expected,
                 "case {operation}/{arn}: expected {expected:?}, got {actual:?}"
             );
         }
     }
 }
 
+/// RULE: a `QueueARN` outside the member's own `@length` is stated as the modelled parameter
+/// error naming that LENGTH requirement — over both ends of the bound, over every operation of
+/// the surface, and whether or not the value is otherwise a well-formed queue ARN, since the
+/// member's length is its own bound rather than a part of the ARN grammar.
+#[test]
+fn a_queue_arn_outside_its_length_is_stated_with_that_length() {
+    // Each row: the case, the violation the walk reported, and the requirement clause it earns.
+    let cases: &[(&str, ViolationKind, &str, &str)] = &[
+        (
+            "a well-formed queue ARN past the maximum",
+            ViolationKind::MaxLength(2048),
+            "arn:aws:kinesis:us-east-1:000000000000:queue/q",
+            "must have length less than or equal to 2048.",
+        ),
+        (
+            "a malformed ARN past the maximum",
+            ViolationKind::MaxLength(2048),
+            "not-an-arn",
+            "must have length less than or equal to 2048.",
+        ),
+        (
+            "a value under the minimum",
+            ViolationKind::MinLength(1),
+            "",
+            "must have length greater than or equal to 1.",
+        ),
+    ];
+    let operations: Vec<(&str, Stated)> = batch_operations()
+        .into_iter()
+        .chain(receive_operations())
+        .collect();
+    for (operation, stated) in operations {
+        for (case, kind, value, requirement) in cases {
+            let violations = vec![violation("queueARN", kind.clone(), Some(value))];
+            let actual = stated(&violations);
+            let expected = Refused {
+                code: INVALID_ARGUMENT_EXCEPTION.to_owned(),
+                message: format!(
+                    "Value for parameter QueueARN is invalid. Reason: {requirement}"
+                ),
+            };
+            assert_eq!(
+                actual,
+                Some(expected.clone()),
+                "case {operation}/{case}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+}
+
 /// RULE, the other half: a refusal about anything else keeps the shared constraint envelope —
-/// a bound broken INSIDE an entry, a batch under a minimum this model declares nowhere, the
-/// queue ARN's length and expression, and every operation outside the surface, whose own model
-/// declares the validation error this one answers under.
+/// a bound broken INSIDE an entry, a batch under a minimum this model declares nowhere, and
+/// every operation outside the surface, whose own model declares the validation error this one
+/// answers under.
 #[test]
 fn a_refusal_outside_the_surfaces_parameter_bounds_is_not_stated_here() {
     use crate::ops::{
         acknowledge_queue_records::AcknowledgeQueueRecords, list_queues::ListQueues,
-        put_records::PutRecords, receive_queue_records::ReceiveQueueRecords,
+        put_records::PutRecords,
     };
     // Each row: the case, the operation's own `refusal`, and the violations a request earned.
     let cases: Vec<(&str, Stated, Vec<Violation>)> = vec![
@@ -344,15 +403,6 @@ fn a_refusal_outside_the_surfaces_parameter_bounds_is_not_stated_here() {
                 "entries.1.member.visibilityTimeoutSeconds",
                 ViolationKind::MaxValue("43200".to_string()),
                 Some("43201"),
-            )],
-        ),
-        (
-            "a queue ARN past its length that is still a well-formed queue ARN",
-            refusal::<ReceiveQueueRecords<Eng>> as Stated,
-            vec![violation(
-                "queueARN",
-                ViolationKind::MaxLength(2048),
-                Some("arn:aws:kinesis:us-east-1:000000000000:queue/q"),
             )],
         ),
         (
