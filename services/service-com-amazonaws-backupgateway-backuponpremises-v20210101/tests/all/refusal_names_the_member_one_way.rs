@@ -111,7 +111,10 @@ fn expected_one(value: Option<&str>, at: &str, requirement: &str) -> String {
 }
 
 /// The member path a message NAMES, read back out of the clause.
-fn named_member(message: &str) -> &str {
+///
+/// Shared with the `element_position_counts_from_one` census, which reads the ELEMENT
+/// POSITION out of the same path: one place answers "which member does this refusal name?".
+pub(crate) fn named_member(message: &str) -> &str {
     let (_, rest) = message
         .split_once(" at '")
         .unwrap_or_else(|| panic!("no constraint clause in {message:?}"));
@@ -124,17 +127,22 @@ fn named_member(message: &str) -> &str {
 /// The resources the tag-carrying operations are driven against: a live gateway to tag, and
 /// a hypervisor a gateway is associated with, so a put reaches the same handler a served
 /// one does.
-struct Scene {
-    gateway: String,
-    hypervisor: String,
-    role: String,
+pub(crate) struct Scene {
+    pub(crate) gateway: String,
+    pub(crate) hypervisor: String,
+    pub(crate) role: String,
 }
 
-async fn scene(router: &MultiServiceRouter) -> Scene {
+/// The scene, named by `nonce` so two suites driving the same tag-carrying operations do
+/// not have to agree on a display name, a hypervisor name or a host.
+///
+/// Shared with the `element_position_counts_from_one` census, which drives the same
+/// operations over lists whose offending element sits at a different place.
+pub(crate) async fn scene(router: &MultiServiceRouter, nonce: &str) -> Scene {
     Scene {
-        gateway: create(router, "gw-wording").await,
-        hypervisor: served_hypervisor(router, "hvwording", "198.51.100.120").await,
-        role: role_arn("refusal-wording"),
+        gateway: create(router, &format!("gw-{nonce}")).await,
+        hypervisor: served_hypervisor(router, &format!("hv{nonce}"), "198.51.100.120").await,
+        role: role_arn(nonce),
     }
 }
 
@@ -337,7 +345,7 @@ fn refused_rows() -> Vec<RefusedRow> {
 async fn a_handler_refused_tag_rule_names_the_member_at_its_validation_path() {
     let engine = build_engine();
     let router = build_router(&engine);
-    let scene = scene(&router).await;
+    let scene = scene(&router, "wording").await;
 
     let mut nonce = 0;
     for operation in TAG_PAIR_OPERATIONS {
@@ -394,7 +402,7 @@ struct BothSidesRow<'a> {
 async fn the_boundary_and_a_handler_name_one_member_alike() {
     let engine = build_engine();
     let router = build_router(&engine);
-    let scene = scene(&router).await;
+    let scene = scene(&router, "wording").await;
     let too_long = "v".repeat(257);
 
     let mut nonce = 1_000;

@@ -3,8 +3,11 @@
 //! End-to-end tests for ONE rule about how this service names a LIST ELEMENT in a refusal.
 //!
 //! Every case drives a real `POST /` awsJson1_0 request through the `MultiServiceRouter`,
-//! reusing the harness of `gateway_lifecycle` and the interval helpers of the
-//! `bandwidth_rate_limit_schedule` suite, so what is asserted is the wire behaviour.
+//! reusing the harness of `gateway_lifecycle`, the interval helpers of the
+//! `bandwidth_rate_limit_schedule` suite, the mapping helpers of
+//! `hypervisor_property_mappings` and the scene and clause reader of
+//! `refusal_names_the_member_one_way`, so what is asserted is the wire behaviour and this
+//! suite reads a refusal's member path the one way the crate's suites do.
 //!
 //! The rule under test: a refusal that names WHICH element of a list member it is about
 //! numbers that element by its one-based place in the list as the request sent it — the
@@ -13,27 +16,49 @@
 //! whether the element is named by a validation path (`tags.2.member.value`) or by a
 //! sentence that states a rule the model carries only in prose.
 //!
-//! The tables below span that class rather than one request: every way a bandwidth rate
-//! limit schedule can be refused for an element of `BandwidthRateLimitIntervals` (an
-//! interval that ends before it starts, an interval naming a day of the week twice, and a
-//! pair of intervals that overlap, which names TWO elements), with the offending element at
-//! the front, in the middle and at the back of lists of one, two, three and twenty — the
-//! published maximum of that member, `@length(min: 0, max: 20)`
-//! (`smithy_query(query="shape",shape="BandwidthRateLimitIntervals")`). The last test is the
-//! cross-member row: for the same ordinal element, the number the prose refusal states and
-//! the number the validation path of a `Tags` refusal carries are the same number.
+//! The tables below span that class rather than one request, over EVERY member of this
+//! service a refusal names an element position of:
+//!
+//! * `BandwidthRateLimitIntervals`, numbered in prose — every way a bandwidth rate limit
+//!   schedule can be refused for an element of it (an interval that ends before it starts,
+//!   an interval naming a day of the week twice, and a pair of intervals that overlap,
+//!   which names TWO elements), with the offending element at the front, in the middle and
+//!   at the back of lists of one, two, three and twenty — the published maximum of that
+//!   member, `@length(min: 0, max: 20)`
+//!   (`smithy_query(query="shape",shape="BandwidthRateLimitIntervals")`);
+//! * `Tags` and `VmwareToAwsTagMappings`, numbered in a validation path — each of the two
+//!   prose tag-pair rules broken by the element at the front, in the middle and at the back
+//!   of lists of one, two, three and twenty, through the operation that carries each member
+//!   (`TagResource` and `PutHypervisorPropertyMappings`).
+//!
+//! The last two tests are the cross-member rows: for the same ordinal element, the number
+//! the prose refusal states and the number each validation path carries are the same
+//! number; and that these three members are every member this service numbers an element of
+//! is not left to hand maintenance —
+//! [`the_tables_span_every_position_naming_refusal_the_source_carries`] derives that class
+//! from the crate's own source, every validation path built for an element of a list member
+//! and every refusal sentence that states a position, and holds the tables against the
+//! derivation, as this crate's other censuses are held against theirs.
 
-use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+
+use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_backupgateway_backuponpremises_v20210101 as backup_gateway;
 
 use backup_gateway::ops::types::BandwidthRateLimitInterval;
 use backup_gateway::state::BANDWIDTH_RATE_LIMIT_SCHEDULE_INVALID;
 
+use crate::aws_tag_rules_span_every_tag_pair::put_mappings;
 use crate::bandwidth_rate_limit_schedule::interval;
-use crate::gateway_lifecycle::{build_engine, build_router, call, create};
+use crate::gateway_lifecycle::{build_engine, build_router, call, create, Reply};
 use crate::gateway_server_association::message_of;
+use crate::hypervisor_property_mappings::mapping;
 use crate::put_bandwidth_rate_limit_schedule::put_schedule;
+use crate::refusal_names_the_member_one_way::{named_member, scene, Scene};
+use crate::validation_census_names_every_cause::{source_files, src_dir};
 
 /// A schedule of `len` intervals that holds together: one per hour of the day on a single
 /// day of the week, so no two of them share a minute and none of them is refused. The rows
@@ -70,14 +95,10 @@ fn named_positions(message: &str) -> Vec<usize> {
 }
 
 /// The element position the validation path inside a constraint clause carries:
-/// `<list>.<position>.member.<member>`.
+/// `<list>.<position>.member.<member>` — read off the path the refusal NAMES
+/// ([`named_member`], the one reader of a constraint clause's member path).
 fn position_in_path(message: &str) -> usize {
-    let (_, rest) = message
-        .split_once(" at '")
-        .unwrap_or_else(|| panic!("no constraint clause in {message:?}"));
-    let (path, _) = rest
-        .split_once("' failed to satisfy constraint: ")
-        .unwrap_or_else(|| panic!("no constraint clause in {message:?}"));
+    let path = named_member(message);
     let mut segments = path.split('.');
     segments.next();
     segments
@@ -273,21 +294,233 @@ async fn a_refused_schedule_names_the_interval_by_its_one_based_position() {
     }
 }
 
-/// One numbering for the whole service: for the SAME ordinal element of a list member, the
-/// number a prose refusal of `BandwidthRateLimitIntervals` states is the number the
-/// validation path of a `Tags` refusal carries — and both are the element's place counted
-/// from 1.
+/// A tag key the model's own prose reserves — "The key can't start with `aws:`"
+/// (`smithy_query(query="shape",shape="Tag")`, member `Key`) — and inside `TagKey`'s
+/// `@pattern`, so the boundary validator hands it to the handler that refuses it.
+const RESERVED_KEY: &str = "aws:owner";
+
+/// A tag value carrying a space, which the `Tag` shape's own prose refuses ("Spaces are not
+/// allowed in tag values") and `TagValue`'s `@pattern` of `^[^\x00]*$` admits.
+const SPACED_VALUE: &str = "two words";
+
+/// Which HALF of an Amazon Web Services tag pair a row breaks a rule in: both prose rules
+/// are about one half of the pair, so a refusal names either the key member or the value
+/// member of the element it is about.
+#[derive(Clone, Copy, Debug)]
+enum Half {
+    Key,
+    Value,
+}
+
+/// A list member of this service whose refusal names an element position in a VALIDATION
+/// PATH, and the operation a request carries it to.
+#[derive(Clone, Copy, Debug)]
+enum PathMember {
+    /// A resource's `Tags`, as `TagResource` carries them.
+    Tags,
+    /// A hypervisor property mapping's Amazon Web Services half, as
+    /// `PutHypervisorPropertyMappings` carries it.
+    VmwareToAwsTagMappings,
+}
+
+impl PathMember {
+    /// The member as the model spells it, which is how a derived site below names it.
+    fn modelled(self) -> &'static str {
+        match self {
+            PathMember::Tags => "Tags",
+            PathMember::VmwareToAwsTagMappings => "VmwareToAwsTagMappings",
+        }
+    }
+
+    /// The first segment of the validation path: the list member, lowerCamel.
+    fn list_path(self) -> &'static str {
+        match self {
+            PathMember::Tags => "tags",
+            PathMember::VmwareToAwsTagMappings => "vmwareToAwsTagMappings",
+        }
+    }
+
+    /// The last segment of the validation path: the half of the pair that broke a rule,
+    /// lowerCamel, as the element's own member is spelled in each list
+    /// (`smithy_query(query="shape",shape="Tag,VmwareToAwsTagMapping")`).
+    fn half_path(self, half: Half) -> &'static str {
+        match (self, half) {
+            (PathMember::Tags, Half::Key) => "key",
+            (PathMember::Tags, Half::Value) => "value",
+            (PathMember::VmwareToAwsTagMappings, Half::Key) => "awsTagKey",
+            (PathMember::VmwareToAwsTagMappings, Half::Value) => "awsTagValue",
+        }
+    }
+}
+
+/// The pair at `place` of a list whose offending element sits at `position`: the pair that
+/// breaks the rule `half` names, or a pair that breaks neither.
+fn pair_at(place: usize, position: usize, half: Half) -> (String, String) {
+    if place != position {
+        return (format!("key{place}"), format!("value{place}"));
+    }
+    match half {
+        Half::Key => (RESERVED_KEY.to_string(), format!("value{place}")),
+        Half::Value => (format!("key{place}"), SPACED_VALUE.to_string()),
+    }
+}
+
+/// Send `member` a list of `len` Amazon Web Services tag pairs whose element at `position`
+/// breaks the rule `half` names, and hand back what the service answered.
+async fn refuse_element(
+    router: &MultiServiceRouter,
+    scene: &Scene,
+    member: PathMember,
+    len: usize,
+    position: usize,
+    half: Half,
+) -> Reply {
+    match member {
+        PathMember::Tags => {
+            let pairs: Vec<Value> = (1..=len)
+                .map(|place| {
+                    let (key, value) = pair_at(place, position, half);
+                    json!({ "Key": key, "Value": value })
+                })
+                .collect();
+            call(
+                router,
+                "TagResource",
+                &json!({ "ResourceARN": scene.gateway, "Tags": pairs }),
+            )
+            .await
+        }
+        PathMember::VmwareToAwsTagMappings => {
+            let mappings: Vec<_> = (1..=len)
+                .map(|place| {
+                    let (key, value) = pair_at(place, position, half);
+                    mapping(
+                        &format!("category{place}"),
+                        &format!("tag{place}"),
+                        &key,
+                        &value,
+                    )
+                })
+                .collect();
+            put_mappings(router, &scene.hypervisor, &scene.role, &mappings).await
+        }
+    }
+}
+
+/// One row of the validation-path table: the member refused, how long the list was, where
+/// in it the offending element sat and which half of that element broke a rule.
+struct PathRow {
+    case: String,
+    member: PathMember,
+    len: usize,
+    position: usize,
+    half: Half,
+}
+
+/// Where in a list the offending element sits, spanning the front, the middle and the back
+/// of lists of one, two, three and twenty elements — twenty being well inside the tag
+/// ceiling a resource carries and the mapping list the model bounds at nothing
+/// (`smithy_query(query="shape",shape="VmwareToAwsTagMappings,Tags")`: neither list
+/// declares a `@length`).
+const PLACES: [(usize, usize); 8] = [
+    (1, 1),
+    (2, 1),
+    (2, 2),
+    (3, 2),
+    (3, 3),
+    (20, 1),
+    (20, 10),
+    (20, 20),
+];
+
+/// Every validation-path row: each member, each half of the pair the two prose rules are
+/// about, at each place of [`PLACES`].
+fn path_rows() -> Vec<PathRow> {
+    let mut rows = Vec::new();
+    for member in [PathMember::Tags, PathMember::VmwareToAwsTagMappings] {
+        for half in [Half::Key, Half::Value] {
+            for (len, position) in PLACES {
+                rows.push(PathRow {
+                    case: format!(
+                        "the {half:?} half of element {position} of a {len}-element \
+                         {}",
+                        member.modelled()
+                    ),
+                    member,
+                    len,
+                    position,
+                    half,
+                });
+            }
+        }
+    }
+    rows
+}
+
+/// A refused element of a member whose refusal carries a VALIDATION PATH is numbered by its
+/// one-based place in the list the request sent — the same numbering for either member and
+/// either half of the pair, never `0` and never past the list's length.
 #[tokio::test]
-async fn the_prose_refusal_and_a_validation_path_number_one_element_alike() {
+async fn a_refused_element_of_a_validation_path_member_is_numbered_from_one() {
     let engine = build_engine();
     let router = build_router(&engine);
-    let arn = create(&router, "gw-one-numbering").await;
+    let scene = scene(&router, "positions").await;
+
+    for row in path_rows() {
+        let PathRow {
+            case,
+            member,
+            len,
+            position,
+            half,
+        } = &row;
+        let reply = refuse_element(&router, &scene, *member, *len, *position, *half).await;
+        assert_eq!(
+            (reply.status, reply.code.as_deref()),
+            (400, Some("ValidationException")),
+            "case {case:?}: the element must be refused with 400 ValidationException, got \
+             {} {:?}",
+            reply.status,
+            reply.body
+        );
+
+        let stated = message_of(&reply);
+        let expected = format!(
+            "{}.{position}.member.{}",
+            member.list_path(),
+            member.half_path(*half)
+        );
+        let path = named_member(&stated);
+        assert_eq!(
+            path, expected,
+            "case {case:?}: the refusal must name the element at its one-based place in a \
+             list of {len} elements, got {path:?} in {stated:?}"
+        );
+        let numbered = position_in_path(&stated);
+        assert!(
+            (1..=*len).contains(&numbered),
+            "case {case:?}: the named position must be a place in a list of {len} elements, \
+             counted from 1, got {numbered} in {stated:?}"
+        );
+    }
+}
+
+/// One numbering for the whole service: for the SAME ordinal element of a list member, the
+/// number a prose refusal of `BandwidthRateLimitIntervals` states is the number the
+/// validation path of a `Tags` refusal and of a `VmwareToAwsTagMappings` refusal each
+/// carries — and all three are the element's place counted from 1.
+#[tokio::test]
+async fn the_prose_refusal_and_every_validation_path_number_one_element_alike() {
+    let engine = build_engine();
+    let router = build_router(&engine);
+    let scene = scene(&router, "onenumbering").await;
 
     for ordinal in [1usize, 2, 3] {
         let case = format!("element {ordinal} of {ordinal}");
 
         // The prose side: the offending interval LAST of a list of `ordinal`.
-        let refused_schedule = put_schedule(&router, &arn, &inverted_at(ordinal, ordinal)).await;
+        let refused_schedule =
+            put_schedule(&router, &scene.gateway, &inverted_at(ordinal, ordinal)).await;
         assert_eq!(
             (refused_schedule.status, refused_schedule.code.as_deref()),
             (400, Some("ValidationException")),
@@ -299,39 +532,221 @@ async fn the_prose_refusal_and_a_validation_path_number_one_element_alike() {
         let schedule_message = message_of(&refused_schedule);
         let prose = named_positions(&schedule_message);
 
-        // The validation-path side: the offending tag pair LAST of a list of `ordinal`, the
-        // value half carrying a space, which no tag value may.
-        let mut pairs: Vec<serde_json::Value> = (1..ordinal)
-            .map(|index| json!({ "Key": format!("k{index}"), "Value": "fine" }))
-            .collect();
-        pairs.push(json!({ "Key": "owner", "Value": "two words" }));
-        let refused_tags = call(
-            &router,
-            "TagResource",
-            &json!({ "ResourceARN": arn, "Tags": pairs }),
-        )
-        .await;
-        assert_eq!(
-            (refused_tags.status, refused_tags.code.as_deref()),
-            (400, Some("ValidationException")),
-            "case {case:?}: the tag pair must be refused with 400 ValidationException, got \
-             {} {:?}",
-            refused_tags.status,
-            refused_tags.body
-        );
-        let path_position = position_in_path(&message_of(&refused_tags));
+        // The validation-path side, for each member that carries one: the offending pair
+        // LAST of a list of `ordinal`, the value half carrying a space, which no tag value
+        // may.
+        for member in [PathMember::Tags, PathMember::VmwareToAwsTagMappings] {
+            let case = format!("{case} of {}", member.modelled());
+            let refused =
+                refuse_element(&router, &scene, member, ordinal, ordinal, Half::Value).await;
+            assert_eq!(
+                (refused.status, refused.code.as_deref()),
+                (400, Some("ValidationException")),
+                "case {case:?}: the pair must be refused with 400 ValidationException, got \
+                 {} {:?}",
+                refused.status,
+                refused.body
+            );
+            let path_position = position_in_path(&message_of(&refused));
 
-        assert_eq!(
-            prose,
-            vec![path_position],
-            "case {case:?}: the prose refusal must number the element the way the \
-             validation path does ({path_position}), got {prose:?} in {schedule_message:?}"
-        );
-        assert_eq!(
-            prose,
-            vec![ordinal],
-            "case {case:?}: the last element of a list of {ordinal} must be numbered \
-             {ordinal}, got {prose:?} in {schedule_message:?}"
-        );
+            assert_eq!(
+                prose,
+                vec![path_position],
+                "case {case:?}: the prose refusal must number the element the way the \
+                 validation path does ({path_position}), got {prose:?} in \
+                 {schedule_message:?}"
+            );
+            assert_eq!(
+                prose,
+                vec![ordinal],
+                "case {case:?}: the last element of a list of {ordinal} must be numbered \
+                 {ordinal}, got {prose:?} in {schedule_message:?}"
+            );
+        }
     }
+}
+
+/// The helper this crate builds every element-naming validation path with: its first
+/// argument is the list member the path is built FOR.
+const PATH_HELPER: &str = "element_member_path(";
+
+/// What a prose refusal of this crate states when it names an element: the numbering the
+/// paths above use, written into a sentence.
+const PROSE_POSITION: &str = "at position";
+
+/// Every `const <NAME>: &str = "<value>";` of this crate's source, so a list member named
+/// by the constant it is spelled in resolves to the member the model declares.
+///
+/// Read off the whole file rather than line by line, because a declaration — like a call —
+/// is wrapped wherever it grows past the line width.
+fn string_constants() -> BTreeMap<String, String> {
+    let mut constants = BTreeMap::new();
+    for file in source_files() {
+        let text = source_text(&file);
+        for (at, _) in text.match_indices("const ") {
+            let rest = &text[at + "const ".len()..];
+            // The declaration ends at its semicolon; the name, the type and the value sit
+            // inside it however the declaration happens to wrap.
+            let Some((declaration, _)) = rest.split_once(';') else {
+                continue;
+            };
+            let Some((name, typed)) = declaration.split_once(':') else {
+                continue;
+            };
+            if !typed.trim_start().starts_with("&str") {
+                continue;
+            }
+            let Some((_, quoted)) = typed.split_once('"') else {
+                continue;
+            };
+            let Some((value, _)) = quoted.split_once('"') else {
+                continue;
+            };
+            constants.insert(name.trim().to_string(), value.to_string());
+        }
+    }
+    constants
+}
+
+/// The text of one file of this crate's source.
+fn source_text(file: &str) -> String {
+    let path = src_dir().join(file);
+    fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "the source file {} must be readable, got {error}",
+            path.display()
+        )
+    })
+}
+
+/// Whether what precedes `at` in `text` is a COMMENT rather than code: a doc comment names
+/// the helper and the numbering, and only code refuses a request with either.
+fn commented_out(text: &str, at: usize) -> bool {
+    let line_start = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    text[line_start..at].trim_start().starts_with("//")
+}
+
+/// The function the code at `at` is written in: the last function `text` declares before
+/// it.
+fn enclosing_function(text: &str, at: usize) -> String {
+    text[..at]
+        .match_indices("fn ")
+        .filter(|(declared, _)| !commented_out(text, *declared))
+        .last()
+        .map(|(declared, _)| {
+            text[declared + "fn ".len()..]
+                .chars()
+                .take_while(|character| character.is_alphanumeric() || *character == '_')
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Every list member a validation path is built FOR in `text`: the first argument of each
+/// [`PATH_HELPER`] call, resolved through the constant it is named by.
+///
+/// Scanned over the whole file rather than line by line, so a call whose argument list is
+/// wrapped — as the ones in this crate already are — is read exactly like one that fits on
+/// a line. A member named by something this crate does not declare as a string constant is
+/// a derivation this test cannot make, and says so rather than passing quietly.
+fn path_members(text: &str, constants: &BTreeMap<String, String>) -> BTreeSet<String> {
+    let mut members = BTreeSet::new();
+    for (at, _) in text.match_indices(PATH_HELPER) {
+        // The declaration of the helper itself builds no path.
+        if text[..at].ends_with("fn ") || commented_out(text, at) {
+            continue;
+        }
+        let Some((argument, _)) = text[at + PATH_HELPER.len()..].split_once(',') else {
+            continue;
+        };
+        let argument = argument.trim();
+        let member = match argument.strip_prefix('"').and_then(|rest| rest.split_once('"')) {
+            Some((literal, _)) => literal.to_string(),
+            None => constants.get(argument).cloned().unwrap_or_else(|| {
+                panic!(
+                    "case the derivation: the list member {argument:?} a validation path is \
+                     built for must be a string constant this crate declares, so the census \
+                     can name the member the model declares"
+                )
+            }),
+        };
+        members.insert(member);
+    }
+    members
+}
+
+/// Every refusal site of this crate's own source that NAMES an element position, derived
+/// from the source rather than listed: one label per list member a validation path is built
+/// for, and one per function a prose sentence stating a position is written in.
+fn position_naming_sites() -> BTreeSet<String> {
+    let constants = string_constants();
+    let mut sites = BTreeSet::new();
+    for file in source_files() {
+        let text = source_text(&file);
+        for member in path_members(&text, &constants) {
+            sites.insert(format!("the validation path of {member}"));
+        }
+        for (at, _) in text.match_indices(PROSE_POSITION) {
+            if commented_out(&text, at) {
+                continue;
+            }
+            sites.insert(format!(
+                "the prose refusal of {}",
+                enclosing_function(&text, at)
+            ));
+        }
+    }
+    sites
+}
+
+/// The function of this crate that words the prose refusals the first table drives.
+const PROSE_REFUSAL: &str = "bandwidth_rate_limit_schedule_violation";
+
+/// What the tables above really span, one label per refusal site, in the spelling
+/// [`position_naming_sites`] derives from the source: the two validation-path members
+/// [`a_refused_element_of_a_validation_path_member_is_numbered_from_one`] drives elements
+/// of, and the prose refusal
+/// [`a_refused_schedule_names_the_interval_by_its_one_based_position`] drives.
+fn sites_under_test() -> BTreeSet<String> {
+    let mut sites = BTreeSet::from([format!("the prose refusal of {PROSE_REFUSAL}")]);
+    for row in path_rows() {
+        sites.insert(format!(
+            "the validation path of {}",
+            row.member.modelled()
+        ));
+    }
+    sites
+}
+
+/// RULE: a census that claims to span how this service numbers a list element is COMPLETE
+/// exactly when its tables drive every place the crate's own source names an element
+/// position — so the claim is held against that one derivation instead of being maintained
+/// by hand, and a position-naming member this service gains, or one a table drops, fails
+/// here rather than leaving the sentence above overstating what was pinned.
+#[test]
+fn the_tables_span_every_position_naming_refusal_the_source_carries() {
+    let derived = position_naming_sites();
+    let paths = derived
+        .iter()
+        .filter(|site| site.starts_with("the validation path of"))
+        .count();
+    assert!(
+        paths >= 2,
+        "case the derivation: this crate builds a validation path for an element of more \
+         than one list member, got {derived:?}"
+    );
+    assert!(
+        derived
+            .iter()
+            .any(|site| site.starts_with("the prose refusal of")),
+        "case the derivation: this crate also states an element position in prose, got \
+         {derived:?}"
+    );
+    let under_test = sites_under_test();
+    assert_eq!(
+        derived, under_test,
+        "case the census: every site of this crate's source that names an element position \
+         must be driven by a table above and every table must drive one, derived \
+         {derived:?} against {under_test:?}"
+    );
 }

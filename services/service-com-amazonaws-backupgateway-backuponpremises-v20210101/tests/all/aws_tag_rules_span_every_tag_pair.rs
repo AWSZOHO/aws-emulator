@@ -73,7 +73,12 @@ pub(crate) async fn served_hypervisor(
     hypervisor
 }
 
-async fn put(
+/// `PutHypervisorPropertyMappings` for `mappings` on `arn`.
+///
+/// Shared with the `element_position_counts_from_one` census, which drives the same writer
+/// over mapping lists whose offending element sits at a different place: one place renders
+/// a `PutHypervisorPropertyMappings` request.
+pub(crate) async fn put_mappings(
     router: &MultiServiceRouter,
     arn: &str,
     role: &str,
@@ -244,7 +249,7 @@ async fn a_mapping_whose_aws_tag_pair_breaks_a_tag_rule_is_refused() {
             [("alone", 1, alone), ("second of three", 2, among_others)]
         {
             let case = format!("{case} ({where_it_sits})");
-            let reply = put(&router, &hypervisor, &role, &mappings).await;
+            let reply = put_mappings(&router, &hypervisor, &role, &mappings).await;
             assert_mapping_refused(&case, position, &offending, &reply);
             assert_eq!(
                 persisted_mappings(&engine, &hypervisor),
@@ -265,7 +270,7 @@ async fn a_mapping_whose_aws_tag_pair_breaks_a_tag_rule_is_refused() {
     // A mapping set that breaks neither rule is accepted on the very same hypervisor, so
     // the refusals above are about the pairs and not about the operation.
     let accepted = vec![mapping("env", "prod", "Environment", "Production")];
-    let reply = put(&router, &hypervisor, &role, &accepted).await;
+    let reply = put_mappings(&router, &hypervisor, &role, &accepted).await;
     assert_eq!(
         (reply.status, reply.str_at("/HypervisorArn")),
         (200, Some(hypervisor.as_str())),
@@ -294,7 +299,7 @@ async fn one_tag_pair_is_answered_the_same_way_as_a_tag_and_as_a_mapping() {
             tagged.status,
             tagged.body
         );
-        let reply = put(
+        let reply = put_mappings(
             &router,
             &hypervisor,
             &role,
@@ -329,7 +334,7 @@ async fn one_tag_pair_is_answered_the_same_way_as_a_tag_and_as_a_mapping() {
         );
 
         let mappings = vec![mapping("env", "prod", &key, &value)];
-        let reply = put(&router, &hypervisor, &role, &mappings).await;
+        let reply = put_mappings(&router, &hypervisor, &role, &mappings).await;
         assert_eq!(
             (reply.status, reply.str_at("/HypervisorArn")),
             (200, Some(hypervisor.as_str())),
@@ -363,7 +368,7 @@ async fn a_refused_mapping_leaves_the_stored_mappings_alone() {
         mapping("department", "finance", "Department", "Finance"),
         mapping("tier", "gold", "Tier", "Gold"),
     ];
-    let accepted = put(&router, &hypervisor, &role, &stored).await;
+    let accepted = put_mappings(&router, &hypervisor, &role, &stored).await;
     assert_eq!(
         accepted.status, 200,
         "the seed put must be accepted, got {} {:?}",
@@ -374,7 +379,7 @@ async fn a_refused_mapping_leaves_the_stored_mappings_alone() {
     for (case, key, value, offending) in refused_pairs() {
         // Twice, so a refusal is as inert the second time as the first.
         for attempt in 1..=2 {
-            let reply = put(
+            let reply = put_mappings(
                 &router,
                 &hypervisor,
                 &role_arn("refused"),

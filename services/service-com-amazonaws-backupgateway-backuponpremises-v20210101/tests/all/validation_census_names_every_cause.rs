@@ -660,13 +660,16 @@ fn every_operation_states_the_common_validation_exception_in_its_census() {
 }
 
 /// The directory holding this crate's own source.
-fn src_dir() -> PathBuf {
+pub(crate) fn src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
 /// Every `.rs` file of this crate's own source, as a path under `src/` — walked rather than
 /// written out, so a file this crate gains is read here without being listed.
-fn source_files() -> Vec<String> {
+///
+/// Shared with the other censuses of this crate that are held against the source itself,
+/// so one walk answers "which files is this crate written in?".
+pub(crate) fn source_files() -> Vec<String> {
     let mut files = Vec::new();
     let mut pending = vec![src_dir()];
     while let Some(directory) = pending.pop() {
