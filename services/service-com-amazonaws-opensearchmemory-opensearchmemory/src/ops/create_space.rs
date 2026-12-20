@@ -290,6 +290,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 due: now + crate::state::TRANSITION_SPAN,
                 target: crate::state::SpaceStatus::Active,
             }),
+            // A space is created with the configuration this request carries, so there is
+            // no later configuration change waiting to be applied.
+            pending_configuration: None,
             next_event_seq: 0,
             next_memory_seq: 0,
         };

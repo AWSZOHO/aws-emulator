@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateSpace
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateSpace`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateSpace::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Merges the change the request carries into the space's stored configuration and answers
+//! from the stored record. A change to the strategy set, a strategy's configuration, a
+//! retention setting or the extraction model is reported `UPDATING` and applied when the
+//! move the clock owes comes due, one [`crate::state::TRANSITION_SPAN`] later; nothing
+//! sleeps for it. Anything else (a description, or a repeat of what the space already
+//! stores) is applied at once and leaves the status alone.
 //!
 //! ## Shape of an operation
 //!
@@ -200,18 +197,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateSpace` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateSpaceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateSpace"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateSpaceErrorModeled::InternalServerException(
+                crate::state::store_unreachable("UpdateSpace"),
+            )
+            .into());
+        };
+
+        // Whatever the request itself can be refused for is resolved BEFORE the shared
+        // store is locked.
+        crate::state::check_extraction_model_id(input.extraction_model_id.as_deref())
+            .map_err(UpdateSpaceErrorModeled::ValidationException)?;
+        let change = crate::state::SpaceConfigurationChange {
+            memory_strategies: input.memory_strategies,
+            event_expiry_days: input.event_expiry_days,
+            memory_expiry_days: input.memory_expiry_days,
+            extraction_model_id: input.extraction_model_id,
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        store.settle_due(now);
+
+        let Some(space) = store.spaces.get_mut(&input.space_id) else {
+            return Err(UpdateSpaceErrorModeled::ResourceNotFoundException(
+                crate::state::space_not_found(&input.space_id),
+            )
+            .into());
+        };
+
+        // "A space that is CREATING, UPDATING, or DELETING can't be updated: the request
+        // fails with ConflictException."
+        if matches!(
+            space.status,
+            crate::state::SpaceStatus::Creating
+                | crate::state::SpaceStatus::Updating
+                | crate::state::SpaceStatus::Deleting
+        ) {
+            return Err(
+                UpdateSpaceErrorModeled::ConflictException(crate::state::space_busy(space)).into(),
+            );
+        }
+
+        let current = space.configuration();
+        let next = current
+            .merged_with(change)
+            .map_err(UpdateSpaceErrorModeled::ValidationException)?;
+
+        if current.changes_behaviour(&next) {
+            // The change has to be applied to the space's strategies, retention or
+            // extraction model, so the space reports UPDATING and keeps serving the
+            // previous configuration until the move back to ACTIVE comes due.
+            space.status = crate::state::SpaceStatus::Updating;
+            space.status_reason = None;
+            space.pending_configuration = Some(next);
+            space.pending = Some(crate::state::PendingSpaceChange {
+                due: now + crate::state::TRANSITION_SPAN,
+                target: crate::state::SpaceStatus::Active,
+            });
+        } else {
+            // "A request that only changes strategy descriptions or repeats the values the
+            // space has stored is applied immediately and doesn't change the status."
+            space.apply_configuration(next);
+        }
+
+        // The response is read back OUT of the record that was stored.
+        Ok(UpdateSpaceOutput {
+            space_id: space.space_id.clone(),
+            status: space.status.as_str().to_string(),
+        })
     }
 }

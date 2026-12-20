@@ -34,6 +34,11 @@ pub mod memories;
 /// The query language a search of this service runs, and the chunks it ranks.
 pub mod search;
 
+/// A space's configuration, and how `UpdateSpace` resolves a change to it.
+pub mod space_update;
+
+pub use space_update::{SpaceConfiguration, SpaceConfigurationChange};
+
 /// This service's ARN namespace (`OPERATIONS.md`, "Wire protocol": `osm`).
 pub const ARN_NAMESPACE: &str = "osm";
 
@@ -151,8 +156,8 @@ pub enum SpaceStatus {
     Creating,
     /// The space is ready to use.
     Active,
-    /// A change to the space is being applied. Nothing reports this yet: `UpdateSpace`
-    /// is still scaffolded.
+    /// A change to the space is being applied: what `UpdateSpace` reports for a change
+    /// that has to reach the space's strategies, retention or extraction model.
     Updating,
     /// The space is being deleted.
     Deleting,
@@ -292,6 +297,12 @@ pub struct Space {
     pub metadata_keys: BTreeSet<String>,
     /// Set while a status move the clock owes has not come due yet.
     pub pending: Option<PendingSpaceChange>,
+    /// A configuration change that has been accepted but not applied yet.
+    ///
+    /// `UpdateSpace`'s doc: "While the space is `UPDATING`, `GetSpace` returns the
+    /// previous configuration" — so the new configuration waits here until the move the
+    /// clock owes comes due, and [`Space::settle`] is what applies it.
+    pub pending_configuration: Option<SpaceConfiguration>,
     /// Source of this space's `eventId`s and of [`StoredEvent::seq`]. Advanced only
     /// through [`Space::mint_event_id`], so it never goes backwards.
     pub next_event_seq: u64,
@@ -317,6 +328,11 @@ impl Space {
         self.pending = None;
         if pending.target == SpaceStatus::Deleted {
             return true;
+        }
+        // "When the change is complete, the space returns to ACTIVE" — and the
+        // configuration the change carried becomes the one this space reports.
+        if let Some(configuration) = self.pending_configuration.take() {
+            self.apply_configuration(configuration);
         }
         self.status = pending.target;
         false
@@ -678,6 +694,24 @@ pub fn invalid_next_token() -> ValidationException {
 pub fn resolve_memory_strategies(
     requested: Vec<MemoryStrategy>,
 ) -> Result<Vec<MemoryStrategy>, ValidationException> {
+    let resolved = name_memory_strategies(requested)?;
+    for strategy in &resolved {
+        check_custom_strategy(strategy)?;
+    }
+    Ok(resolved)
+}
+
+/// Give every requested strategy the name it is stored under: the one it carries, or one
+/// generated from its type where it carries none, with every name unique within the space
+/// and the list no longer than [`MAX_MEMORY_STRATEGIES`].
+///
+/// The naming rules are the `MemoryStrategy` shape's own: a strategy's name is "unique
+/// within the space", and a strategy that omits one has the service "generate one from the
+/// type, for example `semantic_1`". `UpdateSpace` names its complete new list the same way
+/// before merging it with what the space already stores.
+pub fn name_memory_strategies(
+    requested: Vec<MemoryStrategy>,
+) -> Result<Vec<MemoryStrategy>, ValidationException> {
     if requested.len() > MAX_MEMORY_STRATEGIES {
         return Err(invalid_field(
             "memoryStrategies",
@@ -706,19 +740,6 @@ pub fn resolve_memory_strategies(
 
     let mut resolved = Vec::with_capacity(requested.len());
     for mut strategy in requested {
-        if strategy.r#type == "CUSTOM"
-            && strategy
-                .configuration
-                .as_ref()
-                .and_then(|configuration| configuration.extraction_prompt.as_deref())
-                .is_none_or(str::is_empty)
-        {
-            return Err(invalid_field(
-                "memoryStrategies",
-                "A CUSTOM memory strategy must set configuration.extractionPrompt.",
-                "fieldValidationFailed",
-            ));
-        }
         if strategy.name.is_none() {
             let stem = strategy.r#type.to_lowercase();
             let mut ordinal = 1_usize;
@@ -735,6 +756,27 @@ pub fn resolve_memory_strategies(
         resolved.push(strategy);
     }
     Ok(resolved)
+}
+
+/// Refuse a `CUSTOM` strategy that would be left without the instructions it needs.
+///
+/// The `extractionPrompt` doc: "Required for a `CUSTOM` strategy: `CreateSpace` and
+/// `UpdateSpace` fail with `ValidationException` if a `CUSTOM` strategy has none."
+pub fn check_custom_strategy(strategy: &MemoryStrategy) -> Result<(), ValidationException> {
+    if strategy.r#type == "CUSTOM"
+        && strategy
+            .configuration
+            .as_ref()
+            .and_then(|configuration| configuration.extraction_prompt.as_deref())
+            .is_none_or(str::is_empty)
+    {
+        return Err(invalid_field(
+            "memoryStrategies",
+            "A CUSTOM memory strategy must set configuration.extractionPrompt.",
+            "fieldValidationFailed",
+        ));
+    }
+    Ok(())
 }
 
 /// Refuse an `extractionModelId` outside the set the member's doc names, with the
