@@ -93,6 +93,13 @@ pub struct Endpoint {
     pub in_service_at: SystemTime,
     pub instance_usage: BTreeMap<String, i64>,
     pub pending_update: Option<EndpointUpdate>,
+    /// The in-place weight and capacity change `UpdateEndpointWeightsAndCapacities` asked
+    /// for and the clock has not completed yet. While it is set the variant summaries
+    /// already report the requested values as their DESIRED ones and still report the
+    /// fleet that is serving as their CURRENT ones, which is exactly what the model
+    /// documents for an endpoint whose status is `Updating`
+    /// ([`Endpoint::begin_capacity_update`]).
+    pub pending_capacity_update: Option<CapacityUpdate>,
     pub last_deployment_config: Option<DeploymentConfig>,
     pub deployment_failure: Option<String>,
     pub deployment_artifacts: Vec<DeployedArtifact>,
@@ -147,6 +154,19 @@ impl EndpointUpdate {
     pub fn instance_demand(&self) -> BTreeMap<String, i64> {
         instance_demand(self.variants())
     }
+}
+
+/// The in-place weight and capacity change an `UpdateEndpointWeightsAndCapacities` started
+/// and the clock has not completed yet.
+///
+/// It carries only the clock: the values the request asked for are written onto the
+/// variant summaries' DESIRED members when the change starts, so settling it is a copy of
+/// each variant's desired values onto its current ones and needs nothing of the request
+/// again ([`Endpoint::settle_capacity_update`]).
+#[derive(Debug, Clone, Copy)]
+pub struct CapacityUpdate {
+    pub started_at: SystemTime,
+    pub in_service_at: SystemTime,
 }
 
 /// Which variant properties an update RETAINS from the fleet that is serving, rather than
@@ -717,7 +737,7 @@ impl Endpoint {
             }
             return true;
         }
-        self.settle_update(now)
+        self.settle_update(now) || self.settle_capacity_update(now)
     }
 
     /// The deployment of `config` this endpoint WOULD run, retaining the variant
@@ -812,6 +832,54 @@ impl Endpoint {
         true
     }
 
+    /// Start the in-place weight and capacity change the caller asked for: the endpoint
+    /// goes `Updating` and keeps reporting the values the fleet is serving as its CURRENT
+    /// ones until the change is owed complete, which is [`ENDPOINT_UPDATED_AFTER`] after
+    /// the call that asked for it.
+    ///
+    /// The requested values are written onto the summaries' desired members by the caller
+    /// before this, because which members a request addresses is the request's own
+    /// business; this is the clock that change runs on.
+    pub fn begin_capacity_update(&mut self, now: SystemTime) {
+        self.status = STATUS_UPDATING.to_string();
+        self.last_modified_time = now;
+        self.pending_capacity_update = Some(CapacityUpdate {
+            started_at: now,
+            in_service_at: now + ENDPOINT_UPDATED_AFTER,
+        });
+    }
+
+    /// Materialise the in-place weight and capacity change the clock already owes: every
+    /// variant now serves what it was asked to serve, so its current weight, instance
+    /// count and serverless concurrency become the desired ones.
+    ///
+    /// The same single write a reporting operation may make as [`settle_creating`]: the
+    /// change was due at its stored instant whether or not anybody called, and
+    /// `last_modified_time` moves to that instant rather than to "now", so the value is
+    /// stable across later reads.
+    fn settle_capacity_update(&mut self, now: SystemTime) -> bool {
+        let Some(update) = self
+            .pending_capacity_update
+            .take_if(|update| now >= update.in_service_at)
+        else {
+            return false;
+        };
+        for variant in &mut self.production_variants {
+            if variant.desired_weight.is_some() {
+                variant.current_weight = variant.desired_weight;
+            }
+            if variant.desired_instance_count.is_some() {
+                variant.current_instance_count = variant.desired_instance_count;
+            }
+            if variant.desired_serverless_config.is_some() {
+                variant.current_serverless_config = variant.desired_serverless_config.clone();
+            }
+        }
+        self.status = STATUS_IN_SERVICE.to_string();
+        self.last_modified_time = update.in_service_at;
+        true
+    }
+
     /// How many instances of `instance_type` this endpoint holds: the fleet that is
     /// serving, plus the one a deployment in flight is standing up — SageMaker keeps the
     /// old fleet until the new one is serving, so an endpoint part-way through a
@@ -833,6 +901,52 @@ impl Endpoint {
 /// `Updating` with the old configuration serving, and one that waits observes `InService`
 /// with the new one. The span itself is that one value, so the two cannot drift apart.
 pub const ENDPOINT_UPDATED_AFTER: Duration = ENDPOINT_IN_SERVICE_AFTER;
+
+/// How SageMaker refuses a change to an endpoint that is not serving: the endpoint is
+/// part-way through a change of its own, and another cannot be started over it.
+///
+/// The sentence names the endpoint by the ARN a successful call would have answered with,
+/// as the sibling refusal of an endpoint that already exists does. Stated once here
+/// because every operation that changes a hosted fleet — the configuration deployment and
+/// the in-place weight and capacity change — refuses the same fact, and the two cannot
+/// word it differently.
+#[must_use]
+pub fn cannot_update_in_progress_endpoint(endpoint_arn: &str) -> String {
+    format!("Cannot update in-progress endpoint \"{endpoint_arn}\".")
+}
+
+/// How SageMaker states production variants the endpoint configuration a fleet is serving
+/// does not declare.
+///
+/// EVERY name the request got wrong is reported, in the order the request sent them and
+/// each in double quotes, because this family of requests addresses a LIST of variants and
+/// a client fixes all of them from one refusal. The resource named is the endpoint
+/// CONFIGURATION the endpoint is serving, which is where a variant name is declared — not
+/// the endpoint, which only hosts what that configuration asked for.
+#[must_use]
+pub fn variants_not_in_endpoint_config(variant_names: &[String], config_name: &str) -> String {
+    let names = variant_names
+        .iter()
+        .map(|name| format!("\"{name}\""))
+        .collect::<Vec<String>>()
+        .join(", ");
+    format!(
+        "The variant name(s) {names} is/are not present within endpoint configuration \
+         \"{config_name}\"."
+    )
+}
+
+/// How SageMaker states a production variant the endpoint a request addresses does not
+/// carry: the variant AS THE CALLER NAMED IT, then the endpoint by the ARN that request's
+/// `EndpointName` resolves to in the Region it signed for.
+///
+/// A variant is named relative to the fleet hosting it, so the sentence identifies that
+/// fleet rather than quoting the variant alone. Stated once here so every operation that
+/// resolves a variant reference against a hosted fleet words the same fact the same way.
+#[must_use]
+pub fn production_variant_not_found(variant_name: &str, endpoint_arn: &str) -> String {
+    format!("Could not find production variant \"{variant_name}\" on endpoint \"{endpoint_arn}\".")
+}
 
 /// How long after `CreateInferenceComponent` the clock owes that component the
 /// `Creating` -> `InService` transition, on the same terms as

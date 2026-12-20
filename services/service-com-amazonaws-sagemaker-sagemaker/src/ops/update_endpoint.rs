@@ -196,9 +196,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the ARN a successful call would have answered with, as the sibling refusal of an
         // endpoint that already exists does.
         if endpoint.status != crate::state::STATUS_IN_SERVICE {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Cannot update in-progress endpoint \"{endpoint_arn}\"."
-            )));
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::cannot_update_in_progress_endpoint(&endpoint_arn),
+            ));
         }
 
         // The configuration being deployed has to exist, and it is SNAPSHOTTED into the

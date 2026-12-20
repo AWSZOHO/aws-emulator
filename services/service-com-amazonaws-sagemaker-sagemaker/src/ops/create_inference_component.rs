@@ -289,10 +289,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .any(|variant| variant.variant_name == variant_name)
             {
                 let endpoint_arn = endpoint.arn.clone();
-                return Err(crate::scaffolded::Scaffolded::validation(format!(
-                    "Could not find production variant \"{variant_name}\" on endpoint \
-                     \"{endpoint_arn}\"."
-                )));
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::production_variant_not_found(variant_name, &endpoint_arn),
+                ));
             }
         }
 

@@ -326,6 +326,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // Nothing is being deployed over this endpoint and it was given no
                 // deployment configuration: a create takes none.
                 pending_update: None,
+                // Nor is any weight or capacity of its variants being changed: a create
+                // stands the fleet up with the values its configuration declares.
+                pending_capacity_update: None,
                 last_deployment_config: None,
                 deployment_failure,
                 deployment_artifacts: planned.artifacts,

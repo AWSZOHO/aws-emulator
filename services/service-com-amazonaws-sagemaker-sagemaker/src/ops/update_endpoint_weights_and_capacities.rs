@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateEndpointWeightsAndCapacities
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateEndpointWeightsAndCapacities`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateEndpointWeightsAndCapacities::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Updates the weight and the capacity of the production variants an endpoint is already
+//! serving, IN PLACE: the endpoint keeps the configuration it is serving, and only the
+//! values the request names change.
 //!
 //! ## Shape of an operation
 //!
@@ -144,18 +138,220 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateEndpointWeightsAndCapacities` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateEndpointWeightsAndCapacitiesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateEndpointWeightsAndCapacities"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // Every refusal of the endpoint this call addresses words the same fact the same
+        // way, whichever of the lookups below did not resolve it.
+        let endpoint_missing = || {
+            crate::scaffolded::Scaffolded::validation(crate::state::could_not_find(
+                crate::state::ENDPOINT_KIND_LABEL,
+                &input.endpoint_name,
+            ))
+        };
+
+        // "The name of an existing SageMaker endpoint": the fleet this call changes is
+        // resolved first. A transition the clock already owed it is materialised here —
+        // it was due at its stored instant whether or not anybody called — so a caller
+        // that waited for its last change is not refused for one that has finished.
+        let endpoint = store
+            .endpoints
+            .get_mut(&input.endpoint_name)
+            .ok_or_else(endpoint_missing)?;
+        endpoint.settle_status(now);
+        let endpoint_arn = endpoint.arn.clone();
+
+        // An endpoint that is not serving is part-way through a change of its own, and
+        // another cannot be started over that one.
+        if endpoint.status != crate::state::STATUS_IN_SERVICE {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::cannot_update_in_progress_endpoint(&endpoint_arn),
+            ));
+        }
+
+        // The whole request is resolved against the fleet that is serving BEFORE anything
+        // is written, so a request naming one variant the endpoint does not carry changes
+        // none of the variants it does. "The name of the variant to update": a variant is
+        // declared by the endpoint configuration the fleet is serving, so every name that
+        // configuration does not declare is reported together.
+        let unknown: Vec<String> = input
+            .desired_weights_and_capacities
+            .iter()
+            .map(|desired| desired.variant_name.clone())
+            .filter(|name| {
+                !endpoint
+                    .production_variants
+                    .iter()
+                    .any(|variant| &variant.variant_name == name)
+            })
+            .collect();
+        if !unknown.is_empty() {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::variants_not_in_endpoint_config(&unknown, &endpoint.config_name),
+            ));
+        }
+
+        let mut planned: Vec<PlannedVariant> = Vec::new();
+        for desired in &input.desired_weights_and_capacities {
+            let Some(serving) = endpoint
+                .production_variants
+                .iter()
+                .find(|variant| variant.variant_name == desired.variant_name)
+            else {
+                // Unreachable: every name this request carries resolved above.
+                continue;
+            };
+
+            // `ProductionVariantServerlessUpdateConfig` carries the two CONCURRENCY
+            // members alone, so the memory size the variant was created with is what it
+            // keeps, and a member the request omits keeps the value the variant serves.
+            let serverless_config = match (
+                desired.serverless_update_config.as_ref(),
+                serving.current_serverless_config.as_ref(),
+            ) {
+                (Some(update), Some(current)) => Some(ProductionVariantServerlessConfig {
+                    memory_size_in_mb: current.memory_size_in_mb,
+                    max_concurrency: update.max_concurrency.unwrap_or(current.max_concurrency),
+                    provisioned_concurrency: update
+                        .provisioned_concurrency
+                        .or(current.provisioned_concurrency),
+                }),
+                // Concurrency is what a SERVERLESS variant is sized by; a variant running
+                // on instances has none to update, and `MemorySizeInMB` — a required
+                // member of the configuration it would have to report — is a value this
+                // request does not carry and that variant never had.
+                (Some(_), None) => {
+                    return Err(crate::scaffolded::Scaffolded::validation(format!(
+                        "Cannot apply ServerlessUpdateConfig to variant \"{}\" on endpoint \
+                         \"{endpoint_arn}\": the variant is not configured for serverless \
+                         inference.",
+                        desired.variant_name,
+                    )));
+                }
+                (None, _) => None,
+            };
+
+            // The mirror of the same rule: a serverless variant holds no instances, so
+            // there is no instance count of its to change.
+            if desired.desired_instance_count.is_some()
+                && serving.current_serverless_config.is_some()
+            {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "Cannot apply DesiredInstanceCount to variant \"{}\" on endpoint \
+                     \"{endpoint_arn}\": the variant is configured for serverless inference.",
+                    desired.variant_name,
+                )));
+            }
+
+            planned.push(PlannedVariant {
+                variant_name: desired.variant_name.clone(),
+                weight: desired.desired_weight,
+                instance_count: desired.desired_instance_count,
+                serving_instance_count: serving.current_instance_count.unwrap_or(0),
+                serverless_config,
+            });
+        }
+
+        // What the fleet holds once the requested counts are in place, and how many MORE
+        // instances of each type that takes. The change is in place, so only the growth is
+        // new demand on the account's hosting quota.
+        let mut instance_usage = store
+            .endpoints
+            .get(&input.endpoint_name)
+            .ok_or_else(endpoint_missing)?
+            .instance_usage
+            .clone();
+        let mut growth: ::std::collections::BTreeMap<String, i64> =
+            ::std::collections::BTreeMap::new();
+        for variant in &planned {
+            let Some(count) = variant.instance_count else {
+                continue;
+            };
+            let delta = i64::from(count) - i64::from(variant.serving_instance_count);
+            if delta == 0 {
+                continue;
+            }
+            // The type the fleet runs this variant on, read off the configuration it is
+            // serving: an endpoint's variant summaries carry the counts, not the type.
+            let Some(instance_type) = crate::state::variant_instance_type(
+                &store.endpoints,
+                &store.endpoint_configs,
+                &input.endpoint_name,
+                Some(&variant.variant_name),
+            ) else {
+                continue;
+            };
+            *instance_usage.entry(instance_type.clone()).or_default() += delta;
+            if delta > 0 {
+                *growth.entry(instance_type).or_default() += delta;
+            }
+        }
+
+        // Past a per-instance-type hosting quota the change is refused with the limit
+        // failure this operation models, and nothing is written: the request is evaluated
+        // before anything is stored.
+        if let Some(message) = store.hosting_quota_exceeded(&growth) {
+            return Err(
+                UpdateEndpointWeightsAndCapacitiesErrorModeled::ResourceLimitExceeded(
+                    ResourceLimitExceeded {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let endpoint = store
+            .endpoints
+            .get_mut(&input.endpoint_name)
+            .ok_or_else(endpoint_missing)?;
+        // The requested values become what each named variant is asked to serve. A member
+        // the request omitted for a variant is not a change, so the value that variant
+        // already desires stays — "The requested weight, as specified in the
+        // `UpdateEndpointWeightsAndCapacities` request" is reported per member.
+        for variant in &planned {
+            let Some(summary) = endpoint
+                .production_variants
+                .iter_mut()
+                .find(|summary| summary.variant_name == variant.variant_name)
+            else {
+                continue;
+            };
+            if variant.weight.is_some() {
+                summary.desired_weight = variant.weight;
+            }
+            if variant.instance_count.is_some() {
+                summary.desired_instance_count = variant.instance_count;
+            }
+            if variant.serverless_config.is_some() {
+                summary.desired_serverless_config = variant.serverless_config.clone();
+            }
+        }
+        // The capacity the change asks for is taken from the account's hosting quota as
+        // soon as it is accepted, like the fleet a deployment stands up.
+        endpoint.instance_usage = instance_usage;
+        // "When it receives the request, SageMaker sets the endpoint status to Updating.
+        // After updating the endpoint, it sets the status to InService."
+        endpoint.begin_capacity_update(now);
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &endpoint_arn, ctx);
+        Ok(UpdateEndpointWeightsAndCapacitiesOutput { endpoint_arn })
     }
+}
+
+/// One variant's share of the change, resolved against the fleet that is serving before
+/// anything is written.
+///
+/// `serving_instance_count` is what that variant runs now, which is what the growth the
+/// account's hosting quota is measured against is a delta of.
+struct PlannedVariant {
+    variant_name: String,
+    weight: Option<f32>,
+    instance_count: Option<i32>,
+    serving_instance_count: i32,
+    serverless_config: Option<ProductionVariantServerlessConfig>,
 }
