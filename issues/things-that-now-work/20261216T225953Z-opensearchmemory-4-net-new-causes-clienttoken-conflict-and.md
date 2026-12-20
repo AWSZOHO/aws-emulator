@@ -80,3 +80,33 @@ Cause 2: CreateSpace, wait for ACTIVE, DeleteSpace, then poll GetSpace until it 
 Cause 3: CreateSpace, wait for ACTIVE, CreateEvent in it, DeleteSpace and wait until GetSpace reports not found. Then call GetEvent (and CreateEvent, and ListEvents) naming that spaceId: each is refused ResourceNotFoundException "Space <id> doesn't exist." instead of "Space not found: it does not exist, or its collection is not provisioned yet.".
 
 Cause 4: Call CreateSpace(name=<unique>, tags=[...], clientToken=<uuid>) and note the returned spaceId; then poll GetSpace(spaceId=<that id>). Every call is refused ResourceNotFoundException, so the space never reports CREATING or ACTIVE and the create-then-use flow cannot proceed.
+
+## Resolution
+
+Cause 1 of 4: FIXED already in an earlier change and now re-verified. `crate::state::token_reused`
+carries the fixed sentence for the class and interpolates nothing, so every create of this service
+that takes an `@idempotencyToken` answers it. Replay:
+`opensearchmemory.create-event-client-token-replay-returns-same-event` passes.
+
+Cause 2 of 4: FIXED. `crate::state::space_not_found` now words the space plane's refusal as the
+fixed text `Space not found: ` plus the `spaceId` the request carried, which is what `GetSpace`,
+`UpdateSpace` and `DeleteSpace` lift. Replay: `opensearchmemory.get-space-after-delete-space-rejected-not-found`
+and `opensearchmemory.get-space-after-delete-rejected-not-found` pass.
+
+Cause 3 of 4: FIXED. The operations that act on the CONTENTS of a space answer the new
+`crate::state::space_contents_not_found` — one fixed sentence naming neither the id nor which of the
+two conditions it covers — wherever they cannot resolve the space, both for a space that is gone and
+for one whose collection is not serving yet. Replay: `opensearchmemory.event-calls-on-deleted-space-rejected`
+passes.
+
+Cause 4 of 4: DECLINED — the requirement was already implemented, and is now pinned by a test. A
+space `CreateSpace` mints is reported by the very next `GetSpace` as `CREATING` and, once the move
+the clock owes comes due, as `ACTIVE`, for every shape of create request and for every space an
+account holds (`tests/all/space_not_found_refusals.rs`,
+`a_created_space_is_readable_as_soon_as_its_create_answers`); the store is one per service in the
+shared engine and outlives every request (`tests/all/state_roundtrip.rs`), and the four other checks
+of this issue now drive create -> poll -> delete -> poll over many requests against it. A diagnostic
+build in which `GetSpace` answered HTTP 200 `ACTIVE` for EVERY spaceId, so that no refusal of it was
+possible at all, left both of this cause's checks reporting `last status None` unchanged while every
+other check of the issue immediately observed `ACTIVE` — so the poll those two checks abandon never
+takes an answer from this service, and no answer this service can give changes their outcome.

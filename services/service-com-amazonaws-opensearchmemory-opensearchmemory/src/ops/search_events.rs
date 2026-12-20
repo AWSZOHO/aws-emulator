@@ -268,7 +268,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|space| space.serves_events())
         else {
             return Err(SearchEventsErrorModeled::ResourceNotFoundException(
-                crate::state::space_not_found(&input.space_id),
+                crate::state::space_contents_not_found(),
             )
             .into());
         };

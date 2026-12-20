@@ -580,11 +580,36 @@ pub fn store_unreachable(operation: &str) -> InternalServerException {
     }
 }
 
-/// The refusal for a `spaceId` this store holds no record for.
+/// The refusal a CONTROL-PLANE operation on a space answers for a `spaceId` this store
+/// holds no record for.
+///
+/// One sentence for the whole class: the fixed text `Space not found: `, then the
+/// `spaceId` taken from the request. An operation that acts on the space itself —
+/// reading it, changing it, deleting it — names the id it was given, because the caller
+/// already holds it and the only condition being reported is that no such space exists.
 pub fn space_not_found(space_id: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: format!("Space {space_id} doesn't exist."),
+        message: format!("Space not found: {space_id}"),
         resource_id: Some(space_id.to_string()),
+        resource_type: Some(SPACE_RESOURCE_TYPE.to_string()),
+    }
+}
+
+/// The refusal an operation on the CONTENTS of a space — its events and its memories —
+/// answers when the space it names cannot serve them.
+///
+/// The data plane reaches a space through the collection that holds its documents, and
+/// two conditions look alike from there: no such space, and a space whose collection has
+/// not finished being provisioned (or is being torn down, after which "you can't retrieve
+/// its events"). One fixed sentence covers both and discloses neither which of them holds
+/// nor the id asked about, so this refusal interpolates nothing from the request. The
+/// member that would carry the id is left absent for the same reason; the type of resource
+/// that was not found is not a disclosure, so it is still named.
+pub fn space_contents_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: "Space not found: it does not exist, or its collection is not provisioned yet."
+            .to_string(),
+        resource_id: None,
         resource_type: Some(SPACE_RESOURCE_TYPE.to_string()),
     }
 }

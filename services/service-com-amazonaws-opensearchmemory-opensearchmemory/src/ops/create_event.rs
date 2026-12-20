@@ -231,7 +231,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         match store.spaces.get(&input.space_id) {
             None => {
                 return Err(CreateEventErrorModeled::ResourceNotFoundException(
-                    crate::state::space_not_found(&input.space_id),
+                    crate::state::space_contents_not_found(),
                 )
                 .into())
             }
@@ -279,7 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let Some(space) = store.spaces.get_mut(&input.space_id) else {
             return Err(CreateEventErrorModeled::ResourceNotFoundException(
-                crate::state::space_not_found(&input.space_id),
+                crate::state::space_contents_not_found(),
             )
             .into());
         };
