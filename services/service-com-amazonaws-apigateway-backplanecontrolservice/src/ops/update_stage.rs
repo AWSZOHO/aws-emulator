@@ -379,6 +379,22 @@ fn accepted_access_log_format(format: &str) -> Result<(), String> {
     ::service_common::api_gateway_access_logs::accepted_format(format)
 }
 
+/// How API Gateway refuses an access log `destinationArn` naming a destination records of
+/// this stage could not be delivered to as the member publishes it.
+///
+/// Both the RULE and its sentence are the tree's one statement of them
+/// (`::service_common::api_gateway_access_logs::accepted_destination`): "the Amazon Resource
+/// Name (ARN) of the CloudWatch Logs log group or Kinesis Data Firehose delivery stream to
+/// receive access logs. If you specify a Kinesis Data Firehose delivery stream, the stream
+/// name must begin with `amazon-apigateway-`" (`AccessLogSettings$destinationArn`) — so a
+/// destination naming a delivery stream outside that prefix is refused, whatever else the
+/// patch says, and one naming a log group is left to the rules that are about log groups.
+///
+/// `Err` carries the `BadRequestException` message, and the stage keeps the settings it had.
+fn accepted_access_log_destination(destination_arn: &str) -> Result<(), String> {
+    ::service_common::api_gateway_access_logs::accepted_destination(destination_arn)
+}
+
 /// The sentence API Gateway refuses an `op` a stage supports no path for with.
 ///
 /// The ops a stage takes are `replace` (its single-valued members), `remove` (its optional
@@ -1026,6 +1042,14 @@ fn apply_access_log_patch(entry: &mut StageEntry, patch: &Patch) -> Result<(), P
             // ARN on any member.
             if let Some(arn) = &settings.destination_arn {
                 crate::state::require_arn(arn).map_err(PatchFailure::BadRequest)?;
+                // And the destination has to be one records can be delivered to AS THE
+                // MEMBER PUBLISHES IT: a destination naming a delivery stream names one
+                // whose name is inside the prefix that member states, which is the tree's
+                // one statement of that rule and of the sentence it is refused in
+                // ([`accepted_access_log_destination`]). Decided on the value the patch
+                // CARRIES, before it is applied, so a refused patch leaves the stage with
+                // exactly the settings it had.
+                accepted_access_log_destination(arn).map_err(PatchFailure::BadRequest)?;
             }
         }
         "format" => {

@@ -3,16 +3,21 @@
 //! What a stage LOGS about a request it served: the stage's own access-log record, and the
 //! execution log its method settings turn on.
 //!
-//! Both are CloudWatch Logs deliveries API Gateway makes on the account's behalf, so both
-//! need the same two things to be configured, and neither happens without them:
+//! Both are deliveries API Gateway makes on the account's behalf, so both need the stage's
+//! own configuration, and everything written into the account's own CloudWatch Logs groups
+//! needs the account's role as well:
 //!
 //! * the ACCOUNT's CloudWatch role. `Account$cloudwatchRoleArn` is "the ARN of an Amazon
 //!   CloudWatch role for the current Account", which is the role API Gateway assumes to
 //!   write into the account's log groups: an account that has never had one set gives API
 //!   Gateway nothing to write as, so a stage of it serves its traffic and delivers no
-//!   record at all. That is the whole difference between a stage whose logging is wired and
-//!   one whose account step was skipped, and it is read here rather than at the control
-//!   plane, which accepts a logging configuration whatever the account carries;
+//!   record into a log group at all. That is the whole difference between a stage whose
+//!   logging into a group is wired and one whose account step was skipped, and it is read
+//!   here rather than at the control plane, which accepts a logging configuration whatever
+//!   the account carries. An access-log destination that is NOT a log group of the account's
+//!   — a Kinesis Data Firehose delivery stream — is not written into the account's logs, so
+//!   it is not written under that role and needs none: what API Gateway holds such a
+//!   destination to is the stream's own NAME (`crate::ops::update_stage`);
 //! * the STAGE's own configuration. `Stage$accessLogSettings` carries the
 //!   `destinationArn` a record is written to and the `format` it is rendered by, and
 //!   `Stage$methodSettings` carries the `loggingLevel`/`dataTrace` that turn the EXECUTION
@@ -30,11 +35,14 @@
 //! ways.
 //!
 //! Each stage writes into the destination IT names, so two stages of one api pointed at two
-//! groups never cross: the destination is read off the stage the request reached. The
-//! destination is a log group of the ACCOUNT's — named by whoever configured the stage — so a
-//! stage pointed at a group CloudWatch Logs does not hold delivers nothing and brings no
-//! group into existence; the stage's EXECUTION log group below is the one API Gateway
-//! publishes itself, and that one it provisions.
+//! destinations never cross: the destination is read off the stage the request reached, and
+//! which KIND of destination its `destinationArn` names — a log group or a delivery stream —
+//! decides where the record goes ([`AccessLogTarget`]). A log group is a group of the
+//! ACCOUNT's, named by whoever configured the stage, so a stage pointed at a group CloudWatch
+//! Logs does not hold delivers nothing and brings no group into existence; a delivery stream
+//! receives one record per request, from where the stream's own destination receives it. The
+//! stage's EXECUTION log group below is the one API Gateway publishes itself, and that one it
+//! provisions.
 //!
 //! # The execution log
 //!
@@ -288,20 +296,42 @@ fn log_stream_name(api_id: &str, stage: &str) -> String {
     format!("{day}/[{stage}]{api_id}")
 }
 
-/// What one served request leaves in CloudWatch Logs, read out of the store in ONE pass: the
-/// Region each delivery is made in, and the group, stream and records of each of the two
-/// logs this stage writes.
+/// Where one stage's access-log records go, as its `destinationArn` names it: the two kinds
+/// of destination `AccessLogSettings$destinationArn` publishes, read through the tree's one
+/// reading of that member
+/// ([`::service_common::api_gateway_access_logs::destination_of`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AccessLogTarget {
+    /// A CloudWatch Logs log group of the ACCOUNT's, by its own name: the records are log
+    /// events in it, written as the account's CloudWatch role.
+    Group(String),
+    /// A Kinesis Data Firehose delivery stream, by its own name and the Region its ARN
+    /// addresses it in: each record is one record PUT into that stream, from where the
+    /// stream's own destination receives it.
+    ///
+    /// Writing it is not a write into the account's log groups, so it is not made as the
+    /// account's CloudWatch role and does not wait for one to be configured — which is why
+    /// the stream's own NAME is what API Gateway holds such a destination to
+    /// (`crate::ops::update_stage`).
+    DeliveryStream { region: String, name: String },
+}
+
+/// What one served request leaves in its stage's log destinations, read out of the store in
+/// ONE pass: the Region each delivery is made in, and the destination, stream and records of
+/// each of the two logs this stage writes.
 #[derive(Debug, Default)]
 struct Planned {
     /// The Region the api's own ARN names, which is where its log groups live.
     region: String,
-    /// The ACCOUNT's CloudWatch role, which is the principal API Gateway makes every one of
-    /// these deliveries as — so what that role's policies say about a write decides whether
-    /// it is made at all ([`crate::state::log_delivery_role`]).
-    role_arn: String,
+    /// The ACCOUNT's CloudWatch role, which is the principal API Gateway makes every
+    /// delivery into the account's LOG GROUPS as — so what that role's policies say about a
+    /// write decides whether it is made at all ([`crate::state::log_delivery_role`]) — and
+    /// `None` for an account that carries none, which is an account no such delivery is
+    /// planned for at all.
+    role_arn: Option<String>,
     /// The stage's access-log destination and the record rendered for this request, when
-    /// the stage carries `accessLogSettings` naming a log group and a format.
-    access: Option<(String, String)>,
+    /// the stage carries `accessLogSettings` naming a destination and a format.
+    access: Option<(AccessLogTarget, String)>,
     /// The stage's execution log group and the trace of this request, when the method
     /// settings in force turn execution logging on.
     execution: Option<(String, Vec<String>)>,
@@ -346,33 +376,56 @@ pub(super) async fn delivered<Eng: Send + Sync + 'static>(
     let Some(planned) = planned.filter(|planned| !planned.is_empty()) else {
         return;
     };
-    // Every write below is made AS the account's CloudWatch role, so a write that role's
-    // policies say no about is one API Gateway does not make: the records are lost and the
-    // destination is left exactly as it was, while the request the stage already answered is
-    // untouched. Decided with no guard of this service's store held (the read above has been
-    // released), which is the lock order the decision is taken under.
+    // Every write into the account's own LOG GROUPS is made AS the account's CloudWatch role,
+    // so a write that role's policies say no about is one API Gateway does not make: the
+    // records are lost and the destination is left exactly as it was, while the request the
+    // stage already answered is untouched. Decided with no guard of this service's store held
+    // (the read above has been released), which is the lock order the decision is taken under.
+    // A destination that is no log group of the account's is written to under no such role,
+    // so nothing of it is weighed here.
     let withheld = |group: &str| {
-        crate::state::log_delivery_role::record_delivery_denied(
-            engine,
-            &planned.role_arn,
-            &planned.region,
-            group,
-            &planned.stream,
-        )
-    };
-    if let Some((group, record)) = &planned.access {
-        if !withheld(group) {
-            ::service_common::api_gateway_access_logs::delivered(
-                ctx,
+        planned.role_arn.as_ref().is_some_and(|role_arn| {
+            crate::state::log_delivery_role::record_delivery_denied(
+                engine,
+                role_arn,
                 &planned.region,
                 group,
                 &planned.stream,
-                std::slice::from_ref(record),
             )
-            .await;
+        })
+    };
+    if let Some((target, record)) = &planned.access {
+        match target {
+            AccessLogTarget::Group(group) => {
+                if !withheld(group) {
+                    ::service_common::api_gateway_access_logs::delivered(
+                        ctx,
+                        &planned.region,
+                        group,
+                        &planned.stream,
+                        std::slice::from_ref(record),
+                    )
+                    .await;
+                }
+            }
+            // A delivery stream is not a log group of the account's, so the record is one
+            // record put into that stream rather than a log event written under the
+            // account's CloudWatch role, in the Region the destination's own ARN addresses
+            // the stream in.
+            AccessLogTarget::DeliveryStream { region, name } => {
+                ::service_common::api_gateway_access_logs::delivered_to_delivery_stream(
+                    ctx,
+                    region,
+                    name,
+                    std::slice::from_ref(record),
+                )
+                .await;
+            }
         }
     }
-    if let Some((group, trace)) = &planned.execution {
+    // An execution log is written into the account's log groups and is therefore planned
+    // only for an account that names the role it is written as ([`planned`]).
+    if let (Some(role_arn), Some((group, trace))) = (&planned.role_arn, &planned.execution) {
         // The stage's EXECUTION log group is one API Gateway publishes under its own name
         // ([`execution_log_group`]), so this delivery provisions it — unless the role may not
         // create that group, where the records go only into a group CloudWatch Logs already
@@ -381,7 +434,7 @@ pub(super) async fn delivered<Eng: Send + Sync + 'static>(
         if !withheld(group) {
             let provisions = !crate::state::log_delivery_role::group_creation_denied(
                 engine,
-                &planned.role_arn,
+                role_arn,
                 &planned.region,
                 group,
             );
@@ -412,9 +465,10 @@ pub(super) async fn delivered<Eng: Send + Sync + 'static>(
 /// RELEASED before any delivery is made: a write into another service is a call, and no lock
 /// of this service's is held while another service answers.
 ///
-/// `None` when nothing is logged at all: an account with no CloudWatch role for API Gateway
-/// to write as, a request that reached no stage of an api this service holds, or a stage
-/// carrying neither logging configuration.
+/// `None` when nothing is logged at all: a request that reached no stage of an api this
+/// service holds, a stage carrying neither logging configuration, and — for everything
+/// written into the account's own log groups — an account with no CloudWatch role for API
+/// Gateway to write as.
 fn planned<Eng: Send + Sync + 'static>(
     engine: &Eng,
     req: &RtRequest,
@@ -436,9 +490,12 @@ fn planned<Eng: Send + Sync + 'static>(
     );
     let addressed = addressed.arriving_on(arrival.as_ref());
     let store = state.lock();
-    // The account's CloudWatch role is what API Gateway writes as; see the module docs. It is
-    // carried through to the deliveries, which are the calls it makes as that role.
-    let role_arn = store.account.cloudwatch_role_arn.clone()?;
+    // The account's CloudWatch role is what API Gateway writes into the account's LOG GROUPS
+    // as; see the module docs. It is carried through to those deliveries, which are the calls
+    // it makes as that role. An account carrying none gives it nothing to write as, so no
+    // such delivery is planned at all — while a destination that is not a log group of the
+    // account's is not written under that role and is planned whatever the account carries.
+    let role_arn = store.account.cloudwatch_role_arn.clone();
     let resolved = super::resolve(&store, &addressed)?;
     let api = resolved.api;
     let (stage_name, resource_path) = super::split_stage(resolved.invoke_path)?;
@@ -527,21 +584,50 @@ fn planned<Eng: Send + Sync + 'static>(
     answered_context(&mut context, response, latency);
     integration_context(&mut context, recorded.observed.integration_latency());
 
+    let api_region = api.arn_region().to_string();
     let access = stage
         .access_log_settings
         .as_ref()
         .and_then(|settings| {
             let destination = settings.destination_arn.as_deref()?;
             let format = settings.format.as_deref()?;
-            let group =
-                ::service_common::api_gateway_access_logs::destination_log_group(destination)?;
+            let target = match ::service_common::api_gateway_access_logs::destination_of(
+                destination,
+            )? {
+                // A log group is a group of the ACCOUNT's, written as the account's
+                // CloudWatch role: while the account names none there is nothing to write
+                // as, so the record is not delivered at all.
+                ::service_common::api_gateway_access_logs::AccessLogDestination::LogGroup(
+                    group,
+                ) => {
+                    role_arn.as_ref()?;
+                    AccessLogTarget::Group(group)
+                }
+                // A delivery stream is addressed in the Region its own ARN names, because an
+                // ARN addresses the stream in the Region it was created in; an ARN naming
+                // none leaves the api's own Region, which is where its stage serves.
+                ::service_common::api_gateway_access_logs::AccessLogDestination::DeliveryStream(
+                    name,
+                ) => AccessLogTarget::DeliveryStream {
+                    region: ::service_common::arn::region_of(
+                        destination,
+                        ::service_common::api_gateway_access_logs::DELIVERY_STREAM_ARN_NAMESPACE,
+                    )
+                    .map_or_else(|| api_region.clone(), str::to_string),
+                    name,
+                },
+            };
             Some((
-                group.to_string(),
+                target,
                 ::service_common::api_gateway_access_logs::rendered(format, &context),
             ))
         });
 
-    let execution = super::response_cache::method_settings_in_force(stage, matched_path, verb)
+    // An execution log is written into the account's own log groups, so it too is written
+    // only as the role the account names.
+    let execution = role_arn
+        .as_ref()
+        .and_then(|_| super::response_cache::method_settings_in_force(stage, matched_path, verb))
         .and_then(|settings| {
             let level = Level::of(settings.logging_level.as_deref())?;
             traces(level, status).then_some((level, settings))
@@ -564,7 +650,7 @@ fn planned<Eng: Send + Sync + 'static>(
         });
 
     Some(Planned {
-        region: api.arn_region().to_string(),
+        region: api_region,
         role_arn,
         access,
         execution,

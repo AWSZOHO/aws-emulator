@@ -36,10 +36,15 @@
 //! created and then the event, in the group CloudWatch Logs already holds under that name.
 //! The group itself is NOT created — a destination is a log group of the account's, named by
 //! whoever configured the stage, so a destination naming a group that is not there loses the
-//! record and leaves the account holding no such group. A destination of another kind — a
-//! Kinesis Data Firehose delivery stream — names no log group, so [`destination_log_group`]
-//! resolves none and the caller reports the delivery as one it does not make rather than
-//! writing the record somewhere the client did not ask for.
+//! record and leaves the account holding no such group.
+//!
+//! A destination of the OTHER kind the member documents — "the Amazon Resource Name (ARN) of
+//! the CloudWatch Logs log group or Kinesis Data Firehose delivery stream to receive access
+//! logs" — names a delivery stream rather than a group ([`destination_delivery_stream`]), and
+//! a record is one DATA RECORD put into that stream ([`delivered_to_delivery_stream`]), from
+//! where the stream's own destination receives it. Which kind a `destinationArn` names is read
+//! once, here ([`destination_of`]), so a plane that configures a destination and the delivery
+//! made for it cannot disagree about what was named.
 //!
 //! Delivery is BEST EFFORT, as it is for every vended-logs destination: a group the account
 //! has since deleted, or a write CloudWatch Logs refuses, loses the record and is reported
@@ -69,6 +74,107 @@ pub const UNRESOLVED_VALUE: &str = "-";
 #[must_use]
 pub fn destination_log_group(destination_arn: &str) -> Option<&str> {
     crate::cloudwatch_logs::log_group_of_arn(destination_arn)
+}
+
+/// The ARN namespace of the service that owns delivery streams, as its own model states it
+/// (`awsService.arnNamespace`).
+pub const DELIVERY_STREAM_ARN_NAMESPACE: &str = "firehose";
+
+/// The resource type a delivery stream's ARN names
+/// (`arn:<partition>:firehose:<region>:<account>:deliverystream/<name>`).
+const DELIVERY_STREAM_RESOURCE_TYPE: &str = "deliverystream";
+
+/// The NAME of the delivery stream an `accessLogSettings` `destinationArn` names, or `None`
+/// when it names anything else.
+///
+/// The destination member documents two kinds of destination — "the Amazon Resource Name
+/// (ARN) of the CloudWatch Logs log group or Kinesis Data Firehose delivery stream to receive
+/// access logs" — and this is the reading of the second: the delivery stream the ARN
+/// addresses, named by the resource field of an ARN of the service that owns streams. A
+/// destination of the other kind (a log group) names no stream at all, and neither does a
+/// value that is no ARN.
+#[must_use]
+pub fn destination_delivery_stream(destination_arn: &str) -> Option<&str> {
+    carried_delivery_stream(destination_arn).filter(|name| !name.is_empty())
+}
+
+/// The delivery stream `destination_arn` names AS THE REQUEST SPELLED IT, empty name and all.
+///
+/// What the prefix rule is decided on ([`accepted_destination`]): an ARN of the service that
+/// owns streams, naming a stream resource, names a delivery stream destination whatever that
+/// resource then spells — so a destination naming one by no name at all is a destination of
+/// that kind, held to that kind's rule, rather than a destination of neither kind.
+fn carried_delivery_stream(destination_arn: &str) -> Option<&str> {
+    if !crate::arn::is_resource_arn_of(destination_arn, DELIVERY_STREAM_ARN_NAMESPACE) {
+        return None;
+    }
+    crate::arn::resource_id_of_type(destination_arn, DELIVERY_STREAM_RESOURCE_TYPE)
+}
+
+/// What a stage's access-log `destinationArn` names, whichever of the two kinds of
+/// destination the member documents it carries.
+///
+/// One reading of the destination, so the plane that configures access logging, the plane
+/// that reports it back and the delivery made for each record cannot disagree about what was
+/// named. `None` for a value naming neither — a destination that is no ARN, an ARN of some
+/// other service, one whose log group name is no name CloudWatch Logs can hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccessLogDestination {
+    /// A CloudWatch Logs log group of the account's, by its own name
+    /// ([`destination_log_group`]).
+    LogGroup(String),
+    /// A Kinesis Data Firehose delivery stream, by its own name
+    /// ([`destination_delivery_stream`]).
+    DeliveryStream(String),
+}
+
+/// What `destination_arn` names; see [`AccessLogDestination`].
+#[must_use]
+pub fn destination_of(destination_arn: &str) -> Option<AccessLogDestination> {
+    if let Some(group) = destination_log_group(destination_arn) {
+        return Some(AccessLogDestination::LogGroup(group.to_string()));
+    }
+    destination_delivery_stream(destination_arn)
+        .map(|stream| AccessLogDestination::DeliveryStream(stream.to_string()))
+}
+
+/// The prefix the NAME of a delivery stream a stage's access logs are delivered to has to
+/// begin with: "If you specify a Kinesis Data Firehose delivery stream, the stream name must
+/// begin with `amazon-apigateway-`" (`AccessLogSettings$destinationArn`).
+pub const DELIVERY_STREAM_NAME_PREFIX: &str = "amazon-apigateway-";
+
+/// How API Gateway refuses a destination naming a delivery stream whose name is outside
+/// [`DELIVERY_STREAM_NAME_PREFIX`].
+///
+/// Fixed text stating the rule and the prefix it is about, and then the one variable part:
+/// the RESOURCE the rejected ARN names, between single quotes and written exactly as the
+/// request spelled it (`'deliverystream/<stream name>'`), so the caller can see which of the
+/// streams it named was refused.
+#[must_use]
+pub fn delivery_stream_outside_the_prefix(resource: &str) -> String {
+    format!(
+        "Kinesis Firehose delivery stream name must begin with the characters \
+         '{DELIVERY_STREAM_NAME_PREFIX}': '{resource}'"
+    )
+}
+
+/// `Ok(())`, or the refusal above for a `destinationArn` naming a delivery stream whose name
+/// is outside the published prefix.
+///
+/// The rule is about the second kind of destination alone, so a log group — whatever its name
+/// — and a value naming no destination at all are left to the rules that are about them. A
+/// destination naming a stream by NO name is a destination of this kind all the same, and no
+/// such name begins with the prefix, so it is refused here rather than stored as a destination
+/// no record could reach.
+pub fn accepted_destination(destination_arn: &str) -> Result<(), String> {
+    let Some(stream) = carried_delivery_stream(destination_arn) else {
+        return Ok(());
+    };
+    if stream.starts_with(DELIVERY_STREAM_NAME_PREFIX) {
+        return Ok(());
+    }
+    let resource = crate::arn::resource(destination_arn).unwrap_or(destination_arn);
+    Err(delivery_stream_outside_the_prefix(resource))
 }
 
 /// `format` rendered against `values`, which are keyed by the member path a reference writes
@@ -286,6 +392,34 @@ pub async fn delivered(
         .await
 }
 
+/// Put the access-log `records` on the delivery stream `delivery_stream`.
+///
+/// The OTHER destination a stage's `destinationArn` names ([`destination_delivery_stream`]):
+/// a record is not a log event there but one record of the stream, from where the stream's own
+/// destination receives it, so what a consumer of that stream reads is exactly the line the
+/// stage's format rendered — the same text the log-group destination receives as a log event,
+/// so one format cannot render two records.
+///
+/// The write is the tree's one PUT RECORD of a vended-log delivery
+/// ([`crate::vended_logs::delivered_to_stream`]), so a stage's access log and every other
+/// destination pointed at a stream are put, framed and traced one way: each record is
+/// terminated, which is what lets a consumer of the stream's own destination read them one per
+/// line whatever its buffer put in one object. `region` is the Region the destination's ARN
+/// addresses the stream in.
+///
+/// Delivery is BEST EFFORT, as every vended-logs delivery is: a stream the account has since
+/// deleted, one that is not accepting data, or a put the stream refuses loses the record and is
+/// reported in tracing rather than failing the request the stage already answered. `true` once
+/// the records are in the stream. Call it with NO state guard held — it awaits.
+pub async fn delivered_to_delivery_stream(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    delivery_stream: &str,
+    records: &[String],
+) -> bool {
+    crate::vended_logs::delivered_to_stream(ctx, region, delivery_stream, records).await
+}
+
 /// [`delivered`] for a plane served on a core-owned SOCKET, which holds the in-process
 /// transport itself and no request context (an API Gateway WebSocket api's own endpoint).
 ///
@@ -308,6 +442,180 @@ pub async fn delivered_over(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: a `destinationArn` names one of the two kinds of destination the member
+    /// publishes, and the one that names a DELIVERY STREAM is accepted only while that
+    /// stream's own name begins with the published prefix — refused otherwise in the sentence
+    /// that states the rule and names the rejected ARN's resource.
+    #[test]
+    fn a_delivery_stream_destination_is_accepted_only_inside_the_published_prefix() {
+        /// One row: the destination, what it names, and whether it is accepted.
+        struct Row {
+            case: &'static str,
+            destination: &'static str,
+            names: Option<AccessLogDestination>,
+            accepted: bool,
+        }
+        /// A delivery stream destination of `stream` in the `aws` partition.
+        fn stream(stream: &str) -> AccessLogDestination {
+            AccessLogDestination::DeliveryStream(stream.to_string())
+        }
+        // The rows differ along what the rule generalises over: the KIND of destination the
+        // ARN names, where the published prefix stands in the stream's name (at its start,
+        // in the middle, as the whole name, differing in case), the partition and Region the
+        // ARN addresses the stream in, and values that name no destination at all.
+        let rows: &[Row] = &[
+            Row {
+                case: "a log group, the other kind of destination",
+                destination: "arn:aws:logs:us-east-1:000000000000:log-group:/apigw/access",
+                names: Some(AccessLogDestination::LogGroup("/apigw/access".to_string())),
+                accepted: true,
+            },
+            Row {
+                case: "a log group with everything under it",
+                destination: "arn:aws:logs:us-east-1:000000000000:log-group:/apigw/access:*",
+                names: Some(AccessLogDestination::LogGroup("/apigw/access".to_string())),
+                accepted: true,
+            },
+            Row {
+                case: "a log group whose own name carries the delivery stream prefix",
+                destination:
+                    "arn:aws:logs:us-east-1:000000000000:log-group:amazon-apigateway-access",
+                names: Some(AccessLogDestination::LogGroup(
+                    "amazon-apigateway-access".to_string(),
+                )),
+                accepted: true,
+            },
+            Row {
+                case: "a delivery stream inside the prefix",
+                destination:
+                    "arn:aws:firehose:us-east-1:000000000000:deliverystream/amazon-apigateway-logs",
+                names: Some(stream("amazon-apigateway-logs")),
+                accepted: true,
+            },
+            Row {
+                case: "a delivery stream named exactly the prefix",
+                destination:
+                    "arn:aws:firehose:us-east-1:000000000000:deliverystream/amazon-apigateway-",
+                names: Some(stream("amazon-apigateway-")),
+                accepted: true,
+            },
+            Row {
+                case: "a delivery stream of another partition inside the prefix",
+                destination:
+                    "arn:aws-cn:firehose:cn-north-1:000000000000:deliverystream/amazon-apigateway-cn",
+                names: Some(stream("amazon-apigateway-cn")),
+                accepted: true,
+            },
+            Row {
+                case: "a delivery stream outside the prefix",
+                destination: "arn:aws:firehose:us-east-1:000000000000:deliverystream/orders",
+                names: Some(stream("orders")),
+                accepted: false,
+            },
+            Row {
+                case: "a delivery stream carrying the prefix in the middle of its name",
+                destination:
+                    "arn:aws:firehose:eu-west-1:000000000000:deliverystream/logs-amazon-apigateway-1",
+                names: Some(stream("logs-amazon-apigateway-1")),
+                accepted: false,
+            },
+            Row {
+                case: "a delivery stream whose name differs from the prefix in case",
+                destination:
+                    "arn:aws:firehose:us-west-2:000000000000:deliverystream/AMAZON-APIGATEWAY-logs",
+                names: Some(stream("AMAZON-APIGATEWAY-logs")),
+                accepted: false,
+            },
+            Row {
+                case: "a delivery stream of another partition outside the prefix",
+                destination:
+                    "arn:aws-us-gov:firehose:us-gov-west-1:000000000000:deliverystream/orders",
+                names: Some(stream("orders")),
+                accepted: false,
+            },
+            Row {
+                case: "an ARN of the stream service naming a stream by no name at all",
+                destination: "arn:aws:firehose:us-east-1:000000000000:deliverystream/",
+                names: None,
+                accepted: false,
+            },
+            Row {
+                case: "a value that is no ARN, which names no destination",
+                destination: "/apigw/access",
+                names: None,
+                accepted: true,
+            },
+            Row {
+                case: "an ARN of a third service, which names neither destination",
+                destination: "arn:aws:kinesis:us-east-1:000000000000:stream/orders",
+                names: None,
+                accepted: true,
+            },
+        ];
+        for row in rows {
+            let Row {
+                case,
+                destination,
+                names,
+                accepted,
+            } = row;
+            let got = destination_of(destination);
+            assert_eq!(
+                got, *names,
+                "case {case:?}: expected {destination:?} to name {names:?}, got {got:?}"
+            );
+            let outcome = accepted_destination(destination);
+            assert_eq!(
+                outcome.is_ok(),
+                *accepted,
+                "case {case:?}: expected accepted={accepted} for {destination:?}, got \
+                 {outcome:?}"
+            );
+            if !*accepted {
+                let resource = crate::arn::resource(destination).unwrap_or(destination);
+                let expected = format!(
+                    "Kinesis Firehose delivery stream name must begin with the characters \
+                     'amazon-apigateway-': '{resource}'"
+                );
+                assert_eq!(
+                    outcome,
+                    Err(expected.clone()),
+                    "case {case:?}: expected {expected:?}, got {outcome:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the name a delivery stream destination names is the resource half of its ARN,
+    /// and a destination of any other kind names no stream.
+    #[test]
+    fn the_delivery_stream_a_destination_names_is_the_resource_of_its_arn() {
+        for (case, destination, expected) in [
+            (
+                "a delivery stream",
+                "arn:aws:firehose:eu-west-1:000000000000:deliverystream/amazon-apigateway-logs",
+                Some("amazon-apigateway-logs"),
+            ),
+            (
+                "a stream whose name carries the separators a name may carry",
+                "arn:aws:firehose:eu-west-1:000000000000:deliverystream/amazon-apigateway-a_b.c-1",
+                Some("amazon-apigateway-a_b.c-1"),
+            ),
+            (
+                "a log group, which names no stream",
+                "arn:aws:logs:eu-west-1:000000000000:log-group:/apigw/access",
+                None,
+            ),
+            ("not an ARN at all", "amazon-apigateway-logs", None),
+        ] {
+            let got = destination_delivery_stream(destination);
+            assert_eq!(
+                got, expected,
+                "case {case:?}: expected {expected:?} for {destination:?}, got {got:?}"
+            );
+        }
+    }
 
     /// The values a rendering below resolves against.
     fn values() -> BTreeMap<String, String> {
