@@ -1015,16 +1015,25 @@ impl ComAmazonawsChimesdkmessagingChimemessagingserviceState {
     ///
     /// One function for the whole gate a read passes, because the three ways it can fail
     /// are one refusal: a channel this service cannot resolve ([`Self::resolve_channel`]),
-    /// a PRIVATE channel the caller is not in, and a caller BANNED from it
+    /// a PRIVATE channel the caller holds no role on, and a caller BANNED from it
     /// ([`ChannelRecord::read_refusal`], which words the ban for its reason). Every one of
     /// them is the modelled `ForbiddenException`.
+    ///
+    /// One of the roles that carries the read is held over the APP INSTANCE rather than on
+    /// the channel, so the gate is decided against the family's shared promotion directory
+    /// ([`app_instance_admins`]) as well as against the channel's own records: the caller
+    /// `administrations` records as an administrator of the channel's app instance holds
+    /// the channel-moderator actions over every channel of that instance, the read among
+    /// them ([`ChannelRecord::read_refusal`]).
     pub fn readable_channel(
         &self,
         channel_arn: &str,
         caller: &str,
+        administrations: &::service_common::chime_app_instance_admins::AppInstanceAdminDirectory,
     ) -> Result<&ChannelRecord, &'static str> {
         let channel = self.resolve_channel(channel_arn)?;
-        match channel.read_refusal(caller) {
+        let administers = administrations.administers(&channel.app_instance_arn, caller);
+        match channel.read_refusal(caller, administers) {
             Some(reason) => Err(reason),
             None => Ok(channel),
         }
@@ -1999,9 +2008,20 @@ impl ChannelRecord {
     ///
     /// The model states the rule on `CreateChannelMembership`: a PUBLIC channel's messages
     /// can be listed without a membership, a PRIVATE channel's only by its members. A
-    /// moderator of the channel reads it the way a member does.
-    pub fn readable_by(&self, caller: &str) -> bool {
-        self.privacy != "PRIVATE" || self.is_member(caller) || self.is_moderator(caller)
+    /// moderator of the channel reads it the way a member does, and so does the caller
+    /// `administers` reports as an administrator of this channel's app instance: the
+    /// identity service's `CreateAppInstanceAdmin` states that a promoted identity holds
+    /// the `ChannelModerator` actions across ALL channels of the app instance, and reading
+    /// a channel is one of them. Whether the caller holds that promotion is read from the
+    /// family's shared directory ([`app_instance_admins`]) by the gate the handlers call
+    /// ([`ComAmazonawsChimesdkmessagingChimemessagingserviceState::readable_channel`]) and
+    /// passed in, exactly as the write gates of this record take it
+    /// ([`Self::membership_write_refusal`]); this record keeps no copy of it.
+    pub fn readable_by(&self, caller: &str, administers: bool) -> bool {
+        administers
+            || self.privacy != "PRIVATE"
+            || self.is_member(caller)
+            || self.is_moderator(caller)
     }
 
     /// The `Message` a read of this channel by `caller` is refused with, or `None` when
@@ -2009,13 +2029,22 @@ impl ChannelRecord {
     ///
     /// One function, so every reporting operation on a channel refuses for the same two
     /// reasons and words each one the same way: a member BANNED from the channel is out
-    /// of it altogether, whatever the channel's privacy, and a caller that is not a member
-    /// cannot read a PRIVATE one.
-    pub fn read_refusal(&self, caller: &str) -> Option<&'static str> {
+    /// of it altogether, whatever the channel's privacy, and a caller that holds no role
+    /// carrying the read cannot read a PRIVATE one.
+    ///
+    /// A promotion over the APP INSTANCE is not a record of this channel, so nothing the
+    /// channel holds for the caller withdraws it: an administrator reads the channel even
+    /// where the channel bans it, the same precedence every other action this crate
+    /// reserves to the administrator is decided with (`DeleteChannel`,
+    /// [`Self::membership_write_refusal`]).
+    pub fn read_refusal(&self, caller: &str, administers: bool) -> Option<&'static str> {
+        if administers {
+            return None;
+        }
         if self.is_banned(caller) {
             return Some(BANNED_MESSAGE);
         }
-        (!self.readable_by(caller)).then_some(INSUFFICIENT_ACCESS_MESSAGE)
+        (!self.readable_by(caller, administers)).then_some(INSUFFICIENT_ACCESS_MESSAGE)
     }
 
     /// The `Message` a write of `caller`'s OWN membership of this channel is refused with,
@@ -3129,9 +3158,13 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 /// An `AppInstanceAdmin` is a resource of the Chime SDK Identity service, which records
 /// every promotion in ONE directory under one shared type
 /// ([`::service_common::chime_app_instance_admins::AppInstanceAdminDirectory`]); this
-/// service READS it, because the model reserves two of its actions for an administrator
-/// of the app instance — listing an account's PRIVATE channels (`ListChannels`) and
-/// deleting a channel message (`DeleteChannelMessage`). The engine keys state by TYPE, so
+/// service READS it, because the model reserves actions of its own for an administrator
+/// of the app instance — listing an account's PRIVATE channels (`ListChannels`), deleting
+/// a channel message (`DeleteChannelMessage`) and, since a promoted identity holds the
+/// `ChannelModerator` actions across every channel of the instance
+/// (`CreateAppInstanceAdmin`), everything those actions carry over the instance's channels:
+/// configuring one, adding members to it and READING it
+/// ([`ComAmazonawsChimesdkmessagingChimemessagingserviceState::readable_channel`]). The engine keys state by TYPE, so
 /// a copy of its own inside
 /// [`ComAmazonawsChimesdkmessagingChimemessagingserviceState`] would never see what the
 /// identity service wrote.

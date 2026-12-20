@@ -183,16 +183,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(input_arn_refused(refusal));
         }
 
+        // Reading the channel is one of the `ChannelModerator` actions an administrator of
+        // the channel's app instance holds over every channel of that instance, so the gate
+        // below weighs that role too. An `AppInstanceAdmin` is the Chime SDK Identity
+        // service's resource, so the role is read from the family's shared directory rather
+        // than from a copy of this service's own. Resolved before the store is locked, so
+        // the lock order (this service's store first, the shared directory second) cannot
+        // invert.
+        let admin_directory = crate::state::app_instance_admins(&*self.engine).ok_or_else(|| {
+            DescribeChannelMembershipForAppInstanceUserErrorModeled::ServiceFailureException(
+                ServiceFailureException {
+                    code: Some("ServiceFailure".to_string()),
+                    message: Some("the AppInstanceAdmin directory is unavailable".to_string()),
+                },
+            )
+        })?;
+
         let store = state.lock();
         // One gate: a channel ARN this service cannot resolve, a PRIVATE channel the
-        // caller is not in and a caller BANNED from it are all the modelled
+        // caller neither belongs to nor administers the app instance of, and a caller
+        // BANNED from it are all the modelled
         // `ForbiddenException`. The read is scoped to the CHANNEL the request addresses
         // and the model documents no administrator-only rule for it — unlike the listing
         // of every channel an identity is a part of, which states one — so a caller that
         // may read the channel may read the membership any identity holds on it, exactly
         // as `DescribeChannelMembership` reports it.
         let channel = store
-            .readable_channel(&input.channel_arn, &input.chime_bearer)
+            .readable_channel(
+                &input.channel_arn,
+                &input.chime_bearer,
+                // LOCK ORDER: the channel store first, the shared admin directory second
+                // ([`crate::state::app_instance_admins`]).
+                &admin_directory.lock(),
+            )
             .map_err(forbidden)?;
         // The membership is what this read resolves, so a membership the resolved channel
         // does not hold is refused as forbidden rather than reported as absent: the

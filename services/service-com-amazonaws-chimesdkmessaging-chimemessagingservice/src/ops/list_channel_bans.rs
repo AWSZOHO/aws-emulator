@@ -197,14 +197,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(input_arn_refused(refusal));
         }
 
+        // Reading the channel is one of the `ChannelModerator` actions an administrator of
+        // the channel's app instance holds over every channel of that instance, so the gate
+        // below weighs that role too. An `AppInstanceAdmin` is the Chime SDK Identity
+        // service's resource, so the role is read from the family's shared directory rather
+        // than from a copy of this service's own. Resolved before the store is locked, so
+        // the lock order (this service's store first, the shared directory second) cannot
+        // invert.
+        let admin_directory = crate::state::app_instance_admins(&*self.engine).ok_or_else(|| {
+            ListChannelBansErrorModeled::ServiceFailureException(ServiceFailureException {
+                code: Some("ServiceFailure".to_string()),
+                message: Some("the AppInstanceAdmin directory is unavailable".to_string()),
+            })
+        })?;
+
         let store = state.lock();
         let token_key = store.page_token_key();
         // One gate: a channel ARN this service cannot resolve, a PRIVATE channel the
-        // caller is not in and a caller BANNED from it are all the modelled
+        // caller neither belongs to nor administers the app instance of, and a caller
+        // BANNED from it are all the modelled
         // `ForbiddenException` — the only terminal client error this operation declares
         // for a channel it will not list.
         let channel = store
-            .readable_channel(&input.channel_arn, &input.chime_bearer)
+            .readable_channel(
+                &input.channel_arn,
+                &input.chime_bearer,
+                // LOCK ORDER: the channel store first, the shared admin directory second
+                // ([`crate::state::app_instance_admins`]).
+                &admin_directory.lock(),
+            )
             .map_err(forbidden)?;
 
         // One stable ordered view: the member ARN is unique per ban, so successive pages
