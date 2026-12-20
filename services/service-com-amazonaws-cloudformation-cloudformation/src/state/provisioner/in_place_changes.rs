@@ -191,6 +191,17 @@ impl Provisioner {
                 .await
                 .map(Some)
             }
+            // `UpdateScalingPlan` takes a scaling plan's name and version together with the two
+            // members a declaration states, so a changed declaration of one reaches AWS Auto
+            // Scaling as a change to the SAME plan — which keeps the identity the stack
+            // published and the policies already installed against it.
+            Self::AutoScalingPlansScalingPlan => {
+                autoscaling_plans::update_autoscaling_plans_scaling_plan(
+                    ctx, region, resource, declared,
+                )
+                .await
+                .map(Some)
+            }
             // `UpdateGroup` "updates any of the properties for precedence, IAM role, or
             // description" of a group the pool already holds, so a changed declaration of
             // those reaches Amazon Cognito through it — while the two members that make the

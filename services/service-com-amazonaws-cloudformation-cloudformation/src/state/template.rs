@@ -3311,6 +3311,10 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // service minted for it — which is also what its `Ref` returns — beside the account that
     // owns it and the version it is held at.
     crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN,
+    // The AWS Auto Scaling SCALING PLAN, publishing the ARN built around the name it was created
+    // under — which is also what its `Ref` returns — beside that name and the version that
+    // service assigned it.
+    crate::state::provisioner::autoscaling_plans::AUTOSCALING_PLANS_SCALING_PLAN,
     APIGATEWAY_ACCOUNT,
     APIGATEWAY_API_KEY,
     APIGATEWAY_AUTHORIZER,

@@ -491,6 +491,11 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::AutoScaling::ScalingPolicy",
     "AWS::AutoScaling::ScheduledAction",
     "AWS::AutoScaling::WarmPool",
+    // AWS Auto Scaling. The SCALING PLAN is the predictive and dynamic scaling configuration
+    // that service holds for an application source, created in it by its own
+    // `CreateScalingPlan` (`super::provisioner::autoscaling_plans`) — the only way to bind a
+    // plan to a stack, which `ApplicationSource$CloudFormationStackARN` names.
+    crate::state::provisioner::autoscaling_plans::AUTOSCALING_PLANS_SCALING_PLAN,
     // AWS Backup
     "AWS::Backup::BackupPlan",
     "AWS::Backup::BackupSelection",

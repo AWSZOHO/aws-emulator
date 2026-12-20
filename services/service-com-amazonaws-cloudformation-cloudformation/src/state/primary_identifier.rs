@@ -499,6 +499,14 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN => {
             crate::state::provisioner::arc_region_switch_plans::PLAN_ARN_ATTRIBUTE
         }
+        // An AWS Auto Scaling scaling plan, identified by the plan's ARN ("Ref returns the
+        // scaling plan ARN") — built around the name the plan was created under, which is the
+        // `ScalingPlanName` every call of that service on a plan takes. The type publishes no
+        // name PROPERTY a declaration could state, so the identity is this published return
+        // value rather than a property of the declaration.
+        crate::state::provisioner::autoscaling_plans::AUTOSCALING_PLANS_SCALING_PLAN => {
+            crate::state::provisioner::autoscaling_plans::SCALING_PLAN_ARN_ATTRIBUTE
+        }
         // An Amazon AppIntegrations data integration, identified by the `Id` that service
         // minted for it ("Ref returns the DataIntegration Id") — one of the two forms the
         // `Identifier` of every later call on the integration takes, the ARN built around it

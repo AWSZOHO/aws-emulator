@@ -870,6 +870,13 @@ impl Provisioner {
                 )
                 .await
             }
+            // `AWS::AutoScalingPlans::ScalingPlan` publishes no `Tags` property: a scaling plan
+            // is no taggable resource of AWS Auto Scaling, so there is no call a propagated tag
+            // could travel on and none is propagated to it.
+            Self::AutoScalingPlansScalingPlan => {
+                autoscaling_plans::create_autoscaling_plans_scaling_plan(ctx, region, resource)
+                    .await
+            }
             // `AWS::SSM::Document` publishes `Tags` as the `[{Key, Value}]` list most types
             // do, which is the shape `CreateDocument`'s own `Tags` member takes, so a
             // document a stack creates carries the tags CloudFormation gives it beside the

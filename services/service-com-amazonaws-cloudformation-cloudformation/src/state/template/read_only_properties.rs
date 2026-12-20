@@ -55,6 +55,16 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
         resource_type: crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN,
         read_only: crate::state::provisioner::arc_region_switch_plans::PLAN_ATTRIBUTES,
     },
+    // `AWS::AutoScalingPlans::ScalingPlan`: the plan's ARN, the name it was created under and the
+    // version AWS Auto Scaling assigned it. The type's own properties are the application source
+    // it covers and its scaling instructions — `CreateScalingPlan`'s name member is
+    // CloudFormation's to decide and its version is that service's to assign, and no call of that
+    // service carries an ARN at all — so none of the three is an input any handler of the type
+    // takes.
+    ReadOnlyProperties {
+        resource_type: crate::state::provisioner::autoscaling_plans::AUTOSCALING_PLANS_SCALING_PLAN,
+        read_only: crate::state::provisioner::autoscaling_plans::SCALING_PLAN_ATTRIBUTES,
+    },
     // `AWS::ApplicationInsights::Application`: the `ApplicationARN` Application Insights
     // addresses the application by, which that service builds from the resource group the
     // application monitors and no member of `CreateApplication` accepts.

@@ -1418,6 +1418,18 @@ pub(super) enum Provisioner {
     /// `template::identity_is_service_assigned` names the type and the create replaces the
     /// stand-in the naming rules computed ([`arc_region_switch_plans`]).
     ArcRegionSwitchPlan,
+    /// `AWS::AutoScalingPlans::ScalingPlan`: the scaling plan AWS Auto Scaling holds, which
+    /// `CreateScalingPlan` makes, `UpdateScalingPlan` rewrites and `DeleteScalingPlan` removes.
+    ///
+    /// The plan's NAME is the handle every call of that service on it takes, and no property of
+    /// the type states one, so the naming rules generate it; the resource's IDENTITY is the ARN
+    /// built around that name, which is what its `Ref` returns and what its own `ScalingPlanArn`
+    /// attribute carries. The VERSION that service assigns is the other half of that handle, so
+    /// it is read off the create's own answer and published as the resource's own attribute. A
+    /// stack that reports the resource created is one whose plan that service really holds under
+    /// that name, with the target tracking scaling policies its instructions asked for installed
+    /// ([`autoscaling_plans`]).
+    AutoScalingPlansScalingPlan,
     /// `AWS::SSM::Document`: a document of AWS Systems Manager — a command document, a
     /// runbook, a session document — which `CreateDocument` creates under the name the stack
     /// decided, `UpdateDocument` adds a new version to and `DeleteDocument` removes.
@@ -3072,6 +3084,11 @@ pub(in crate::state) mod arc_zonal_shift;
 /// return-value catalogue, the primary-identifier reading and the replacement rules each key
 /// their entries by.
 pub(in crate::state) mod arc_region_switch_plans;
+/// The AWS Auto Scaling SCALING PLAN arm: the plan an `AWS::AutoScalingPlans::ScalingPlan`
+/// declares, beside the type's own name and the attributes it publishes — which the registry of
+/// recognised types, the return-value catalogue and the primary-identifier reading each key
+/// their entries by.
+pub(in crate::state) mod autoscaling_plans;
 /// The AWS Systems Manager DOCUMENT arms: visible to the rest of this service's state because
 /// the type's own NAME lives here, beside the arms that provision it.
 pub(in crate::state) mod ssm_documents;

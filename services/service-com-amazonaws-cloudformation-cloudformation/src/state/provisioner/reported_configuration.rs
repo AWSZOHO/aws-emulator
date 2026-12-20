@@ -611,6 +611,16 @@ impl Provisioner {
                 )
                 .await
             }
+            // That service's own read of the scaling plan the stack created, by the name the
+            // resource's identity carries.
+            Self::AutoScalingPlansScalingPlan => {
+                autoscaling_plans::describe_autoscaling_plans_scaling_plan(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                )
+                .await
+            }
             // Systems Manager's own read of the document the stack created, by the name it was
             // created under.
             Self::SsmDocument => {

@@ -670,6 +670,14 @@ impl Provisioner {
                 )
                 .await
             }
+            // A scaling plan is removed by the NAME it was created under together with the
+            // VERSION AWS Auto Scaling assigned it, which `DeleteScalingPlan` takes: the name is
+            // the segment the resource's identity carries and the version only the record does, so
+            // the delete takes the record.
+            Self::AutoScalingPlansScalingPlan => {
+                autoscaling_plans::delete_autoscaling_plans_scaling_plan(ctx, region, resource)
+                    .await
+            }
             Self::StepFunctionsActivity => {
                 delete_activity(ctx, region, physical_resource_id).await
             }

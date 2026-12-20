@@ -241,6 +241,24 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // signing name is that service's (the group and its scaling policy,
     // [`provisioner::compute_fleet`] and [`provisioner::auto_scaling_policies`]).
     ("autoscaling", "AutoScaling", SdkDiagnostic::Attempts),
+    // AWS Auto Scaling's SDK names it `AutoScalingPlans` — that model's own
+    // `awsService.cloudFormationName`, which is its `sdkId` (`Auto Scaling Plans`,
+    // `smithy_query(query="service_info")` on that service's model) with the spaces closed up,
+    // exactly as Amazon EC2 Auto Scaling's above is, so the name is neither its signing name
+    // (`autoscaling-plans`) nor that name initial-capped. The shape is the ATTEMPT-counting one,
+    // as the recorded `ResourceStatusReason` of an `AWS::AutoScalingPlans::ScalingPlan` whose
+    // instruction states a maximum capacity below its minimum carries it (in the behavioral
+    // corpus `simparity-behavioral-aws-v1`, check
+    // `autoscaling-plans__cloudformation.deploy-scaling-plan-max-below-min-capacity-rejected`,
+    // whose reason reads `Resource handler returned message: "<the service's sentence> (Service:
+    // AutoScalingPlans, Status Code: 400, Request ID: …) (SDK Attempt Count: …)" (RequestToken:
+    // …, HandlerErrorCode: InvalidRequest)`). The one resource type this emulator provisions
+    // over this signing name is that service's ([`provisioner::autoscaling_plans`]).
+    (
+        crate::state::provisioner::autoscaling_plans::AUTOSCALING_PLANS_SIGNING_NAME,
+        "AutoScalingPlans",
+        SdkDiagnostic::Attempts,
+    ),
     // AWS Backup's SDK names it `Backup` — that model's own `sdkId`, which is also the
     // `cloudFormationName` the type names of its resources carry
     // (`smithy_query(query="service_info")` on that service's model: `sdkId: "Backup"`,

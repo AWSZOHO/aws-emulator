@@ -654,6 +654,13 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN => {
             crate::state::provisioner::arc_region_switch_plans::PLAN_ATTRIBUTES
         }
+        // An AWS Auto Scaling SCALING PLAN publishes the ARN built around the name it was created
+        // under — the string its `Ref` returns as well — beside that name and the VERSION that
+        // service assigned it, the two members of the `ScalingPlan` record its own read answers
+        // ([`crate::state::provisioner::autoscaling_plans`]).
+        crate::state::provisioner::autoscaling_plans::AUTOSCALING_PLANS_SCALING_PLAN => {
+            crate::state::provisioner::autoscaling_plans::SCALING_PLAN_ATTRIBUTES
+        }
         // An Application Signals service level objective publishes the ARN these naming rules
         // compute from its name beside the four read-only values that service decides; a
         // GROUPING CONFIGURATION publishes the one instant its put recorded; and an

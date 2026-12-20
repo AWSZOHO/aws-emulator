@@ -754,6 +754,19 @@ impl Provisioner {
                 ))
                 .await
             }
+            // `CreateScalingPlan` leaves the plan in `CreationInProgress` — "the scaling plan is
+            // being created" — in which AWS Auto Scaling has not yet installed the target
+            // tracking scaling policies the instructions ask for, so the resource's creation is
+            // finished once that service reports the plan active
+            // ([`super::autoscaling_plans`]).
+            Self::AutoScalingPlansScalingPlan => {
+                Box::pin(autoscaling_plans::autoscaling_plans_scaling_plan_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             _ => Ok(Readiness::Ready),
         }
     }

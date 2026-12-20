@@ -812,6 +812,14 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         crate::state::provisioner::appintegrations_resources::APPINTEGRATIONS_EVENT_INTEGRATION => {
             rules(255, Characters::AsGenerated)
         }
+        // AWS Auto Scaling `CreateScalingPlan.ScalingPlanName`: `ScalingPlanName`,
+        // `@length(min: 1, max: 128)` with pattern `^[\p{Print}&&[^|:/]]+$` (that service's own
+        // Smithy model) — "names cannot contain vertical bars, colons, or forward slashes", none
+        // of which a generated name carries, so it is already inside the set but may be longer
+        // than the bound.
+        crate::state::provisioner::autoscaling_plans::AUTOSCALING_PLANS_SCALING_PLAN => {
+            rules(128, Characters::AsGenerated)
+        }
         _ => None,
     }
 }

@@ -16,6 +16,9 @@ use appintegrations::*;
 /// their own for the same reason.
 mod agent_registry;
 use agent_registry::*;
+/// The AWS CodeBuild and AWS CodePipeline rows, carried in a file of their own for the same
+/// reason.
+mod developer_tools;
 
 // The four Clean Rooms COLLABORATION-CONTENT type names, under a short alias: the rows they
 // take live in a file of their own beside this one ([`super::cleanrooms_tables`]), whose own
@@ -60,65 +63,15 @@ pub(crate) fn return_values(
     let properties = &declared.properties;
     let mut attributes = BTreeMap::new();
     match resource_type {
-        // "Ref returns the report group name"; Fn::GetAtt: Arn. This is the type
-        // `super::provisioning` creates in CodeBuild itself, which then answers with the
-        // report group's own ARN — the same ARN this computes, since both are built from
-        // the one account id this emulator mints and the group's name, which is how
-        // CodeBuild keys a report group (`report_group_arn` in its own state module).
+        // The AWS CodeBuild and AWS CodePipeline rows — the report group, the project, the
+        // pipeline and the webhook on one — each carried beside the rest of that family's naming
+        // ([`developer_tools`]) rather than inline here.
         CODEBUILD_REPORT_GROUP => {
-            attributes.insert(
-                "Arn".to_string(),
-                ::emulator_server::emulator_arn(
-                    CODEBUILD_ARN_NAMESPACE,
-                    region,
-                    &format!("report-group/{name}"),
-                ),
-            );
-            (name.to_string(), attributes)
+            developer_tools::report_group_return_values(region, name, attributes)
         }
-        // "Ref returns the project name"; Fn::GetAtt: Arn. The same position the report
-        // group above is in: `super::provisioning` creates the project in CodeBuild, which
-        // answers with the project's own ARN — the same ARN this computes, since both are
-        // built from the one account id this emulator mints and the project's name, which
-        // is how CodeBuild keys a project (`project_arn` in its own state module).
-        CODEBUILD_PROJECT => {
-            attributes.insert(
-                "Arn".to_string(),
-                ::emulator_server::emulator_arn(
-                    CODEBUILD_ARN_NAMESPACE,
-                    region,
-                    &format!("project/{name}"),
-                ),
-            );
-            (name.to_string(), attributes)
-        }
-        // "Ref returns the pipeline name"; Fn::GetAtt: Arn, Version. This is the type
-        // `super::provisioning` creates in CodePipeline itself, which keys a pipeline by
-        // that name — so the ARN computed here is the one that service mints
-        // (`pipeline_arn` in its own state module): the bare pipeline name as the ARN's
-        // resource path, under the one account id this emulator mints. The VERSION is
-        // CodePipeline's to allocate, so what this gives the resource is the version a
-        // created pipeline carries ([`CODEPIPELINE_FIRST_PIPELINE_VERSION`]) and the create
-        // reports the version that service really answered.
-        CODEPIPELINE_PIPELINE => {
-            attributes.insert(
-                "Arn".to_string(),
-                ::emulator_server::emulator_arn(CODEPIPELINE_ARN_NAMESPACE, region, name),
-            );
-            attributes.insert(
-                "Version".to_string(),
-                CODEPIPELINE_FIRST_PIPELINE_VERSION.to_string(),
-            );
-            (name.to_string(), attributes)
-        }
-        // "Ref returns the webhook name"; Fn::GetAtt: Url. The URL is the one CodePipeline
-        // generates for the webhook, carrying a token minted in that service's own store, so
-        // it stands in until `PutWebhook` has reported it and
-        // `super::super::provisioning` re-points it at what that service answered.
-        CODEPIPELINE_WEBHOOK => {
-            attributes.insert("Url".to_string(), service_assigned_document(name, "Url"));
-            (name.to_string(), attributes)
-        }
+        CODEBUILD_PROJECT => developer_tools::project_return_values(region, name, attributes),
+        CODEPIPELINE_PIPELINE => developer_tools::pipeline_return_values(region, name, attributes),
+        CODEPIPELINE_WEBHOOK => developer_tools::webhook_return_values(name, attributes),
         // "Ref returns the topic ARN"; Fn::GetAtt: TopicArn, TopicName. This is the type
         // `super::provisioning` creates in Amazon SNS itself, which then answers with the
         // topic's own ARN — the same ARN this computes, since both are built from the one
@@ -3879,6 +3832,11 @@ pub(crate) fn return_values(
         // its own naming ([`arc_region_switch`]) rather than inline here.
         crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN => {
             arc_region_switch::plan_return_values(name, attributes)
+        }
+        // AWS Auto Scaling's own control plane: the SCALING PLAN an
+        // `AWS::AutoScalingPlans::ScalingPlan` declares ([`autoscaling_plans`]).
+        crate::state::provisioner::autoscaling_plans::AUTOSCALING_PLANS_SCALING_PLAN => {
+            autoscaling_plans::scaling_plan_return_values(region, name, attributes)
         }
 
         // Amazon Redshift Serverless' own control plane: the namespace an

@@ -208,6 +208,11 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         // The Amazon Application Recovery Controller REGION SWITCH plan, created in that
         // service itself ([`arc_region_switch_plans`]).
         arc_region_switch_plans::ARC_REGION_SWITCH_PLAN => Some(Provisioner::ArcRegionSwitchPlan),
+        // The AWS Auto Scaling SCALING PLAN, created in that service itself
+        // ([`autoscaling_plans`]).
+        autoscaling_plans::AUTOSCALING_PLANS_SCALING_PLAN => {
+            Some(Provisioner::AutoScalingPlansScalingPlan)
+        }
         STEP_FUNCTIONS_ACTIVITY => Some(Provisioner::StepFunctionsActivity),
         SCHEDULER_SCHEDULE_GROUP => Some(Provisioner::SchedulerScheduleGroup),
         SCHEDULER_SCHEDULE => Some(Provisioner::SchedulerSchedule),
