@@ -23,6 +23,20 @@ use crate::ops::types::{
     GetAgentUpgradeSettingsOutput, GetApplianceOutput,
 };
 
+/// The IMAGE an appliance is deployed from, which `CreateAppliance` reports.
+mod appliance_image;
+/// The IAM role an appliance runs as, judged against this account's IAM records.
+mod appliance_role;
+/// What a `ClientToken` names, and what a repeat under one is answered with.
+mod create_idempotency;
+/// The `AwsTagMap` constraints no boundary walk applies.
+mod tag_constraints;
+
+pub use appliance_image::*;
+pub use appliance_role::*;
+pub use create_idempotency::*;
+pub use tag_constraints::*;
+
 /// The ARN namespace (and SigV4 signing name) of this service, as the model's
 /// `arnNamespace` / `sigv4Name` gives it.
 pub const ARN_NAMESPACE: &str = "backup-external";
@@ -131,10 +145,12 @@ pub struct ComAmazonawsBackupexternalBackupexternalState {
     /// The appliance ARNs in CREATION order, which is the order a listing reports them in
     /// and the order a `NextToken` resumes a page of.
     pub order: Vec<String>,
-    /// `ClientToken` -> appliance ARN, so a repeat of an `@idempotent` `CreateAppliance`
-    /// under one `@idempotencyToken` answers with the appliance the first call minted
-    /// rather than minting a second one. Scoped by region, like the appliance itself.
-    pub create_tokens: BTreeMap<String, String>,
+    /// `ClientToken` -> what that token already answered, so a repeat of an `@idempotent`
+    /// `CreateAppliance` under one `@idempotencyToken` answers with the appliance the first
+    /// call minted rather than minting a second one, and the same token presented with OTHER
+    /// parameters is refused rather than answered with that appliance
+    /// ([`CreateTokenRecord`]). Scoped by region, like the appliance itself.
+    pub create_tokens: BTreeMap<String, CreateTokenRecord>,
     /// The secret THIS store's pagination tokens are authenticated under, so a `NextToken`
     /// this service never issued names no page.
     pub page_token_key: PageTokenKey,
@@ -254,7 +270,7 @@ pub fn page_size(max_results: Option<i32>) -> usize {
 /// One record holds what every form of the modelled shape carries: the two members
 /// `ApplianceNetworkConfigurationForCreate` makes `@required` plus the four an update may
 /// change, so a create, a read and an update all speak about one stored configuration.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApplianceNetworkConfig {
     /// `SubnetGateway`, `@required` on create and on the read.
     pub subnet_gateway: String,
@@ -438,6 +454,10 @@ pub struct Appliance {
     pub node_fault_tolerance: i32,
     /// `NetworkConfiguration`, in the one stored form every operation speaks about.
     pub network_configuration: ApplianceNetworkConfig,
+    /// The IMAGE the appliance is deployed from, as its `EnvironmentType` decided at create
+    /// ([`ApplianceImage`]) — the one `CreateAppliance` reports and a repeat of that create
+    /// under one `ClientToken` reports again.
+    pub image: ApplianceImage,
     /// `ApplianceManagementStatus`.
     pub management_status: String,
     /// `ApplianceOperationMode`.
@@ -485,6 +505,7 @@ impl Appliance {
         iam_role_arn: String,
         node_fault_tolerance: i32,
         network_configuration: ApplianceNetworkConfig,
+        image: ApplianceImage,
         activation_token: String,
         tags: BTreeMap<String, String>,
         now: Instant,
@@ -497,6 +518,7 @@ impl Appliance {
             iam_role_arn,
             node_fault_tolerance,
             network_configuration,
+            image,
             management_status: STATUS_PENDING.to_string(),
             operation_mode: MODE_PENDING.to_string(),
             pending: Some(PendingTransition::due_after_span(
@@ -743,11 +765,29 @@ impl ComAmazonawsBackupexternalBackupexternalState {
         self.appliances.get_mut(arn)
     }
 
-    /// The appliance a `ClientToken` presented in `region` has already minted, if any.
+    /// What a `ClientToken` presented in `region` with the parameters `fingerprint` describes
+    /// resolves to: an unused token, a repeat of the request the token already answered, or a
+    /// reuse of that token with OTHER parameters ([`ClientTokenAnswer`]).
     #[must_use]
-    pub fn appliance_for_client_token(&self, region: &str, client_token: &str) -> Option<&Appliance> {
-        let arn = self.create_tokens.get(&client_token_key(region, client_token))?;
-        self.appliances.get(arn)
+    pub fn appliance_for_client_token(
+        &self,
+        region: &str,
+        client_token: &str,
+        fingerprint: &CreateRequestFingerprint,
+    ) -> ClientTokenAnswer<'_> {
+        let Some(held) = self.create_tokens.get(&client_token_key(region, client_token)) else {
+            return ClientTokenAnswer::Unused;
+        };
+        if &held.fingerprint != fingerprint {
+            return ClientTokenAnswer::Reused;
+        }
+        match self.appliances.get(&held.appliance_arn) {
+            Some(appliance) => ClientTokenAnswer::Replay(appliance),
+            // A token is released with the appliance it names ([`Self::insert`]), so a token
+            // naming an appliance this store no longer holds cannot arise; it names nothing
+            // to answer with, so the create mints one.
+            None => ClientTokenAnswer::Unused,
+        }
     }
 
     /// How many stored appliances hold capacity: every one that is not `DELETED`.
@@ -763,20 +803,31 @@ impl ComAmazonawsBackupexternalBackupexternalState {
             .count()
     }
 
-    /// Store `appliance` as the newest one, holding `client_token` against it when the
-    /// create carried one.
+    /// Store `appliance` as the newest one, holding `client_token` against it — together with
+    /// the parameters that create asked for — when the create carried one.
     ///
     /// The OLDEST deleted appliances are released while the store would otherwise hold
     /// more than [`MAX_STORED_APPLIANCES`], and a `ClientToken` naming a released
     /// appliance goes with it: a token that answered with an ARN must never answer with
     /// one no read resolves. An appliance that is still live is never released, so a
     /// caller cannot lose one by creating others.
-    pub fn insert(&mut self, appliance: Appliance, region: &str, client_token: Option<String>) {
+    pub fn insert(
+        &mut self,
+        appliance: Appliance,
+        region: &str,
+        client_token: Option<(String, CreateRequestFingerprint)>,
+    ) {
         let arn = appliance.arn.clone();
         self.order.push(arn.clone());
         self.appliances.insert(arn.clone(), appliance);
-        if let Some(token) = client_token {
-            self.create_tokens.insert(client_token_key(region, &token), arn);
+        if let Some((token, fingerprint)) = client_token {
+            self.create_tokens.insert(
+                client_token_key(region, &token),
+                CreateTokenRecord {
+                    appliance_arn: arn,
+                    fingerprint,
+                },
+            );
         }
         while self.order.len() > MAX_STORED_APPLIANCES {
             let Some(releasable) = self
@@ -788,7 +839,8 @@ impl ComAmazonawsBackupexternalBackupexternalState {
             };
             let released = self.order.remove(releasable);
             self.appliances.remove(&released);
-            self.create_tokens.retain(|_, held| held != &released);
+            self.create_tokens
+                .retain(|_, held| held.appliance_arn != released);
         }
     }
 

@@ -106,15 +106,31 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // service reword it.
+        //
+        // RULE: this service states a constraint violation in AWS's own envelope — `400`
+        // `ValidationException`, `N validation error(s) detected: <clause>` — with the
+        // offending VALUE left out of every clause: `Value at '<member>' failed to satisfy
+        // constraint: <requirement>`. The member path and the requirement stay the
+        // framework's, so nothing about them can drift, and a `@pattern` requirement is
+        // quoted the way AWS quotes one, without the pair that anchors a whole-value
+        // expression (`service_common::validation::unanchored`) — the check itself still
+        // applies the model's expression as written.
+        //
+        // A member the request left out carries no value to leave out, and keeps the
+        // framework's own clause for an absent one (`Value null at '<member>' …`): the rule
+        // is about a value that was sent, and an absent member sent none.
+        //
+        // The value is dropped for every CLASS rather than for a set of members, which is why
+        // the decision is read off the violation
+        // (`service_common::validation_message::aws_validation_refusal_withholding_violations`).
+        // One value this matters about beyond the wording: `ClientToken` is the caller's own
+        // identifier for its request, and a refusal that echoed it would put it in an error
+        // body.
+        ::service_common::validation_message::aws_validation_refusal_withholding_violations(
+            refusal,
+            |violation| violation.value.is_some(),
+        )
     }
 
     fn override_routing_error(

@@ -103,17 +103,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupexternal-backupex
 // here — hence the `CreateApplianceError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-// `InternalServerException` is widened in through `extra_errors`: this MODEL declares the
-// service's common errors on the SERVICE shape rather than on each operation, so an
-// operation reaches the ones it answers that way (the shapes live in
-// `types/shared_types.rs`).
+// `ValidationException` and `InternalServerException` are widened in through
+// `extra_errors`: this MODEL declares the service's common errors on the SERVICE shape rather
+// than on each operation, so an operation reaches the ones it answers that way (the shapes
+// live in `types/shared_types.rs`).
 #[smithy_macros::operation_error(
     "com.amazonaws.backupexternal#CreateAppliance",
-    extra_errors = ["InternalServerException"]
+    extra_errors = ["ValidationException", "InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum CreateApplianceErrorModeled {
     ServiceQuotaExceededException(ServiceQuotaExceededException),
+    ValidationException(ValidationException),
     InternalServerException(InternalServerException),
 }
 
@@ -180,6 +181,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::service_common::clock::now(&*self.engine);
         let now_at = ::std::time::SystemTime::now();
 
+        // A tag key identifies at most one tag, so the tags a create carries are stored
+        // keyed by key: a request naming one key twice persists one tag holding its last
+        // value. `Tags` is modelled `@length(..200)`, so a create carries a bounded set.
+        let tags: ::std::collections::BTreeMap<String, String> =
+            input.tags.unwrap_or_default().into_iter().collect();
+
+        // A tag KEY is the one constrained leaf the validating walk in front of this handler
+        // reports nothing about, so `TagKey`'s own constraints are applied here, before
+        // anything is minted ([`crate::state::tag_key_refusal`]). The map's own `@length` and
+        // its VALUES' constraints are the walk's, so nothing of them is re-applied.
+        if let Some(refusal) = crate::state::tag_key_refusal(crate::state::TAGS_MEMBER_PATH, &tags)
+        {
+            return Err(CreateApplianceErrorModeled::ValidationException(refusal).into());
+        }
+
+        // "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM)
+        // role used by the appliance": the appliance ACTS under that role, so the role is
+        // resolved against this account's IAM records before anything is minted, and a
+        // create this service could not act under stores nothing
+        // ([`crate::state::appliance_role_refusal`]). Asked while nothing of this store is
+        // locked, because it is an in-process call to the service that holds those records.
+        if let Some(refusal) = crate::state::appliance_role_refusal(
+            ctx,
+            &region,
+            &input.appliance_iam_role_arn,
+        )
+        .await
+        {
+            return Err(CreateApplianceErrorModeled::ValidationException(refusal).into());
+        }
+
+        // What this request asked for, which is what tells a REPEAT under one `ClientToken`
+        // from a REUSE of that token with other parameters.
+        let fingerprint = crate::state::CreateRequestFingerprint {
+            appliance_name: input.appliance_name.clone(),
+            environment_type: input.environment_type.clone(),
+            iam_role_arn: input.appliance_iam_role_arn.clone(),
+            node_fault_tolerance: input.node_fault_tolerance,
+            network_configuration: crate::state::ApplianceNetworkConfig::from_create(
+                input.network_configuration,
+            ),
+            tags,
+        };
+
         let mut store = state.lock();
         // Transitions the clock already owes are materialised first, so an appliance whose
         // deletion has completed frees the capacity it held before this create is measured
@@ -187,17 +232,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle_all(now);
 
         // "A unique, case-sensitive identifier that you provide to ensure that the request
-        // is idempotent": a repeat under a token this Region has already answered under is
-        // answered with the appliance that call minted, read out of the store rather than
-        // minted again.
+        // is idempotent": a repeat of THIS request under a token this Region has already
+        // answered under is answered with the appliance that call minted, read out of the
+        // store rather than minted again — while the same token presented with OTHER
+        // parameters is not a repeat of anything, and is refused with nothing written.
         let client_token = input
             .client_token
             .as_deref()
             .filter(|token| !token.is_empty())
             .map(str::to_string);
         if let Some(token) = client_token.as_deref() {
-            if let Some(appliance) = store.appliance_for_client_token(&region, token) {
-                return Ok(created_output(appliance));
+            match store.appliance_for_client_token(&region, token, &fingerprint) {
+                crate::state::ClientTokenAnswer::Replay(appliance) => {
+                    return Ok(created_output(appliance))
+                }
+                crate::state::ClientTokenAnswer::Reused => {
+                    return Err(CreateApplianceErrorModeled::ValidationException(
+                        crate::state::client_token_reused_with_other_parameters(),
+                    )
+                    .into())
+                }
+                crate::state::ClientTokenAnswer::Unused => {}
             }
         }
 
@@ -223,27 +278,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let arn = crate::state::appliance_arn(&region, &id);
 
-        // A tag key identifies at most one tag, so the tags a create carries are stored
-        // keyed by key: a request naming one key twice persists one tag holding its last
-        // value. `Tags` is modelled `@length(..200)`, so a create carries a bounded set.
-        let tags: ::std::collections::BTreeMap<String, String> =
-            input.tags.unwrap_or_default().into_iter().collect();
+        // The image the appliance is deployed from follows its `EnvironmentType`, and is
+        // minted ONCE here and persisted, so this create, a repeat of it under one
+        // `ClientToken` and `GetActivationCredentials` all report the same image information.
+        let image = crate::state::ApplianceImage::minted(
+            ctx,
+            &fingerprint.environment_type,
+            &region,
+            &arn,
+        );
 
         store.insert(
             crate::state::Appliance::new(
                 arn.clone(),
-                input.appliance_name,
-                input.environment_type,
-                input.appliance_iam_role_arn,
-                input.node_fault_tolerance,
-                crate::state::ApplianceNetworkConfig::from_create(input.network_configuration),
+                fingerprint.appliance_name.clone(),
+                fingerprint.environment_type.clone(),
+                fingerprint.iam_role_arn.clone(),
+                fingerprint.node_fault_tolerance,
+                fingerprint.network_configuration.clone(),
+                image,
                 activation_token,
-                tags,
+                fingerprint.tags.clone(),
                 now,
                 now_at,
             ),
             &region,
-            client_token,
+            client_token.map(|token| (token, fingerprint)),
         );
 
         // Answered out of the STORED record, so this create and every later read of the
@@ -262,16 +322,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The one place the answer is built, so the appliance a fresh create mints and the one a
 /// repeated `ClientToken` replays are reported identically.
 ///
-/// `Image` and `AwsOvaImageRootCertificateDownloadUrl` are left absent (both are modelled
-/// optional): they address the appliance IMAGE — the AMI an `EC2` appliance boots or the
-/// OVA a `VMWARE` appliance downloads, and that image's root certificate — and this
-/// emulator ships no such artifact, so there is no address a caller could fetch one from.
+/// `Image` is "The appliance image to deploy: the Amazon Machine Image (AMI) ID for an `EC2`
+/// appliance, or the URL to download the Open Virtual Appliance (OVA) image for a `VMWARE`
+/// appliance", so what it carries is the image the create minted for this appliance, read out
+/// of the stored record ([`crate::state::ApplianceImage`]).
+/// `AwsOvaImageRootCertificateDownloadUrl` addresses the root certificate of THAT Open Virtual
+/// Appliance image, so it is reported for an appliance that downloads one and left absent (it
+/// is modelled optional) for one that boots a machine image instead.
 fn created_output(appliance: &crate::state::Appliance) -> CreateApplianceOutput {
     CreateApplianceOutput {
         appliance_arn: appliance.arn.clone(),
         created_at: crate::state::timestamp(appliance.created_at),
-        image: None,
-        aws_ova_image_root_certificate_download_url: None,
+        image: Some(appliance.image.image.clone()),
+        aws_ova_image_root_certificate_download_url: appliance
+            .image
+            .root_certificate_download_url
+            .clone(),
         activation_token: appliance.activation.token.clone(),
         activation_token_expires_at: crate::state::timestamp(appliance.activation.expires_at),
     }

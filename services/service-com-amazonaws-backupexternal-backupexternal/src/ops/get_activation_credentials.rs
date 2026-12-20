@@ -174,18 +174,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// `GetActivationCredentials`' answer for `appliance`, read out of the stored record.
 ///
-/// `Image` and `AwsOvaImageRootCertificateDownloadUrl` are left absent (both are modelled
-/// optional), exactly as the create that minted the appliance reports them: they address
-/// the appliance IMAGE — the machine image an `EC2` appliance boots or the Open Virtual
-/// Appliance a `VMWARE` appliance downloads, and that image's root certificate — and this
-/// emulator ships no such artifact, so there is no address a caller could fetch one from
-/// and no machine image to name.
+/// `Image` and `AwsOvaImageRootCertificateDownloadUrl` carry the image the create minted for
+/// this appliance ([`crate::state::ApplianceImage`]), which is the same record
+/// `CreateAppliance` answers them from: both operations report ONE appliance's image
+/// information, so a caller that read the create's answer and a caller that reads this one
+/// deploy the same image. The certificate addresses the root of an Open Virtual Appliance
+/// image, so it is absent (it is modelled optional) for an appliance that boots a machine
+/// image and downloads none.
 fn activation_credentials_output(
     appliance: &crate::state::Appliance,
 ) -> GetActivationCredentialsOutput {
     GetActivationCredentialsOutput {
-        image: None,
-        aws_ova_image_root_certificate_download_url: None,
+        image: Some(appliance.image.image.clone()),
+        aws_ova_image_root_certificate_download_url: appliance
+            .image
+            .root_certificate_download_url
+            .clone(),
         activation_token: appliance.activation.token.clone(),
         activation_token_expires_at: crate::state::timestamp(appliance.activation.expires_at),
     }

@@ -38,6 +38,10 @@ emulator-core-build-support = { workspace = true }
 automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+# The IAM emulator, mounted beside this service on one engine so a suite can provision the
+# appliance role a create is judged against the way a client does (`CreateRole`,
+# `PutRolePolicy`) and see what `state::appliance_role_refusal` reads back out of it.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 
 [lints]
 workspace = true
