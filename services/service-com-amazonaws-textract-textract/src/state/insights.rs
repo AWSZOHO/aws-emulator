@@ -50,6 +50,21 @@
 //! [`super::MAX_BLOCKS_PER_DOCUMENT`], and the fields one schema can ask for by
 //! [`super::intelligence::MAX_BLUEPRINT_FIELDS`]. The read itself runs on the blocking
 //! pool, where it occupies no async worker.
+//!
+//! ## What one job leaves behind
+//!
+//! The `OutputConfiguration` names a PLACE, so a job's results are objects of that place,
+//! under a folder named by the job's own identifier: its [`STANDARD_OUTPUT_OBJECT`], its
+//! [`CUSTOM_OUTPUT_OBJECT`] where blueprints were in play, and the
+//! [`JOB_METADATA_OBJECT`] that names them — which is the location `GetDocumentInsights`
+//! reports, so a caller holding only the `JobArn` fetches an object that is really there.
+//!
+//! Whether that place can be written at all is established BEFORE the job is taken on, by
+//! writing the access-check object there ([`probe_output_prefix`]): a location the object
+//! store refuses the write under refuses the submit, so the caller learns it at the call
+//! site rather than from a job that failed afterwards. So does the FORMAT of the input
+//! document — an object carrying no document this service reads refuses the submit too, and
+//! no job is created for either.
 
 use std::time::SystemTime;
 
@@ -120,6 +135,27 @@ pub const SERVICE_ISSUE_MESSAGE: &str =
 
 /// The `ErrorType` that names a failure the service itself had.
 pub const INTERNAL_ERROR_TYPE: &str = "InternalServerError";
+
+/// The `ValidationException` message `StartDocumentInsights` refuses an input document in
+/// an unsupported format with.
+///
+/// `InputConfiguration$S3Uri` is "[t]he Amazon S3 URI of the input document", and the
+/// format of what that object holds is a fact about the document that holds BEFORE any of
+/// it is analyzed — so it is established when the job is submitted and answered as the
+/// modelled `ValidationException`, not reported minutes later on a job AWS never ran.
+/// Fixed text for that one failure: it names neither the object nor the format it is in.
+pub const UNSUPPORTED_INPUT_FORMAT_MESSAGE: &str =
+    "The format of the input document isn't supported.";
+
+/// The `AccessDeniedException` message `StartDocumentInsights` refuses an output location
+/// it cannot write under with.
+///
+/// `OutputConfiguration$S3Uri` is "[t]he Amazon S3 URI where the analysis results are
+/// written", so whether that place can be written is checked before the job is taken on
+/// ([`probe_output_prefix`]). Fixed text: it names what the caller should check, and
+/// carries neither the bucket nor the prefix it was sent.
+pub const OUTPUT_NOT_WRITABLE_MESSAGE: &str =
+    "Access Denied. Check S3 URIs and read/write permissions.";
 
 /// The `ErrorType` a job carries when part of what the project asked for is a capability
 /// this emulator does not have.
@@ -269,21 +305,73 @@ impl S3Location {
     }
 }
 
-/// The key one job's output object takes under the location its `OutputConfiguration`
+/// The name of the object one job's own METADATA is written to, under the folder its
+/// identifier names below the location the `OutputConfiguration` asked for.
+///
+/// `OutputConfiguration$S3Uri` is "[t]he Amazon S3 URI where the analysis results are
+/// written" — a PLACE — and `GetDocumentInsightsResponse$OutputConfiguration` reports the
+/// location of the results of THIS job, so the results are objects of that place: the
+/// prefix, the job's own identifier, and the names below. The metadata is what a caller
+/// holding only the `JobArn` reads first: it names where each output of the job was written.
+pub const JOB_METADATA_OBJECT: &str = "job_metadata.json";
+
+/// The name of the object carrying the STANDARD extraction of the job's one segment — what
+/// the project's `ExtractionConfiguration` asked for.
+///
+/// The index is the segment's: one submitted object is one asset, and splitting a
+/// multi-document packet into several segments is a capability this emulator does not have
+/// ([`unapplied_configurations`]), so a job has the one segment `0`.
+pub const STANDARD_OUTPUT_OBJECT: &str = "standard_output/0/result.json";
+
+/// The name of the additional plain-text object, written alongside the primary output when
+/// `AdditionalFileFormat` asks for it.
+pub const STANDARD_TEXT_OBJECT: &str = "standard_output/0/result.txt";
+
+/// The name of the object carrying the CUSTOM extraction of the job's one segment: the
+/// fields the blueprints in play asked for.
+pub const CUSTOM_OUTPUT_OBJECT: &str = "custom_output/0/result.json";
+
+/// The key one of a job's output objects takes under the location its `OutputConfiguration`
 /// named.
 ///
-/// The URI names WHERE the results are written, and a job's results are its own, so the
-/// object is named by the job's identifier under that path: two jobs writing to one
-/// location never overwrite each other, and a caller holding only the `JobArn` can compute
-/// the key. `suffix` distinguishes the primary output from the additional file.
+/// The URI names WHERE the results are written, and a job's results are its own, so they
+/// live under a folder named by the job's identifier: two jobs writing to one location never
+/// overwrite each other, and a caller holding only the `JobArn` can compute the key.
 #[must_use]
-pub fn output_key(location: &S3Location, job_id: &str, suffix: &str) -> String {
+pub fn output_key(location: &S3Location, job_id: &str, object: &str) -> String {
     let prefix = &location.key;
     if prefix.is_empty() {
-        format!("{job_id}{suffix}")
+        format!("{job_id}/{object}")
     } else {
-        format!("{}/{job_id}{suffix}", prefix.trim_end_matches('/'))
+        format!("{}/{job_id}/{object}", prefix.trim_end_matches('/'))
     }
+}
+
+/// The `S3Uri` of one of a job's output objects: the bucket the results were written to and
+/// the key [`output_key`] gives them — which is what `GetDocumentInsights` reports and what
+/// the job's own metadata names, so a caller fetches an object that is really there rather
+/// than the prefix it asked for.
+#[must_use]
+pub fn output_s3_uri(location: &S3Location, job_id: &str, object: &str) -> String {
+    format!(
+        "s3://{}/{}",
+        location.bucket,
+        output_key(location, job_id, object)
+    )
+}
+
+/// The object Amazon Textract leaves under an output prefix it has established it can write
+/// to.
+///
+/// The one thing about the check that is this service's: WHERE such an object stands under a
+/// location's path, and the write that establishes the location, are the workspace's
+/// ([`::service_common::s3_access_check`]).
+pub const ACCESS_CHECK_OBJECT: &str = ".s3_access_check";
+
+/// The key the access-check object takes under the location an `OutputConfiguration` named.
+#[must_use]
+pub fn access_check_key(location: &S3Location) -> String {
+    ::service_common::s3_access_check::check_object_key(&location.key, ACCESS_CHECK_OBJECT)
 }
 
 // ---------------------------------------------------------------------------
@@ -291,14 +379,14 @@ pub fn output_key(location: &S3Location, job_id: &str, suffix: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// What a job extracts with: the project's extraction configuration (or the default), the
-/// blueprint schemas in play, and the configurations the project asked for that this
-/// emulator does not carry out.
+/// blueprints in play, and the configurations the project asked for that this emulator does
+/// not carry out.
 #[derive(Debug, Clone)]
 pub struct JobPlan {
     pub extraction: ExtractionConfiguration,
     /// One entry per blueprint the job runs under, in the order the request listed them,
-    /// each the schema of the version it pinned.
-    pub schemas: Vec<String>,
+    /// each carrying the schema of the version it pinned.
+    pub blueprints: Vec<super::intelligence::JobBlueprint>,
     /// The members of the project that asked for a capability this emulator does not have
     /// ([`unapplied_configurations`]). Non-empty makes the job's own outcome the modelled
     /// `PARTIAL_SUCCESS`.
@@ -329,9 +417,27 @@ pub enum RunOutcome {
     /// object it holds is over a documented size limit. The submit is refused and no job
     /// is created.
     NotTakenOn(Unreadable),
+    /// The output location the request named cannot be written under: the object store
+    /// ANSWERED that the access check it was asked to write there is not permitted. The
+    /// submit is refused and no job is created.
+    OutputNotWritable,
     /// The read did not complete — a panic or a cancellation on the blocking pool, which
     /// says nothing about the document and is answered as the server fault it is.
     DidNotComplete,
+}
+
+impl RunOutcome {
+    /// The modelled `JobStatus` a job that was taken on reached, which is what its own
+    /// metadata records. An outcome that refused the submit created no job and so reports
+    /// the status of none.
+    #[must_use]
+    pub fn job_status(&self) -> &'static str {
+        match self {
+            Self::Succeeded => super::intelligence::JOB_STATUS_SUCCEEDED,
+            Self::PartiallySucceeded { .. } => super::intelligence::JOB_STATUS_PARTIAL_SUCCESS,
+            _ => super::intelligence::JOB_STATUS_FAILED,
+        }
+    }
 }
 
 /// Read the document `input` names, extract it under `plan`, and write the result under
@@ -368,6 +474,14 @@ pub async fn run_job(
     {
         DocumentRead::Read(content) => content,
         DocumentRead::NotTakenOn(reason) => return RunOutcome::NotTakenOn(reason),
+        // The FORMAT of the input document is established before the job is taken on, so
+        // an object carrying no document this service analyzes refuses the submit rather
+        // than failing a job nothing should have created
+        // ([`UNSUPPORTED_INPUT_FORMAT_MESSAGE`]). Every other reason the text could not be
+        // read is the job's own.
+        DocumentRead::Unreadable(Unreadable::UnsupportedFormat) => {
+            return RunOutcome::NotTakenOn(Unreadable::UnsupportedFormat)
+        }
         DocumentRead::Unreadable(reason) => {
             return RunOutcome::Failed {
                 error_type: error_type_of(&reason).to_string(),
@@ -386,42 +500,89 @@ pub async fn run_job(
         )));
     }
 
+    // Whether the results CAN be written where the request asked for them is established
+    // before the job is taken on, by writing the access-check object there: a location the
+    // object store answers it would not take the write into refuses the submit, so a caller
+    // learns it at the call site rather than from a job that failed afterwards.
+    match probe_output_prefix(ctx, output).await {
+        ::service_common::s3_access_check::CheckedLocation::Writable => {}
+        // The store ANSWERED about this location: it holds no such bucket, or the write is
+        // not permitted. Either way the results cannot be written where the request asked.
+        ::service_common::s3_access_check::CheckedLocation::BucketAbsent
+        | ::service_common::s3_access_check::CheckedLocation::Denied => {
+            return RunOutcome::OutputNotWritable
+        }
+        // Nothing was established about the location, so the submit is taken on and the
+        // write below reports what really happened.
+        ::service_common::s3_access_check::CheckedLocation::Unestablished => ::tracing::warn!(
+            "a document insights job's output location could not be checked"
+        ),
+    }
+
     let identity = reference.identity_key();
-    let document = extraction_document(&identity, &content, plan);
-    let body = ::serde_json::to_vec_pretty(&document).unwrap_or_default();
-    if let Err(reason) = put_object(
-        ctx,
-        output,
-        &output_key(output, job_id, ".json"),
-        body,
+    // Each output of the job is its own object, and the job's metadata names them: the
+    // standard extraction the project's configuration asked for, the custom extraction the
+    // blueprints asked for, and the additional plain-text rendering when one was asked for.
+    let custom = custom_output_document(&identity, &content, plan);
+    let mut written: Vec<(&'static str, Vec<u8>, &'static str)> = vec![(
+        STANDARD_OUTPUT_OBJECT,
+        ::serde_json::to_vec_pretty(&standard_output_document(&identity, &content, plan))
+            .unwrap_or_default(),
         JSON_MEDIA_TYPE,
-    )
-    .await
-    {
-        ::tracing::warn!(
-            reason = %reason,
-            "a document insights job's output could not be stored"
-        );
-        return RunOutcome::Failed {
-            error_type: INTERNAL_ERROR_TYPE.to_string(),
-            error_message: SERVICE_ISSUE_MESSAGE.to_string(),
-        };
+    )];
+    if let Some(custom) = &custom {
+        written.push((
+            CUSTOM_OUTPUT_OBJECT,
+            ::serde_json::to_vec_pretty(custom).unwrap_or_default(),
+            JSON_MEDIA_TYPE,
+        ));
     }
     // `AdditionalFileFormat` "[c]ontrols whether an additional file format is produced
     // alongside the primary output": the additional file is the document's text, as text.
     if plan.extraction.output_format.additional_file_format.state == STATE_ENABLED {
+        written.push((
+            STANDARD_TEXT_OBJECT,
+            plain_text(&content).into_bytes(),
+            TEXT_MEDIA_TYPE,
+        ));
+    }
+    // The extraction this emulator CAN derive is written either way; what part of the
+    // project it could not carry out is reported as the job's own reason.
+    let outcome = if plan.unapplied.is_empty() {
+        RunOutcome::Succeeded
+    } else {
+        RunOutcome::PartiallySucceeded {
+            error_type: UNSUPPORTED_CONFIGURATION_ERROR_TYPE.to_string(),
+            error_message: unapplied_message(&plan.unapplied),
+        }
+    };
+    // The metadata is written LAST, and names the status the job reached: it is the record
+    // that the outputs it points at are all there.
+    written.push((
+        JOB_METADATA_OBJECT,
+        ::serde_json::to_vec_pretty(&job_metadata_document(
+            job_id,
+            output,
+            outcome.job_status(),
+            custom.is_some(),
+        ))
+        .unwrap_or_default(),
+        JSON_MEDIA_TYPE,
+    ));
+    for (object, body, media_type) in written {
         if let Err(reason) = put_object(
             ctx,
             output,
-            &output_key(output, job_id, ".txt"),
-            plain_text(&content).into_bytes(),
-            TEXT_MEDIA_TYPE,
+            &output_key(output, job_id, object),
+            body,
+            media_type,
         )
         .await
         {
             ::tracing::warn!(
+                object = object,
                 reason = %reason,
-                "a document insights job's additional output could not be stored"
+                "a document insights job's output could not be stored"
             );
             return RunOutcome::Failed {
                 error_type: INTERNAL_ERROR_TYPE.to_string(),
@@ -429,16 +590,7 @@ pub async fn run_job(
             };
         }
     }
-    // The extraction this emulator CAN derive is written either way; what part of the
-    // project it could not carry out is reported as the job's own reason.
-    if plan.unapplied.is_empty() {
-        RunOutcome::Succeeded
-    } else {
-        RunOutcome::PartiallySucceeded {
-            error_type: UNSUPPORTED_CONFIGURATION_ERROR_TYPE.to_string(),
-            error_message: unapplied_message(&plan.unapplied),
-        }
-    }
+    outcome
 }
 
 /// The modelled Amazon Textract error that names why a document could not be read, which a
@@ -451,6 +603,30 @@ pub fn error_type_of(reason: &Unreadable) -> &'static str {
         Unreadable::TooLarge(_) => "DocumentTooLargeException",
         Unreadable::InvalidInput => "InvalidParameterException",
     }
+}
+
+/// Establish whether the results of a job can be written under `location`, by writing the
+/// access-check object there.
+///
+/// The write, and what its answer establishes, are the workspace's one destination check
+/// ([`::service_common::s3_access_check::store_check_object`]) — a real write through the
+/// same in-process client the job's own output goes through, so what it establishes is
+/// exactly what the output write would meet, including the bucket's own policy, which the
+/// object store evaluates. The object is LEFT where it was written: it is the evidence that
+/// the check ran.
+pub async fn probe_output_prefix(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    location: &S3Location,
+) -> ::service_common::s3_access_check::CheckedLocation {
+    let region = super::request_region(ctx.parts());
+    ::service_common::s3_access_check::store_check_object(
+        &super::s3_source::s3_client(ctx, &region),
+        &location.bucket,
+        &access_check_key(location),
+        // The job's own output writes declare no checksum either.
+        None,
+    )
+    .await
 }
 
 /// Store `body` as the object `key` of `location`'s bucket.
@@ -482,15 +658,56 @@ async fn put_object(
 }
 
 // ---------------------------------------------------------------------------
-// The output document
+// The output documents
 // ---------------------------------------------------------------------------
 
-/// The whole extraction of one document, as the object a job writes.
+/// One job's own metadata: what it named the outputs it wrote, which is the object a caller
+/// holding only the `JobArn` reads first.
+///
+/// `output_metadata` carries one entry per ASSET the job analyzed — a submit names one
+/// input object, so one asset — and each asset's `segment_metadata` one entry per segment of
+/// it, which is the one segment `0` here (see [`STANDARD_OUTPUT_OBJECT`]). Each segment names
+/// where its standard and custom extractions were written, so every path in this document is
+/// an object the job really wrote.
+#[must_use]
+pub fn job_metadata_document(
+    job_id: &str,
+    output: &S3Location,
+    job_status: &str,
+    has_custom_output: bool,
+) -> Value {
+    let mut segment = ::serde_json::Map::new();
+    segment.insert(
+        "standard_path".to_string(),
+        json!(output_s3_uri(output, job_id, STANDARD_OUTPUT_OBJECT)),
+    );
+    // Named only where blueprints were in play: a job that ran under none asked for no
+    // custom extraction, so there is no custom output to point at.
+    if has_custom_output {
+        segment.insert(
+            "custom_path".to_string(),
+            json!(output_s3_uri(output, job_id, CUSTOM_OUTPUT_OBJECT)),
+        );
+    }
+    json!({
+        "job_id": job_id,
+        "job_status": job_status,
+        "s3_bucket": output.bucket,
+        "s3_prefix": output_key(output, job_id, "").trim_end_matches('/'),
+        "output_metadata": [{
+            "asset_id": 0,
+            "segment_metadata": [Value::Object(segment)],
+        }],
+    })
+}
+
+/// The STANDARD extraction of one document — everything the project's
+/// `ExtractionConfiguration` asked for — as the object a job writes.
 ///
 /// `key` is the document's identity, which is what the item identifiers are derived from,
 /// so re-reading one document twice describes it identically.
 #[must_use]
-pub fn extraction_document(key: &str, content: &DocumentContent, plan: &JobPlan) -> Value {
+pub fn standard_output_document(key: &str, content: &DocumentContent, plan: &JobPlan) -> Value {
     let levels = granularity_levels(&plan.extraction.granularity);
     let with_geometry = plan.extraction.bounding_box.state == STATE_ENABLED;
     json!({
@@ -498,8 +715,35 @@ pub fn extraction_document(key: &str, content: &DocumentContent, plan: &JobPlan)
         "Granularity": levels,
         "Elements": elements(key, content, &levels, with_geometry),
         "Text": text_renderings(content, &plan.extraction.output_format.text_format),
-        "CustomOutput": custom_output(key, content, &plan.schemas),
     })
+}
+
+/// The CUSTOM extraction of one document: the blueprint the document MATCHED, the class that
+/// blueprint describes, and the fields its schema asked for with the values the document
+/// carries for them.
+///
+/// `None` for a job that ran under no blueprint: nothing asked for a custom extraction, so
+/// there is none to write and the job's metadata names none.
+///
+/// Where a job names several blueprints, the one the document matched is the one whose
+/// schema the document ANSWERS most of — the share of its fields that were really read off
+/// the page — with the order the request listed them breaking a tie. Nothing is matched on
+/// the blueprint's name or on anything but what the document carries.
+#[must_use]
+pub fn custom_output_document(
+    key: &str,
+    content: &DocumentContent,
+    plan: &JobPlan,
+) -> Option<Value> {
+    let extractions = custom_extractions(key, content, &plan.blueprints);
+    let matched = extractions.into_iter().reduce(|best, candidate| {
+        if candidate.confidence > best.confidence {
+            candidate
+        } else {
+            best
+        }
+    })?;
+    Some(matched.document(content.page_count()))
 }
 
 /// The granularity levels a job extracts at.
@@ -728,44 +972,179 @@ fn csv_text(content: &DocumentContent) -> String {
 // ---------------------------------------------------------------------------
 
 /// One entry per blueprint the job runs under: the fields its schema asks for, each with
-/// the value the document carries for it.
+/// the value the document carries for it, and how much of the schema the document answered.
 ///
 /// [`MAX_BLUEPRINT_FIELDS`] is the budget for the WHOLE job rather than for one schema, so
 /// the work a submit can cause is bounded by a constant even when it names the thousand
 /// blueprints `BlueprintItems` allows.
-fn custom_output(key: &str, content: &DocumentContent, schemas: &[String]) -> Vec<Value> {
-    if schemas.is_empty() {
-        return Vec::new();
-    }
+fn custom_extractions(
+    key: &str,
+    content: &DocumentContent,
+    blueprints: &[super::intelligence::JobBlueprint],
+) -> Vec<CustomExtraction> {
     // The document's own labelled fields, read ONCE for every blueprint: the same reading
     // `FORMS` analysis reports and a `QUERIES` answer comes from.
     let fields = super::fields(key, content);
     let mut budget = MAX_BLUEPRINT_FIELDS;
-    schemas
+    blueprints
         .iter()
-        .map(|schema| {
-            let wanted = schema_fields(schema, budget);
+        .map(|blueprint| {
+            let wanted = schema_fields(&blueprint.schema, budget);
             budget = budget.saturating_sub(wanted.len());
-            let extracted: Vec<Value> = wanted
+            let read: Vec<ReadField> = wanted
                 .iter()
-                .map(|name| match best_field(name, &fields) {
-                    Some((field, score)) => json!({
-                        "Name": name,
-                        "Value": field.value,
-                        "Page": field.page_number,
-                        // Confidence in the value is the confidence its own characters
-                        // were read with, scaled by how much of the field name the
-                        // document's label accounts for.
-                        "Confidence": (score * field.value_confidence).clamp(0.0, 100.0),
-                    }),
-                    // The document carries no such field. Reported as absent — nothing is
-                    // invented to fill it.
-                    None => json!({ "Name": name, "Value": Value::Null }),
+                .map(|name| {
+                    let answer =
+                        best_field(&field_query(name), &fields).map(|(field, score)| ReadAnswer {
+                            value: field.value.clone(),
+                            // Confidence in the value is the confidence its own characters
+                            // were read with, scaled by how much of the field name the
+                            // document's label accounts for, as a share of certainty.
+                            confidence: ((score * field.value_confidence) / 100.0).clamp(0.0, 1.0),
+                            page_number: field.page_number,
+                        });
+                    ReadField {
+                        name: (*name).clone(),
+                        answer,
+                    }
                 })
                 .collect();
-            json!({ "Fields": extracted })
+            let answered = read.iter().filter(|field| field.answer.is_some()).count();
+            CustomExtraction {
+                blueprint_arn: blueprint.blueprint_arn.clone(),
+                blueprint_name: blueprint.blueprint_name.clone(),
+                document_class: schema_class(&blueprint.schema),
+                // How much of what the schema asked for the document really answered, which
+                // is what makes one blueprint the document's match rather than another.
+                confidence: if read.is_empty() {
+                    0.0
+                } else {
+                    answered as f32 / read.len() as f32
+                },
+                read,
+            }
         })
         .collect()
+}
+
+/// One field a blueprint's schema asked for, as the document answered it.
+struct ReadField {
+    name: String,
+    /// Nothing, for a field the document does not carry.
+    answer: Option<ReadAnswer>,
+}
+
+/// What the document answered one field with.
+struct ReadAnswer {
+    value: String,
+    /// The share of certainty the value was read with.
+    confidence: f32,
+    /// The page it was read on, counted from 1 as every page number of this service is.
+    page_number: i32,
+}
+
+/// What one blueprint extracted from the document.
+struct CustomExtraction {
+    blueprint_arn: String,
+    blueprint_name: String,
+    document_class: String,
+    /// The share of the schema's fields the document answered.
+    confidence: f32,
+    /// Each field the schema asked for, with what the document answered it with.
+    read: Vec<ReadField>,
+}
+
+impl CustomExtraction {
+    /// This extraction as the custom output object a job writes.
+    fn document(&self, pages: i32) -> Value {
+        let mut inference: ::serde_json::Map<String, Value> = ::serde_json::Map::new();
+        let mut explainability: ::serde_json::Map<String, Value> = ::serde_json::Map::new();
+        for field in &self.read {
+            match &field.answer {
+                Some(answer) => {
+                    inference.insert(field.name.clone(), json!(answer.value));
+                    explainability.insert(
+                        field.name.clone(),
+                        json!({
+                            "success": true,
+                            "confidence": answer.confidence,
+                            "page_indices": [answer.page_number.saturating_sub(1)],
+                        }),
+                    );
+                }
+                // The document carries no such field. Reported as absent — nothing is
+                // invented to fill it.
+                None => {
+                    inference.insert(field.name.clone(), Value::Null);
+                    explainability.insert(
+                        field.name.clone(),
+                        json!({ "success": false, "confidence": 0.0 }),
+                    );
+                }
+            }
+        }
+        json!({
+            "matched_blueprint": {
+                "arn": self.blueprint_arn,
+                "name": self.blueprint_name,
+                "confidence": self.confidence,
+            },
+            "document_class": { "type": self.document_class },
+            // The whole document is one segment: splitting a packet into several is a
+            // capability this emulator does not have ([`unapplied_configurations`]).
+            "split_document": {
+                "page_indices": (0..pages.max(0)).collect::<Vec<i32>>(),
+            },
+            "inference_result": Value::Object(inference),
+            "explainability_info": [Value::Object(explainability)],
+        })
+    }
+}
+
+/// The class of document a blueprint schema describes, as its `class` member names it.
+fn schema_class(schema: &str) -> String {
+    ::serde_json::from_str::<Value>(schema)
+        .ok()
+        .and_then(|parsed| {
+            parsed
+                .get("class")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_default()
+}
+
+/// The WORDS a blueprint schema's property name states, as the label of a document's field
+/// spells them.
+///
+/// A property names the field to extract and the document states that field under a label,
+/// so the name is matched to the label by its words. A name spelled with separators states
+/// its words with those (`vendor_name`), and one spelled in camel or Pascal case states them
+/// by capitalisation (`RoomNumber` is "Room Number", `POBox` is "PO Box") — so a capital
+/// that starts a word is read as a word boundary before the name is matched. Nothing else
+/// about the name is changed: the field is REPORTED under the name the schema spelled.
+fn field_query(name: &str) -> String {
+    let characters: Vec<char> = name.chars().collect();
+    let mut out = String::with_capacity(name.len() + name.len() / 4);
+    for (index, character) in characters.iter().enumerate() {
+        let previous = index.checked_sub(1).map(|before| characters[before]);
+        let next = characters.get(index + 1).copied();
+        let starts_a_word = previous.is_some_and(|previous| {
+            // A capital after a lower-case letter or a digit, a digit after a letter, and
+            // the last capital of a run that is followed by a lower-case letter — the three
+            // places a word begins inside a camel- or Pascal-cased name.
+            (character.is_uppercase() && (previous.is_lowercase() || previous.is_numeric()))
+                || (character.is_numeric() && previous.is_alphabetic())
+                || (character.is_uppercase()
+                    && previous.is_uppercase()
+                    && next.is_some_and(char::is_lowercase))
+        });
+        if starts_a_word {
+            out.push(' ');
+        }
+        out.push(*character);
+    }
+    out
 }
 
 /// The field names a blueprint schema asks for, at most `budget` of them.

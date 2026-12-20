@@ -184,15 +184,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The same rule `CreateBlueprint` enforces: a schema that is not an object naming
-        // fields describes no extraction, so it cannot be written by an update either.
+        // The same rule `CreateBlueprint` enforces, through the same validator: a schema the
+        // Textract Blueprint schema does not admit describes no extraction, so it cannot be
+        // written over a live blueprint by an update either.
         if let Some(schema) = &input.schema {
-            if !intelligence::schema_is_an_object(schema) {
-                return Err(UpdateBlueprintErrorModeled::ValidationException(
-                    intelligence::invalid(intelligence::SCHEMA_NOT_AN_OBJECT_MESSAGE),
-                )
-                .into());
-            }
+            intelligence::validate_blueprint_schema(schema)
+                .map_err(UpdateBlueprintErrorModeled::ValidationException)?;
         }
 
         let now = std::time::SystemTime::now();

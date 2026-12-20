@@ -197,15 +197,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // A blueprint's schema "defines the fields to extract and their expected
-        // structure", so it must be an object naming fields: a schema that is not one
-        // describes no extraction and is refused rather than stored as a blueprint that
-        // would extract nothing. The value is read with `serde_json` rather than scanned.
-        if !intelligence::schema_is_an_object(&input.schema) {
-            return Err(CreateBlueprintErrorModeled::ValidationException(
-                intelligence::invalid(intelligence::SCHEMA_NOT_AN_OBJECT_MESSAGE),
-            )
-            .into());
-        }
+        // structure", so the document is checked against the Textract Blueprint schema and
+        // not merely parsed: one that describes no extraction AWS would carry out is
+        // refused rather than stored as a blueprint that would extract nothing.
+        intelligence::validate_blueprint_schema(&input.schema)
+            .map_err(CreateBlueprintErrorModeled::ValidationException)?;
 
         let region = crate::state::request_region(ctx.parts());
         let now = std::time::SystemTime::now();

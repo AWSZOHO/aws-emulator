@@ -196,8 +196,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let failure = job.failure(now);
         Ok(GetDocumentInsightsOutput {
             status: job.status(now).to_string(),
-            output_configuration: Some(OutputConfiguration {
-                s3_uri: job.output_s3_uri.clone(),
+            // The location of the job's results, for a job that wrote results at all: a job
+            // that could not be run to completion wrote none, so there is none to report.
+            output_configuration: job.output_location().map(|s3_uri| OutputConfiguration {
+                s3_uri: s3_uri.to_string(),
             }),
             error_type: failure.as_ref().map(|failure| failure.0.clone()),
             error_message: failure.map(|failure| failure.1),

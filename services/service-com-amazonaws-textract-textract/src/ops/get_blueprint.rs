@@ -195,7 +195,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let store = state.lock();
-        let blueprint = store.blueprint_by_arn(&input.blueprint_arn).ok_or_else(|| {
+        // A published blueprint is one the caller can read too, so the lookup resolves
+        // either owner's record.
+        let blueprint = store.blueprint_record_of(&input.blueprint_arn).ok_or_else(|| {
             GetBlueprintErrorModeled::ResourceNotFoundException(intelligence::blueprint_not_found())
         })?;
 

@@ -213,9 +213,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let blueprints = {
             let store = state.lock();
             // A filter naming a resource this account does not hold selects from nothing:
-            // that is the modelled `ResourceNotFoundException`, not an empty page.
+            // that is the modelled `ResourceNotFoundException`, not an empty page. A
+            // published blueprint is a blueprint the caller can list, so the ARN filter is
+            // resolved through the one read path that resolves both owners.
             if let Some(blueprint_arn) = input.blueprint_arn.as_deref() {
-                if store.blueprint_by_arn(blueprint_arn).is_none() {
+                if store.blueprint_record_of(blueprint_arn).is_none() {
                     return Err(ListBlueprintsErrorModeled::ResourceNotFoundException(
                         intelligence::blueprint_not_found(),
                     )
@@ -231,6 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
             store.listed_blueprints(
+                &crate::state::request_region(ctx.parts()),
                 input.blueprint_arn.as_deref(),
                 input.project_filter.as_ref(),
                 input.resource_owner.as_deref(),

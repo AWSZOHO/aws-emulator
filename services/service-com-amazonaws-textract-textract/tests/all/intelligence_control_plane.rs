@@ -931,7 +931,7 @@ async fn an_arn_that_names_nothing_is_refused() {
             ),
         ),
         (
-            "a service blueprint identifier this emulator mints none of".to_string(),
+            "a published blueprint's name under this account".to_string(),
             format!("arn:aws:textract:{REGION}:{account}:blueprint/public-invoice"),
         ),
     ];
@@ -1114,7 +1114,7 @@ async fn the_prose_configuration_rules_are_refused() {
         );
     }
 
-    // A blueprint schema must be the JSON object that names the fields to extract.
+    // A blueprint schema must be a document the Textract Blueprint schema admits.
     for schema_value in ["not json at all", "[1,2,3]", "\"a string\"", "42"] {
         let (status, body) = call(
             &router,
@@ -1133,7 +1133,7 @@ async fn the_prose_configuration_rules_are_refused() {
         );
         assert_eq!(
             body.get("Message").and_then(Value::as_str),
-            Some(intelligence::SCHEMA_NOT_AN_OBJECT_MESSAGE),
+            intelligence::invalid_blueprint_schema(1).message.as_deref(),
             "case {schema_value:?}: expected the schema wording, got {body}"
         );
         let (status, body) = call(
@@ -1374,10 +1374,15 @@ async fn a_listing_filter_narrows_the_listing_to_what_it_names() {
         );
     }
 
-    // The same rule for `ListBlueprints`, over its own three filters.
+    // The same rule for `ListBlueprints`, over its own three filters. The published
+    // catalogue is this service's own, so the row naming it is built from it.
+    let published: Vec<String> = intelligence::PUBLIC_BLUEPRINTS
+        .iter()
+        .map(|entry| intelligence::public_blueprint_arn(REGION, entry.blueprint_name))
+        .collect();
     let blueprint_rows: Vec<(&str, Value, Vec<&String>)> = vec![
         (
-            "no filter lists every blueprint",
+            "no filter lists every blueprint of this account",
             json!({}),
             vec![&invoice, &receipt, &unused],
         ),
@@ -1397,14 +1402,14 @@ async fn a_listing_filter_narrows_the_listing_to_what_it_names() {
             vec![],
         ),
         (
-            "the account's own blueprints are every blueprint here",
+            "the account's own blueprints are the ones created here",
             json!({ "ResourceOwner": intelligence::RESOURCE_OWNER_ACCOUNT }),
             vec![&invoice, &receipt, &unused],
         ),
         (
-            "this emulator publishes no service blueprints",
+            "the service's own blueprints are the published catalogue",
             json!({ "ResourceOwner": intelligence::RESOURCE_OWNER_SERVICE }),
-            vec![],
+            published.iter().collect(),
         ),
     ];
     for (case, request, expected) in &blueprint_rows {
@@ -1428,16 +1433,23 @@ async fn a_listing_filter_narrows_the_listing_to_what_it_names() {
             "case {case:?}: expected {wanted:?}, got {listed:?} from {body}"
         );
         for entry in &entries {
+            // A blueprint this account created is owned by it; one Amazon Textract
+            // publishes is owned by the service, and the two are never mixed in one answer.
+            let arn = string_member(entry, "BlueprintArn");
+            let expected_owner = if published.contains(&arn) {
+                intelligence::RESOURCE_OWNER_SERVICE
+            } else {
+                intelligence::RESOURCE_OWNER_ACCOUNT
+            };
             assert_eq!(
                 string_member(entry, "ResourceOwner"),
-                intelligence::RESOURCE_OWNER_ACCOUNT,
-                "case {case:?}: a blueprint this account created is owned by it, got {entry}"
+                expected_owner,
+                "case {case:?}: expected ResourceOwner {expected_owner:?}, got {entry}"
             );
             // The summary reports the latest version cut from the blueprint, which is what
             // a project pins when it names none; a blueprint never versioned reports none.
             let version = entry.get("BlueprintVersion").and_then(Value::as_str);
-            let expected_version = (string_member(entry, "BlueprintArn") == invoice)
-                .then_some("1");
+            let expected_version = (arn == invoice).then_some("1");
             assert_eq!(
                 version, expected_version,
                 "case {case:?}: expected BlueprintVersion {expected_version:?}, got {entry}"

@@ -270,11 +270,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 requested_blueprints
             };
             let schemas = store
-                .blueprint_schemas(&items)
+                .job_blueprints(&items)
                 .map_err(StartDocumentInsightsErrorModeled::ResourceNotFoundException)?;
             insights::JobPlan {
                 extraction,
-                schemas,
+                blueprints: schemas,
                 unapplied,
             }
         };
@@ -314,12 +314,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 error_type,
                 error_message,
             },
-            // The object store ESTABLISHED that it holds no such object, or that the
-            // object is over a documented size limit: that is a fact about the request, so
-            // the submit is refused and no job is created — the same split every other
-            // asynchronous submit of this service makes.
+            // The object store ESTABLISHED that it holds no such object, that the object is
+            // over a documented size limit, or that it carries no document this service
+            // analyzes: each is a fact about the request, so the submit is refused and no
+            // job is created — the same split every other asynchronous submit of this
+            // service makes.
             insights::RunOutcome::NotTakenOn(reason) => {
                 return Err(match reason {
+                    // The input document's FORMAT is checked when the job is submitted, and
+                    // refused in the sentence Amazon Textract states that refusal with.
+                    crate::state::Unreadable::UnsupportedFormat => {
+                        StartDocumentInsightsErrorModeled::ValidationException(
+                            intelligence::invalid(insights::UNSUPPORTED_INPUT_FORMAT_MESSAGE),
+                        )
+                    }
                     crate::state::Unreadable::TooLarge(message) => {
                         StartDocumentInsightsErrorModeled::ValidationException(
                             intelligence::invalid(&message),
@@ -332,6 +340,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         },
                     ),
                 }
+                .into())
+            }
+            // The object store ANSWERED that it would not take the results where the
+            // request asked for them, so the submit is refused and no job is created.
+            insights::RunOutcome::OutputNotWritable => {
+                return Err(StartDocumentInsightsErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(insights::OUTPUT_NOT_WRITABLE_MESSAGE.to_string()),
+                        code: None,
+                    },
+                )
                 .into())
             }
             // The read did not run to completion, which says nothing about the document.
@@ -348,9 +367,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state
             .lock()
             .insert_insights_job(intelligence::InsightsJob {
+                // The location of THIS job's results, which is the object the run wrote
+                // under the place the request named — not the place itself, which holds no
+                // object for a caller to fetch.
+                output_s3_uri: insights::output_s3_uri(
+                    &destination,
+                    &job_id,
+                    insights::JOB_METADATA_OBJECT,
+                ),
                 job_id,
                 job_arn: job_arn.clone(),
-                output_s3_uri: input.output_configuration.s3_uri,
                 outcome,
                 tags: input.tags.unwrap_or_default(),
                 created_at: now,
