@@ -54,6 +54,13 @@
 //! all but a second call of the owning service (`LoadBalancerAttributes` is
 //! `ModifyLoadBalancerAttributes`, `TargetGroupAttributes` is `ModifyTargetGroupAttributes`,
 //! `Targets` is `RegisterTargets`, `ListenerAttributes` is `ModifyListenerAttributes`).
+//!
+//! Because those are calls of their own, a create here is more than one call — and one of them
+//! being refused leaves a resource the owning service has already made with less than its
+//! declaration asked for. Such a resource is not one the stack may report as created, and it is
+//! not one the stack RECORDS either (the refusal fails the resource before any physical id is
+//! reported, so no rollback would ever reach it), so the arm takes it away again before
+//! reporting the refusal ([`undo_create`]).
 
 use std::collections::BTreeMap;
 
@@ -362,13 +369,20 @@ async fn create_load_balancer(
     );
     let answered = call_elb(ctx, region, "CreateLoadBalancer", &parameters).await?;
     let arn = answered_arn(&answered, "LoadBalancerArn", ELB_LOAD_BALANCER)?;
-    apply_attributes(
+    undo_create(
         ctx,
         region,
-        "ModifyLoadBalancerAttributes",
-        "LoadBalancerArn",
+        Kind::LoadBalancer,
         &arn,
-        resource.properties.get("LoadBalancerAttributes"),
+        apply_attributes(
+            ctx,
+            region,
+            "ModifyLoadBalancerAttributes",
+            "LoadBalancerArn",
+            &arn,
+            resource.properties.get("LoadBalancerAttributes"),
+        )
+        .await,
     )
     .await?;
     Ok(Created {
@@ -401,16 +415,30 @@ async fn create_target_group(
     );
     let answered = call_elb(ctx, region, "CreateTargetGroup", &parameters).await?;
     let arn = answered_arn(&answered, "TargetGroupArn", ELB_TARGET_GROUP)?;
-    apply_attributes(
+    undo_create(
         ctx,
         region,
-        "ModifyTargetGroupAttributes",
-        "TargetGroupArn",
+        Kind::TargetGroup,
         &arn,
-        resource.properties.get("TargetGroupAttributes"),
+        apply_attributes(
+            ctx,
+            region,
+            "ModifyTargetGroupAttributes",
+            "TargetGroupArn",
+            &arn,
+            resource.properties.get("TargetGroupAttributes"),
+        )
+        .await,
     )
     .await?;
-    register_targets(ctx, region, &arn, resource.properties.get("Targets")).await?;
+    undo_create(
+        ctx,
+        region,
+        Kind::TargetGroup,
+        &arn,
+        register_targets(ctx, region, &arn, resource.properties.get("Targets")).await,
+    )
+    .await?;
     Ok(Created {
         physical_resource_id: Some(arn.clone()),
         attributes: target_group_attributes(&answered, &arn),
@@ -440,13 +468,20 @@ async fn create_listener(
     );
     let answered = call_elb(ctx, region, "CreateListener", &parameters).await?;
     let arn = answered_arn(&answered, "ListenerArn", ELB_LISTENER)?;
-    apply_attributes(
+    undo_create(
         ctx,
         region,
-        "ModifyListenerAttributes",
-        "ListenerArn",
+        Kind::Listener,
         &arn,
-        resource.properties.get("ListenerAttributes"),
+        apply_attributes(
+            ctx,
+            region,
+            "ModifyListenerAttributes",
+            "ListenerArn",
+            &arn,
+            resource.properties.get("ListenerAttributes"),
+        )
+        .await,
     )
     .await?;
     Ok(Created {
@@ -530,6 +565,37 @@ async fn create_trust_store(
         physical_resource_id: Some(arn.clone()),
         attributes: trust_store_attributes(&answered, &arn),
     })
+}
+
+/// Carry `outcome` through, and where it is a REFUSAL, first take away the resource whose
+/// create had already answered.
+///
+/// Each of these creates is more than one call of the owning service: the create itself, and
+/// then the calls that put the declared attributes and targets in place, which are members of
+/// no create ([`apply_attributes`], [`register_targets`]). A resource left standing with less
+/// than its declaration asked for is not one the stack may report as created — and it is not
+/// one the stack RECORDS either, since the refusal fails the resource before any physical id is
+/// reported, so no rollback would ever reach it: it would be left behind for good, holding the
+/// subnets, security groups and gateway the same stack is rolling back and failing their
+/// deletes too. So the arm removes what its own create made before reporting the refusal, as
+/// every other provisioner of this service does with a create whose follow-on call the owning
+/// service refused ([`super::dynamodb_table::create`]).
+///
+/// The removal's own outcome is deliberately dropped: the refusal the caller asked about is
+/// what failed the resource, and a failure to take the resource away must not displace that
+/// reason.
+async fn undo_create(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    arn: &str,
+    outcome: Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    let Err(refusal) = outcome else {
+        return Ok(());
+    };
+    let _ = delete_by_arn(ctx, region, kind, arn).await;
+    Err(refusal)
 }
 
 /// Apply the attribute list a declaration asks for through the owning service's own
@@ -900,6 +966,18 @@ pub(super) async fn delete(
     kind: Kind,
     resource: &StoredResource,
 ) -> Result<(), Refusal> {
+    delete_by_arn(ctx, region, kind, &resource.physical_resource_id).await
+}
+
+/// The delete itself, addressed by the ARN: what the stack's own deletion owes
+/// ([`delete`]), and what a create whose FOLLOW-ON call Elastic Load Balancing refused undoes
+/// before it reports that refusal ([`undo_create`]).
+async fn delete_by_arn(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    arn: &str,
+) -> Result<(), Refusal> {
     let (action, member) = match kind {
         Kind::LoadBalancer => ("DeleteLoadBalancer", "LoadBalancerArn"),
         Kind::TargetGroup => ("DeleteTargetGroup", "TargetGroupArn"),
@@ -907,10 +985,7 @@ pub(super) async fn delete(
         Kind::ListenerRule => ("DeleteRule", "RuleArn"),
         Kind::TrustStore => ("DeleteTrustStore", "TrustStoreArn"),
     };
-    let parameters = vec![(
-        member.to_string(),
-        resource.physical_resource_id.clone(),
-    )];
+    let parameters = vec![(member.to_string(), arn.to_string())];
     match call_elb(ctx, region, action, &parameters).await {
         Ok(_) => Ok(()),
         Err(refusal) if NOT_FOUND_CODES.contains(&refusal.code.as_str()) => Ok(()),
