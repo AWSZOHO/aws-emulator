@@ -44,6 +44,52 @@ Expected (real AWS, after the CFN stack create and the redeploy):
 
 Actual (emulator): none of the five. The check process is killed at the 60 s budget; the stage-invoke helper returns only on 200, 401 or 403, so the emulator served none of those within that window. Note that 1438 of 1571 checks in the same run completed inside their budgets, so the budget itself is not the limitation — this path produces no terminal answer.
 
+## Resolution
+
+Cause 1 of 1 — FIXED, and fixed before this report was worked, which the report's own drift note
+anticipates. A method whose `authorizationType` is `CUSTOM` is gated by the `Authorizer` its
+`authorizerId` names whatever created that authorizer and whenever the method itself was attached,
+and every call on it is answered terminally: through the deployed stage, `401`
+`{"message":"Unauthorized"}` for a request carrying nothing at the authorizer's `identitySource`
+(the function is not invoked at all), `403` with API Gateway's explicit-deny sentence under the
+capitalised `Message` member for a request whose returned policy explicitly denies the addressed
+method, and `200` with the integration response's own content for one it allows; `TestInvokeMethod`
+addresses the method directly rather than through a stage and so bypasses that gate, answering its
+modelled envelope with `status` 200 and the integration body whatever the call presents. The gate is
+`services/service-com-amazonaws-apigateway-backplanecontrolservice/src/service/invoke.rs`
+(`authorization_refusal` -> `invoke/method_authorization.rs` -> `invoke/custom_authorizer.rs` ->
+`invoke/lambda_proxy.rs`), and the authorizer the CloudFormation stack created is the same
+`AuthorizerEntry` a `CreateAuthorizer` call writes, because that type's provider
+(`services/service-com-amazonaws-cloudformation-cloudformation/src/state/provisioning/apigateway_rest_api/access_control.rs`)
+makes that call.
+
+What this change adds is the level the report is really about and no suite reached: the recorded
+trajectory itself — a stack that creates the api, the `/echo` resource, the `TOKEN` authorizer and
+the `AWS::Lambda::Permission` scoped to `<apiId>/authorizers/<authorizerId>`, then `PutMethod`
+attaching the `CUSTOM` method afterwards, a `MOCK` integration, and a `CreateDeployment` that
+REDEPLOYS the stack's own stage. `core/router/tests/all/apigateway_stack_authorizer_gates_a_later_added_method.rs`
+drives it over the assembled router and
+`core/router/tests/all/apigateway_started_stack_authorizer_gates_a_later_added_method.rs` drives it
+on the emulator a customer STARTS, over a real TLS connection with that process's own
+request-signature verification on, at all four addresses that process publishes a stage at (the
+api's own `execute-api` host, the reserved `/_aws/execute-api/{api-id}` prefix, the api id as the
+leading path segment, and the stage alone). Measured on that binary: both stacks settle, both
+functions reach `Active`, and all five recorded answers plus the extra rows (a token the authorizer
+would deny handed to `TestInvokeMethod`, a simulation stating no path at all, a second verb, path
+part, stage and token, the function's own `Timeout` left to its default and stated, and the api's
+endpoint type left to its default and declared `REGIONAL`) arrive — the whole suite, process start
+included, in about 4.7 s.
+
+What still fails on replay is the check's own wall clock: `the check timed out: its process outlived
+its 60s budget and was killed`, with no call, no expected value and no observed status in the
+divergence, so nothing of this emulator's answers is in it. The sibling check of this family was
+resolved the same way (`20261130T221842Z-apigateway-lambda-logs-a-token-authorizer-s-deny.md`,
+whose recorded failure site is a fixed-window sleep the check spends whatever the emulator answers).
+The other open reports carrying this same check id — 20261217T025532Z, 20261218T082822Z,
+20261218T161702Z, 20261218T192159Z, 20261219T032023Z, 20261219T083309Z, 20261219T135437Z,
+20261219T215353Z and 20261220T035218Z — describe this one scenario and are covered by the two
+suites above.
+
 ## Steps to Reproduce
 1. CreateStack (Capabilities=CAPABILITY_IAM) with a template containing: an IAM role trusting lambda.amazonaws.com with AWSLambdaBasicExecutionRole; a python3.12 Lambda whose handler returns an IAM policy document with Effect=Allow when event['authorizationToken'] equals the accepted token and Effect=Deny otherwise, Resource=event['methodArn']; AWS::ApiGateway::RestApi; AWS::ApiGateway::Resource PathPart=echo under the root resource; AWS::ApiGateway::Authorizer Type=TOKEN, IdentitySource=method.request.header.Authorization, AuthorizerUri=arn:aws:apigateway:<region>:lambda:path/2015-03-31/functions/<fnArn>/invocations, AuthorizerResultTtlInSeconds=0; AWS::Lambda::Permission Action=lambda:InvokeFunction Principal=apigateway.amazonaws.com scoped to <apiId>/authorizers/<authorizerId>; a placeholder root GET MOCK method with AuthorizationType=NONE; AWS::ApiGateway::Deployment; AWS::ApiGateway::Stage. Wait for CREATE_COMPLETE and read the RestApiId/ResourceId/AuthorizerId/StageName outputs.
 2. PutMethod restApiId=<api> resourceId=<echo> httpMethod=GET authorizationType=CUSTOM authorizerId=<authorizerId>.
