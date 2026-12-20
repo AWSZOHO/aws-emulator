@@ -1185,6 +1185,20 @@ impl AgentSpaceRecord {
         ordered
     }
 
+    /// The service associations of this AgentSpace in a stable order: by
+    /// `associationId`.
+    ///
+    /// An `associationId` is opaque (a minted UUID), so this order is not creation
+    /// order — the model promises none for `ListAssociations` — but it IS a total
+    /// order over the associations the space holds that no later write reshuffles,
+    /// which is what lets an opaque pagination token resume at a position in it by
+    /// naming the identifier it stopped after.
+    pub fn associations_ordered(&self) -> Vec<&AssociationRecord> {
+        let mut ordered: Vec<&AssociationRecord> = self.associations.values().collect();
+        ordered.sort_by(|a, b| a.association_id.cmp(&b.association_id));
+        ordered
+    }
+
     /// The assets of this AgentSpace in a stable order: by `assetId`.
     ///
     /// An `assetId` is opaque ([`ASSET_ID_PREFIX`] and a UUID body), so this order is

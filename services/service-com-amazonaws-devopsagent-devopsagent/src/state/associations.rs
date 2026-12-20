@@ -52,6 +52,17 @@ pub const SOURCE_ACCOUNT_CONDITION_KEY: &str = "aws:SourceAccount";
 /// satisfied by the configuration that names the same value.
 pub const EXTERNAL_ID_CONDITION_KEY: &str = "sts:ExternalId";
 
+/// The STS action a session that carries the identity it acts FOR performs on the role it
+/// is opened against, beside the assume itself.
+pub const SET_SOURCE_IDENTITY_ACTION: &str = "sts:SetSourceIdentity";
+
+/// The STS action a session that carries the caller's tags performs on the role it is
+/// opened against. This service does not require it — a trust that withholds it is still a
+/// role the elevated path can be taken under — but a session it IS granted on is the one
+/// whose work is attributable in the monitored account's trail, which is why the refusal
+/// below recommends it.
+const TAG_SESSION_ACTION: &str = "sts:TagSession";
+
 /// The STS actions this service performs on a role an association names it assumes to
 /// OPERATE for the association: the assume itself and nothing more.
 pub const OPERATING_ROLE_ACTIONS: &[&str] =
@@ -68,8 +79,27 @@ pub const OPERATING_ROLE_ACTIONS: &[&str] =
 /// can be taken under, which is what makes these two the actions the grant is read against.
 pub const ELEVATED_ROLE_ACTIONS: &[&str] = &[
     ::service_common::iam_trust_policy::ASSUME_ROLE_ACTION,
-    "sts:SetSourceIdentity",
+    SET_SOURCE_IDENTITY_ACTION,
 ];
+
+/// The name of the session this service opens to VERIFY the elevated role of a monitor
+/// account configuration, which the refusal of a role that verification could not be made
+/// against names.
+///
+/// A verification is a FIXED thing this service does, not one per request, so the session it
+/// is attempted under is a constant: a caller writes its trust policy's condition keys
+/// against that name, and tooling tells this check apart from the other role checks this
+/// service makes by it.
+pub const ELEVATED_ROLE_VERIFICATION_SESSION: &str = "monitorElevatedRoleVerificationSession";
+
+/// The name of the session this service opens to verify a role an association is OPERATED
+/// under (`assumableRoleArn` and the runtime roles the other configurations name).
+///
+/// CHOSEN, the model stating none: a constant naming the verification, formed as
+/// [`ELEVATED_ROLE_VERIFICATION_SESSION`] is. What it may NOT be is a value derived from the
+/// request — a verification a caller cannot write a trust policy against, and a refusal that
+/// looks unique on every call, is no verification a client can act on.
+pub const OPERATING_ROLE_VERIFICATION_SESSION: &str = "assumableRoleVerificationSession";
 
 /// The `ValidationStatus` value a validation that has SUCCEEDED carries.
 ///
@@ -171,11 +201,13 @@ impl AssociationRecord {
     }
 }
 
-/// One IAM role a configuration names, and the STS actions this service performs on it.
+/// One IAM role a configuration names, the STS actions this service performs on it, and the
+/// session the verification of it is attempted under.
 #[derive(Debug, Clone)]
 pub struct ConfiguredRole {
     pub role_arn: String,
     pub actions: &'static [&'static str],
+    pub verification_session: &'static str,
 }
 
 /// Every IAM role the configuration `configuration` names, with the actions this service
@@ -191,6 +223,7 @@ pub fn configured_roles(configuration: &ServiceConfiguration) -> Vec<ConfiguredR
             roles.push(ConfiguredRole {
                 role_arn: role_arn.clone(),
                 actions: OPERATING_ROLE_ACTIONS,
+                verification_session: OPERATING_ROLE_VERIFICATION_SESSION,
             });
         }
     };
@@ -226,9 +259,44 @@ pub fn configured_roles(configuration: &ServiceConfiguration) -> Vec<ConfiguredR
         roles.push(ConfiguredRole {
             role_arn: role_arn.to_string(),
             actions: ELEVATED_ROLE_ACTIONS,
+            verification_session: ELEVATED_ROLE_VERIFICATION_SESSION,
         });
     }
     roles
+}
+
+/// The TYPE of service an association's configuration configures: the name of the
+/// `ServiceConfiguration` member it carries.
+///
+/// Source: the member names of the model's `ServiceConfiguration` union, which is what a
+/// request naming service types to filter a listing by names them by.
+#[must_use]
+pub fn configuration_service_type(configuration: &ServiceConfiguration) -> &'static str {
+    match configuration {
+        ServiceConfiguration::sourceAws(_) => "sourceAws",
+        ServiceConfiguration::sourceAwsOrg(_) => "sourceAwsOrg",
+        ServiceConfiguration::Aws(_) => "aws",
+        ServiceConfiguration::Github(_) => "github",
+        ServiceConfiguration::Slack(_) => "slack",
+        ServiceConfiguration::Dynatrace(_) => "dynatrace",
+        ServiceConfiguration::Servicenow(_) => "servicenow",
+        ServiceConfiguration::Mcpservernewrelic(_) => "mcpservernewrelic",
+        ServiceConfiguration::Mcpserverdatadog(_) => "mcpserverdatadog",
+        ServiceConfiguration::Mcpserver(_) => "mcpserver",
+        ServiceConfiguration::Gitlab(_) => "gitlab",
+        ServiceConfiguration::Mcpserversplunk(_) => "mcpserversplunk",
+        ServiceConfiguration::eventChannel(_) => "eventChannel",
+        ServiceConfiguration::Azure(_) => "azure",
+        ServiceConfiguration::Azuredevops(_) => "azuredevops",
+        ServiceConfiguration::Mcpservergrafana(_) => "mcpservergrafana",
+        ServiceConfiguration::Pagerduty(_) => "pagerduty",
+        ServiceConfiguration::Mcpserversigv4(_) => "mcpserversigv4",
+        ServiceConfiguration::Remoteagent(_) => "remoteagent",
+        ServiceConfiguration::Remoteagentsigv4(_) => "remoteagentsigv4",
+        ServiceConfiguration::Msteams(_) => "msteams",
+        ServiceConfiguration::Agentspace(_) => "agentspace",
+        ServiceConfiguration::releaseManagement(_) => "releaseManagement",
+    }
 }
 
 /// The elevated role `configuration` names, for the two configurations that carry one.
@@ -283,28 +351,42 @@ pub fn assume_context(
     context
 }
 
-/// The STS session name this service assumes an association's role under.
-///
-/// CHOSEN form: the model states none, and the sentence a refused assume carries names the
-/// session rather than the role, so it is formed from this service's own name and the agent
-/// space the assume is made for — inside `RoleSessionName`'s published 2..64 bound and its
-/// `[\w+=,.@-]` charset by construction, the agent space identifier being a minted UUID.
-#[must_use]
-pub fn assume_session_name(agent_space_id: &str) -> String {
-    format!("aidevops-{agent_space_id}")
-}
-
 /// The refusal message a configuration naming a role this service could not assume carries.
 ///
 /// The fixed text is "Invalid STS role configuration for session " + ". Verify the role's
-/// trust policy."; the single variable part is the session the assume was attempted under
-/// ([`assume_session_name`]). Neither the role nor the member that named it is echoed: the
-/// sentence tells the caller which session failed and what to inspect.
+/// trust policy."; the single variable part is the session the verification was attempted
+/// under, which is the constant naming that verification
+/// ([`ELEVATED_ROLE_VERIFICATION_SESSION`], [`OPERATING_ROLE_VERIFICATION_SESSION`]).
+/// Neither the role nor the member that named it is echoed: the sentence tells the caller
+/// which verification failed and what to inspect.
 #[must_use]
 pub fn invalid_sts_role_message(session_name: &str) -> String {
     format!(
         "Invalid STS role configuration for session {session_name}. \
          Verify the role's trust policy."
+    )
+}
+
+/// The refusal message an ELEVATED role whose trust admits the bare assume but withholds the
+/// source-identity stamp carries — the one class of trust failure that has a remediation to
+/// state, so it states it rather than asking the caller to inspect the document.
+///
+/// The variable parts are the role the configuration named and this service's own principal
+/// ([`SERVICE_PRINCIPAL`]), the one the grant has to be written for; everything else is fixed
+/// text. The grant it asks for is the one the elevated session is opened under
+/// ([`ELEVATED_ROLE_ACTIONS`]) plus the tagging this service does not require.
+#[must_use]
+pub fn elevated_role_without_source_identity_message(role_arn: &str) -> String {
+    let assume = ::service_common::iam_trust_policy::ASSUME_ROLE_ACTION;
+    let set_source_identity = SET_SOURCE_IDENTITY_ACTION;
+    let tag_session = TAG_SESSION_ACTION;
+    format!(
+        "Elevated role trust policy validation failed for {role_arn}: the role allows \
+         {assume} but rejects the SourceIdentity-stamped assumption the agent-actions \
+         credential flow performs \u{2014} the trust policy is missing {set_source_identity}. \
+         Grant the {SERVICE_PRINCIPAL} service principal {assume}, {set_source_identity}, \
+         {tag_session} ({tag_session} is optional but recommended for CloudTrail \
+         attribution)."
     )
 }
 
@@ -324,6 +406,14 @@ pub fn association_not_found_message(association_id: &str) -> String {
 /// when it names a role this service could not assume for that space, or `None` when every
 /// role it names is one this service could assume.
 ///
+/// The refusal is CLASSIFIED rather than uniform: a trust document that admits the bare
+/// assume but withholds one of the further STS actions the use of that role performs says
+/// exactly which action is missing and what grant to write
+/// ([`elevated_role_without_source_identity_message`]), while a document that withholds the
+/// assume itself — an untrusted principal, an explicit deny, a `Condition` narrowed to
+/// another resource or account — is the verification's generic sentence
+/// ([`invalid_sts_role_message`]), there being no one action to name.
+///
 /// Call it with NO store guard held: it asks IAM over the in-process callback.
 pub async fn unassumable_role_refusal(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
@@ -333,20 +423,55 @@ pub async fn unassumable_role_refusal(
 ) -> Option<String> {
     let context = assume_context(region, agent_space_id, configuration);
     for role in configured_roles(configuration) {
-        let unauthorized = ::service_common::iam_role::held_role_assume_of_actions_is_unauthorized(
-            ctx,
-            region,
-            &role.role_arn,
-            SERVICE_PRINCIPAL,
-            &context,
-            role.actions,
-        )
-        .await;
-        if unauthorized {
-            return Some(invalid_sts_role_message(&assume_session_name(
-                agent_space_id,
-            )));
+        let unauthorized = assume_is_unauthorized(ctx, region, &role, &context, role.actions).await;
+        if !unauthorized {
+            continue;
         }
+        // The role is one this service could not take on. WHICH part of the assume the
+        // document withheld is what the sentence then turns on: when the role performs more
+        // than the bare assume, the assume alone is asked about again, and a document that
+        // grants it withholds only the session action this service would have performed
+        // beside it.
+        let session_actions: Vec<&str> = role
+            .actions
+            .iter()
+            .copied()
+            .filter(|action| *action != ::service_common::iam_trust_policy::ASSUME_ROLE_ACTION)
+            .collect();
+        if session_actions == [SET_SOURCE_IDENTITY_ACTION]
+            && !assume_is_unauthorized(
+                ctx,
+                region,
+                &role,
+                &context,
+                &[::service_common::iam_trust_policy::ASSUME_ROLE_ACTION],
+            )
+            .await
+        {
+            return Some(elevated_role_without_source_identity_message(&role.role_arn));
+        }
+        return Some(invalid_sts_role_message(role.verification_session));
     }
     None
+}
+
+/// Whether IAM answered that the stored trust policy of `role` withholds `actions` from this
+/// service for the assume `context` describes: the ONE hop the classification above takes,
+/// so both questions it asks of one document are asked the same way.
+async fn assume_is_unauthorized(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    role: &ConfiguredRole,
+    context: &[(String, String)],
+    actions: &[&str],
+) -> bool {
+    ::service_common::iam_role::held_role_assume_of_actions_is_unauthorized(
+        ctx,
+        region,
+        &role.role_arn,
+        SERVICE_PRINCIPAL,
+        context,
+        actions,
+    )
+    .await
 }

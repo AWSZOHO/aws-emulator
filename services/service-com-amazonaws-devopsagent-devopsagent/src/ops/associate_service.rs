@@ -196,8 +196,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await
         {
-            return Err(AssociateServiceErrorModeled::InvalidParameterException(
-                InvalidParameterException { message },
+            // The same shape the other write of these members answers with: a trust policy
+            // that does not permit the assumption this service performs is input that fails
+            // the constraints the service states (`ValidationException`, HTTP 400), not the
+            // neighbouring `InvalidParameterException`, so a client classifying the refusal
+            // by its code reads the same answer from both writes.
+            return Err(AssociateServiceErrorModeled::ValidationException(
+                ValidationException {
+                    message,
+                    field_list: None,
+                },
             )
             .into());
         }

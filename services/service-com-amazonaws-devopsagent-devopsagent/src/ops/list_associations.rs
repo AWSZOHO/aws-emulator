@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAssociations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAssociations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAssociations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A reporting operation over the service associations one agent space holds: one page of
+//! them, in a stable order, narrowed to the service types the request names.
 //!
 //! ## Shape of an operation
 //!
@@ -89,9 +82,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-devopsagent-devopsagent
 // here — hence the `ListAssociationsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.devopsagent#ListAssociations")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.devopsagent#ListAssociations",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum ListAssociationsErrorModeled {
+    // Widened in through `extra_errors`: the SERVICE declares `AccessDeniedException`
+    // (HTTP 403) as a common error, which is what an operation addressed to the contents of
+    // an agent space answers for a space the caller cannot reach.
+    AccessDeniedException(AccessDeniedException),
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
@@ -148,18 +148,87 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAssociations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAssociationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAssociations"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListAssociationsErrorModeled::InternalServerException(InternalServerException {
+                message: "the DevOps Agent state store is unavailable".to_string(),
+            })
+        })?;
+
+        // `maxResults` carries `@range(1..100)` and `@default(20)`, so a value outside the
+        // range is refused before this handler runs and a request that names none arrives
+        // carrying the modelled default.
+        let page_size = input.max_results.max(1) as usize;
+
+        // A `nextToken` this service did not issue cannot name a position in the listing:
+        // refuse it with the modelled client error, in the words this service words that
+        // refusal in. An association is named by a minted UUID, so that is the cursor a
+        // token of this listing carries.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_next_token(token).ok_or_else(|| {
+                ListAssociationsErrorModeled::ValidationException(ValidationException {
+                    message: crate::state::INVALID_PAGINATION_TOKEN_MESSAGE.to_string(),
+                    field_list: None,
+                })
+            })?),
+        };
+
+        // "A comma-separated list of service types to filter list associations output":
+        // the member's own pattern admits whitespace after each comma, so each name is
+        // trimmed, and a request that names none filters nothing.
+        let filter: Vec<&str> = input
+            .filter_service_types
+            .as_deref()
+            .map(|types| types.split(',').map(str::trim).collect())
+            .unwrap_or_default();
+
+        // `@readonly`: the listing is computed from state and writes nothing.
+        let store = state.lock();
+
+        // An association is reachable only through the agent space that owns it, and the
+        // caller is authorised against that space before anything inside it can be known,
+        // so an `agentSpaceId` that resolves to no space fails CLOSED rather than
+        // disclosing which spaces exist.
+        let space = store.agent_spaces.get(&input.agent_space_id).ok_or_else(|| {
+            ListAssociationsErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+            })
+        })?;
+
+        // The associations of the space in their stable order, resumed after the cursor and
+        // narrowed to the service types the request asks for. The cursor is exclusive, and
+        // the position is found by comparison rather than by an index baked into the token,
+        // so a cursor whose association is gone resumes at the next identifier still stored.
+        let mut listed = space
+            .associations_ordered()
+            .into_iter()
+            .filter(|record| {
+                resume_after
+                    .as_deref()
+                    .is_none_or(|cursor| record.association_id.as_str() > cursor)
+            })
+            .filter(|record| {
+                filter.is_empty()
+                    || filter.contains(&crate::state::configuration_service_type(
+                        &record.configuration,
+                    ))
+            });
+        let associations: Vec<Association> = listed
+            .by_ref()
+            .take(page_size)
+            .map(crate::state::AssociationRecord::to_api)
+            .collect();
+        // A `nextToken` is issued only when an association follows the page just served, so
+        // the last page of a listing carries none.
+        let next_token = associations
+            .last()
+            .filter(|_| listed.next().is_some())
+            .map(|last| crate::state::encode_next_token(&last.association_id));
+
+        Ok(ListAssociationsOutput {
+            associations,
+            next_token,
+        })
     }
 }

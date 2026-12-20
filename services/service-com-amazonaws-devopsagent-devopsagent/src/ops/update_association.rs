@@ -91,7 +91,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-devopsagent-devopsagent
 // to construct until the model says otherwise.
 #[smithy_macros::operation_error(
     "com.amazonaws.devopsagent#UpdateAssociation",
-    extra_errors = ["AccessDeniedException", "InvalidParameterException"]
+    extra_errors = ["AccessDeniedException"]
 )]
 #[derive(Debug)]
 pub enum UpdateAssociationErrorModeled {
@@ -101,11 +101,6 @@ pub enum UpdateAssociationErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ConflictException(ConflictException),
     InternalServerException(InternalServerException),
-    // Widened in for the same reason: `InvalidParameterException` (HTTP 400) is a common
-    // error of this service, and it is how BOTH writes that establish an association's
-    // roles refuse a role this service could not assume — so the two cannot answer one
-    // refusal with two codes.
-    InvalidParameterException(InvalidParameterException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ValidationException(ValidationException),
@@ -209,8 +204,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await
         {
-            return Err(UpdateAssociationErrorModeled::InvalidParameterException(
-                InvalidParameterException { message },
+            // A trust policy that does not permit the assumption this service performs is
+            // input that fails the constraints the service states, so it is the
+            // `ValidationException` shape (HTTP 400) and not the neighbouring
+            // `InvalidParameterException`: a client switching on the code is what tells a
+            // bad trust policy from a bad parameter, and what decides whether to retry
+            // while IAM propagates. `fieldList` is left unset — the refusal is grounded in
+            // what IAM answered about the role, not in a modelled constraint on the member.
+            return Err(UpdateAssociationErrorModeled::ValidationException(
+                ValidationException {
+                    message,
+                    field_list: None,
+                },
             )
             .into());
         }
