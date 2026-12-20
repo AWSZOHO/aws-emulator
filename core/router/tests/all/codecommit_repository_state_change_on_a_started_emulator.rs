@@ -31,6 +31,16 @@
 //! a second addressing is a second row rather than a second copy: the sibling suite
 //! [`crate::codecommit_reference_event_reaches_a_client_pointed_at_the_emulator`] drives the
 //! same legs from the position an SDK configured with this emulator's `endpoint_url` is in.
+//!
+//! Beside it, [`the_recorded_consumer_wiring_is_served_within_one_consumer_poll`] drives the
+//! same chain under the wiring a consumer of these events actually writes — a repository
+//! created WITH tags, and a queue whose grant to `events.amazonaws.com` is CONDITIONED
+//! `ArnLike` on an ARN pattern covering the invoking rule — and pins the one property the
+//! routine above does not: that the envelope is handed over by the SINGLE poll the consumer
+//! makes after the write, rather than by some later one, together with what the refusal
+//! leaves a consumer to read (the frozen tip, the unreadable path, and the queue's own
+//! reported depth). A delivery that is merely eventual is what makes a consumer that sizes
+//! its own quiet window from the delivery it measured wait for ever.
 
 use std::time::{Duration, Instant};
 
@@ -227,17 +237,29 @@ fn sqs(
     )
 }
 
-/// A `PutFile` on `BRANCH`, with whatever status it answered.
+/// A `PutFile` on `BRANCH` at `FILE`, with whatever status it answered.
 fn put_file(
     emulator: &Started,
     reached: Reached,
     parent: Option<&str>,
     content: &str,
 ) -> (u16, Value) {
+    put_file_at(emulator, reached, parent, FILE, content)
+}
+
+/// The same write at the path `path`, which is what lets a leg write a path the repository
+/// does not hold yet and then read that path back.
+fn put_file_at(
+    emulator: &Started,
+    reached: Reached,
+    parent: Option<&str>,
+    path: &str,
+    content: &str,
+) -> (u16, Value) {
     let mut body = json!({
         "repositoryName": REPOSITORY,
         "branchName": BRANCH,
-        "filePath": FILE,
+        "filePath": path,
         "fileContent": ::aws_smithy_types::base64::encode(content.as_bytes()),
         "commitMessage": "a revision",
     });
@@ -619,4 +641,423 @@ pub(crate) fn reference_writes_reach_their_queue(reached: Reached, wait: u32) {
 #[test]
 fn a_reference_write_publishes_its_state_change_on_the_emulator_a_client_starts() {
     reference_writes_reach_their_queue(Reached::ServiceHost, SHORT_POLL_SECONDS);
+}
+
+/// The path only the REFUSED write would have added, which the consumer then reads back.
+const REFUSED_FILE: &str = "refused.txt";
+
+/// The tag a consumer labels the repository of its own run with: a repository created WITH
+/// tags publishes exactly as one created without them, so the tags are an input the chain
+/// must be indifferent to rather than a value any assertion below reads.
+const RUN_TAG_KEY: &str = "owner";
+const RUN_TAG_VALUE: &str = "reference-event-consumer";
+
+/// What a `PutFile` naming a `parentCommitId` the branch has moved past is refused with: the
+/// modelled client error (HTTP 400) and the sentence group AWS words that class in, which has
+/// no variable parts — it names neither the stale id nor the branch.
+const PARENT_OUTDATED: &str = "ParentCommitIdOutdatedException";
+const PARENT_OUTDATED_MESSAGE: &str = "The parent commit ID is not valid because it is not the \
+    current tip of the branch. You must provide the commit ID for the tip of the branch. The most \
+    common reason for this error is that your local repository is not synchronized to the latest \
+    changes in the AWS CodeCommit repository. Either synchronize your local repo by using the git \
+    pull command, or use GetBranch to retrieve the latest commit ID for the branch, and then try \
+    again.";
+
+/// What a `GetFile` of a path the repository does not hold is refused with: the modelled client
+/// error and its fixed text, which carries the path the REQUEST named.
+const FILE_MISSING: &str = "FileDoesNotExistException";
+const FILE_MISSING_TEXT: &str = "Could not find path ";
+
+/// The three attributes a consumer reads a queue's DEPTH off, each of which must read `0` once
+/// the refused write has been answered and the envelopes of the accepted ones taken.
+const DEPTH_ATTRIBUTES: [&str; 3] = [
+    "ApproximateNumberOfMessages",
+    "ApproximateNumberOfMessagesNotVisible",
+    "ApproximateNumberOfMessagesDelayed",
+];
+
+/// `arn:*:<service>:<region>:<account>:rule/*` — every rule of the invoking rule's own account
+/// and Region, in every partition.
+///
+/// The grant shape a consumer following AWS's confused-deputy guidance writes by hand: its
+/// wildcards sit in the PARTITION and in the resource rather than in the resource alone, which
+/// an ARN condition admits wherever they sit, since each of an ARN's six colon-delimited
+/// components is matched on its own. Everything but the wildcards is read off the rule's own
+/// ARN, so no spelling here is written by hand.
+fn every_rule_of(rule_arn: &str) -> String {
+    let segment = |position: usize| rule_arn.split(':').nth(position).unwrap_or_default();
+    format!(
+        "arn:*:{}:{}:{}:rule/*",
+        segment(2),
+        segment(3),
+        segment(4)
+    )
+}
+
+/// The queue policy of that consumer: `events.amazonaws.com` allowed to send to this queue
+/// alone, conditioned on the rule making the delivery being one of [`every_rule_of`].
+fn scoped_grant(queue_arn: &str, rule_arn: &str) -> String {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "Service": EVENTS_PRINCIPAL },
+            "Action": "sqs:SendMessage",
+            "Resource": queue_arn,
+            "Condition": { "ArnLike": { "aws:SourceArn": every_rule_of(rule_arn) } },
+        }],
+    })
+    .to_string()
+}
+
+/// The envelope the consumer's NEXT poll hands over, which must be exactly one.
+///
+/// ONE long poll, not a loop of them: "the duration (in seconds) for which the call waits for
+/// a message to arrive in the queue before returning. If a message is available, the call
+/// returns sooner" — so a delivery the poll a consumer makes AFTER the write does not hand
+/// over is one that consumer waits a further poll for, which is what a scenario sizing its own
+/// quiet window from the delivery it measured cannot afford. Nothing here reads the clock or
+/// asserts how long the poll took: the assertion is on the ENVELOPE being in this call's own
+/// answer.
+fn envelope_in_the_next_poll(
+    emulator: &Started,
+    case: &str,
+    reached: Reached,
+    url: &str,
+) -> Value {
+    let envelopes = drain(emulator, case, reached, url, LONG_POLL_SECONDS);
+    assert_eq!(
+        envelopes.len(),
+        1,
+        "case {case:?}: the poll a consumer makes after the write must hand over the one \
+         envelope, got {}: {envelopes:?}; the log:\n{}",
+        envelopes.len(),
+        emulator.log()
+    );
+    envelopes
+        .into_iter()
+        .next()
+        .expect("the poll handed over one envelope")
+}
+
+/// One accepted write of this sequence: what it is called, whether it names the tip it found
+/// as its `parentCommitId`, where it writes, and the class its envelope must be published as.
+struct AcceptedWrite {
+    case: &'static str,
+    names_parent: bool,
+    path: &'static str,
+    content: &'static str,
+    event: &'static str,
+}
+
+/// RULE: on the emulator a client starts, with the wiring a consumer of these events actually
+/// writes — a queue granting `events.amazonaws.com` the send under an `ArnLike` condition
+/// covering the invoking rule, and a repository created with tags — each accepted write that
+/// leaves the branch pointing somewhere new is published as exactly one envelope that the
+/// consumer's NEXT poll hands over, naming the class of the write and the commit that write's
+/// own answer reported; the write refused for a `parentCommitId` the branch has moved past is
+/// refused with its modelled code and AWS's fixed sentence group, leaves the tip and the path
+/// it named as they were, publishes nothing, and leaves the queue reporting a depth of zero.
+#[test]
+fn the_recorded_consumer_wiring_is_served_within_one_consumer_poll() {
+    let reached = Reached::ServiceHost;
+    let setup = "the wiring a consumer of these events writes";
+    let emulator = Started::start();
+
+    let created = codecommit(
+        &emulator,
+        setup,
+        reached,
+        "CreateRepository",
+        &json!({
+            "repositoryName": REPOSITORY,
+            "tags": { RUN_TAG_KEY: RUN_TAG_VALUE },
+        }),
+    );
+    let repository_arn = created["repositoryMetadata"]["Arn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {setup:?}: no repositoryMetadata.Arn in {created}"))
+        .to_string();
+    let repository_id = created["repositoryMetadata"]["repositoryId"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("case {setup:?}: no repositoryMetadata.repositoryId in {created}")
+        })
+        .to_string();
+
+    let queue = sqs(
+        &emulator,
+        setup,
+        reached,
+        "CreateQueue",
+        &json!({ "QueueName": QUEUE }),
+    );
+    let queue_url = queue["QueueUrl"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {setup:?}: no QueueUrl in {queue}"))
+        .to_string();
+    let attributes = sqs(
+        &emulator,
+        setup,
+        reached,
+        "GetQueueAttributes",
+        &json!({ "QueueUrl": &queue_url, "AttributeNames": ["QueueArn"] }),
+    );
+    let queue_arn = attributes["Attributes"]["QueueArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {setup:?}: no QueueArn in {attributes}"))
+        .to_string();
+
+    let rule = events(
+        &emulator,
+        setup,
+        reached,
+        "PutRule",
+        &json!({
+            "Name": RULE,
+            "State": "ENABLED",
+            "EventPattern": json!({
+                "source": [EVENT_SOURCE],
+                "detail-type": [REPOSITORY_STATE_CHANGE],
+                "resources": [&repository_arn],
+            })
+            .to_string(),
+        }),
+    );
+    let rule_arn = rule["RuleArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {setup:?}: no RuleArn in {rule}"))
+        .to_string();
+
+    // The grant is written over the rule this run's own `PutRule` reported, so the condition
+    // is the consumer's document rather than a spelling this suite invented.
+    sqs(
+        &emulator,
+        setup,
+        reached,
+        "SetQueueAttributes",
+        &json!({
+            "QueueUrl": &queue_url,
+            "Attributes": { "Policy": scoped_grant(&queue_arn, &rule_arn) },
+        }),
+    );
+    let targets = events(
+        &emulator,
+        setup,
+        reached,
+        "PutTargets",
+        &json!({ "Rule": RULE, "Targets": [{ "Id": "q", "Arn": &queue_arn }] }),
+    );
+    assert_eq!(
+        targets["FailedEntryCount"],
+        json!(0),
+        "case {setup:?}: PutTargets reported a failed entry: {targets}"
+    );
+
+    let (status, identity) = call(
+        &emulator,
+        reached,
+        "sts",
+        &[("content-type", "application/x-www-form-urlencoded")],
+        b"Action=GetCallerIdentity&Version=2011-06-15".to_vec(),
+    );
+    assert_eq!(
+        status, 200,
+        "case {setup:?}: expected HTTP 200 from STS GetCallerIdentity, got {status} with \
+         {identity}"
+    );
+    let caller = element(&identity, "Arn");
+    let account = element(&identity, "Account");
+
+    // The accepted writes, which differ along whether they name the tip they found and along
+    // the class their envelope is published as: the write that CREATES the reference names no
+    // parent, and the one that MOVES it names the tip.
+    let accepted = [
+        AcceptedWrite {
+            case: "the write that creates the branch",
+            names_parent: false,
+            path: FILE,
+            content: "seed\n",
+            event: REFERENCE_CREATED,
+        },
+        AcceptedWrite {
+            case: "a fast-forward write that moves the branch",
+            names_parent: true,
+            path: FILE,
+            content: "the current tip\n",
+            event: REFERENCE_UPDATED,
+        },
+    ];
+
+    // Every commit these writes left, oldest first: the last is where the branch points now,
+    // and the first is the parent the branch has since moved past.
+    let mut commits: Vec<String> = Vec::with_capacity(accepted.len());
+    let mut tip: Option<String> = None;
+    for write in &accepted {
+        let case = write.case;
+        let parent = write.names_parent.then(|| tip.clone()).flatten();
+        let (status, written) = put_file_at(
+            &emulator,
+            reached,
+            parent.as_deref(),
+            write.path,
+            write.content,
+        );
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from PutFile, got {status} with {written}; the \
+             log:\n{}",
+            emulator.log()
+        );
+        let commit_id = written["commitId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no commitId in {written}"))
+            .to_string();
+        let envelope = envelope_in_the_next_poll(&emulator, case, reached, &queue_url);
+        assert_envelope(
+            case,
+            &envelope,
+            &Published {
+                repository_arn: &repository_arn,
+                repository_id: &repository_id,
+                account: &account,
+                caller_arn: &caller,
+                event: write.event,
+                commit_id: &commit_id,
+                old_commit_id: tip.as_deref(),
+            },
+        );
+        tip = Some(commit_id.clone());
+        commits.push(commit_id);
+    }
+    let tip = tip.expect("the accepted writes left the branch somewhere");
+    let stale = commits
+        .first()
+        .cloned()
+        .expect("the accepted writes recorded their commits");
+
+    // The write naming a parent the branch has already moved past, at a path the repository
+    // does not hold: refused with its modelled code and AWS's fixed sentence group.
+    let refused_case = "a write naming a parent the branch has moved past";
+    let (status, refused) = put_file_at(
+        &emulator,
+        reached,
+        Some(&stale),
+        REFUSED_FILE,
+        "refused\n",
+    );
+    assert_eq!(
+        status, 400,
+        "case {refused_case:?}: a stale parentCommitId must be refused, got {status} with \
+         {refused}; the log:\n{}",
+        emulator.log()
+    );
+    let code = refused["__type"].as_str().unwrap_or_default();
+    assert!(
+        code.ends_with(PARENT_OUTDATED),
+        "case {refused_case:?}: expected {PARENT_OUTDATED}, got {code:?} with {refused}"
+    );
+    assert_eq!(
+        refused["message"].as_str(),
+        Some(PARENT_OUTDATED_MESSAGE),
+        "case {refused_case:?}: the refusal must carry the sentence group of its class, got {}",
+        refused["message"]
+    );
+
+    // What the refusal left: the tip where the accepted writes put it, and no file at the path
+    // only that write would have added.
+    let branch = codecommit(
+        &emulator,
+        refused_case,
+        reached,
+        "GetBranch",
+        &json!({ "repositoryName": REPOSITORY, "branchName": BRANCH }),
+    );
+    assert_eq!(
+        branch["branch"]["commitId"].as_str(),
+        Some(tip.as_str()),
+        "case {refused_case:?}: the branch must still point at {tip:?}, got {branch}"
+    );
+    let (status, missing) = rpc(
+        &emulator,
+        reached,
+        "codecommit",
+        "CodeCommit_20150413.GetFile",
+        "application/x-amz-json-1.1",
+        &json!({ "repositoryName": REPOSITORY, "filePath": REFUSED_FILE }),
+    );
+    assert_eq!(
+        status, 400,
+        "case {refused_case:?}: the path the refused write named must not be readable, got \
+         {status} with {missing}"
+    );
+    let code = missing["__type"].as_str().unwrap_or_default();
+    assert!(
+        code.ends_with(FILE_MISSING),
+        "case {refused_case:?}: expected {FILE_MISSING}, got {code:?} with {missing}"
+    );
+    assert_eq!(
+        missing["message"].as_str(),
+        Some(format!("{FILE_MISSING_TEXT}{REFUSED_FILE}").as_str()),
+        "case {refused_case:?}: the read's refusal must name the path the request carried, got \
+         {}",
+        missing["message"]
+    );
+
+    // And what the consumer sees of it: nothing on the queue, and a queue reporting no depth
+    // of any kind — the two accepted envelopes were taken and the refusal added none.
+    let nothing = drain(&emulator, refused_case, reached, &queue_url, SHORT_POLL_SECONDS);
+    assert!(
+        nothing.is_empty(),
+        "case {refused_case:?}: the refused write must publish nothing, got {nothing:?}"
+    );
+    let depth = sqs(
+        &emulator,
+        refused_case,
+        reached,
+        "GetQueueAttributes",
+        &json!({ "QueueUrl": &queue_url, "AttributeNames": DEPTH_ATTRIBUTES }),
+    );
+    for attribute in DEPTH_ATTRIBUTES {
+        assert_eq!(
+            depth["Attributes"][attribute].as_str(),
+            Some("0"),
+            "case {refused_case:?}: {attribute} must report no message, got {depth}"
+        );
+    }
+
+    // The same write against the CURRENT tip is accepted, and its envelope is handed over by
+    // the next poll exactly as the earlier ones were.
+    let released_case = "the same content committed against the current tip";
+    let (status, released) = put_file_at(
+        &emulator,
+        reached,
+        Some(&tip),
+        REFUSED_FILE,
+        "refused\n",
+    );
+    assert_eq!(
+        status, 200,
+        "case {released_case:?}: expected HTTP 200 from PutFile, got {status} with {released}; \
+         the log:\n{}",
+        emulator.log()
+    );
+    let commit_id = released["commitId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {released_case:?}: no commitId in {released}"))
+        .to_string();
+    let envelope = envelope_in_the_next_poll(&emulator, released_case, reached, &queue_url);
+    assert_envelope(
+        released_case,
+        &envelope,
+        &Published {
+            repository_arn: &repository_arn,
+            repository_id: &repository_id,
+            account: &account,
+            caller_arn: &caller,
+            event: REFERENCE_UPDATED,
+            commit_id: &commit_id,
+            old_commit_id: Some(&tip),
+        },
+    );
 }

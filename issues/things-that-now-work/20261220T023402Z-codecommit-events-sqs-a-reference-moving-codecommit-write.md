@@ -42,3 +42,41 @@ Actual: no message is ever delivered. The harness reports 'Error: Check timed ou
 5. cc.put_file(repositoryName=R, branchName='main', filePath='seed.txt', fileContent=b'seed\n', commitMessage='seed') -> 200 with a commitId.
 6. Long-poll the queue -> expect one envelope as described in Evidence within seconds; observe none, until the deadline.
 7. Re-replay the check id in trace_ids.
+
+## Resolution
+
+Cause 1 is DECLINED: the publication the issue reports as absent is present, and every observable
+the scenario names is served by this checkout — including the one face of the recorded wiring that
+was pinned nowhere, the conditioned queue grant on the binary a client STARTS.
+
+The reference-write path publishes at the ONE place a reference moves
+(`Repository::set_branch_tip`) and the one place it is removed (`remove_branch_tip`), rendered by
+`src/state/repository_state_events.rs` and delivered by `src/state/event_bus.rs`, so `PutFile`,
+`CreateCommit`, `CreateBranch`, `DeleteFile`, `DeleteBranch`, the branch and pull-request merges and
+the git transport's push each publish the envelope their write owes, and a refused write publishes
+nothing. `UpdateDefaultBranch` moves no reference and so publishes nothing.
+
+Driven end to end over the recorded wiring — a repository created with tags, a queue granting
+`events.amazonaws.com` `sqs:SendMessage` conditioned `ArnLike` on
+`arn:*:events:<region>:<account>:rule/*`, a default-bus rule on `source`/`detail-type`/the
+repository ARN with that queue as its only target — the envelope of each accepted write is handed
+over by the consumer's VERY NEXT `ReceiveMessage`, carrying `referenceCreated` then
+`referenceUpdated`, both forms of the reference as distinct members, the repository ARN as the
+single `resources` entry and the commit id the write's own answer reported; the write naming a
+parent the branch has moved past answers HTTP 400 `ParentCommitIdOutdatedException` with AWS's fixed
+sentence group, leaves `GetBranch`'s tip where it was, leaves `GetFile` on the path only that commit
+would have added answering `FileDoesNotExistException` `Could not find path <filePath>`, publishes
+nothing, and leaves the queue reporting `0` for all three of its depth attributes.
+
+What remains is not an answer this emulator gives. The scenario's own waits are honoured SQS long
+polls — its quiet hold is at least three five-second receives and each of its bounded drains is
+built from the same — so the run cannot finish inside the replay harness's 60-second cap however
+fast the emulator is; returning early from a receive that has nothing to hand over is the one lever
+left on that cutoff and it contradicts `ReceiveMessageRequest$WaitTimeSeconds`.
+
+What this change adds is the test the gap in coverage allowed: the promptness the scenario depends
+on, stated as a condition rather than as a clock reading. `the_recorded_consumer_wiring_is_served_within_one_consumer_poll`
+in `core/router/tests/all/codecommit_repository_state_change_on_a_started_emulator.rs` drives the
+whole sequence on the started binary under the conditioned grant and requires each envelope to be in
+the answer of the SINGLE poll the consumer makes after the write — a delivery that is merely
+eventual now fails a test rather than only a client.
