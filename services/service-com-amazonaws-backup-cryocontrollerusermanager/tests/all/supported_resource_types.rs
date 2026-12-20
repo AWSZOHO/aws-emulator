@@ -289,6 +289,72 @@ async fn the_externally_backed_types_are_published_after_the_native_ones() {
     );
 }
 
+/// The resource target types the external-resource plane models, which is what
+/// the externally backed half of the catalog is built from: Backup advertises
+/// one `BackupExternal-<TargetType>` type per target type that plane protects.
+///
+/// SOURCE: the sibling service's own enum —
+/// `smithy_query(query="shape", shape="ResourceTargetType",
+/// model_path="services/service-com-amazonaws-backupexternal-backupexternal/smithy-model/com-amazonaws-backupexternal-backupexternal.json")`
+/// — whose values are the workload kinds that plane takes targets for.
+const EXTERNAL_TARGET_TYPES: &[&str] = &[
+    "MSSQL_DATABASE",
+    "NAS_FILESYSTEM",
+    "ORACLEDB_DATABASE",
+    "SERVER_FILESYSTEM",
+    "VMWARE_VM",
+];
+
+/// The characters the `ResourceType` shape's `@pattern`
+/// (`^[a-zA-Z0-9\-\_\.]{1,50}$`) admits beside the alphanumerics.
+const RESOURCE_TYPE_PUNCTUATION: [char; 3] = ['-', '_', '.'];
+
+/// The externally backed half of the catalog is one entry per resource target
+/// type the external-resource plane models, named by prefixing that target
+/// type, and each such entry is a spelling the modelled `ResourceType` pattern
+/// admits — so a client that reads one here may send it straight back as input.
+///
+/// The rows are the whole modelled target-type set, one per externally
+/// protected workload kind, and the family's size is asserted against it so a
+/// token that is neither modelled nor missing cannot slip in.
+#[tokio::test]
+async fn one_externally_backed_type_is_advertised_per_modelled_target_type() {
+    let router = router();
+    let listed = supported_resource_types(&router, "the published catalog", PATH).await;
+
+    for target_type in EXTERNAL_TARGET_TYPES {
+        let expected = format!("{BACKUP_EXTERNAL_RESOURCE_TYPE_PREFIX}{target_type}");
+        assert!(
+            listed.contains(&expected),
+            "case {target_type:?}: expected the externally backed type {expected:?} for the \
+             target type the external-resource plane models, got {listed:?}"
+        );
+    }
+
+    let externally_backed: Vec<&String> = listed
+        .iter()
+        .filter(|entry| entry.starts_with(BACKUP_EXTERNAL_RESOURCE_TYPE_PREFIX))
+        .collect();
+    assert_eq!(
+        externally_backed.len(),
+        EXTERNAL_TARGET_TYPES.len(),
+        "case {:?}: expected one externally backed type per modelled target type ({:?}), \
+         got {externally_backed:?}",
+        "the family is exactly the modelled target types",
+        EXTERNAL_TARGET_TYPES
+    );
+
+    for entry in externally_backed {
+        assert!(
+            entry
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || RESOURCE_TYPE_PUNCTUATION.contains(&c)),
+            "case {entry:?}: an externally backed type must be spelled the way the modelled \
+             ResourceType pattern admits, got {entry:?}"
+        );
+    }
+}
+
 /// The catalog is the service's single one: every `ResourceType` this service
 /// derives for a protected resource is a type the catalog advertises.
 ///
