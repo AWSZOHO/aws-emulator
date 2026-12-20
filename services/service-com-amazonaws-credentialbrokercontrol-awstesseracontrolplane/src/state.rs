@@ -31,9 +31,9 @@ use std::time::{Duration, SystemTime};
 use crate::ops::types::{
     ConflictException, CredentialProviderConfigurationOutput, CredentialProviderSummary,
     CreateCredentialProviderOutput, CreateCredentialProviderPoolOutput,
-    DeleteCredentialProviderPoolOutput, EncryptionConfiguration, GetCredentialProviderOutput,
-    GetCredentialProviderPoolOutput, IdentityCenterConfiguration, ResourceNotFoundException,
-    ServiceQuotaExceededException, ValidationException,
+    DeleteCredentialProviderOutput, DeleteCredentialProviderPoolOutput, EncryptionConfiguration,
+    GetCredentialProviderOutput, GetCredentialProviderPoolOutput, IdentityCenterConfiguration,
+    ResourceNotFoundException, ServiceQuotaExceededException, ValidationException,
 };
 
 /// The Region a request that named none is served in, which is the Region an
@@ -258,7 +258,15 @@ pub struct Provider {
 }
 
 impl Provider {
-    /// Materialise whatever the clock owes this provider by `now`.
+    /// Whether the clock owes this provider its own removal by `now`.
+    fn removal_due(&self, now: SystemTime) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.owed == OwedChange::Removal && pending.due <= now)
+    }
+
+    /// Materialise whatever the clock owes this provider by `now`. A removal is
+    /// NOT applied here — the pool owns the provider map, so it does that.
     fn settle(&mut self, now: SystemTime) {
         let Some(pending) = self.pending.clone() else {
             return;
@@ -269,8 +277,8 @@ impl Provider {
         if let OwedChange::Status(status) = pending.owed {
             self.status = status;
             self.updated_at = pending.due;
+            self.pending = None;
         }
-        self.pending = None;
     }
 
     /// This provider as `CreateCredentialProvider`'s response envelope.
@@ -304,6 +312,17 @@ impl Provider {
             status_reason: self.status_reason.clone(),
             created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
             updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
+        }
+    }
+
+    /// This provider as `DeleteCredentialProvider`'s response envelope.
+    pub fn delete_output(&self) -> DeleteCredentialProviderOutput {
+        DeleteCredentialProviderOutput {
+            credential_provider_arn: self.arn.clone(),
+            credential_provider_id: self.id.clone(),
+            credential_provider_pool_id: self.pool_id.clone(),
+            provider_type: self.provider_type.clone(),
+            status: self.status.clone(),
         }
     }
 
@@ -345,7 +364,8 @@ pub struct Pool {
     pub pending: Option<PendingTransition>,
     /// The providers of this pool, in the order their ids were minted — the stable
     /// total order `ListCredentialProviders` pages through. They live on the pool
-    /// because they belong to it: removing the pool releases them with it.
+    /// because they belong to it, and the pool is deletable only once this map is
+    /// empty, so a pool never takes a provider away with it.
     pub providers: BTreeMap<String, Provider>,
     /// `clientToken` -> the provider id that token created, so a repeated create
     /// replays the provider it made.
@@ -361,7 +381,8 @@ impl Pool {
     }
 
     /// Materialise whatever the clock owes this pool and its providers by `now`.
-    /// A removal is NOT applied here — the store owns the pool, so it does that.
+    /// The POOL's own removal is not applied here — the store owns the pool, so it
+    /// does that — but a PROVIDER's is, because this pool owns the provider map.
     fn settle(&mut self, now: SystemTime) {
         if let Some(pending) = self.pending.clone() {
             if pending.due <= now {
@@ -374,6 +395,20 @@ impl Pool {
         }
         for provider in self.providers.values_mut() {
             provider.settle(now);
+        }
+        let gone: Vec<String> = self
+            .providers
+            .iter()
+            .filter(|(_, provider)| provider.removal_due(now))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in gone {
+            self.providers.remove(&id);
+            // An idempotency token outlives nothing: replaying the create of a
+            // provider that is gone creates a new provider, as it does for a token
+            // never used.
+            self.provider_client_tokens
+                .retain(|_, provider_id| *provider_id != id);
         }
     }
 
@@ -464,6 +499,16 @@ pub enum CreateRefusal {
     IdempotentParameterMismatch { client_token: String },
     /// The parent pool's current status cannot accept a provider: the modelled 409.
     PoolNotReady { pool_id: String, status: String },
+}
+
+/// Why a delete cannot be served. Each maps to one modelled failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeletionRefusal {
+    /// The identifier names no resource this account holds: the modelled 404.
+    Missing,
+    /// The resource still holds resources of its own, which it has to be empty of
+    /// before it can go: the modelled 409.
+    ChildrenHeld,
 }
 
 /// Per-service state for com-amazonaws-credentialbrokercontrol-awstesseracontrolplane. A handler reaches it through [`service_state`].
@@ -769,24 +814,52 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
     }
 
     /// Accept the deletion of the pool `pool_id`: it carries `DELETING` from now
-    /// on, and its own removal — with its providers — falls due
-    /// [`LIFECYCLE_TRANSITION`] later.
+    /// on, and its own removal falls due [`LIFECYCLE_TRANSITION`] later.
+    ///
+    /// A pool that still holds a credential provider is REFUSED, and nothing about
+    /// it is written: a container is deleted only once it is empty, so the delete of
+    /// a pool whose providers still exist is the state conflict it is rather than a
+    /// cascade that takes those providers with it.
     ///
     /// Repeating it on a pool already deleting leaves the first acceptance's
     /// deadline alone, which is what makes the operation `@idempotent`.
-    pub fn accept_pool_deletion(&mut self, pool_id: &str, now: SystemTime) -> Option<Pool> {
-        let pool = self.pools.get_mut(pool_id)?;
+    pub fn accept_pool_deletion(
+        &mut self,
+        pool_id: &str,
+        now: SystemTime,
+    ) -> Result<Pool, DeletionRefusal> {
+        let pool = self.pools.get_mut(pool_id).ok_or(DeletionRefusal::Missing)?;
+        if !pool.providers.is_empty() {
+            return Err(DeletionRefusal::ChildrenHeld);
+        }
         if pool.status != STATUS_DELETING {
             pool.status = STATUS_DELETING.to_string();
             pool.updated_at = now;
             pool.pending = Some(PendingTransition::owed_from(now, OwedChange::Removal));
-            for provider in pool.providers.values_mut() {
-                provider.status = STATUS_DELETING.to_string();
-                provider.updated_at = now;
-                provider.pending = None;
-            }
         }
-        Some(pool.clone())
+        Ok(pool.clone())
+    }
+
+    /// Accept the deletion of the provider `provider_id` of the pool `pool_id`: it
+    /// carries `DELETING` from now on, and its own removal from the pool falls due
+    /// [`LIFECYCLE_TRANSITION`] later — which is what makes that status observable
+    /// and what frees the name it held.
+    ///
+    /// Repeating it on a provider already deleting leaves the first acceptance's
+    /// deadline alone, which is what makes the operation `@idempotent`.
+    pub fn accept_provider_deletion(
+        &mut self,
+        pool_id: &str,
+        provider_id: &str,
+        now: SystemTime,
+    ) -> Option<Provider> {
+        let provider = self.pools.get_mut(pool_id)?.providers.get_mut(provider_id)?;
+        if provider.status != STATUS_DELETING {
+            provider.status = STATUS_DELETING.to_string();
+            provider.updated_at = now;
+            provider.pending = Some(PendingTransition::owed_from(now, OwedChange::Removal));
+        }
+        Some(provider.clone())
     }
 
     /// One page of the providers of the pool `pool_id` that match the filters, and
@@ -908,13 +981,11 @@ pub fn pool_not_found(identifier: &str) -> ResourceNotFoundException {
 }
 
 /// The `ResourceNotFoundException` for a provider identifier that names no
-/// provider OF THE POOL the request named.
+/// provider OF THE POOL the request named: one never created, or one whose
+/// deletion has finished.
 pub fn provider_not_found(pool_identifier: &str, identifier: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: format!(
-            "No credential provider with identifier {identifier} exists in credential provider \
-             pool {pool_identifier}."
-        ),
+        message: format!("CredentialProvider [{identifier}] not found in pool [{pool_identifier}]"),
         resource_id: Some(identifier.to_string()),
         resource_type: Some(PROVIDER_ARN_TYPE.to_string()),
     }
@@ -1003,6 +1074,24 @@ pub fn pool_state_conflict(pool_id: &str, status: &str) -> ConflictException {
         ),
         resource_id: Some(pool_id.to_string()),
         resource_type: Some(POOL_ARN_TYPE.to_string()),
+        reason: REASON_RESOURCE_STATE_CONFLICT.to_string(),
+    }
+}
+
+/// The `ConflictException` for the delete of a pool that still holds credential
+/// providers, which has to be empty before it can go.
+///
+/// `resourceId`/`resourceType` stay unset: the conflict is with whatever the pool
+/// still holds rather than with one resource the refusal could name, and both
+/// members are reported only "when the service attributes the conflict to a single
+/// resource".
+pub fn pool_holds_providers(pool_identifier: &str) -> ConflictException {
+    ConflictException {
+        message: format!(
+            "Cannot delete CredentialProviderPool [{pool_identifier}]: child providers exist"
+        ),
+        resource_id: None,
+        resource_type: None,
         reason: REASON_RESOURCE_STATE_CONFLICT.to_string(),
     }
 }

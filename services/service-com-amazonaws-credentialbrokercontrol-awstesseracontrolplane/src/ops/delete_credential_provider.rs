@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteCredentialProvider
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteCredentialProvider`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteCredentialProvider::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -193,18 +184,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteCredentialProvider` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteCredentialProviderErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteCredentialProvider"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_server_error(
+                "the credential broker store is unavailable on this engine",
+            ));
+        };
+        let now = ::std::time::SystemTime::now();
+
+        let mut store = state.lock();
+        // Whatever the clock owed before this call is materialised first, so a
+        // provider whose own removal has fallen due is already gone when the delete
+        // looks for it — which is what makes a repeated delete answer the 404 a read
+        // answers.
+        store.settle(now);
+        // The pool is resolved first, so a pool that does not exist is reported as
+        // the missing pool rather than as a missing provider.
+        if store
+            .pool_for_identifier(&input.credential_provider_pool_identifier)
+            .is_none()
+        {
+            return Err(DeleteCredentialProviderErrorModeled::ResourceNotFoundException(
+                crate::state::pool_not_found(&input.credential_provider_pool_identifier),
+            )
+            .into());
+        }
+        // A provider of ANOTHER pool resolves to nothing here, so it is reported
+        // exactly as a provider nobody holds.
+        let Some((pool_id, provider_id)) = store
+            .provider_for_identifiers(
+                &input.credential_provider_pool_identifier,
+                &input.credential_provider_identifier,
+            )
+            .map(|provider| (provider.pool_id.clone(), provider.id.clone()))
+        else {
+            return Err(DeleteCredentialProviderErrorModeled::ResourceNotFoundException(
+                crate::state::provider_not_found(
+                    &input.credential_provider_pool_identifier,
+                    &input.credential_provider_identifier,
+                ),
+            )
+            .into());
+        };
+        // "Poll GetCredentialProvider until it returns a resource-not-found error to
+        // observe that deletion has finished": the provider carries DELETING from now
+        // on and leaves the pool a span later, so a poller observes the transitional
+        // status and then the error the model tells it to poll for. Repeating the
+        // call leaves the first acceptance's deadline alone, which is what
+        // `@idempotent` means here.
+        let Some(accepted) = store.accept_provider_deletion(&pool_id, &provider_id, now) else {
+            return Err(internal_server_error(
+                "the credential provider resolved for this delete is no longer held",
+            ));
+        };
+        Ok(accepted.delete_output())
     }
+}
+
+/// A server-side failure this operation cannot serve through: the modelled 500.
+fn internal_server_error(detail: &str) -> DeleteCredentialProviderError {
+    ::tracing::error!(
+        operation = "DeleteCredentialProvider",
+        detail = %detail,
+        "failed to serve a credential provider delete"
+    );
+    DeleteCredentialProviderErrorModeled::InternalServerException(InternalServerException {
+        message: "An internal server error occurred. Retry the request.".to_string(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

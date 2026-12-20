@@ -24,9 +24,12 @@
 //!   case-sensitive `nameContains` filter, the `providerTypes` filter and
 //!   `maxResults`/`nextToken` paging, and emits a token only when a further page
 //!   exists;
-//! * `DeleteCredentialProviderPool` answers `DELETING` and the pool, with its
-//!   providers, is gone from the store once the deletion finishes — after which a
-//!   read, and a repeated delete, report the resource-not-found error.
+//! * `DeleteCredentialProviderPool` is REFUSED while the pool still holds a
+//!   credential provider, and once the pool is empty it answers `DELETING` and the
+//!   pool is gone from the store after the deletion finishes;
+//! * `DeleteCredentialProvider` answers `DELETING` and the provider leaves its pool
+//!   once the deletion finishes — after which a read, a listing and a repeated
+//!   delete all report the resource-not-found error, and the name it held is free.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -237,6 +240,17 @@ impl Broker {
         .await
     }
 
+    async fn delete_provider(&self, pool: &str, provider: &str) -> Answer {
+        self.post(
+            "/DeleteCredentialProvider",
+            &json!({
+                "credentialProviderPoolIdentifier": pool,
+                "credentialProviderIdentifier": provider,
+            }),
+        )
+        .await
+    }
+
     async fn list_providers(&self, request: &Value) -> Answer {
         self.post("/ListCredentialProviders", request).await
     }
@@ -252,6 +266,47 @@ impl Broker {
         self.settle_now();
         created.text("credentialProviderPoolId")
     }
+
+    /// A provider named `name` in the pool `pool_id`, created and settled to
+    /// `READY`, as a fixture for the delete rules.
+    async fn ready_provider(&self, pool_id: &str, name: &str, configuration: &Value) -> String {
+        let created = self
+            .create_provider(&json!({
+                "credentialProviderPoolIdentifier": pool_id,
+                "name": name,
+                "providerConfigurationInput": configuration,
+            }))
+            .await;
+        assert_eq!(
+            created.status, 202,
+            "the fixture provider {name:?} must be accepted, got {created:?}"
+        );
+        self.settle_now();
+        created.text("credentialProviderId")
+    }
+}
+
+/// The configuration of an `API_KEY` provider whose key the service stores in a
+/// secret it owns — the smallest configuration a create is accepted with.
+fn api_key_configuration(material: &str) -> Value {
+    json!({"apiKeyConfiguration": {"apiKeySecretInput": {"apiKey": material}}})
+}
+
+/// The configuration of an `OAUTH` provider of a vendor the service knows.
+fn oauth_configuration(client_id: &str) -> Value {
+    json!({
+        "oauthConfiguration": {
+            "allowedGrantTypes": ["CLIENT_CREDENTIALS"],
+            "vendorConfigurationInput": {
+                "githubConfiguration": {
+                    "clientAuthenticationConfiguration": {
+                        "clientId": client_id,
+                        "clientSecret": {"clientSecret": "gh-secret-value"},
+                    }
+                }
+            },
+        }
+    })
 }
 
 /// Whether `id` is of the modelled form a pool and a provider id share
@@ -1217,27 +1272,405 @@ async fn the_listing_reports_the_filtered_paged_providers_of_one_pool() {
     );
 }
 
-/// RULE: a delete is accepted, the pool reports `DELETING` while it is in flight,
-/// and once it finishes the pool and its providers are gone — which a read, a
-/// listing and a repeated delete all report as the resource-not-found error.
+/// RULE: a container resource's delete is refused with the modelled state conflict
+/// while it still holds resources of its own, and nothing about it changes; only an
+/// empty container is accepted.
+///
+/// The rows differ along what the rule generalises over: how many children the pool
+/// holds, their type, and which lifecycle status they are in — a child that is still
+/// being created, one that is settled, and one whose own delete is in flight all
+/// still exist, so each of them holds the pool.
 #[tokio::test]
-async fn a_deleted_pool_and_its_providers_leave_the_store() {
+async fn a_pool_that_still_holds_providers_refuses_its_delete() {
+    struct Row {
+        case: &'static str,
+        /// The providers the pool holds when the delete is attempted, as
+        /// (name, configuration).
+        children: Vec<(&'static str, Value)>,
+        /// Whether the children are settled to `READY` before the delete.
+        settled: bool,
+        /// Whether each child's own delete is accepted before the pool's.
+        children_deleting: bool,
+    }
+    let rows = [
+        Row {
+            case: "one settled API_KEY provider",
+            children: vec![("solo-api-key", api_key_configuration("sk-live-0001"))],
+            settled: true,
+            children_deleting: false,
+        },
+        Row {
+            case: "two providers of different types",
+            children: vec![
+                ("pair-api-key", api_key_configuration("sk-live-0002")),
+                ("pair-oauth", oauth_configuration("gh-pair")),
+            ],
+            settled: true,
+            children_deleting: false,
+        },
+        Row {
+            case: "a provider that is still being created",
+            children: vec![("still-creating", api_key_configuration("sk-live-0003"))],
+            settled: false,
+            children_deleting: false,
+        },
+        Row {
+            case: "a provider whose own delete is in flight",
+            children: vec![("already-deleting", api_key_configuration("sk-live-0004"))],
+            settled: true,
+            children_deleting: true,
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let broker = Broker::new();
+        let pool_id = broker.ready_pool(&format!("held-pool-{index}")).await;
+        let mut provider_ids = Vec::new();
+        for (name, configuration) in &row.children {
+            let created = broker
+                .create_provider(&json!({
+                    "credentialProviderPoolIdentifier": pool_id,
+                    "name": name,
+                    "providerConfigurationInput": configuration,
+                }))
+                .await;
+            assert_eq!(
+                created.status, 202,
+                "case {:?}: the child provider must be created, got {created:?}",
+                row.case
+            );
+            provider_ids.push(created.text("credentialProviderId"));
+        }
+        if row.settled {
+            broker.settle_now();
+        }
+        if row.children_deleting {
+            for provider_id in &provider_ids {
+                let accepted = broker.delete_provider(&pool_id, provider_id).await;
+                assert_eq!(
+                    accepted.status, 202,
+                    "case {:?}: the child's own delete must be accepted, got {accepted:?}",
+                    row.case
+                );
+            }
+        }
+
+        // Both spellings of the identifier name the same pool, and the refusal
+        // reports the one the request carried.
+        for identifier in [pool_id.clone(), expected_pool_arn(&pool_id)] {
+            let refused = broker.delete_pool(&identifier).await;
+            assert_eq!(
+                refused.status, 409,
+                "case {:?}: the delete must be refused with 409, got {refused:?}",
+                row.case
+            );
+            assert_eq!(
+                refused.error_code(),
+                "ConflictException",
+                "case {:?}: it must be a ConflictException, got {refused:?}",
+                row.case
+            );
+            assert_eq!(
+                refused.text("reason"),
+                "RESOURCE_STATE_CONFLICT",
+                "case {:?}: the reason must name the state conflict, got {refused:?}",
+                row.case
+            );
+            assert_eq!(
+                refused.text("message"),
+                format!("Cannot delete CredentialProviderPool [{identifier}]: child providers exist"),
+                "case {:?}: the refusal must be worded for the identifier the request \
+                 carried, got {refused:?}",
+                row.case
+            );
+        }
+
+        // "Nothing was changed": the pool is readable, in the status it was in, and
+        // every provider it held is still there.
+        let read = broker.get_pool(&pool_id).await;
+        assert_eq!(
+            read.status, 200,
+            "case {:?}: the refused delete must leave the pool readable, got {read:?}",
+            row.case
+        );
+        assert_ne!(
+            read.text("status"),
+            "DELETING",
+            "case {:?}: the refused delete must write no status, got {read:?}",
+            row.case
+        );
+        let listed = broker
+            .list_providers(&json!({"credentialProviderPoolIdentifier": pool_id}))
+            .await;
+        assert_eq!(
+            listed.item_ids(),
+            provider_ids,
+            "case {:?}: the refused delete must take no provider away, got {listed:?}",
+            row.case
+        );
+
+        // Emptied of its providers, the same pool is accepted.
+        for provider_id in &provider_ids {
+            let accepted = broker.delete_provider(&pool_id, provider_id).await;
+            assert_eq!(
+                accepted.status, 202,
+                "case {:?}: the provider's delete must be accepted, got {accepted:?}",
+                row.case
+            );
+        }
+        broker.settle_now();
+        let accepted = broker.delete_pool(&pool_id).await;
+        assert_eq!(
+            accepted.status, 202,
+            "case {:?}: an emptied pool must be accepted for deletion, got {accepted:?}",
+            row.case
+        );
+        assert_eq!(
+            accepted.text("status"),
+            "DELETING",
+            "case {:?}: the accepted delete must report the transitional status, got \
+             {accepted:?}",
+            row.case
+        );
+    }
+}
+
+/// RULE: an accepted asynchronous delete reports the transitional status and the
+/// resource leaves the store once the deletion finishes — after which a read, a
+/// listing and a repeated delete all report the resource-not-found error, and the
+/// name it held is free again.
+///
+/// The rows differ along what the rule generalises over: the provider's type, and
+/// whether the delete addresses it by its id or by its ARN, which "both refer to the
+/// same provider".
+#[tokio::test]
+async fn a_deleted_provider_leaves_its_pool() {
+    let broker = Broker::new();
+    let pool_id = broker.ready_pool("provider-delete-pool").await;
+    struct Row {
+        case: &'static str,
+        name: &'static str,
+        configuration: Value,
+        provider_type: &'static str,
+        /// Whether the delete and the read address the provider by its ARN.
+        by_arn: bool,
+    }
+    let rows = [
+        Row {
+            case: "an API_KEY provider addressed by its id",
+            name: "doomed-api-key",
+            configuration: api_key_configuration("sk-live-1001"),
+            provider_type: "API_KEY",
+            by_arn: false,
+        },
+        Row {
+            case: "an OAUTH provider addressed by its id",
+            name: "doomed-oauth",
+            configuration: oauth_configuration("gh-doomed"),
+            provider_type: "OAUTH",
+            by_arn: false,
+        },
+        Row {
+            case: "an API_KEY provider addressed by its ARN",
+            name: "doomed-by-arn",
+            configuration: api_key_configuration("sk-live-1002"),
+            provider_type: "API_KEY",
+            by_arn: true,
+        },
+    ];
+
+    for row in &rows {
+        let provider_id = broker
+            .ready_provider(&pool_id, row.name, &row.configuration)
+            .await;
+        let identifier = if row.by_arn {
+            expected_provider_arn(&pool_id, &provider_id)
+        } else {
+            provider_id.clone()
+        };
+
+        let accepted = broker.delete_provider(&pool_id, &identifier).await;
+        assert_eq!(
+            accepted.status, 202,
+            "case {:?}: the delete must be accepted with 202, got {accepted:?}",
+            row.case
+        );
+        assert_eq!(
+            accepted.text("status"),
+            "DELETING",
+            "case {:?}: the delete must report the transitional status, got {accepted:?}",
+            row.case
+        );
+        assert_eq!(
+            accepted.text("credentialProviderArn"),
+            expected_provider_arn(&pool_id, &provider_id),
+            "case {:?}: the delete must report the provider it accepted, got {accepted:?}",
+            row.case
+        );
+        assert_eq!(
+            accepted.text("credentialProviderPoolId"),
+            pool_id,
+            "case {:?}: the delete must report the parent pool, got {accepted:?}",
+            row.case
+        );
+        assert_eq!(
+            accepted.text("providerType"),
+            row.provider_type,
+            "case {:?}: the delete must report the provider's own type, got {accepted:?}",
+            row.case
+        );
+
+        // Deletion is asynchronous: while it is in flight the provider is still
+        // there, which is what makes DELETING observable at all.
+        let in_flight = broker.get_provider(&pool_id, &provider_id).await;
+        assert_eq!(
+            in_flight.text("status"),
+            "DELETING",
+            "case {:?}: a poller must read DELETING while the deletion is in flight, got \
+             {in_flight:?}",
+            row.case
+        );
+        // Repeating an accepted delete is safe: @idempotent.
+        let repeated = broker.delete_provider(&pool_id, &identifier).await;
+        assert_eq!(
+            repeated.status, 202,
+            "case {:?}: a repeated delete of a provider still deleting must be accepted, got \
+             {repeated:?}",
+            row.case
+        );
+
+        broker.settle_now();
+        for (what, answered) in [
+            (
+                "a read of the deleted provider",
+                broker.get_provider(&pool_id, &identifier).await,
+            ),
+            (
+                "a repeated delete",
+                broker.delete_provider(&pool_id, &identifier).await,
+            ),
+        ] {
+            assert_eq!(
+                answered.status, 404,
+                "case {:?}: {what} must report the resource-not-found error, got {answered:?}",
+                row.case
+            );
+            assert_eq!(
+                answered.error_code(),
+                "ResourceNotFoundException",
+                "case {:?}: {what} must be a ResourceNotFoundException, got {answered:?}",
+                row.case
+            );
+            assert_eq!(
+                answered.text("message"),
+                format!("CredentialProvider [{identifier}] not found in pool [{pool_id}]"),
+                "case {:?}: {what} must be worded for the identifiers the request carried, got \
+                 {answered:?}",
+                row.case
+            );
+        }
+
+        let listed = broker
+            .list_providers(&json!({"credentialProviderPoolIdentifier": pool_id}))
+            .await;
+        assert!(
+            !listed.item_ids().contains(&provider_id),
+            "case {:?}: a deleted provider must not be listed, got {listed:?}",
+            row.case
+        );
+        // The name a deleted provider held is free again.
+        let reused = broker
+            .create_provider(&json!({
+                "credentialProviderPoolIdentifier": pool_id,
+                "name": row.name,
+                "providerConfigurationInput": row.configuration,
+            }))
+            .await;
+        assert_eq!(
+            reused.status, 202,
+            "case {:?}: the name of a provider that finished deleting must be free, got \
+             {reused:?}",
+            row.case
+        );
+        assert_ne!(
+            reused.text("credentialProviderId"),
+            provider_id,
+            "case {:?}: the new provider must be a new provider, got {reused:?}",
+            row.case
+        );
+        // Leave the pool as it was found, so the next row starts from an empty pool.
+        let tidied = broker
+            .delete_provider(&pool_id, &reused.text("credentialProviderId"))
+            .await;
+        assert_eq!(
+            tidied.status, 202,
+            "case {:?}: the replacement provider must be deletable, got {tidied:?}",
+            row.case
+        );
+        broker.settle_now();
+    }
+}
+
+/// RULE: the deletion of a provider finishes on its own — a poller sees the
+/// transitional status and then the resource-not-found error the model tells it to
+/// poll for, with nothing but the clock moving it. Polled for the condition, never
+/// timed.
+#[tokio::test]
+async fn a_deleted_provider_settles_out_of_existence_without_another_call() {
+    let broker = Broker::new();
+    let pool_id = broker.ready_pool("settling-delete-pool").await;
+    let provider_id = broker
+        .ready_provider(&pool_id, "settles-away", &api_key_configuration("sk-live-2001"))
+        .await;
+    let accepted = broker.delete_provider(&pool_id, &provider_id).await;
+    assert_eq!(
+        accepted.status, 202,
+        "the delete must be accepted, got {accepted:?}"
+    );
+
+    let started = std::time::Instant::now();
+    loop {
+        let polled = broker.get_provider(&pool_id, &provider_id).await;
+        if polled.status == 404 {
+            assert_eq!(
+                polled.error_code(),
+                "ResourceNotFoundException",
+                "the finished deletion must be reported as the modelled not-found error, got \
+                 {polled:?}"
+            );
+            break;
+        }
+        assert_eq!(
+            polled.text("status"),
+            "DELETING",
+            "a provider whose deletion has not finished carries the transitional status, got \
+             {polled:?}"
+        );
+        assert!(
+            started.elapsed() < CLOCK_DEADLINE,
+            "the provider must leave the pool on its own, got {polled:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// RULE: a delete is accepted for an empty pool, the pool reports `DELETING` while
+/// it is in flight, and once it finishes the pool is gone — which a read, a listing
+/// and a repeated delete all report as the resource-not-found error.
+#[tokio::test]
+async fn a_deleted_pool_leaves_the_store_once_it_is_empty() {
     let broker = Broker::new();
     let pool_id = broker.ready_pool("deleted-pool").await;
-    let created = broker
-        .create_provider(&json!({
-            "credentialProviderPoolIdentifier": pool_id,
-            "name": "doomed-provider",
-            "providerConfigurationInput": {
-                "apiKeyConfiguration": {"apiKeySecretInput": {"apiKey": "doomed"}}
-            },
-        }))
+    let provider_id = broker
+        .ready_provider(&pool_id, "doomed-provider", &api_key_configuration("doomed"))
         .await;
+    // The pool is emptied first: a pool that still holds a provider is refused.
+    let released = broker.delete_provider(&pool_id, &provider_id).await;
     assert_eq!(
-        created.status, 202,
-        "the provider must be created, got {created:?}"
+        released.status, 202,
+        "the provider's delete must be accepted, got {released:?}"
     );
-    let provider_id = created.text("credentialProviderId");
+    broker.settle_now();
 
     let accepted = broker.delete_pool(&pool_id).await;
     assert_eq!(

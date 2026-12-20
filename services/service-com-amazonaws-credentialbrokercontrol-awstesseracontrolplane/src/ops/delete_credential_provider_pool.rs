@@ -192,18 +192,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         // "Deletion is asynchronous; the pool transitions to DELETING": the pool
-        // carries that status from now on and its removal — with its providers —
-        // falls due a span later, so a poller observes DELETING and then the
-        // resource-not-found error the model tells it to poll for. Repeating the
-        // call leaves the first acceptance's deadline alone, which is what
-        // `@idempotent` means here.
-        let Some(accepted) = store.accept_pool_deletion(&pool_id, now) else {
-            return Err(DeleteCredentialProviderPoolErrorModeled::ResourceNotFoundException(
-                crate::state::pool_not_found(&input.credential_provider_pool_identifier),
-            )
-            .into());
-        };
-        Ok(accepted.delete_output())
+        // carries that status from now on and its removal falls due a span later,
+        // so a poller observes DELETING and then the resource-not-found error the
+        // model tells it to poll for. A pool that still holds a credential provider
+        // is refused instead, with nothing written: the providers it holds have to
+        // be deleted first. Repeating an accepted call leaves the first
+        // acceptance's deadline alone, which is what `@idempotent` means here.
+        match store.accept_pool_deletion(&pool_id, now) {
+            Ok(accepted) => Ok(accepted.delete_output()),
+            Err(crate::state::DeletionRefusal::ChildrenHeld) => {
+                Err(DeleteCredentialProviderPoolErrorModeled::ConflictException(
+                    crate::state::pool_holds_providers(&input.credential_provider_pool_identifier),
+                )
+                .into())
+            }
+            Err(crate::state::DeletionRefusal::Missing) => {
+                Err(DeleteCredentialProviderPoolErrorModeled::ResourceNotFoundException(
+                    crate::state::pool_not_found(&input.credential_provider_pool_identifier),
+                )
+                .into())
+            }
+        }
     }
 }
 

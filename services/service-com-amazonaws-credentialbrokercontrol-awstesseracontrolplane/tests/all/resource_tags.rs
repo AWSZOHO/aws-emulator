@@ -487,6 +487,35 @@ async fn a_deleted_pool_and_its_providers_stop_reporting_tags() {
     let pool = pool_arn(&pool_id);
     let provider = provider_arn(&pool_id, &provider_id);
 
+    // The provider goes first: a pool that still holds one is not deletable.
+    let released = broker
+        .post(
+            "/DeleteCredentialProvider",
+            &json!({
+                "credentialProviderPoolIdentifier": pool_id,
+                "credentialProviderIdentifier": provider_id,
+            }),
+        )
+        .await;
+    assert_eq!(
+        released.status, 202,
+        "the provider's delete must be accepted, got {released:?}"
+    );
+    // A provider that is being deleted still holds its tags: it is still in the
+    // store.
+    let held = broker.list_tags(&provider).await;
+    assert_eq!(
+        held.tags(),
+        json!({"env": "test"}),
+        "a provider being deleted still reports its tags, got {held:?}"
+    );
+    broker.settle_now();
+    let orphan = broker.list_tags(&provider).await;
+    assert_eq!(
+        orphan.status, 404,
+        "a provider that finished deleting reports no tags, got {orphan:?}"
+    );
+
     let accepted = broker
         .post(
             "/DeleteCredentialProviderPool",
@@ -520,10 +549,4 @@ async fn a_deleted_pool_and_its_providers_stop_reporting_tags() {
         tokio::time::sleep(POLL_INTERVAL).await;
         broker.settle_now();
     }
-
-    let orphan = broker.list_tags(&provider).await;
-    assert_eq!(
-        orphan.status, 404,
-        "a provider released with its pool reports no tags either, got {orphan:?}"
-    );
 }
