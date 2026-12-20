@@ -19,7 +19,8 @@
 //!   `PolicySizeLimitExceededException` and a sixth policy in one Region is
 //!   `PolicyCountLimitExceededException`, each at the bound and one past it;
 //! * a stated `PolicyRevisionId` is atomic: the revision in force goes through, `0`
-//!   means the name must still be free, and anything else is
+//!   means the name must still be free, and anything else — including every revision
+//!   stated for a name the account does not hold, which has none in force — is
 //!   `InvalidPolicyRevisionIdException` with the stored policy untouched, refused in
 //!   each call's own words — a put says the policy was modified, a delete that it was
 //!   modified or deleted — each naming the policy the REQUEST named;
@@ -34,6 +35,10 @@
 //! * `ListResourcePolicies` serves the whole listing and hands out no cursor, so any
 //!   `NextToken` is refused; `DeleteResourcePolicy` removes the policy it names and
 //!   refuses a name the account does not hold.
+//!
+//! The spelling a stored document is REPORTED in is the rule beside this one, in
+//! `resource_policy_document_rendering.rs`; every document here is written in the
+//! spelling that rendering answers with, so these cases read it back unchanged.
 //!
 //! Every case drives the same front door the production router does — a
 //! `MultiServiceRouter` with this service mounted, addressed by the `xray` endpoint host,
@@ -50,6 +55,12 @@ const DELETE: &str = "/DeleteResourcePolicy";
 
 /// One well-formed grant document: an X-Ray resource policy lets another account send
 /// trace data in, which is a statement with an effect, an action and a principal.
+///
+/// Written in the spelling the service's own rendering of a policy answers with — one
+/// action as the bare string — so the document this builds is a FIXED POINT of that
+/// rendering and the cases below can speak of "the document as submitted". WHICH
+/// spellings the rendering rewrites is the one rule the suite beside this one
+/// (`resource_policy_document_rendering.rs`) asserts.
 fn grant(principal: &str, action: &str) -> String {
     json!({
         "Version": "2012-10-17",
@@ -57,7 +68,7 @@ fn grant(principal: &str, action: &str) -> String {
             "Sid": "CrossAccountTraceIngestion",
             "Effect": "Allow",
             "Principal": { "AWS": principal },
-            "Action": [action]
+            "Action": action
         }]
     })
     .to_string()
@@ -1066,7 +1077,39 @@ async fn the_revision_conflict_refusals_name_the_policy_in_each_call_s_own_words
             "case {name:?}: expected the delete to be served, got {removed:?}"
         );
 
-        // And a delete of a name the account no longer holds names the policy too.
+        // A delete that PINS a revision for a name the account no longer holds pinned a
+        // revision that is in force nowhere, which is the same lost optimistic lock: the
+        // policy was modified or deleted under the caller, so it is refused in that
+        // class's words rather than as a bad parameter — whichever revision it names.
+        for pinned in ["0", "1", "77"] {
+            let lost = xray
+                .call(
+                    DELETE,
+                    &json!({ "PolicyName": name, "PolicyRevisionId": pinned }),
+                )
+                .await;
+            assert_eq!(
+                lost.status, 400,
+                "case {pinned:?} for {name:?}: expected HTTP 400, got {lost:?}"
+            );
+            assert_eq!(
+                refused_as(&lost),
+                "InvalidPolicyRevisionIdException",
+                "case {pinned:?} for {name:?}: expected InvalidPolicyRevisionIdException, got \
+                 {lost:?}"
+            );
+            let expected =
+                format!("Another concurrent request has modified or deleted the resource policy {name}");
+            assert_eq!(
+                lost.message(),
+                Some(expected.as_str()),
+                "case {pinned:?} for {name:?}: expected {expected:?}, got {:?}",
+                lost.message()
+            );
+        }
+
+        // And a delete that pins NO revision names nothing the call could remove, which
+        // is this call's missing-parameter class.
         let absent = xray.call(DELETE, &json!({ "PolicyName": name })).await;
         assert_eq!(
             refused_as(&absent),

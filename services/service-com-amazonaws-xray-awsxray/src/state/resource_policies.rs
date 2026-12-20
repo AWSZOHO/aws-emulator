@@ -32,6 +32,15 @@
 //! and a stated revision that is not the one in force is refused before anything
 //! is written.
 //!
+//! The document a reader gets back is the SERVICE's rendering of the policy it stored,
+//! not the bytes the caller submitted: a member documented as a policy document is parsed
+//! and written out again, so the whitespace between its JSON tokens is gone and an element
+//! the policy language types as "String or Array of strings" that was submitted as a
+//! one-element array is reported as that string. That rendering is the tree's one
+//! ([`::service_common::iam_policy_rendering::rendered`]) and it is applied where the
+//! document is STORED, so `PutResourcePolicy` and `ListResourcePolicies` cannot disagree
+//! about it and a caller that puts back the document it read sees the same bytes again.
+//!
 //! The DOCUMENT itself is judged by the one shared reading of the IAM JSON policy
 //! language ([`::service_common::iam_policy::resource_policy_defect`]), because a
 //! member documented as a policy document is not satisfied by any JSON value;
@@ -125,6 +134,11 @@ pub fn delete_revision_conflict_message(policy_name: &str) -> String {
 /// X-Ray's own sentence for the class, the closing full stop included; the name is
 /// the request's own, so a caller addressing several policies can tell which call
 /// was refused.
+///
+/// For a delete that states NO revision only: a delete that pins a revision is an
+/// atomic delete, and one whose pinned revision is in force nowhere — the policy
+/// having been modified or deleted under the caller — is the optimistic-lock class
+/// ([`delete_revision_conflict_message`]) whatever the store holds for that name.
 pub fn no_such_policy_message(policy_name: &str) -> String {
     format!("The resource policy {policy_name} does not exist.")
 }
@@ -135,7 +149,9 @@ pub fn no_such_policy_message(policy_name: &str) -> String {
 pub struct ResourcePolicyRecord {
     /// The case-sensitive `PolicyName` the policy is addressed by.
     pub policy_name: String,
-    /// The document the accepted call carried, stored as submitted.
+    /// The document the accepted call carried, as the service renders a policy
+    /// ([`::service_common::iam_policy_rendering::rendered`]) — what every reader of
+    /// this policy reports.
     pub policy_document: String,
     /// The revision in force, which every later call on the policy may state to
     /// make its write atomic ([`next_revision_id`]).
@@ -273,6 +289,11 @@ impl ComAmazonawsXrayAwsxrayState {
     /// revision is the one in force, and the Region is not full — so this is the
     /// write itself: it replaces the policy of that name, keeping its place in the
     /// account's five.
+    ///
+    /// What is stored is the service's RENDERING of `document`
+    /// ([`::service_common::iam_policy_rendering::rendered`]), which is therefore what
+    /// every reader of the policy reports; the rendering is a fixed point, so storing
+    /// a document that was read back from here changes nothing.
     pub fn put_resource_policy(
         &mut self,
         region: &str,
@@ -290,7 +311,7 @@ impl ComAmazonawsXrayAwsxrayState {
             key.clone(),
             ResourcePolicyRecord {
                 policy_name: policy_name.to_string(),
-                policy_document: document.to_string(),
+                policy_document: ::service_common::iam_policy_rendering::rendered(document),
                 policy_revision_id: revision,
                 last_updated_time: now,
             },

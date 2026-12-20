@@ -154,40 +154,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
-        let Some(in_force) = store
+        let in_force = store
             .resource_policy(&region, &input.policy_name)
-            .map(|held| held.policy_revision_id.clone())
-        else {
-            // A policy this account and Region do not hold is named by nothing the
-            // delete could remove, which is this call's one client-input class.
-            return Err(DeleteResourcePolicyErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    message: Some(crate::state::no_such_policy_message(&input.policy_name)),
-                },
-            )
-            .into());
-        };
+            .map(|held| held.policy_revision_id.clone());
 
         // "Provide a PolicyRevisionId to ensure an atomic delete operation. If the
         // provided revision id does not match the latest policy revision id, an
         // InvalidPolicyRevisionIdException exception is returned" — so a delete that
         // states the revision removes exactly the revision it read, and one that states
         // none removes whatever is in force.
-        if input
-            .policy_revision_id
-            .as_deref()
-            .is_some_and(|stated| stated != in_force)
-        {
-            return Err(
-                DeleteResourcePolicyErrorModeled::InvalidPolicyRevisionIdException(
-                    InvalidPolicyRevisionIdException {
-                        message: Some(crate::state::delete_revision_conflict_message(
-                            &input.policy_name,
-                        )),
-                    },
-                )
-                .into(),
-            );
+        //
+        // A STATED revision is judged against what is in force whatever that is: a name
+        // the account does not hold has NO revision in force, so a revision stated for it
+        // matches nothing either and the atomic delete loses the same optimistic lock —
+        // the policy it pinned was modified or deleted under the caller, which is this
+        // class and not a missing-parameter one ("the request is missing required
+        // parameters or has invalid parameters", `InvalidRequestException`).
+        if let Some(stated) = input.policy_revision_id.as_deref() {
+            if in_force.as_deref() != Some(stated) {
+                return Err(
+                    DeleteResourcePolicyErrorModeled::InvalidPolicyRevisionIdException(
+                        InvalidPolicyRevisionIdException {
+                            message: Some(crate::state::delete_revision_conflict_message(
+                                &input.policy_name,
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        } else if in_force.is_none() {
+            // A delete that pins nothing and names a policy this account and Region do
+            // not hold is named by nothing the delete could remove, which is this call's
+            // one client-input class.
+            return Err(DeleteResourcePolicyErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(crate::state::no_such_policy_message(&input.policy_name)),
+                },
+            )
+            .into());
         }
 
         store.remove_resource_policy(&region, &input.policy_name);
