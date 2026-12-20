@@ -57,6 +57,11 @@ const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 /// resolve: it names the missing resource and nothing of the request.
 const FUNCTION_NOT_FOUND: &str = "Function not found";
 
+/// The WHOLE sentence this API date answers for an execution a held function does not hold: it
+/// names the missing resource and nothing of the handle the caller sent
+/// (`crate::state::DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE`).
+const EXECUTION_DOES_NOT_EXIST: &str = "Durable Execution does not exist";
+
 /// Every qualifier form the modelled `DurableExecutionArn` admits that names a version this
 /// endpoint could have MINTED, read off the alternation in the member's own `@pattern`
 /// (`smithy_query(query="shape",shape="DurableExecutionArn")`:
@@ -381,7 +386,7 @@ async fn a_qualified_identifier_of_a_held_function_resolves_to_its_execution() {
         let absent = durable_arn(REGION, function, &qualifier, "no-such-run", "0f1e2d3c");
         let answer = drive(&router, "GetDurableExecution", &absent).await;
         let reported = message(&answer);
-        let expected = String::from("Durable Execution does not exist");
+        let expected = String::from(EXECUTION_DOES_NOT_EXIST);
         assert_eq!(
             (answer.status, reported.as_str()),
             (404, expected.as_str()),

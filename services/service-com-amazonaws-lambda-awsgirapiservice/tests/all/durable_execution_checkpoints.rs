@@ -89,6 +89,11 @@ const EVENT_CONTEXT_SUCCEEDED: &str = "ContextSucceeded";
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
 const INVALID_CHECKPOINT_TOKEN: &str = "Invalid checkpoint token";
 
+/// The WHOLE sentence this API date answers for an execution a held function does not hold:
+/// the missing resource and nothing of the handle the caller sent
+/// (`crate::state::DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE`).
+const EXECUTION_DOES_NOT_EXIST: &str = "Durable Execution does not exist";
+
 /// A .zip deployment package holding `source` as the handler's module.
 fn package(source: &str) -> Vec<u8> {
     let mut buffer = std::io::Cursor::new(Vec::new());
@@ -1490,7 +1495,7 @@ async fn a_checkpoint_of_an_execution_nothing_started_is_refused() {
     );
     assert_eq!(
         message(&refused),
-        "Durable Execution does not exist",
+        EXECUTION_DOES_NOT_EXIST,
         "expected the durable surface's own sentence for an absent execution, which carries \
          nothing of the request, got {:?}",
         message(&refused)

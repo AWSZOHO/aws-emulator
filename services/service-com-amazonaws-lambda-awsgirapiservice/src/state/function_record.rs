@@ -29,8 +29,8 @@ use super::{
     service_managed_function_scaling_config, AliasRecord, AsyncInvocationOutcome,
     AsyncInvocationRecord, CapacityProviderVersion, CodeRecord, DurableExecutionRecord,
     DurableExecutionJobRecord,
-    DurableExecutionStart, EventInvokeConfigRecord, FunctionConfig, FunctionScalingConfigRecord,
-    FunctionUrlConfigRecord,
+    DurableExecutionStart, DurableExecutionStartContext, EventInvokeConfigRecord, FunctionConfig,
+    FunctionScalingConfigRecord,    FunctionUrlConfigRecord,
     FunctionVersionRecord, PolicyRecord, ProvisionedConcurrencyRecord, RequestChainRecord,
     RuntimeManagementConfigRecord, ASYNC_DELIVERY_DELAY, ASYNC_NOT_DELIVERED_REASON,
     ASYNC_RECURSION_STOPPED_REASON,
@@ -795,10 +795,18 @@ impl FunctionRecord {
         payload: &[u8],
         now: SystemTime,
     ) -> DurableExecutionStart {
-        self.start_durable_execution_for_tenant(name, version, payload, None, now)
+        self.start_durable_execution_for_tenant(
+            name,
+            version,
+            payload,
+            &DurableExecutionStartContext::default(),
+            now,
+        )
     }
 
-    /// [`FunctionRecord::start_durable_execution`] for the invocation of a TENANT.
+    /// [`FunctionRecord::start_durable_execution`] for the invocation of a TENANT, and for
+    /// everything else the starting invocation contributes to the execution
+    /// ([`DurableExecutionStartContext`]).
     ///
     /// An execution is the state of ONE tenant's work, and what a de-duplicated repeat is
     /// answered with is that execution's own ARN and, later, its own result — so the
@@ -812,9 +820,10 @@ impl FunctionRecord {
         name: &str,
         version: &str,
         payload: &[u8],
-        tenant_id: Option<&str>,
+        context: &DurableExecutionStartContext<'_>,
         now: SystemTime,
     ) -> DurableExecutionStart {
+        let tenant_id = context.tenant_id;
         if let Some(held) = self.durable_executions.get(name) {
             if held.tenant_id.as_deref() != tenant_id {
                 return DurableExecutionStart::NameAlreadyStarted(None);
@@ -841,6 +850,10 @@ impl FunctionRecord {
             name: name.to_string(),
             tenant_id: tenant_id.map(str::to_string),
             execution_id: mint_durable_execution_id(),
+            // The chain the INVOCATION that started the execution ran under, which is what
+            // `GetDurableExecution$TraceHeader` reports for it
+            // ([`DurableExecutionRecord::trace_header`]).
+            trace_header: context.trace_header.map(str::to_string),
             version: version.to_string(),
             status: EXECUTION_STATUS_RUNNING.to_string(),
             started: now,
@@ -928,12 +941,16 @@ impl FunctionRecord {
     /// The `Execution` the wire reports for `execution`, built entirely out of what is
     /// stored: the ARN it is addressed by, the function version it runs under, its
     /// status and the instants it started and (once it has one) ended.
+    ///
+    /// The function it names is the one its own ARN embeds — the version the execution runs
+    /// under, qualified even for the unpublished one — so a listing and a read of the same
+    /// execution report one function ARN ([`Self::durable_execution_function_arn`]).
     #[must_use]
     pub fn listed_durable_execution(&self, execution: &DurableExecutionRecord) -> Execution {
         Execution {
             durable_execution_arn: self.durable_execution_arn(execution),
             durable_execution_name: execution.name.clone(),
-            function_arn: self.versioned_arn(&execution.version),
+            function_arn: self.durable_execution_function_arn(execution),
             status: execution.status.clone(),
             start_timestamp: ::aws_smithy_types::DateTime::from(execution.started),
             end_timestamp: execution.ended.map(::aws_smithy_types::DateTime::from),

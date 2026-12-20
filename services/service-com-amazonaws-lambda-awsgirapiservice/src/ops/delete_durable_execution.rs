@@ -221,17 +221,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let accepted = match execution.begin_delete(now) {
             crate::state::DeleteOutcome::Accepted(at) => at,
             crate::state::DeleteOutcome::Conflict => {
-                let message = crate::state::durable_pause::status_conflict_message(
-                    &input.durable_execution_arn,
-                    &execution.status,
-                    crate::state::durable_pause::DELETE_ADMITTED_FROM,
-                );
                 drop(store);
                 return Err(
                     DeleteDurableExecutionErrorModeled::ResourceConflictException(
                         ResourceConflictException {
                             r#type: None,
-                            message: Some(message),
+                            // "The execution must be in a terminal state (SUCCEEDED, FAILED,
+                            // STOPPED, or TIMED_OUT). Otherwise, this operation returns a
+                            // ResourceConflictException": the refusal states that rule and
+                            // nothing of the execution asked about — neither the handle the
+                            // caller sent nor the status it is in
+                            // (`crate::state::durable_pause`).
+                            message: Some(
+                                crate::state::durable_pause::DURABLE_EXECUTION_NOT_TERMINAL_MESSAGE
+                                    .to_string(),
+                            ),
                         },
                     )
                     .into(),

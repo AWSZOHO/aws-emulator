@@ -116,13 +116,23 @@ const EXECUTION_DOES_NOT_EXIST: &str = "Durable Execution does not exist";
 /// nothing of the request (`crate::state::DURABLE_FUNCTION_NOT_FOUND_MESSAGE`).
 const FUNCTION_NOT_FOUND: &str = "Function not found";
 
-/// The refusal sentence a move asked of an execution whose status does not admit it gets.
+/// The refusal sentence a move asked of an execution whose status does not admit it gets —
+/// for the pause and the resume, which name the execution, the status it is in and the
+/// statuses the move is admitted from.
 fn status_conflict_sentence(arn: &str, status: &str, admitted: &str) -> String {
     format!(
         "The durable execution {arn} is {status}: this operation is only valid for a durable \
          execution that is {admitted}"
     )
 }
+
+/// The refusal sentence a DELETION of an execution that has not ended gets: "the execution
+/// must be in a terminal state (SUCCEEDED, FAILED, STOPPED, or TIMED_OUT). Otherwise, this
+/// operation returns a ResourceConflictException" stated as the fixed sentence that refusal
+/// carries, which names nothing of the execution asked about
+/// (`crate::state::durable_pause::DURABLE_EXECUTION_NOT_TERMINAL_MESSAGE`).
+const NOT_TERMINAL_SENTENCE: &str =
+    "Durable Execution is not in a terminal state and cannot be deleted.";
 
 /// The refusal sentence a second pause or resume of an execution one is already being applied
 /// to gets.
@@ -869,15 +879,7 @@ async fn a_delete_removes_the_execution_once_its_removal_is_due() {
                 refused.error_code().contains("ResourceConflictException"),
                 refused.string("message").or_else(|| refused.string("Message")),
             ),
-            (
-                409,
-                true,
-                Some(status_conflict_sentence(
-                    &arn,
-                    STATUS_RUNNING,
-                    "in a terminal state (SUCCEEDED, FAILED, STOPPED, or TIMED_OUT)"
-                )),
-            ),
+            (409, true, Some(NOT_TERMINAL_SENTENCE.to_string())),
             "case {:?}: a delete of a running execution must be a conflict, got {} {}",
             case.case,
             refused.status,
@@ -988,8 +990,10 @@ struct RefusalCase {
     paused: bool,
     /// The move, as the operation's own path segment names it.
     operation: &'static str,
-    /// The statuses the refusal says the move is admitted from.
-    admitted: &'static str,
+    /// The statuses the refusal says the move is admitted from, for a move whose refusal names
+    /// them — and `None` for the DELETION, whose refusal is the fixed sentence
+    /// [`NOT_TERMINAL_SENTENCE`] naming nothing of the execution.
+    admitted: Option<&'static str>,
     /// The status the refusal must name the execution as being in.
     status: &'static str,
 }
@@ -1002,21 +1006,21 @@ fn refusal_cases() -> Vec<RefusalCase> {
             case: "a resume of an execution nobody paused",
             paused: false,
             operation: "resume",
-            admitted: "PAUSED or PAUSING",
+            admitted: Some("PAUSED or PAUSING"),
             status: STATUS_RUNNING,
         },
         RefusalCase {
             case: "a pause of an execution already paused",
             paused: true,
             operation: "pause",
-            admitted: "RUNNING",
+            admitted: Some("RUNNING"),
             status: STATUS_PAUSED,
         },
         RefusalCase {
             case: "a delete of a paused execution",
             paused: true,
             operation: "delete",
-            admitted: "in a terminal state (SUCCEEDED, FAILED, STOPPED, or TIMED_OUT)",
+            admitted: None,
             status: STATUS_PAUSED,
         },
     ]
@@ -1057,7 +1061,10 @@ async fn a_move_a_status_does_not_admit_is_refused_as_a_conflict() {
             (
                 409,
                 true,
-                Some(status_conflict_sentence(&arn, case.status, case.admitted)),
+                Some(match case.admitted {
+                    Some(admitted) => status_conflict_sentence(&arn, case.status, admitted),
+                    None => NOT_TERMINAL_SENTENCE.to_string(),
+                }),
             ),
             "case {:?}: expected the modelled conflict naming the status, got {} {}",
             case.case,

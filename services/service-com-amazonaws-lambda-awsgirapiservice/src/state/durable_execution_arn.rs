@@ -127,7 +127,10 @@ pub const DURABLE_FUNCTION_NOT_FOUND_MESSAGE: &str = "Function not found";
 /// `lambda.stop-durable-execution-unknown-execution-rejected` (where both the stop and the
 /// read of an execution the function never ran are answered `404 ResourceNotFoundException`
 /// with `Message` exactly this) and
-/// `lambda.stop-durable-execution-name-past-64-chars-rejected`.
+/// `lambda.stop-durable-execution-name-past-64-chars-rejected`; and corpus
+/// `simparity-wire-aws-v1`, fixture `lambda-durable-execution-pause-resume-delete`, steps
+/// `task#14` and `task#15`, where a `GetDurableExecution` and a `DeleteDurableExecution` of an
+/// execution already deleted are answered that same sentence.
 pub const DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE: &str = "Durable Execution does not exist";
 
 /// The widest the EXECUTION ID part of a `DurableExecutionArn` may be written: the `@length`

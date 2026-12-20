@@ -5,9 +5,10 @@
 //! Reports the ONE durable execution its `DurableExecutionArn` names, out of the
 //! function's own durable-execution state in [`crate::state`] — the state `Invoke`
 //! registers an execution in — so every member comes from the stored record: the ARN it
-//! is addressed by, its name, the function version it runs under, its status and the
-//! instants it started and (once it has one) ended, the input payload the call that
-//! started it carried, and the function's `DurableConfig`.
+//! is addressed by, its name, the function version it runs under (and the ARN of the
+//! function AT that version), the tracing context the invocation that started it ran under,
+//! its status and the instants it started and (once it has one) ended, the input payload the
+//! call that started it carried, and the function's `DurableConfig`.
 //!
 //! `Result` and `Error` are withheld: a result is reported "only when the execution status
 //! is SUCCEEDED" and an error only for an execution that ended in one, and this emulator
@@ -330,7 +331,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(GetDurableExecutionOutput {
             durable_execution_arn: record.durable_execution_arn(execution),
             durable_execution_name: execution.name.clone(),
-            function_arn: record.versioned_arn(&execution.version),
+            // "The ARN of the Lambda function that was invoked to start this durable
+            // execution": the function AT THE VERSION the execution runs under, qualified
+            // even for the unpublished one — the very function part the execution's own ARN
+            // carries, so the two ARNs a read answers name the same version
+            // (`crate::state::FunctionRecord::durable_execution_function_arn`).
+            function_arn: record.durable_execution_function_arn(execution),
             // "The JSON input payload that was provided when the durable execution was
             // started": the payload the start stored, reported only as text it really is.
             input_payload: include_execution_data
@@ -358,9 +364,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "The version of the Lambda function that was invoked for this durable
             // execution", which the execution runs under for its whole life.
             version: Some(execution.version.clone()),
-            // "The trace headers associated with the durable execution": this emulator
-            // traces nothing, so there is no header to report.
-            trace_header: None,
+            // "The trace headers associated with the durable execution", whose `XAmznTraceId`
+            // is "the X-Ray trace header associated with the durable execution": the context
+            // the INVOCATION that started the execution ran under, which the execution kept
+            // (`crate::state::execution::trace_context`). It is metadata rather than execution
+            // data, so a compact read reports it too.
+            trace_header: execution.trace_header.clone().map(|x_amzn_trace_id| TraceHeader {
+                x_amzn_trace_id: Some(x_amzn_trace_id),
+            }),
             execution_data_included: Some(include_execution_data),
             durable_config: record
                 .config_of(&execution.version)

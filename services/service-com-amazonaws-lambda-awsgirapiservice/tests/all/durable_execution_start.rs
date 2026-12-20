@@ -180,14 +180,12 @@ pub(crate) fn function_arn(name: &str) -> String {
     format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:{name}")
 }
 
-/// The ARN of `version` of the function `name`, as the model's `NameSpacedFunctionArn`
-/// pattern spells it.
-pub(crate) fn versioned_arn(name: &str, version: &str) -> String {
-    if version == VERSION_LATEST {
-        function_arn(name)
-    } else {
-        format!("{}:{version}", function_arn(name))
-    }
+/// The function a DURABLE EXECUTION of `version` of `name` belongs to: the function's ARN
+/// qualified by that version, `$LATEST` included — the same function part the execution's own
+/// `DurableExecutionArn` carries, and what every report of the execution names as its
+/// `FunctionArn`.
+pub(crate) fn durable_function_arn(name: &str, version: &str) -> String {
+    format!("{}:{version}", function_arn(name))
 }
 
 /// Whether `name` satisfies the model's `DurableExecutionName` pattern
@@ -382,7 +380,7 @@ async fn an_accepted_invocation_starts_the_durable_execution_it_addresses() {
         }
         assert_eq!(
             member(execution, "FunctionArn"),
-            Some(versioned_arn(function, case.version)),
+            Some(durable_function_arn(function, case.version)),
             "case {:?}: the execution must run under the version the call resolved, got \
              {execution:?}",
             case.case
@@ -451,7 +449,7 @@ async fn an_accepted_invocation_starts_the_durable_execution_it_addresses() {
             (
                 Some(arn.clone()),
                 Some(name.clone()),
-                Some(versioned_arn(function, case.version)),
+                Some(durable_function_arn(function, case.version)),
                 Some(STATUS_RUNNING.to_string()),
                 Some(case.version.to_string()),
             ),

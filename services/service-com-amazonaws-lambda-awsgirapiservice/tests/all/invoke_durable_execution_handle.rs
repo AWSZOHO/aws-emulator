@@ -48,7 +48,7 @@ use crate::durable_execution_completion::{
 // infix, `DurableExecutionName`'s published bounds and the ARN spellings — are read from
 // there rather than spelled a second time here.
 use crate::durable_execution_start::{
-    function_arn, is_execution_name, versioned_arn, ARN_INFIX, DURABLE_EXECUTION_ARN_HEADER,
+    function_arn, is_execution_name, ARN_INFIX, DURABLE_EXECUTION_ARN_HEADER,
     DURABLE_EXECUTION_NAME_HEADER, KMS_KEY, NAME_MAX, NAME_MIN, STATUS_RUNNING, VERSION_LATEST,
 };
 use crate::function_lifecycle::{
@@ -178,8 +178,10 @@ const METADATA_ONLY: &str = "?IncludeExecutionData=false";
 
 /// The function part of a handle: the function's ARN qualified by the version the
 /// execution runs under, which the model's `DurableExecutionArn` pattern requires for every
-/// version, `$LATEST` included — so it is not the `NameSpacedFunctionArn` spelling a read
-/// REPORTS for the function (`versioned_arn`), which leaves `$LATEST` unqualified.
+/// version, `$LATEST` included. It is also the `FunctionArn` a READ of the execution reports
+/// — "the ARN of the Lambda function that was invoked to start this durable execution" is the
+/// function AT that version — rather than the unqualified spelling a read of the FUNCTION
+/// itself answers (`versioned_arn`).
 fn handle_function_arn(name: &str, version: &str) -> String {
     format!("{}:{version}", function_arn(name))
 }
@@ -202,8 +204,8 @@ fn handle_parts(case: &str, arn: &str, function_arn: &str) -> (String, String) {
          bounds, got {name:?}"
     );
     // The pattern admits the same character class for the id as for the name, and the id
-    // this emulator mints (a UUID's hexadecimal) sits inside the name's published length,
-    // so one check covers both segments.
+    // this emulator mints (a hyphenated UUID) sits inside the name's published length, so one
+    // check covers both segments.
     assert!(
         is_execution_name(id),
         "case {case:?}: the execution id in {arn:?} must satisfy the modelled pattern, got \
@@ -480,7 +482,7 @@ async fn an_invocation_of_a_durable_function_answers_the_handle_of_the_execution
             for (member, expected) in [
                 ("DurableExecutionArn", arn.clone()),
                 ("DurableExecutionName", name.clone()),
-                ("FunctionArn", versioned_arn(function, row.version)),
+                ("FunctionArn", handle_function_arn(function, row.version)),
             ] {
                 assert_eq!(
                     body.get(member).and_then(Value::as_str),

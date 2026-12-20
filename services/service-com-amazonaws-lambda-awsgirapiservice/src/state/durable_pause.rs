@@ -568,17 +568,17 @@ pub fn execution_timed_out_error(seconds: i32) -> ErrorObject {
     }
 }
 
-/// How a pause, a resume or a deletion of an execution whose status that move cannot be
-/// admitted from is refused.
+/// How a pause or a resume of an execution whose status that move cannot be admitted from is
+/// refused.
 ///
 /// The modelled `ResourceConflictException` is "the resource already exists, or another
 /// operation is in progress", which states nothing about WHICH move was refused, so the
 /// sentence names the execution asked about, the status it is actually in and the statuses the
-/// move is admitted from — the rule the operation's own documentation states
-/// (`DeleteDurableExecution`: "the execution must be in a terminal state (`SUCCEEDED`,
-/// `FAILED`, `STOPPED`, or `TIMED_OUT`). Otherwise, this operation returns a
-/// `ResourceConflictException`"). A caller holding nothing but the ARN it sent can tell from
-/// the answer alone why the call was refused.
+/// move is admitted from. A caller holding nothing but the ARN it sent can tell from the
+/// answer alone why the call was refused.
+///
+/// A DELETION words its own refusal with the fixed sentence that rule is recorded with
+/// ([`DURABLE_EXECUTION_NOT_TERMINAL_MESSAGE`]) rather than with this one.
 #[must_use]
 pub fn status_conflict_message(arn: &str, status: &str, admitted: &str) -> String {
     format!(
@@ -604,10 +604,20 @@ pub const PAUSE_ADMITTED_FROM: &str = "RUNNING";
 /// What [`status_conflict_message`] names the statuses a RESUME is admitted from.
 pub const RESUME_ADMITTED_FROM: &str = "PAUSED or PAUSING";
 
-/// What [`status_conflict_message`] names the statuses a DELETION is admitted from: the
-/// terminal states `DeleteDurableExecution` documents.
-pub const DELETE_ADMITTED_FROM: &str = "in a terminal state (SUCCEEDED, FAILED, STOPPED, or \
-                                        TIMED_OUT)";
+/// How a DELETION of an execution that has not ended is refused.
+///
+/// "The execution must be in a terminal state (`SUCCEEDED`, `FAILED`, `STOPPED`, or
+/// `TIMED_OUT`). Otherwise, this operation returns a `ResourceConflictException`"
+/// (`DeleteDurableExecution`), and the sentence that refusal carries states exactly that rule
+/// and nothing of the execution asked about: it names neither the handle the caller sent nor
+/// the status the execution is in.
+///
+/// Recorded behaviour: corpus `simparity-wire-aws-v1`, fixture
+/// `lambda-durable-execution-pause-resume-delete`, step `task#10`, where a deletion of an
+/// execution that is still paused is answered `409 ResourceConflictException` with `message`
+/// exactly this.
+pub const DURABLE_EXECUTION_NOT_TERMINAL_MESSAGE: &str =
+    "Durable Execution is not in a terminal state and cannot be deleted.";
 
 /// What [`in_progress_conflict_message`] calls a pause already under way.
 pub const PAUSE_OPERATION: &str = "pause";

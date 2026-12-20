@@ -826,7 +826,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.durable_execution_name.as_deref(),
                 &version,
                 &payload,
-                input.tenant_id.as_deref(),
+                // The execution keeps the tenant the invocation named and the X-Ray chain it
+                // runs under — the very context the queued delivery reports to the handler in
+                // `_X_AMZN_TRACE_ID` below.
+                &crate::state::DurableExecutionStartContext {
+                    tenant_id: input.tenant_id.as_deref(),
+                    trace_header: Some(invocation_trace.header.as_str()),
+                },
                 now,
             )?;
             // A repeat that named an execution already started is the SAME invocation,
@@ -1255,7 +1261,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.durable_execution_name.as_deref(),
                     &version,
                     &invocation.payload,
-                    input.tenant_id.as_deref(),
+                    // The execution keeps the tenant this invocation named and the X-Ray chain
+                    // it runs under, which is the context the run itself reports in
+                    // `_X_AMZN_TRACE_ID` (`crate::state::execution::trace_context`).
+                    &crate::state::DurableExecutionStartContext {
+                        tenant_id: input.tenant_id.as_deref(),
+                        trace_header: invocation
+                            .trace
+                            .as_ref()
+                            .map(|trace| trace.header.as_str()),
+                    },
                     now,
                 )?,
             }
@@ -1625,13 +1640,16 @@ fn unrunnable(why: crate::state::Unrunnable) -> InvokeError {
 /// same payload, and the repeat whose payload differs is the modelled
 /// `DurableExecutionAlreadyStartedException`. `tenant_id` is the `TenantId` the invocation
 /// named, which is part of whose execution a held name is (see
-/// [`crate::state::FunctionRecord::start_durable_execution`]).
+/// [`crate::state::FunctionRecord::start_durable_execution`]). `context` carries what else the
+/// starting invocation contributes to the execution: the `TenantId` it named, which is part of
+/// whose execution a held name is, and the X-Ray tracing header it runs under, which the
+/// execution keeps and `GetDurableExecution` reports.
 fn start_durable_execution(
     record: &mut crate::state::FunctionRecord,
     requested_name: Option<&str>,
     version: &str,
     payload: &[u8],
-    tenant_id: Option<&str>,
+    context: &crate::state::DurableExecutionStartContext<'_>,
     now: ::std::time::SystemTime,
 ) -> Result<StartedDurableExecution, InvokeError> {
     let durable = record
@@ -1649,7 +1667,7 @@ fn start_durable_execution(
     let resolved = record
         .resolved_version(version)
         .unwrap_or_else(|| version.to_string());
-    match record.start_durable_execution_for_tenant(&name, &resolved, payload, tenant_id, now) {
+    match record.start_durable_execution_for_tenant(&name, &resolved, payload, context, now) {
         crate::state::DurableExecutionStart::Started(arn) => Ok(StartedDurableExecution {
             durable_execution_arn: Some(arn),
             // The token the execution was minted with, read off the record that holds it: it

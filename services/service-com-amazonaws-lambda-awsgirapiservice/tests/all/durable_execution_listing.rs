@@ -470,11 +470,12 @@ async fn a_listed_execution_reports_the_record_the_store_holds() {
         "case alpha: expected the ARN form the model's DurableExecutionArn pattern \
          admits, got {expected_arn}"
     );
+    let expected_function_arn = format!("{}:{VERSION_LATEST}", function_arn("durable"));
     assert_eq!(
         reported.get("FunctionArn").and_then(Value::as_str),
-        Some(function_arn("durable").as_str()),
-        "case alpha: expected the ARN of the version the execution runs under, got \
-         {reported:?}"
+        Some(expected_function_arn.as_str()),
+        "case alpha: expected the ARN of the version the execution runs under, qualified even \
+         for the unpublished one, got {reported:?}"
     );
     assert_eq!(
         reported.get("Status").and_then(Value::as_str),

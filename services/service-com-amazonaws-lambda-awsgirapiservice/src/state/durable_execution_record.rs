@@ -40,6 +40,20 @@ pub struct DurableExecutionRecord {
     /// The id this emulator minted for the execution, which its ARN carries beside the
     /// name; see [`mint_durable_execution_id`].
     pub execution_id: String,
+    /// The X-Ray TRACING CONTEXT the invocation that started this execution ran under, as
+    /// that invocation's own execution environment reports it in `_X_AMZN_TRACE_ID`
+    /// ([`crate::state::execution::trace_context`]).
+    ///
+    /// It is the value `GetDurableExecution$TraceHeader` reports — "the trace headers
+    /// associated with the durable execution", whose `XAmznTraceId` is "the X-Ray trace header
+    /// associated with the durable execution" — so a client correlates the execution with the
+    /// chain its start belonged to. Held per execution because the context "changes with each
+    /// invocation": it is a value of the START rather than of the function, and every later
+    /// replay of the execution runs under the context the start was given.
+    ///
+    /// Absent only for an execution started with no invocation behind it, which nothing on the
+    /// wire produces.
+    pub trace_header: Option<String>,
     /// The version label the execution runs under (`$LATEST` or a published version),
     /// which its ARN carries and which `ListDurableExecutionsByFunction`'s `Qualifier`
     /// filters on.

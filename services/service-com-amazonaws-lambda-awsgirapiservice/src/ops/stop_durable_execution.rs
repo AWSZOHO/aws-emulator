@@ -232,18 +232,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             }
-            crate::state::DurableExecutionFailure::FunctionAbsent(message) => {
-                StopDurableExecutionErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        r#type: None,
-                        message: Some(message),
-                    },
-                )
-            }
-            // The EXECUTION is the resource this operation could not find, and the sentence it
-            // is worded with is the durable-execution surface's own, carrying nothing of the
-            // request (`crate::state::DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE`).
-            crate::state::DurableExecutionFailure::ExecutionAbsent(message) => {
+            // The EXECUTION is the resource this operation could not find, and this API date
+            // words that with one fixed sentence carrying nothing of the request
+            // (`crate::state::DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE`), exactly as it words
+            // an unresolvable FUNCTION with one.
+            crate::state::DurableExecutionFailure::FunctionAbsent(message)
+            | crate::state::DurableExecutionFailure::ExecutionAbsent(message) => {
                 StopDurableExecutionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         r#type: None,
