@@ -324,6 +324,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             }
         }
+        // A workgroup that ENFORCES its configuration owns the settings its sessions run
+        // under, and the log destination a `MonitoringConfiguration` names is one of them:
+        // the start states a destination the workgroup has no counterpart to replace, so the
+        // request is REFUSED and no session is created, rather than a session delivering its
+        // logs outside the destination the workgroup configures (see
+        // `crate::state::work_group_enforcement`).
+        if crate::state::enforces_configuration(Some(&work_group))
+            && input.monitoring_configuration.is_some()
+        {
+            return Err(invalid_request(crate::state::session_member_not_allowed(
+                MONITORING_CONFIGURATION_MEMBER,
+            )));
+        }
 
         // The idempotent repeat: the token already minted a session, so this request is
         // answered with that session and starts nothing further — no id is minted and no
@@ -400,6 +413,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The input member a session start states its own log destination in, which is the one a
+/// workgroup that enforces its configuration refuses by name
+/// (`StartSessionRequest$MonitoringConfiguration`).
+const MONITORING_CONFIGURATION_MEMBER: &str = "MonitoringConfiguration";
 
 /// The operation's own client error (HTTP 400), carrying `message`.
 ///

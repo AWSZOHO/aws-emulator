@@ -168,13 +168,29 @@ impl MetadataColumn {
         }
     }
 
-    /// The type the engine holds it as, which is also the type a result set reports for it:
-    /// the location is character data, the size an exact number of bytes, and the instant is
-    /// held the way every other instant this engine reads is ([`timestamp_text`]).
+    /// The type the engine holds it as: the location is character data, the size an exact
+    /// number of bytes, and the instant is carried as the calendar text every other date/time
+    /// value in this engine is ([`timestamp_text`]).
     fn declared(self) -> &'static str {
         match self {
             Self::Path | Self::FileModifiedTime => TYPE_TEXT,
             Self::FileSize => TYPE_BIGINT,
+        }
+    }
+
+    /// The Athena type this column REPORTS, where it is not the one its engine declaration
+    /// names ([`LocalColumn::reported`]).
+    ///
+    /// The instant is a ZONED one: "$file_modified_time […] returns a timestamp of the last
+    /// time the file was modified", and the value a read of it carries is the object store's
+    /// own `Last-Modified` — an instant, not a local calendar reading — so the column is of
+    /// Athena's zoned timestamp type and every value of it is rendered with the zone it stands
+    /// in ([`instant_text`]).
+    fn reported(self) -> Option<&'static str> {
+        match self {
+            // Each of these carries a scalar the engine's own declaration already names.
+            Self::Path | Self::FileSize => None,
+            Self::FileModifiedTime => Some(TYPE_ZONED_TIMESTAMP),
         }
     }
 
@@ -195,9 +211,7 @@ impl MetadataColumn {
         LocalColumn {
             name: self.name().to_string(),
             declared: self.declared(),
-            // Each of these carries a scalar the engine's own declaration names, so none of
-            // them reports a type of its own.
-            reported: None,
+            reported: self.reported(),
         }
     }
 }
@@ -824,6 +838,10 @@ impl DataSource {
         }
         let mut rows: Vec<Vec<::rusqlite::types::Value>> = Vec::new();
         let mut scanned = 0usize;
+        // WHICH objects a read can open at all depends on the storage class each is held in,
+        // and for the archive classes on whether a restored copy is available NOW, so the
+        // instant this read is taken at is read once here ([`is_retrievable`]).
+        let now = ::std::time::SystemTime::now();
         // A table whose catalog entry names no location has nothing under it to read.
         let Some(location) = self.location.as_deref().filter(|at| !at.is_empty()) else {
             return Ok((rows, scanned));
@@ -851,6 +869,13 @@ impl DataSource {
             for (key, object) in bucket.objects() {
                 budget.charge_deadline()?;
                 if !under_prefix(key, &prefix) || is_hidden(key) {
+                    continue;
+                }
+                // An object whose bytes the object store cannot serve is SKIPPED rather than
+                // read: its storage class holds no copy a read can reach
+                // ([`is_retrievable`]), so it is no part of what this query answers with and
+                // nothing of it is scanned.
+                if !is_retrievable(object, now) {
                     continue;
                 }
                 // WHICH PARTITION the rows of this object belong to: the one the scan is of,
@@ -1026,21 +1051,37 @@ impl DataSource {
     /// The data directories a read of this table scans, and which partition the rows found
     /// in each belong to.
     ///
-    /// Three cases, and the rule is the same one in all three — a read scans the directories
-    /// the table's DATA lives under:
+    /// Four cases, and the rule is the same one in all of them — a read scans the directories
+    /// the table's DATA lives under, which for a partitioned table are the directories its
+    /// PARTITIONS name:
     ///
     /// * a table that declares no partition keys has one data directory, its own location,
     ///   and its rows carry no partition values;
     /// * a partitioned table whose partitions the catalog HOLDS is read partition by
     ///   partition, each under the location that partition records and carrying that
     ///   partition's own values;
-    /// * a partitioned table whose partitions the catalog holds none of — the table whose
-    ///   partitions Athena PROJECTS rather than registers — is read under its own location,
-    ///   and the partition a row belongs to is the one its object's path names, which is
-    ///   judged against the declared projection where the objects are listed
-    ///   ([`Self::projects`]).
+    /// * a partitioned table whose partitions Athena PROJECTS rather than registers is read
+    ///   under its own location, and the partition a row belongs to is the one its object's
+    ///   path names, which is judged against the declared projection where the objects are
+    ///   listed ([`Self::projects`]);
+    /// * a partitioned table that declares no projection and whose partitions the catalog
+    ///   holds NONE of has no data directory at all: a partition of such a table is a catalog
+    ///   record, so a prefix no record names is no part of the table's data and a read of it
+    ///   answers with no row — which is why the data already at such a prefix has to be
+    ///   registered (`ALTER TABLE … ADD PARTITION`, `MSCK REPAIR TABLE`) before a query
+    ///   reads it, and why dropping a partition stops the table reading there while leaving
+    ///   its objects in place.
     fn scans(&self, location: &str) -> Vec<Scan> {
-        if self.partition_keys == 0 || self.partitions.is_empty() {
+        if self.partition_keys == 0 {
+            return vec![Scan {
+                location: self.projected_root(location),
+                values: None,
+            }];
+        }
+        if self.partitions.is_empty() {
+            if self.projection.is_none() {
+                return Vec::new();
+            }
             return vec![Scan {
                 location: self.projected_root(location),
                 values: None,
@@ -1512,9 +1553,17 @@ fn timestamp_text(field: &str) -> String {
     format!("{instant}.{digits}")
 }
 
-/// One instant the object store holds, as the text a column of instants holds it as: the
-/// UTC calendar date and the time of day, to the same digits of a second a stored timestamp
-/// is read to ([`TIMESTAMP_FRACTION_DIGITS`]).
+/// One instant the object store holds, as the text a column of ZONED instants holds it as:
+/// the UTC calendar date and the time of day, to the same digits of a second a stored
+/// timestamp is read to ([`TIMESTAMP_FRACTION_DIGITS`]), closed with the ZONE the value stands
+/// in.
+///
+/// What the object store holds is an INSTANT (`Last-Modified`), so the column that reports it
+/// is of Athena's zoned timestamp type ([`MetadataColumn::reported`]) and a value of that type
+/// carries its zone — the same rendering every other zoned instant of this engine has
+/// (`query_engine::temporal_values`). Without it a reader cannot tell which zone the calendar
+/// fields were read in, and a time filter over the column is off by whatever offset it
+/// assumed.
 fn instant_text(at: ::std::time::SystemTime) -> String {
     let epoch = ::std::time::SystemTime::UNIX_EPOCH;
     let millis = match at.duration_since(epoch) {
@@ -1524,8 +1573,13 @@ fn instant_text(at: ::std::time::SystemTime) -> String {
             i64::try_from(before.duration().as_millis()).map_or(i64::MIN, |millis| -millis)
         }
     };
-    epoch_millis_text(millis)
+    format!("{} {UTC_ZONE}", epoch_millis_text(millis))
 }
+
+/// The zone a value of the zoned timestamp type that this crate reads off the object store
+/// stands in: every instant here is read on the UTC calendar
+/// ([`epoch_millis_text`]), so UTC is the zone its text states.
+const UTC_ZONE: &str = "UTC";
 
 /// One instant stated as EPOCH MILLISECONDS, as that same text.
 ///
@@ -1573,6 +1627,12 @@ const TYPE_BOOLEAN: &str = "boolean";
 const TYPE_TEXT: &str = "varchar";
 /// The declared type a binary column is held as.
 const TYPE_BLOB: &str = "blob";
+
+/// The Athena type a column of ZONED instants reports: an instant carries the zone it stands
+/// in, which is what tells such a column from one of local calendar readings
+/// (`timestamp with time zone`, the name the engine reports that type under — read through the
+/// engine so a reader and a writer of the name cannot spell it differently).
+const TYPE_ZONED_TIMESTAMP: &str = query_engine::TYPE_ZONED_TIMESTAMP_NAME;
 
 /// The type the engine holds a column of Hive type `data_type` as.
 ///
@@ -2071,6 +2131,21 @@ fn is_hidden(key: &str) -> bool {
     }
     let name = key.rsplit('/').next().unwrap_or(key);
     name.is_empty() || name.starts_with('_') || name.starts_with('.')
+}
+
+/// Whether the bytes of `object` can be READ at `instant`, which is what decides whether a
+/// query over the table it sits under answers with the rows it holds.
+///
+/// An object whose storage class holds no copy a read can serve is one the object store itself
+/// refuses to read ("The storage class of the object can't be `GLACIER` or `DEEP_ARCHIVE`
+/// unless you first restore a copy of the object", the condition `GetObject` reports
+/// `InvalidObjectState` for), so a query SKIPS it rather than answering with rows nothing can
+/// retrieve: a restore has to be asked for first. The decision is the object store's own
+/// ([`s3_state::Object::archived_at`]), so what a query reads and what a client's own
+/// `GetObject` can fetch are the same objects — including the temporary copy a completed
+/// restore makes available, which a read goes through for as long as it lasts.
+fn is_retrievable(object: &s3_state::Object, instant: ::std::time::SystemTime) -> bool {
+    !object.archived_at(instant)
 }
 
 /// The failure a split a read cannot OPEN reports: Hive's own class for it, naming the

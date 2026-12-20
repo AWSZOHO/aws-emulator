@@ -738,6 +738,102 @@ pub fn add_partitions(
     Ok(StoredResultSet::default())
 }
 
+/// Remove the PARTITION RECORDS an `ALTER TABLE … DROP PARTITION` states.
+///
+/// The statement drops the catalog records the specs address: the data those partitions
+/// pointed at is left exactly where it is — a partition record says where a directory's
+/// objects are read from, and dropping it stops the table reading there — so the objects of a
+/// dropped partition stay in the object store and the table's other partitions are untouched.
+///
+/// A spec the table holds NO partition for is a no-op: the statement succeeds and the
+/// partitions the table does hold are left as they are. RECORDED behaviour, and the same
+/// reading of a drop as the absent TABLE of a `DROP TABLE IF EXISTS` gets — there is nothing
+/// to remove, so nothing is removed and nothing is reported.
+///
+/// A clause that states no value for one of the table's partition keys, or names a column
+/// that is not one of them, describes no partition of this table and is the metastore's own
+/// refusal for such a spec, exactly as it is on the registration ([`add_partitions`]).
+pub fn drop_partitions(
+    store: &mut glue_state::ComAmazonawsGlueAwsglueState,
+    catalog_id: &str,
+    change: &statement::PartitionRemoval,
+) -> Result<StoredResultSet, Failure> {
+    let target = &change.target;
+    let Some(database) = store.database_in_any_region_mut(catalog_id, &target.database) else {
+        return Err(Failure::hive_database_not_found(&target.database));
+    };
+    let Some(table) = database.tables.get_mut(&target.table) else {
+        return Err(Failure::table_not_found(target));
+    };
+    let keys: Vec<String> = partition_key_columns(table)
+        .iter()
+        .map(|column| column.name.clone())
+        .collect();
+    for clause in &change.partitions {
+        let values = partition_values(&keys, clause)?;
+        // A value list the table holds no partition for is nothing to drop, which the catalog
+        // reports as the miss it is ([`glue_state::PartitionDeleteRefusal`]) and this
+        // statement passes over.
+        let _ = table.delete_partition(&values);
+    }
+    Ok(StoredResultSet::default())
+}
+
+/// Move the DATA DIRECTORY one partition's objects are read from, as an
+/// `ALTER TABLE … PARTITION … SET LOCATION` states it.
+///
+/// The partition record is what every read of the table resolves that partition's directory
+/// from ([`super::data::DataSource`]), so writing the new location onto it is the whole of the
+/// statement: later reads of the partition list the new prefix, and the objects at the old one
+/// are left exactly where they are — the statement moves the POINTER and no data.
+///
+/// A spec the table holds no partition for addresses no record to move, which is the Data
+/// Catalog's own not-found sentence for a partition ([`Failure::partition_not_found`]).
+pub fn move_partition(
+    store: &mut glue_state::ComAmazonawsGlueAwsglueState,
+    catalog_id: &str,
+    change: &statement::PartitionRelocation,
+) -> Result<StoredResultSet, Failure> {
+    let target = &change.target;
+    let Some(database) = store.database_in_any_region_mut(catalog_id, &target.database) else {
+        return Err(Failure::hive_database_not_found(&target.database));
+    };
+    let Some(table) = database.tables.get_mut(&target.table) else {
+        return Err(Failure::table_not_found(target));
+    };
+    let keys: Vec<String> = partition_key_columns(table)
+        .iter()
+        .map(|column| column.name.clone())
+        .collect();
+    let values = partition_values(&keys, &change.partition)?;
+    let Some(held) = table.partition(&values) else {
+        return Err(Failure::partition_not_found(&values));
+    };
+    // Everything else about the partition stays as it was: the statement changes WHERE its
+    // objects live and nothing about how they are read, so the definition written back is the
+    // one the catalog holds with its location replaced.
+    let storage = held.storage_descriptor.clone().unwrap_or_default();
+    let input = ::service_com_amazonaws_glue_awsglue::ops::types::PartitionInput {
+        values: Some(values.clone()),
+        storage_descriptor: Some(StorageDescriptor {
+            location: Some(trimmed_location(&change.location)),
+            ..storage
+        }),
+        parameters: held.parameters.clone(),
+        last_access_time: held.last_access_time,
+        last_analyzed_time: held.last_analyzed_time,
+    };
+    if table.update_partition(&values, &input, None).is_err() {
+        return Err(Failure::emulator(format!(
+            "the Data Catalog did not move the partition {} of {}.{}",
+            partition_spec(&keys, &values),
+            target.database,
+            target.table
+        )));
+    }
+    Ok(StoredResultSet::default())
+}
+
 /// The values one `PARTITION` clause states, ordered the way the partition keys of the table
 /// address a partition ("ordered in the same order as the partition keys").
 ///

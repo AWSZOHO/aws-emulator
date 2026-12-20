@@ -613,11 +613,12 @@ async fn the_hidden_metadata_columns_name_the_object_each_row_was_read_from() {
             "case {case:?}: expected the row of {id} to name {key}, got {row:?}"
         );
         // The instant is the object's own, so what is asserted is that the column holds one
-        // written the way a column of instants is read here — never one run's clock value.
+        // written the way a column of ZONED instants is read here — the UTC calendar fields
+        // and the zone they stand in — never one run's clock value.
         let modified = row[3].clone().unwrap_or_default();
         assert!(
-            chrono::NaiveDateTime::parse_from_str(&modified, "%Y-%m-%d %H:%M:%S%.3f").is_ok(),
-            "case {case:?}: expected the row of {id} to carry an instant, got {modified:?}"
+            chrono::NaiveDateTime::parse_from_str(&modified, "%Y-%m-%d %H:%M:%S%.3f UTC").is_ok(),
+            "case {case:?}: expected the row of {id} to carry a UTC instant, got {modified:?}"
         );
     }
 

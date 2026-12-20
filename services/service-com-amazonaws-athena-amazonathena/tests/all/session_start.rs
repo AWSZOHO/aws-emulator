@@ -46,6 +46,23 @@ use crate::harness::{call, error_code, message, request_token, router};
 /// The Spark enabled workgroup the sessions below run in.
 const WORK_GROUP: &str = "spark-sessions";
 
+/// A Spark enabled workgroup that OVERRIDES its members' client-side settings, which is what
+/// the enforcement suite starts sessions in.
+const ENFORCING_WORK_GROUP: &str = "spark-sessions-enforced";
+
+/// Where a start that configures its OWN log destination asks for the session's logs.
+const SESSION_LOG_LOCATION: &str = "s3://athena-results/session-logs/chosen/";
+
+/// The key such a start names for the logs published to that destination, inside the modelled
+/// `KmsKey` pattern.
+const SESSION_LOG_KEY: &str = "arn:aws:kms:us-east-1:000000000000:key/session-logs";
+
+/// The sentence Athena refuses such a start into an enforcing workgroup with — spelled out
+/// here rather than imported, so a wrong constant in the implementation cannot make the suite
+/// pass.
+const MONITORING_CONFIGURATION_REFUSAL: &str =
+    "MonitoringConfiguration cannot be specified when workgroup enforces its configuration";
+
 /// An Athena SQL workgroup: it runs no Spark calculation, so it runs no session.
 const SQL_WORK_GROUP: &str = "sql-sessions";
 
@@ -108,6 +125,10 @@ async fn given_spark_work_group(router: &MultiServiceRouter, name: &str) {
             "Configuration": {
                 "EngineVersion": { "SelectedEngineVersion": PYSPARK_ENGINE_VERSION },
                 "ExecutionRole": WORK_GROUP_ROLE,
+                // The workgroup does NOT override client-side settings, so a start of its own
+                // may state the log destination it wants: a workgroup that enforces its
+                // configuration refuses such a start.
+                "EnforceWorkGroupConfiguration": false,
                 "ResultConfiguration": {
                     "OutputLocation": OUTPUT_LOCATION,
                     "EncryptionConfiguration": { "EncryptionOption": ENCRYPTION_OPTION },
@@ -273,6 +294,10 @@ async fn a_started_session_reads_back_what_the_start_persisted() {
                     "S3LoggingConfiguration": {
                         "Enabled": true,
                         "LogLocation": "s3://athena-results/session-logs/",
+                        // "The KMS key ARN to encrypt the logs published to the given Amazon
+                        // S3 destination": part of the settings the session runs under, so a
+                        // read of the session reports it like every other member.
+                        "KmsKey": SESSION_LOG_KEY,
                     },
                 },
             }),
@@ -666,6 +691,124 @@ async fn a_start_a_workgroup_cannot_run_is_refused() {
             "case {case:?}: expected the same code under ErrorCode, got {refused:?}"
         );
     }
+}
+
+/// RULE: a workgroup that ENFORCES its configuration owns the settings its sessions run
+/// under, so a start that states a configuration the workgroup has no counterpart to replace
+/// is REFUSED and creates no session; with the override turned off the same start is accepted.
+///
+/// The rows differ along what the start carries beside the required members — the log
+/// destination it configures, the managed-persistence settings, neither — and whether the
+/// workgroup overrides client-side settings.
+#[tokio::test]
+async fn an_enforcing_work_group_refuses_a_start_that_configures_its_own_logging() {
+    let router = router();
+    // The workgroup Athena configures itself overrides client-side settings
+    // (`EnforceWorkGroupConfiguration` is on unless a create turns it off), which is what this
+    // enforcing row relies on; `given_spark_work_group` turns it off for its own workgroup.
+    let (status, created) = call(
+        &router,
+        "CreateWorkGroup",
+        &json!({
+            "Name": ENFORCING_WORK_GROUP,
+            "Configuration": {
+                "EngineVersion": { "SelectedEngineVersion": PYSPARK_ENGINE_VERSION },
+                "ExecutionRole": WORK_GROUP_ROLE,
+                "EnforceWorkGroupConfiguration": true,
+                "ResultConfiguration": { "OutputLocation": OUTPUT_LOCATION },
+            },
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the enforcing Spark workgroup must be created, got {status} with {created:?}"
+    );
+    given_spark_work_group(&router, WORK_GROUP).await;
+
+    let logging = json!({
+        "S3LoggingConfiguration": { "Enabled": true, "LogLocation": SESSION_LOG_LOCATION },
+    });
+    let managed = json!({ "ManagedLoggingConfiguration": { "Enabled": false } });
+    // (case, the workgroup, the MonitoringConfiguration the start carries, whether accepted)
+    let rows: Vec<(&str, &str, Option<Value>, bool)> = vec![
+        (
+            "a log destination of its own, into the enforcing workgroup",
+            ENFORCING_WORK_GROUP,
+            Some(logging.clone()),
+            false,
+        ),
+        (
+            "managed persistence turned off, into the enforcing workgroup",
+            ENFORCING_WORK_GROUP,
+            Some(managed),
+            false,
+        ),
+        (
+            "no monitoring configuration at all, into the enforcing workgroup",
+            ENFORCING_WORK_GROUP,
+            None,
+            true,
+        ),
+        (
+            "a log destination of its own, into a workgroup that enforces nothing",
+            WORK_GROUP,
+            Some(logging),
+            true,
+        ),
+    ];
+
+    for (case, work_group, monitoring, accepted) in rows {
+        let mut request = json!({
+            "WorkGroup": work_group,
+            "EngineConfiguration": bare_engine_configuration(),
+        });
+        if let (Some(members), Some(monitoring)) = (request.as_object_mut(), monitoring) {
+            members.insert("MonitoringConfiguration".to_string(), monitoring);
+        }
+        let (status, answer) = start(&router, &request).await;
+        if accepted {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the start must be accepted, got {status} with {answer:?}"
+            );
+            continue;
+        }
+        assert_eq!(
+            (
+                status,
+                error_code(&answer),
+                message(&answer),
+                answer["SessionId"].as_str(),
+            ),
+            (
+                400,
+                "InvalidRequestException".to_string(),
+                MONITORING_CONFIGURATION_REFUSAL.to_string(),
+                None,
+            ),
+            "case {case:?}: expected the enforcement refusal and no session, got {status} with \
+             {answer:?}"
+        );
+    }
+
+    // And the sessions the enforcing workgroup does hold are only the ones it accepted.
+    let (status, listed) = call(
+        &router,
+        "ListSessions",
+        &json!({ "WorkGroup": ENFORCING_WORK_GROUP, "MaxResults": 50 }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "ListSessions must answer 200, got {status} with {listed:?}"
+    );
+    let count = listed["Sessions"].as_array().map_or(0, Vec::len);
+    assert_eq!(
+        count, 1,
+        "case \"the sessions the enforcing workgroup holds\": only the accepted start may have \
+         created one, got {listed:?}"
+    );
 }
 
 /// `ClientRequestToken` makes a start idempotent: a repeat under one token answers with the

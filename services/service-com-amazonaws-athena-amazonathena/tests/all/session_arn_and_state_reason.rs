@@ -81,6 +81,10 @@ async fn given_spark_work_group(
     let mut configuration = json!({
         "EngineVersion": { "SelectedEngineVersion": engine_version },
         "ExecutionRole": EXECUTION_ROLE,
+        // The workgroup does NOT override client-side settings, so a start of its own may
+        // state the log destination it wants: a workgroup that enforces its configuration
+        // refuses such a start.
+        "EnforceWorkGroupConfiguration": false,
         "ResultConfiguration": { "OutputLocation": OUTPUT_LOCATION }
     });
     if let (Some(members), Some(monitoring)) = (configuration.as_object_mut(), monitoring) {

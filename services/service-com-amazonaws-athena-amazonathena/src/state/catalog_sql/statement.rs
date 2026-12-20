@@ -270,6 +270,23 @@ impl Reading {
             _ => None,
         }
     }
+
+    /// Where a statement that WRITES its output puts it, when the statement itself named a
+    /// destination of its own rather than taking the one its query's results location gives
+    /// it: the `external_location` property of a `CREATE TABLE … AS`.
+    ///
+    /// `None` for every other statement, and for a `CREATE TABLE … AS` that named none —
+    /// whose data is written under the results location the submission resolved.
+    #[must_use]
+    pub fn stated_external_location(&self) -> Option<&str> {
+        let Plan::Written(writing) = &self.plan else {
+            return None;
+        };
+        let WriteDestination::Table(table) = &writing.destination else {
+            return None;
+        };
+        table.external_location.as_deref()
+    }
 }
 
 /// The message a table definition that names no location is refused with. Wholly fixed
@@ -485,6 +502,12 @@ pub enum CatalogStatement {
     /// `ALTER TABLE … ADD PARTITION`: registers the partitions the statement states, each at
     /// the location its own clause names.
     AddPartitions(PartitionRegistration),
+    /// `ALTER TABLE … DROP PARTITION`: removes the records of the partitions the statement
+    /// states.
+    DropPartitions(PartitionRemoval),
+    /// `ALTER TABLE … PARTITION … SET LOCATION`: moves the directory one partition's objects
+    /// are read from.
+    MovePartition(PartitionRelocation),
     /// `DESCRIBE`: reports the columns of one table and the type each is declared with.
     DescribeTable {
         /// The table reported.
@@ -518,6 +541,28 @@ pub struct PartitionRegistration {
     pub if_not_exists: bool,
     /// The partitions it registers, in the order the statement listed them.
     pub partitions: Vec<PartitionClause>,
+}
+
+/// An `ALTER TABLE … DROP PARTITION` statement, as the partitions it removes.
+#[derive(Debug, Clone)]
+pub struct PartitionRemoval {
+    /// The table whose partitions are removed.
+    pub target: Relation,
+    /// Whether the statement wrote `IF EXISTS`.
+    pub if_exists: bool,
+    /// The partitions it removes, in the order the statement listed them.
+    pub partitions: Vec<PartitionClause>,
+}
+
+/// An `ALTER TABLE … PARTITION … SET LOCATION` statement, as the partition it moves.
+#[derive(Debug, Clone)]
+pub struct PartitionRelocation {
+    /// The table whose partition is moved.
+    pub target: Relation,
+    /// The partition whose location changes, as its `PARTITION` clause states it.
+    pub partition: PartitionClause,
+    /// Where its objects live from now on, as the statement wrote it.
+    pub location: String,
 }
 
 /// An `ALTER TABLE … ADD COLUMNS` or `REPLACE COLUMNS` statement, as the columns it states.
@@ -692,6 +737,16 @@ pub fn read_parsed(
     if let Some(reading) = partition_change(sql, context) {
         return reading;
     }
+    // The two statements that address a partition the catalog ALREADY holds are of that same
+    // grammar, and the general parser reads neither as the statement it is: the removal parses
+    // as a form it cannot run and the relocation does not parse at all, so both are read off
+    // the submitted tokens here.
+    if let Some(reading) = partition_removal(sql, context) {
+        return reading;
+    }
+    if let Some(reading) = partition_relocation(sql, context) {
+        return reading;
+    }
     let Some(mut statements) = parsed else {
         // A database definition carrying the clauses Hive's DDL grammar takes and the
         // general parser does not read is still that statement, so it is read as one
@@ -842,6 +897,50 @@ fn partition_change(sql: &str, context: &QueryContext) -> Option<Reading> {
                 target,
                 if_not_exists: change.if_not_exists,
                 partitions: change.partitions,
+            },
+        ))),
+    })
+}
+
+/// The reading of a statement that REMOVES partition records, or `None` for text that is no
+/// such statement.
+///
+/// The statement is Hive's DDL's own, read off the submitted tokens
+/// ([`super::hive_alter_table`]) for the same reason the registration beside it is, and the
+/// table it names is resolved against the query's context exactly as every other relation is.
+fn partition_removal(sql: &str, context: &QueryContext) -> Option<Reading> {
+    let change = super::hive_alter_table::read_partition_removal(sql)?;
+    let target = relation_from(&change.name, &change.written, change.at, context)?;
+    Some(Reading {
+        statements: Some(1),
+        statement_type: Some(STATEMENT_TYPE_DDL),
+        substatement_type: Some(SUBSTATEMENT_ALTER_TABLE),
+        counts_rows: false,
+        plan: Plan::Catalog(Box::new(CatalogStatement::DropPartitions(
+            PartitionRemoval {
+                target,
+                if_exists: change.if_exists,
+                partitions: change.partitions,
+            },
+        ))),
+    })
+}
+
+/// The reading of a statement that MOVES one partition's data directory, or `None` for text
+/// that is no such statement. See [`partition_removal`].
+fn partition_relocation(sql: &str, context: &QueryContext) -> Option<Reading> {
+    let change = super::hive_alter_table::read_partition_relocation(sql)?;
+    let target = relation_from(&change.name, &change.written, change.at, context)?;
+    Some(Reading {
+        statements: Some(1),
+        statement_type: Some(STATEMENT_TYPE_DDL),
+        substatement_type: Some(SUBSTATEMENT_ALTER_TABLE),
+        counts_rows: false,
+        plan: Plan::Catalog(Box::new(CatalogStatement::MovePartition(
+            PartitionRelocation {
+                target,
+                partition: change.partition,
+                location: change.location,
             },
         ))),
     })
@@ -2982,6 +3081,24 @@ mod tests {
                             ))
                             .collect::<Vec<String>>()
                             .join(",")
+                    ),
+                    CatalogStatement::DropPartitions(change) => format!(
+                        "drop partitions of {}.{}: {}",
+                        change.target.database,
+                        change.target.table,
+                        change
+                            .partitions
+                            .iter()
+                            .map(PartitionClause::spec)
+                            .collect::<Vec<String>>()
+                            .join(",")
+                    ),
+                    CatalogStatement::MovePartition(change) => format!(
+                        "move partition {} of {}.{} to {}",
+                        change.partition.spec(),
+                        change.target.database,
+                        change.target.table,
+                        change.location
                     ),
                     CatalogStatement::DescribeTable { target } => {
                         format!("describe {}.{}", target.database, target.table)

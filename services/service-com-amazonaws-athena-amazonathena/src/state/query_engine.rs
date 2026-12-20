@@ -170,6 +170,11 @@ const TYPE_TIMESTAMP: (&str, i32, i32) = ("timestamp", 0, 0);
 /// Athena's type name for a column of instants that carry the ZONE they are stated in, which
 /// is the type `current_timestamp` and a time-zone conversion answer; see [`TYPE_DATE`].
 const TYPE_ZONED_TIMESTAMP: (&str, i32, i32) = ("timestamp with time zone", 0, 0);
+
+/// The NAME of [`TYPE_ZONED_TIMESTAMP`], for a caller declaring a column of that type
+/// ([`LocalColumn::reported`]) rather than reporting one: the name is published here so a
+/// column declared as a zoned instant and the type a result set reports for it are one string.
+pub const TYPE_ZONED_TIMESTAMP_NAME: &str = TYPE_ZONED_TIMESTAMP.0;
 /// Athena's type name for a character column; see [`TYPE_INTEGER`].
 const TYPE_VARCHAR: (&str, i32, i32) = ("varchar", 2_147_483_647, 0);
 /// HIVE's type name for a character column, which is what a statement Athena performs on

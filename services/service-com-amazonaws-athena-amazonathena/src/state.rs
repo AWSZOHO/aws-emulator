@@ -147,6 +147,10 @@ pub mod result_access;
 mod result_encryption;
 pub use result_encryption::*;
 
+/// What a workgroup that ENFORCES its configuration refuses a submission for.
+mod work_group_enforcement;
+pub use work_group_enforcement::*;
+
 /// Whether a submission is answered out of an earlier query's results, and which.
 mod result_reuse;
 pub use result_reuse::*;

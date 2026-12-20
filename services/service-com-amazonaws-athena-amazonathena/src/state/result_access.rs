@@ -26,10 +26,12 @@
 //! 3. **The caller has to be allowed to write it.** The object write is made with the
 //!    CALLER's permissions, so it is decided by exactly the two documents Amazon S3 would
 //!    decide it by: the identity-based policies in force on the caller, and the bucket's own
-//!    policy ([`super::authorization::performed_for_caller_refused`]). A write the policies
+//!    policy ([`super::authorization::performed_for_caller_refused`]) — judged against the
+//!    REQUEST this write really makes, whose server-side-encryption headers are the ones the
+//!    resolved result configuration asks for ([`write_conditions`]). A write the policies
 //!    in force refuse is a write that does not happen, so the execution settles FAILED
-//!    carrying that refusal ([`access_denied`]) and the location is left as it was — rather
-//!    than reporting a success whose results were never persisted.
+//!    carrying that refusal ([`output_access_denied`]) and the location is left as it was —
+//!    rather than reporting a success whose results were never persisted.
 //! 4. **The bucket has to be owned by the account the submission expects.** A submission may
 //!    name the account it expects to own the destination, and Athena makes its Amazon S3
 //!    calls under that expectation ([`expected_owner_refusal`]): a destination owned by
@@ -40,6 +42,7 @@
 //! The action and the ARN are Amazon S3's own, named from that service's crate rather than
 //! spelled again here, so a statement that covers one of its object writes covers this one.
 
+use ::service_com_amazonaws_s3_amazons3::service as s3_service;
 use ::service_com_amazonaws_s3_amazons3::state as s3_state;
 
 use super::catalog_sql::data::parse_s3_uri;
@@ -149,13 +152,6 @@ pub fn unverifiable_output_bucket(bucket: &str) -> String {
     format!("Unable to verify/create output bucket {bucket}")
 }
 
-/// The `StateChangeReason` an execution settles FAILED with when the policies in force
-/// refuse the caller the write of its result object: fixed text naming the object that was
-/// not written, which is the key the submission resolved for it.
-pub fn access_denied(location: &str) -> String {
-    format!("Access denied when writing to location: {location}")
-}
-
 /// Why the account a submission EXPECTS to own its output bucket is not the account that
 /// owns it, or `None` when the submission names the owner or names no account at all.
 ///
@@ -186,6 +182,12 @@ pub fn expected_owner_refusal(expected: Option<&str>, uri: &str) -> Option<Strin
 
 /// The `StateChangeReason` an execution settles FAILED with when Athena's own write of its
 /// results to `uri` was denied: wholly fixed text around that object.
+///
+/// ONE sentence for every reason that write was refused — the destination bucket's policy, the
+/// caller's own documents, the account the submission expected to own the destination, the key
+/// the results are encrypted under — because the sentence itself names each of them as
+/// something the caller has to check, and Athena tells a caller only that the write was
+/// denied. RECORDED behaviour.
 pub fn output_access_denied(uri: &str) -> String {
     format!(
         "Access denied when writing output to url: {uri} . Please ensure you are allowed to \
@@ -203,10 +205,18 @@ pub fn output_access_denied(uri: &str) -> String {
 /// at the instant of the call — so a policy just put decides immediately and one just
 /// deleted stops deciding immediately. A location that names no object store path is decided
 /// by nothing here: there is no bucket whose policy could speak about it.
+///
+/// `encryption` is the server-side encryption this execution's resolved result configuration
+/// settled on ([`super::query_results::resolved_encryption`]), which is what Athena's own
+/// object write ASKS FOR: the write carries the encryption request headers that configuration
+/// implies, so the bucket's policy is decided against those headers'
+/// condition keys ([`write_conditions`]) and a policy that admits only encrypted writes admits
+/// this one.
 pub fn write_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     uri: &str,
+    encryption: &super::query_results::ResultEncryption,
 ) -> Option<String> {
     let (bucket, key) = parse_s3_uri(uri).filter(|(_, key)| !key.is_empty())?;
     // The document is CLONED out from under the object store's guard, so the decision below
@@ -220,15 +230,134 @@ pub fn write_refusal<Eng: Send + Sync + 'static>(
         engine,
         ctx,
         policy.as_deref(),
-        RESULT_OBJECT_WRITE_ACTION,
-        &s3_state::object_arn(&bucket, &key),
+        &super::authorization::PerformedCall {
+            action: RESULT_OBJECT_WRITE_ACTION,
+            resource: &s3_state::object_arn(&bucket, &key),
+            conditions: &write_conditions(encryption),
+            published: s3_service::authorization::OBJECT_WRITE_CONDITION_KEYS,
+        },
     )
-    .then(|| access_denied(uri))
+    .then(|| output_access_denied(uri))
+}
+
+/// The condition keys Athena's own write of a result object carries, for a write under
+/// `encryption`.
+///
+/// Athena writes a query's results as an Amazon S3 object, and the encryption the resolved
+/// result configuration asks for travels on that write as the server-side-encryption REQUEST
+/// HEADERS Amazon S3 takes it in — so the keys those headers answer carry the values this
+/// write really sends. They are named through the object store's own reading of an object
+/// write's condition context (`s3_service::authorization::ObjectWriteContext`), so the key
+/// names a policy is written over and the ones this decision supplies can never be spelled
+/// differently, and a write asking for NO server-side encryption of its own supplies none of
+/// them — which is exactly what makes a policy requiring the header refuse it.
+fn write_conditions(encryption: &super::query_results::ResultEncryption) -> Vec<(String, String)> {
+    s3_service::authorization::ObjectWriteContext {
+        server_side_encryption: encryption
+            .as_ref()
+            .and_then(|asked| asked.sse_algorithm.as_deref()),
+        kms_key_id: encryption
+            .as_ref()
+            .and_then(|asked| asked.kms_key_id.as_deref()),
+        ..Default::default()
+    }
+    .conditions()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ::service_common::iam_authorization::{self as iam, Decision};
+
+    /// A bucket policy that DENIES an object write of `prefix` which does not carry the
+    /// server-side-encryption header, written the two ways such a guardrail is written: the
+    /// value comparison, and the test for the header's presence.
+    fn header_policies(prefix: &str) -> Vec<(&'static str, String)> {
+        vec![
+            (
+                "the header compared against the algorithm",
+                format!(
+                    "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Deny\",\
+                     \"Principal\":\"*\",\"Action\":\"s3:PutObject\",\
+                     \"Resource\":\"arn:aws:s3:::{prefix}/*\",\"Condition\":\
+                     {{\"StringNotEquals\":{{\"s3:x-amz-server-side-encryption\":\"AES256\"}}}}}}]}}"
+                ),
+            ),
+            (
+                "the header's presence",
+                format!(
+                    "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Deny\",\
+                     \"Principal\":\"*\",\"Action\":\"s3:PutObject\",\
+                     \"Resource\":\"arn:aws:s3:::{prefix}/*\",\"Condition\":\
+                     {{\"Null\":{{\"s3:x-amz-server-side-encryption\":\"true\"}}}}}}]}}"
+                ),
+            ),
+        ]
+    }
+
+    /// RULE: Athena's result write carries the server-side-encryption headers the resolved
+    /// result configuration asks for, so a bucket policy written over those headers' condition
+    /// keys decides it by the values that write really sends.
+    ///
+    /// The rows differ along which encryption the configuration settled on — none, the
+    /// S3-managed algorithm, and the KMS one under a key — and the policy is written both ways
+    /// such a guardrail is written.
+    #[test]
+    fn the_result_write_carries_the_encryption_headers_its_configuration_asks_for() {
+        let bucket = "sealed-results";
+        let resource = s3_state::object_arn(bucket, "results/0b1a.csv");
+        let principals = vec![format!(
+            "arn:aws:iam::{}:root",
+            ::engine::emulator_account_id()
+        )];
+        // (case, the encryption the configuration settled on, whether the write is denied)
+        let cases: Vec<(&str, Option<s3_state::ObjectEncryption>, bool)> = vec![
+            ("no encryption asked for at all", None, true),
+            (
+                "the S3-managed algorithm",
+                Some(s3_state::ObjectEncryption {
+                    sse_algorithm: Some(s3_state::DEFAULT_SSE_ALGORITHM.to_string()),
+                    ..s3_state::ObjectEncryption::default()
+                }),
+                false,
+            ),
+            (
+                "the KMS algorithm under a key",
+                Some(s3_state::ObjectEncryption {
+                    sse_algorithm: Some(s3_state::KMS_SSE_ALGORITHMS[0].to_string()),
+                    kms_key_id: Some("arn:aws:kms:us-east-1:000000000000:key/k".to_string()),
+                    ..s3_state::ObjectEncryption::default()
+                }),
+                // The policy of the first row admits only the S3-managed algorithm, so a
+                // write naming another one is still denied by it; the second row admits any
+                // write that names one at all.
+                true,
+            ),
+        ];
+
+        for (case, encryption, denied_by_value) in cases {
+            let context = write_conditions(&encryption);
+            for (policy_case, policy) in header_policies(bucket) {
+                let request = iam::Request::new(RESULT_OBJECT_WRITE_ACTION, &resource, &principals)
+                    .with_context(&context)
+                    .with_published_keys(
+                        s3_service::authorization::OBJECT_WRITE_CONDITION_KEYS,
+                    );
+                let decided = iam::resource_decision(&policy, &request);
+                let expected = if policy_case == "the header's presence" {
+                    encryption.is_none()
+                } else {
+                    denied_by_value
+                };
+                assert_eq!(
+                    decided == Decision::Denied,
+                    expected,
+                    "case {case:?} under {policy_case:?}: expected denied == {expected}, got \
+                     {decided:?} for the context {context:?}"
+                );
+            }
+        }
+    }
 
     /// RULE: the bucket a submission is verified against is the one its output location
     /// names, whatever prefix follows it, and a location that names no object store path
@@ -277,8 +406,14 @@ mod tests {
             "s3://denied/0b1a.txt",
             "s3://other/deep/prefix/0b1a.csv",
         ] {
-            let stated = access_denied(uri);
-            let expected = format!("Access denied when writing to location: {uri}");
+            let stated = output_access_denied(uri);
+            let expected = format!(
+                "Access denied when writing output to url: {uri} . Please ensure you are \
+                 allowed to access the S3 bucket. If specifying an expected bucket owner, \
+                 confirm the bucket is owned by the expected account. If you are encrypting \
+                 query results with KMS key, please ensure you are allowed to access your KMS \
+                 key"
+            );
             assert_eq!(
                 stated, expected,
                 "case {uri:?}: expected {expected:?}, got {stated:?}"

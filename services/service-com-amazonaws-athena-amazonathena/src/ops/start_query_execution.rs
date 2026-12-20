@@ -499,6 +499,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (group, managed_query_results, result_configuration)
         };
 
+        // A workgroup that ENFORCES its configuration keeps every query it runs inside the
+        // output location it configures, and a statement naming a destination OF ITS OWN
+        // cannot be brought inside it by resolving a configuration: there is nothing to
+        // replace the property with. So such a submission is refused here — before the
+        // destination is verified or created and before any execution is minted — and
+        // nothing is written at the location it named (see
+        // `crate::state::work_group_enforcement`).
+        if crate::state::enforces_configuration(group.as_ref())
+            && reading.stated_external_location().is_some()
+        {
+            return Err(invalid_request(
+                crate::state::CTAS_EXTERNAL_LOCATION_ENFORCED,
+            ));
+        }
+
         // The data usage CUTOFF the workgroup sets for one of its queries, which the run is
         // held to: "the upper data usage limit (cutoff) for the amount of bytes a single
         // query in a workgroup is allowed to scan"
@@ -568,13 +583,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             result_configuration.output_location.as_deref(),
             &id,
         );
-        let result_write_refusal = result_object_uri.as_deref().and_then(|uri| {
-            crate::state::result_access::expected_owner_refusal(
-                result_configuration.expected_bucket_owner.as_deref(),
-                uri,
-            )
-            .or_else(|| crate::state::result_access::write_refusal(&*self.engine, ctx, uri))
-        });
 
         // HOW the results are encrypted at rest is the resolved configuration's own
         // `EncryptionConfiguration`, and the key it names is resolved against KMS BEFORE the
@@ -583,6 +591,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // mints no data key under encrypts nothing, so such a submission is a write Athena
         // cannot make: it joins the refusals above and settles the execution FAILED carrying
         // KMS's own sentence, rather than saving results with no encryption on them.
+        //
+        // Resolved BEFORE the write decision below, because it is part of the REQUEST that
+        // write makes: Athena asks Amazon S3 for this encryption on the result object, so the
+        // destination bucket's own policy is decided against the encryption headers that
+        // request carries.
         let (result_encryption, encryption_refusal) = if result_object_uri.is_none() {
             (None, None)
         } else {
@@ -595,6 +608,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Err(refusal) => (None, Some(refusal)),
             }
         };
+
+        let result_write_refusal = result_object_uri.as_deref().and_then(|uri| {
+            crate::state::result_access::expected_owner_refusal(
+                result_configuration.expected_bucket_owner.as_deref(),
+                uri,
+            )
+            .or_else(|| {
+                crate::state::result_access::write_refusal(
+                    &*self.engine,
+                    ctx,
+                    uri,
+                    &result_encryption,
+                )
+            })
+        });
         let result_write_refusal = result_write_refusal.or(encryption_refusal);
 
         // The execution's own id and the results location it resolved, which the run needs:
@@ -869,7 +897,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if matches!(completion.outcome, query_engine::Outcome::Succeeded { .. }) =>
             {
                 query_engine::Completion {
-                    outcome: catalog_sql::Failure::user(reason).outcome(),
+                    outcome: catalog_sql::Failure::result_write_denied(reason).outcome(),
                     ..completion
                 }
             }

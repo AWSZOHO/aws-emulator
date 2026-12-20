@@ -928,3 +928,154 @@ async fn the_published_state_change_of_an_enforced_submission_carries_an_error_o
          {published} beside {read}"
     );
 }
+
+/// The sentence Athena refuses a statement naming its own destination into an enforcing
+/// workgroup with — spelled out here rather than imported, so a wrong constant in the
+/// implementation cannot make this pass.
+const EXTERNAL_LOCATION_REFUSAL: &str =
+    "The Create Table As Select query failed because it was submitted with an \
+     'external_location' property to an Athena Workgroup that enforces a centralized output \
+     location for all queries. Please remove the 'external_location' property and resubmit \
+     the query.";
+
+/// One row of the destination table: the statement submitted, the workgroup it goes to, and
+/// whether the submission is accepted.
+struct Destination {
+    /// What the row is.
+    case: &'static str,
+    /// The properties the `CREATE TABLE … AS` states, `""` for a statement stating none.
+    properties: &'static str,
+    /// The workgroup the submission names.
+    work_group: &'static str,
+    /// Whether the submission is accepted.
+    accepted: bool,
+}
+
+/// RULE: a workgroup that ENFORCES its configuration confines every query's output to the
+/// location it configures, and a statement that names a destination OF ITS OWN cannot be
+/// brought inside it by resolving a configuration — so such a submission is REFUSED, mints no
+/// execution and writes nothing at the location it named, while the same statement into a
+/// workgroup that enforces nothing is accepted and runs.
+///
+/// The rows differ along which properties the statement states (its own destination alone, its
+/// destination beside another property, none at all) and whether the workgroup overrides
+/// client-side settings.
+#[tokio::test]
+async fn an_enforcing_work_group_refuses_a_statement_naming_its_own_destination() {
+    let router = emulator();
+    seed(&router).await;
+    let created = start(
+        &router,
+        "the database",
+        &submission(
+            &format!("CREATE DATABASE `{DATABASE}`"),
+            ENFORCING_WORK_GROUP,
+            None,
+            None,
+        ),
+    )
+    .await;
+    let created = settled(&router, "the database", &created).await;
+    assert_eq!(
+        created["Status"]["State"].as_str(),
+        Some(QUERY_STATE_SUCCEEDED),
+        "setup: the database must be created, got {created}"
+    );
+
+    let chosen = format!("s3://{CLIENT_BUCKET}/chosen/");
+    let rows: Vec<Destination> = vec![
+        Destination {
+            case: "a destination of its own, into the enforcing workgroup",
+            properties: "external_location",
+            work_group: ENFORCING_WORK_GROUP,
+            accepted: false,
+        },
+        Destination {
+            case: "a destination of its own beside another property, into the enforcing \
+                   workgroup",
+            properties: "external_location, format",
+            work_group: ENFORCING_WORK_GROUP,
+            accepted: false,
+        },
+        Destination {
+            case: "no destination of its own, into the enforcing workgroup",
+            properties: "",
+            work_group: ENFORCING_WORK_GROUP,
+            accepted: true,
+        },
+        Destination {
+            case: "a destination of its own, into a workgroup that enforces nothing",
+            properties: "external_location",
+            work_group: PERMISSIVE_WORK_GROUP,
+            accepted: true,
+        },
+    ];
+
+    for (position, row) in rows.iter().enumerate() {
+        let properties: Vec<String> = row
+            .properties
+            .split(',')
+            .map(str::trim)
+            .filter(|property| !property.is_empty())
+            .map(|property| match property {
+                "external_location" => format!("external_location = '{chosen}{position}/'"),
+                named => format!("{named} = 'parquet'"),
+            })
+            .collect();
+        let with = if properties.is_empty() {
+            String::new()
+        } else {
+            format!("WITH ({}) ", properties.join(", "))
+        };
+        let sql = format!(
+            "CREATE TABLE `{DATABASE}`.`chosen_{position}` {with}AS SELECT 5 AS id"
+        );
+        let (status, answer) = athena(
+            &router,
+            "StartQueryExecution",
+            &submission(&sql, row.work_group, None, None),
+        )
+        .await;
+        if row.accepted {
+            assert_eq!(
+                status, 200,
+                "case {:?}: the submission must be accepted, got {status} with {answer}",
+                row.case
+            );
+            continue;
+        }
+        assert_eq!(
+            (
+                status,
+                crate::harness::error_code(&answer),
+                answer["Message"].as_str(),
+            ),
+            (
+                400,
+                "InvalidRequestException".to_string(),
+                Some(EXTERNAL_LOCATION_REFUSAL),
+            ),
+            "case {:?}: expected the centralized-output refusal, got {status} with {answer}",
+            row.case
+        );
+        assert!(
+            answer["QueryExecutionId"].is_null(),
+            "case {:?}: a refused submission mints no execution, got {answer}",
+            row.case
+        );
+    }
+
+    // Nothing was written at the destination each REFUSED submission named; the accepted one
+    // into the permissive workgroup wrote at the destination it chose, which is the other half
+    // of the rule.
+    for (position, row) in rows.iter().enumerate() {
+        let written = listed_keys(&router, CLIENT_BUCKET, &format!("chosen/{position}/")).await;
+        assert_eq!(
+            !written.is_empty(),
+            row.accepted && row.properties.contains("external_location"),
+            "case {:?}: expected the destination chosen/{position}/ to hold objects only where \
+             the submission was accepted, got {written:?}",
+            row.case
+        );
+    }
+}

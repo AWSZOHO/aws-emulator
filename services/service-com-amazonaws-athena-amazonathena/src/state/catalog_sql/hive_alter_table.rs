@@ -17,7 +17,11 @@
 //! `ALTER TABLE <name> ADD [IF NOT EXISTS] PARTITION (<key> = <value>, …) [LOCATION '<uri>']`,
 //! one `PARTITION` clause per partition — which is the documented way to make data that is
 //! already at a directory readable through a partitioned table, and which that parser reads
-//! no production for either.
+//! no production for either. The two statements that address a partition the catalog ALREADY
+//! holds are of the same grammar and read here for the same reason:
+//! `ALTER TABLE <name> DROP [IF EXISTS] PARTITION (…), PARTITION (…) [PURGE]`, which removes
+//! those records, and `ALTER TABLE <name> PARTITION (…) SET LOCATION '<uri>'`, which moves the
+//! directory one partition's objects are read from.
 //!
 //! This module reads THOSE clause sequences off the same maintained TOKENIZER the parser lexes
 //! with, exactly as the sibling that reads Hive's own database clauses does
@@ -184,6 +188,132 @@ pub fn read_partition_change(sql: &str) -> Option<PartitionChange> {
         at,
         if_not_exists,
         partitions,
+    })
+}
+
+/// One `ALTER TABLE … DROP PARTITION` statement, as its clauses state it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartitionRemoval {
+    /// The parts of the table's name, in the order the statement wrote them.
+    pub name: Vec<String>,
+    /// The name as the statement WROTE it, quoting included.
+    pub written: String,
+    /// Where the name starts in the submitted text.
+    pub at: Position,
+    /// Whether the statement wrote `IF EXISTS`.
+    pub if_exists: bool,
+    /// The partitions it removes, in the order the statement listed them.
+    pub partitions: Vec<PartitionClause>,
+}
+
+/// The partition removal `sql` states, or `None` for text that is not one.
+///
+/// `ALTER TABLE <name> DROP [IF EXISTS] PARTITION (<key> = <value>, …) [, PARTITION (…)]
+/// [PURGE]`: the clauses of this form are written with a comma between them, unlike the
+/// registration above, and the statement may close with the `PURGE` the grammar admits.
+#[must_use]
+pub fn read_partition_removal(sql: &str) -> Option<PartitionRemoval> {
+    let tokens = significant_tokens(sql);
+    let mut rest = tokens.as_slice();
+    rest = keyword(rest, Keyword::ALTER)?;
+    rest = keyword(rest, Keyword::TABLE)?;
+    let (name, written, at, after) = table_name(rest)?;
+    rest = after;
+    rest = keyword(rest, Keyword::DROP)?;
+    let mut if_exists = false;
+    if let Some(after) = keyword(rest, Keyword::IF).and_then(|rest| keyword(rest, Keyword::EXISTS))
+    {
+        if_exists = true;
+        rest = after;
+    }
+    let mut partitions: Vec<PartitionClause> = Vec::new();
+    while let Some(after) = keyword(rest, Keyword::PARTITION) {
+        let (values, after) = partition_values(after)?;
+        rest = after;
+        // A removal states no location of its own: it names the partition records to drop.
+        partitions.push(PartitionClause {
+            values,
+            location: None,
+        });
+        if partitions.len() > MAX_PARTITION_CLAUSES {
+            return None;
+        }
+        match rest.split_first() {
+            Some((separator, after)) if matches!(separator.token, Token::Comma) => rest = after,
+            _ => break,
+        }
+    }
+    if partitions.is_empty() {
+        return None;
+    }
+    // "PURGE": the data goes rather than being moved to the trash, which this emulator's
+    // object store has none of — so the word is read and changes nothing about the records
+    // the statement drops.
+    if let Some(after) = keyword(rest, Keyword::PURGE) {
+        rest = after;
+    }
+    // A statement is read to its END, exactly as the registration above is.
+    let read = match rest {
+        [] => true,
+        [last] if matches!(last.token, Token::SemiColon) => true,
+        _ => false,
+    };
+    read.then_some(PartitionRemoval {
+        name,
+        written,
+        at,
+        if_exists,
+        partitions,
+    })
+}
+
+/// One `ALTER TABLE … PARTITION … SET LOCATION` statement, as its clauses state it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartitionRelocation {
+    /// The parts of the table's name, in the order the statement wrote them.
+    pub name: Vec<String>,
+    /// The name as the statement WROTE it, quoting included.
+    pub written: String,
+    /// Where the name starts in the submitted text.
+    pub at: Position,
+    /// The ONE partition whose location changes, as its `PARTITION` clause states it.
+    pub partition: PartitionClause,
+    /// `SET LOCATION '<uri>'`, as the statement wrote it: where the partition's objects live
+    /// from now on.
+    pub location: String,
+}
+
+/// The partition relocation `sql` states, or `None` for text that is not one.
+///
+/// `ALTER TABLE <name> PARTITION (<key> = <value>, …) SET LOCATION '<uri>'`: ONE partition
+/// clause, since the statement moves the one partition its spec addresses.
+#[must_use]
+pub fn read_partition_relocation(sql: &str) -> Option<PartitionRelocation> {
+    let tokens = significant_tokens(sql);
+    let mut rest = tokens.as_slice();
+    rest = keyword(rest, Keyword::ALTER)?;
+    rest = keyword(rest, Keyword::TABLE)?;
+    let (name, written, at, after) = table_name(rest)?;
+    rest = keyword(after, Keyword::PARTITION)?;
+    let (values, after) = partition_values(rest)?;
+    rest = keyword(after, Keyword::SET)?;
+    rest = keyword(rest, Keyword::LOCATION)?;
+    let (location, rest) = quoted_text(rest)?;
+    // A statement is read to its END, exactly as the registration above is.
+    let read = match rest {
+        [] => true,
+        [last] if matches!(last.token, Token::SemiColon) => true,
+        _ => false,
+    };
+    read.then_some(PartitionRelocation {
+        name,
+        written,
+        at,
+        partition: PartitionClause {
+            values,
+            location: None,
+        },
+        location,
     })
 }
 
@@ -493,5 +623,187 @@ mod tests {
             vec![Some("what it is"), None],
             "case the declared comments: got {comments:?}"
         );
+    }
+
+    /// The REMOVAL's clause sequence is read whole, and text that is not one is not read as
+    /// one.
+    ///
+    /// The rows differ along how many specs the statement states, whether it tolerates a miss,
+    /// the form of each value, whether it closes with `PURGE`, how the table name is qualified
+    /// — and, for the rows read as nothing, what makes the text another statement.
+    #[test]
+    fn the_partition_removal_is_read_off_the_tokens() {
+        /// What one row states: whether it tolerates a miss, the name parts, and each spec's
+        /// `(key, value)` pairs.
+        type Stated = (
+            bool,
+            Vec<&'static str>,
+            Vec<Vec<(&'static str, &'static str)>>,
+        );
+
+        // (case, the text, what it states)
+        let cases: Vec<(&str, &str, Option<Stated>)> = vec![
+            (
+                "one spec of a bare name",
+                "ALTER TABLE trees DROP PARTITION (dt = '1')",
+                Some((false, vec!["trees"], vec![vec![("dt", "1")]])),
+            ),
+            (
+                "a quoted, qualified name",
+                "ALTER TABLE `shop`.`trees` DROP PARTITION (dt = '1')",
+                Some((false, vec!["shop", "trees"], vec![vec![("dt", "1")]])),
+            ),
+            (
+                "a miss tolerated",
+                "ALTER TABLE trees DROP IF EXISTS PARTITION (dt = '9')",
+                Some((true, vec!["trees"], vec![vec![("dt", "9")]])),
+            ),
+            (
+                "two specs, comma separated, closed with PURGE",
+                "ALTER TABLE trees DROP PARTITION (dt = '1'), PARTITION (dt = 2) PURGE",
+                Some((
+                    false,
+                    vec!["trees"],
+                    vec![vec![("dt", "1")], vec![("dt", "2")]],
+                )),
+            ),
+            (
+                "a spec over two keys, written in lower case",
+                "alter table trees drop partition (region = 'eu', year = 2026)",
+                Some((
+                    false,
+                    vec!["trees"],
+                    vec![vec![("region", "eu"), ("year", "2026")]],
+                )),
+            ),
+            (
+                "a trailing statement separator",
+                "ALTER TABLE trees DROP PARTITION (dt = '1');",
+                Some((false, vec!["trees"], vec![vec![("dt", "1")]])),
+            ),
+            ("a spec that is never closed", "ALTER TABLE trees DROP PARTITION (dt = '1'", None),
+            ("no spec at all", "ALTER TABLE trees DROP PARTITION", None),
+            (
+                "another clause of the same statement",
+                "ALTER TABLE trees DROP COLUMN dt",
+                None,
+            ),
+            (
+                "the registration, which is the other statement of this grammar",
+                "ALTER TABLE trees ADD PARTITION (dt = '1')",
+                None,
+            ),
+            ("no statement of this grammar at all", "SELECT 1", None),
+        ];
+
+        for (case, sql, expected) in cases {
+            let read = read_partition_removal(sql);
+            let actual = read.as_ref().map(|change| {
+                (
+                    change.if_exists,
+                    change.name.iter().map(String::as_str).collect::<Vec<&str>>(),
+                    change
+                        .partitions
+                        .iter()
+                        .map(|partition| {
+                            partition
+                                .values
+                                .iter()
+                                .map(|(key, value)| (key.as_str(), value.as_str()))
+                                .collect::<Vec<(&str, &str)>>()
+                        })
+                        .collect::<Vec<Vec<(&str, &str)>>>(),
+                )
+            });
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// The RELOCATION is read whole, and text that is not one is not read as one.
+    ///
+    /// The rows differ along the form of the spec's value, how the table name is qualified, how
+    /// the location is quoted — and, for the rows read as nothing, what makes the text another
+    /// statement.
+    #[test]
+    fn the_partition_relocation_is_read_off_the_tokens() {
+        /// What one row states: the name parts, the spec's pairs, and the location.
+        type Stated = (
+            Vec<&'static str>,
+            Vec<(&'static str, &'static str)>,
+            &'static str,
+        );
+
+        // (case, the text, what it states)
+        let cases: Vec<(&str, &str, Option<Stated>)> = vec![
+            (
+                "a bare name and a quoted value",
+                "ALTER TABLE trees PARTITION (dt = '1') SET LOCATION 's3://b/new/'",
+                Some((vec!["trees"], vec![("dt", "1")], "s3://b/new/")),
+            ),
+            (
+                "a quoted, qualified name",
+                "ALTER TABLE `shop`.`trees` PARTITION (dt = 1) SET LOCATION 's3://b/new/'",
+                Some((vec!["shop", "trees"], vec![("dt", "1")], "s3://b/new/")),
+            ),
+            (
+                "a spec over two keys, written in lower case",
+                "alter table trees partition (region = 'eu', year = 2026) \
+                 set location 's3://b/eu/2026/'",
+                Some((
+                    vec!["trees"],
+                    vec![("region", "eu"), ("year", "2026")],
+                    "s3://b/eu/2026/",
+                )),
+            ),
+            (
+                "a trailing statement separator",
+                "ALTER TABLE trees PARTITION (dt = '1') SET LOCATION 's3://b/new/';",
+                Some((vec!["trees"], vec![("dt", "1")], "s3://b/new/")),
+            ),
+            (
+                "a location that is no quoted literal",
+                "ALTER TABLE trees PARTITION (dt = '1') SET LOCATION s3://b/new/",
+                None,
+            ),
+            (
+                "anything after the location",
+                "ALTER TABLE trees PARTITION (dt = '1') SET LOCATION 's3://b/new/' PURGE",
+                None,
+            ),
+            (
+                "another clause of the same statement",
+                "ALTER TABLE trees SET LOCATION 's3://b/new/'",
+                None,
+            ),
+            (
+                "the removal, which is the other statement over a held partition",
+                "ALTER TABLE trees DROP PARTITION (dt = '1')",
+                None,
+            ),
+            ("no statement of this grammar at all", "SELECT 1", None),
+        ];
+
+        for (case, sql, expected) in cases {
+            let read = read_partition_relocation(sql);
+            let actual = read.as_ref().map(|change| {
+                (
+                    change.name.iter().map(String::as_str).collect::<Vec<&str>>(),
+                    change
+                        .partition
+                        .values
+                        .iter()
+                        .map(|(key, value)| (key.as_str(), value.as_str()))
+                        .collect::<Vec<(&str, &str)>>(),
+                    change.location.as_str(),
+                )
+            });
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
     }
 }

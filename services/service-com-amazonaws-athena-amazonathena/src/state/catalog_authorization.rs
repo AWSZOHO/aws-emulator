@@ -90,6 +90,13 @@ const BATCH_CREATE_PARTITION: &str = "BatchCreatePartition";
 /// `REPLACE COLUMNS` are.
 const UPDATE_TABLE: &str = "UpdateTable";
 
+/// The Glue action that removes a partition record, which `ALTER TABLE … DROP PARTITION` is.
+const BATCH_DELETE_PARTITION: &str = "BatchDeletePartition";
+
+/// The Glue action that writes one partition's DEFINITION, which
+/// `ALTER TABLE … PARTITION … SET LOCATION` is.
+const UPDATE_PARTITION: &str = "UpdatePartition";
+
 /// The resource portion of the ARN of the catalog itself.
 const CATALOG_RESOURCE: &str = "catalog";
 
@@ -315,6 +322,17 @@ fn catalog_statement_action(
         // `MSCK REPAIR TABLE` does, which is the batch create of partitions.
         CatalogStatement::AddPartitions(change) => (
             BATCH_CREATE_PARTITION,
+            table_arns(account, region, &change.target),
+        ),
+        // A statement that REMOVES the partitions it states removes the same records
+        // `BatchDeletePartition` does, and one that MOVES a partition writes the one record
+        // `UpdatePartition` writes.
+        CatalogStatement::DropPartitions(change) => (
+            BATCH_DELETE_PARTITION,
+            table_arns(account, region, &change.target),
+        ),
+        CatalogStatement::MovePartition(change) => (
+            UPDATE_PARTITION,
             table_arns(account, region, &change.target),
         ),
         // A statement that REPORTS one table's metadata is the singular read of that

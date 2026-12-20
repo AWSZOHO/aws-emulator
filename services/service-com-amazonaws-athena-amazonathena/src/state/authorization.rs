@@ -271,18 +271,44 @@ pub fn caller_principal<Eng: Send + Sync + 'static>(
 /// grant says, and otherwise it needs an `Allow` — in the caller's own documents, or in the
 /// resource's policy naming the caller.
 ///
-/// `action` is the IAM action of the OTHER service (`s3:PutObject`) and `resource` that
-/// service's own ARN for what the call addresses, since that is what a statement about it is
-/// written over.
+/// `call` is what the other service's gate would decide: its own action and ARN, plus the
+/// condition keys that call carries and the ones it answers — the request headers Athena's own
+/// call would send — so a statement written over one of them is decided by the value the call
+/// really carries rather than left to the reading of a key nothing answered.
+/// What one call this service makes to ANOTHER service's resource FOR its caller asks for:
+/// everything a statement about that call is decided against.
+#[derive(Debug, Clone, Copy)]
+pub struct PerformedCall<'a> {
+    /// The IAM action of the other service (`s3:PutObject`).
+    pub action: &'a str,
+    /// That service's own ARN for what the call addresses.
+    pub resource: &'a str,
+    /// The condition keys the call CARRIES, as `(key, value)` pairs — the request members the
+    /// other service publishes keys for.
+    pub conditions: &'a [(String, String)],
+    /// The condition keys this call ANSWERS, whether or not it carries a value for each: the
+    /// keys whose absence from [`Self::conditions`] means the call states none, rather than
+    /// that this emulator cannot say. A clause over any other key leaves its statement
+    /// undecided.
+    pub published: &'a [&'a str],
+}
+
 pub fn performed_for_caller_refused<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     policy: Option<&str>,
-    action: &str,
-    resource: &str,
+    call: &PerformedCall<'_>,
 ) -> bool {
+    let PerformedCall {
+        action,
+        resource,
+        conditions,
+        published,
+    } = *call;
     let caller = caller(engine, ctx);
-    let request = iam::Request::new(action, resource, &caller.principals);
+    let request = iam::Request::new(action, resource, &caller.principals)
+        .with_context(conditions)
+        .with_published_keys(published);
     if let Some(policy) = policy {
         // A resource statement that DENIES refuses each of the account's principals, so the
         // deny is decided against the account's own spellings beside the principal's
@@ -298,7 +324,9 @@ pub fn performed_for_caller_refused<Eng: Send + Sync + 'static>(
                     .flat_map(|principal| iam::account_principals(principal)),
             )
             .collect();
-        let denying = iam::Request::new(action, resource, &denied);
+        let denying = iam::Request::new(action, resource, &denied)
+            .with_context(conditions)
+            .with_published_keys(published);
         if iam::resource_decision(policy, &denying) == Decision::Denied {
             return true;
         }

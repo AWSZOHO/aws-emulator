@@ -153,6 +153,15 @@ pub const ERROR_TYPE_VIEW: i32 = 1502;
 /// against and the execution settles FAILED with this type beside [`ERROR_CATEGORY_USER`].
 pub const ERROR_TYPE_GENERIC_USER: i32 = 1000;
 
+/// The `AthenaError$ErrorType` Athena publishes for a PERMISSION the result write needed and
+/// the caller does not hold: the run produced its results and the policies in force refused
+/// the object write that would have saved them
+/// ([`Failure::result_write_denied`]).
+///
+/// RECORDED behaviour: a query whose destination bucket's policy refuses its result write
+/// settles FAILED with this type beside [`ERROR_CATEGORY_USER`].
+pub const ERROR_TYPE_RESULT_WRITE_DENIED: i32 = 1500;
+
 /// The `AthenaError$ErrorType` Athena publishes for a read whose STORAGE READER gave up part
 /// way through an object it was decoding: the file is one the table can be read through, and
 /// what stopped the read is a value it carries — the class whose messages carry the
@@ -379,6 +388,23 @@ impl Failure {
         }
     }
 
+    /// The WRITE Athena makes for the caller — the result object a completed query saves —
+    /// was refused by the permissions in force, so the run produced results nothing could
+    /// persist.
+    ///
+    /// RECORDED behaviour: such an execution settles FAILED in the caller's own category
+    /// ([`ERROR_CATEGORY_USER`]) with Athena's own type for a permission the RESULT WRITE
+    /// needed and the caller does not hold ([`ERROR_TYPE_RESULT_WRITE_DENIED`]) — a class of
+    /// its own rather than the generic user one, because what the caller has to change is a
+    /// permission rather than the statement.
+    pub fn result_write_denied(message: impl Into<String>) -> Self {
+        Self::classified(
+            message.into(),
+            ERROR_CATEGORY_USER,
+            ERROR_TYPE_RESULT_WRITE_DENIED,
+        )
+    }
+
     /// A failure of one of Athena's published error classes.
     fn classified(message: String, category: i32, error_type: i32) -> Self {
         Self {
@@ -585,15 +611,37 @@ impl Failure {
     /// metastore's own add-partition task, so what it reports is that engine's task failure
     /// (see [`Self::ddl_task`]): the service's sentence for the condition as the error
     /// message, and the metastore exception the task wrapped as the state change reason —
-    /// exactly as an already-held TABLE is reported ([`Self::table_already_exists`]). The
-    /// partition's own spec and the table it belongs to are the only variable parts.
+    /// exactly as an already-held TABLE is reported ([`Self::table_already_exists`]).
+    ///
+    /// The ERROR MESSAGE is ENTIRELY FIXED text — the service states the condition and
+    /// nothing about which partition met it — while the task line beside it carries the
+    /// metastore exception, which names the table and the spec the task was performing. The
+    /// two fields are worded independently of each other, exactly as the absent-database pair
+    /// is ([`Self::drop_database_not_found`]).
     pub fn partition_already_exists(target: &Relation, spec: &str) -> Self {
         Self::ddl_task(
-            format!("Partition already exists: {spec}."),
+            PARTITION_ALREADY_EXISTS.to_string(),
             format!(
                 "AlreadyExistsException(message:Partition already exists: {}.{} {spec})",
                 target.database, target.table
             ),
+        )
+    }
+
+    /// An `ALTER TABLE … PARTITION … SET LOCATION` names a partition the table does not hold,
+    /// so there is no record to move.
+    ///
+    /// The statement writes the Data Catalog's own partition record, so what it reports for a
+    /// record the catalog does not hold is that catalog's own sentence for a partition it
+    /// holds nothing under — taken from the catalog's wording
+    /// ([`glue_state::messages::partition_to_update_not_found`]) rather than spelled again
+    /// here, exactly as the absent DATABASE of a Hive DDL statement is
+    /// ([`Self::hive_database_not_found`]).
+    pub fn partition_not_found(values: &[String]) -> Self {
+        Self::classified(
+            glue_state::messages::partition_to_update_not_found(values),
+            ERROR_CATEGORY_USER,
+            ERROR_TYPE_ENTITY_NOT_FOUND,
         )
     }
 
@@ -992,6 +1040,15 @@ fn hive_database_absent_diagnostic(database: &str) -> String {
          {DATABASE_DOES_NOT_EXIST}: {database}"
     )
 }
+
+/// The sentence the service states an `ALTER TABLE … ADD PARTITION` of a partition the table
+/// ALREADY HOLDS in.
+///
+/// WHOLLY FIXED text: the condition is stated and the partition that met it is not named, so
+/// the message interpolates nothing from the statement. RECORDED behaviour — what the
+/// statement WAS performing travels in the metastore exception the task line beside it
+/// carries ([`Failure::partition_already_exists`]), which is where the table and the spec are.
+pub const PARTITION_ALREADY_EXISTS: &str = "Partition already exists.";
 
 /// The sentence the metastore states a database that is ALREADY THERE in, with the database
 /// the statement named as its only variable part.
@@ -2327,6 +2384,12 @@ fn perform<Eng: Send + Sync + 'static>(
         CatalogStatement::AddPartitions(change) => {
             (change.target.catalog.clone(), change.target.at)
         }
+        CatalogStatement::DropPartitions(change) => {
+            (change.target.catalog.clone(), change.target.at)
+        }
+        CatalogStatement::MovePartition(change) => {
+            (change.target.catalog.clone(), change.target.at)
+        }
         CatalogStatement::ChangeTableColumns(change) => {
             (change.target.catalog.clone(), change.target.at)
         }
@@ -2415,6 +2478,12 @@ fn perform<Eng: Send + Sync + 'static>(
         }
         CatalogStatement::AddPartitions(change) => {
             ddl::add_partitions(&mut store, &catalog_id, change, now)
+        }
+        CatalogStatement::DropPartitions(change) => {
+            ddl::drop_partitions(&mut store, &catalog_id, change)
+        }
+        CatalogStatement::MovePartition(change) => {
+            ddl::move_partition(&mut store, &catalog_id, change)
         }
         CatalogStatement::DescribeTable { target } => {
             table_metadata::describe_table(&store, &catalog_id, target)

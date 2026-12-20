@@ -9,9 +9,10 @@
 //! decide it by: the identity-based policies in force on the caller, and the destination
 //! bucket's own policy. An explicit `Deny` in either refuses the write whatever any grant
 //! says; otherwise the write needs an `Allow` in one of them. A write the policies in force
-//! refuse is a write that does not happen, so the execution settles FAILED carrying
-//! `Access denied when writing to location: <the object it would have written>` and leaves
-//! no object behind — rather than reporting a success whose results were never persisted.
+//! refuse is a write that does not happen, so the execution settles FAILED carrying Athena's
+//! own sentence for a result write it could not make — the one that names the object and what
+//! the caller has to check — and leaves no object behind, rather than reporting a success
+//! whose results were never persisted.
 //!
 //! Athena and Amazon S3 are mounted on ONE shared engine and driven over the wire the
 //! production front door uses, with the IAM store carrying each row's own principal, so each
@@ -19,7 +20,9 @@
 //! SDK client observes of both services.
 //!
 //! The suite is a table: the rows differ along where the decision comes from (the identity's
-//! documents, the bucket's policy, both, neither) and which way it goes.
+//! documents, the bucket's policy, both, neither), what the write itself CARRIES — the
+//! server-side-encryption headers the resolved result configuration asks for, which a bucket
+//! policy may be written over — and which way the decision goes.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -43,6 +46,10 @@ const GRANTING_BUCKET: &str = "athena-write-granted";
 
 /// A bucket whose own policy DENIES the object write to everybody.
 const DENYING_BUCKET: &str = "athena-write-denied";
+
+/// A bucket whose own policy DENIES an object write that does not carry the
+/// server-side-encryption header — the guardrail a bucket that mandates encryption carries.
+const HEADER_BUCKET: &str = "athena-write-sse-header";
 
 /// The prefix under each bucket a row's results land at.
 const PREFIX: &str = "results";
@@ -149,9 +156,17 @@ struct Writer {
     statements: Vec<Value>,
     /// The bucket the row's results go to.
     bucket: &'static str,
+    /// The `EncryptionOption` the submission's result configuration names, or `None` for one
+    /// that asks for no encryption of its own — which decides which encryption headers the
+    /// result write carries, and so what a policy written over them makes of it.
+    encryption: Option<&'static str>,
     /// Whether the policies in force permit the result write.
     permitted: bool,
 }
+
+/// The `AthenaError$ErrorType` Athena publishes for a result write the permissions in force
+/// refused: the class whose cause is a permission rather than the statement.
+const ERROR_TYPE_RESULT_WRITE_DENIED: i64 = 1500;
 
 /// A query's results are written with the CALLER's permissions: the identity-based documents
 /// in force on it and the destination bucket's own policy decide the write, and a query whose
@@ -160,7 +175,7 @@ struct Writer {
 #[tokio::test]
 async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_nothing() {
     let (engine, router) = emulator();
-    for bucket in [BUCKET, GRANTING_BUCKET, DENYING_BUCKET] {
+    for bucket in [BUCKET, GRANTING_BUCKET, DENYING_BUCKET, HEADER_BUCKET] {
         let (status, body) = s3(&router, "PUT", &format!("/{bucket}"), b"").await;
         assert!(
             (200..300).contains(&status),
@@ -175,6 +190,7 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
             name: None,
             statements: Vec::new(),
             bucket: BUCKET,
+            encryption: None,
             permitted: true,
         },
         Writer {
@@ -185,6 +201,7 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
                 json!({ "Effect": "Allow", "Action": "s3:PutObject", "Resource": "*" }),
             ],
             bucket: BUCKET,
+            encryption: None,
             permitted: true,
         },
         Writer {
@@ -193,6 +210,7 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
             name: Some("results-none"),
             statements: Vec::new(),
             bucket: BUCKET,
+            encryption: None,
             permitted: false,
         },
         Writer {
@@ -204,6 +222,7 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
                 json!({ "Effect": "Deny", "Action": "s3:PutObject", "Resource": "*" }),
             ],
             bucket: BUCKET,
+            encryption: None,
             permitted: false,
         },
         Writer {
@@ -212,6 +231,7 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
             name: Some("results-granted"),
             statements: Vec::new(),
             bucket: GRANTING_BUCKET,
+            encryption: None,
             permitted: true,
         },
         Writer {
@@ -222,6 +242,32 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
                 json!({ "Effect": "Allow", "Action": "s3:PutObject", "Resource": "*" }),
             ],
             bucket: DENYING_BUCKET,
+            encryption: None,
+            permitted: false,
+        },
+        // The destination that mandates encryption: the write Athena makes carries the
+        // headers the resolved result configuration asks for, so the policy admits the
+        // submission that asks for server-side encryption and refuses the one that does not.
+        Writer {
+            case: "a header-requiring destination and a submission asking for SSE_S3",
+            key: "AKIAEXAMPLEWRITESEALED",
+            name: Some("results-sealed"),
+            statements: vec![
+                json!({ "Effect": "Allow", "Action": "s3:PutObject", "Resource": "*" }),
+            ],
+            bucket: HEADER_BUCKET,
+            encryption: Some("SSE_S3"),
+            permitted: true,
+        },
+        Writer {
+            case: "a header-requiring destination and a submission asking for no encryption",
+            key: "AKIAEXAMPLEWRITEPLAIN",
+            name: Some("results-plain"),
+            statements: vec![
+                json!({ "Effect": "Allow", "Action": "s3:PutObject", "Resource": "*" }),
+            ],
+            bucket: HEADER_BUCKET,
+            encryption: None,
             permitted: false,
         },
     ];
@@ -306,6 +352,24 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
                 }],
             }),
         ),
+        // The condition key is the one Amazon S3 publishes for the write's own
+        // `x-amz-server-side-encryption` header, and the clause HOLDS exactly when the write
+        // carries no such header.
+        (
+            HEADER_BUCKET,
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Deny",
+                    "Principal": "*",
+                    "Action": "s3:PutObject",
+                    "Resource": format!("arn:aws:s3:::{HEADER_BUCKET}/*"),
+                    "Condition": {
+                        "Null": { "s3:x-amz-server-side-encryption": "true" },
+                    },
+                }],
+            }),
+        ),
     ] {
         let (status, body) = s3(
             &router,
@@ -324,15 +388,24 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
     // completion is owed after elapses once for the whole table.
     let mut started: Vec<(&Writer, String)> = Vec::new();
     for writer in &writers {
+        let mut result_configuration = json!({
+            "OutputLocation": format!("s3://{}/{PREFIX}/", writer.bucket)
+        });
+        if let (Some(members), Some(option)) =
+            (result_configuration.as_object_mut(), writer.encryption)
+        {
+            members.insert(
+                "EncryptionConfiguration".to_string(),
+                json!({ "EncryptionOption": option }),
+            );
+        }
         let (status, answer) = athena_as(
             &router,
             writer.key,
             "StartQueryExecution",
             &json!({
                 "QueryString": SQL,
-                "ResultConfiguration": {
-                    "OutputLocation": format!("s3://{}/{PREFIX}/", writer.bucket)
-                },
+                "ResultConfiguration": result_configuration,
             }),
         )
         .await;
@@ -375,7 +448,10 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
             "case {case:?}: a refused write must fail the query, got {status}"
         );
         let expected = format!(
-            "Access denied when writing to location: s3://{}/{object}",
+            "Access denied when writing output to url: s3://{}/{object} . Please ensure you \
+             are allowed to access the S3 bucket. If specifying an expected bucket owner, \
+             confirm the bucket is owned by the expected account. If you are encrypting query \
+             results with KMS key, please ensure you are allowed to access your KMS key",
             writer.bucket
         );
         assert_eq!(
@@ -387,6 +463,17 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
             status["AthenaError"]["ErrorMessage"].as_str(),
             Some(expected.as_str()),
             "case {case:?}: the error carries that same reason, got {status}"
+        );
+        // The CLASS the refusal belongs to, which a client branches on instead of reading the
+        // message: the caller's own category, of Athena's type for a permission the result
+        // write needed and the caller does not hold.
+        assert_eq!(
+            (
+                status["AthenaError"]["ErrorCategory"].as_i64(),
+                status["AthenaError"]["ErrorType"].as_i64(),
+            ),
+            (Some(2), Some(ERROR_TYPE_RESULT_WRITE_DENIED)),
+            "case {case:?}: expected the refused-write error class, got {status}"
         );
         assert_eq!(
             served, 404,

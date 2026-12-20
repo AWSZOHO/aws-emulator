@@ -321,6 +321,32 @@ pub const CALLER_FREE_CONDITION_KEYS: &[&str] = &[
     RESOURCE_ACCOUNT_KEY,
 ];
 
+/// The condition keys ONE OBJECT WRITE answers out of the request itself
+/// ([`ObjectWriteContext::conditions`]): the transport every endpoint of this emulator serves,
+/// the `Referer` the request may state, and one per write member a bucket policy can be
+/// written over.
+///
+/// A decision taken over an object write that is NOT a request this service is serving — the
+/// write another service makes FOR a caller, such as the object a query's results are saved
+/// as — publishes exactly these: it knows each of them from the write it is about to make, and
+/// knows nothing about the connection or the credential, so a clause over any other key stays
+/// undecided there. Publishing a key is saying the decision ANSWERS it, and a published key
+/// with no value is decided as ABSENT — which is what makes a policy written over the presence
+/// of the encryption header decide such a write at all.
+pub const OBJECT_WRITE_CONDITION_KEYS: &[&str] = &[
+    SECURE_TRANSPORT_KEY,
+    REFERER_KEY,
+    ACL_KEY,
+    STORAGE_CLASS_KEY,
+    SERVER_SIDE_ENCRYPTION_KEY,
+    KMS_KEY_ID_KEY,
+    SSE_CUSTOMER_ALGORITHM_KEY,
+    COPY_SOURCE_KEY,
+    METADATA_DIRECTIVE_KEY,
+    IF_MATCH_KEY,
+    IF_NONE_MATCH_KEY,
+];
+
 /// The keys of [`PUBLISHED_CONDITION_KEYS`] that only the FULL gate can answer — who the
 /// caller is, which account it belongs to, its unique id, the class of credential it signed
 /// with, whether that credential was MFA-backed, and the Region the request addressed, which

@@ -332,7 +332,8 @@ struct Partitioned {
 ///
 /// The rows differ along whether the catalog holds the partitions, where a held partition
 /// keeps its data, how many partition keys the table declares and of what types, and whether
-/// an object belongs to a partition of the table at all.
+/// an object belongs to a partition of the table at all — a prefix no partition record names
+/// among them, whose data no read of the table reaches.
 #[tokio::test]
 async fn a_partition_key_is_a_column_carrying_the_partitions_own_value() {
     let cases: Vec<Partitioned> = vec![
@@ -362,21 +363,23 @@ async fn a_partition_key_is_a_column_carrying_the_partitions_own_value() {
         },
         Partitioned {
             case: "a partitioned table the catalog holds no partition of",
-            table: "projected_partitions",
+            table: "unregistered_partitions",
             keys: &[("dt", "string")],
             partitions: &[],
             objects: &[
-                ("projected_partitions/dt=2026-03-01/part-0.csv", "4,delta\n"),
                 (
-                    "projected_partitions/dt=2026-03-02/part-0.csv",
+                    "unregistered_partitions/dt=2026-03-01/part-0.csv",
+                    "4,delta\n",
+                ),
+                (
+                    "unregistered_partitions/dt=2026-03-02/part-0.csv",
                     "5,epsilon\n",
                 ),
             ],
-            sql: "SELECT id, label, dt FROM projected_partitions ORDER BY id",
-            rows: &[
-                &["4", "delta", "2026-03-01"],
-                &["5", "epsilon", "2026-03-02"],
-            ],
+            sql: "SELECT id, label, dt FROM unregistered_partitions ORDER BY id",
+            // A partition of such a table is a catalog record, so data at a prefix no record
+            // names is no part of the table until it is registered.
+            rows: &[],
         },
         Partitioned {
             case: "two partition keys, one of them an exact number",
@@ -391,7 +394,7 @@ async fn a_partition_key_is_a_column_carrying_the_partitions_own_value() {
             case: "an object under no partition of the table",
             table: "loose_objects",
             keys: &[("dt", "string")],
-            partitions: &[],
+            partitions: &[(&["2026-05-01"], None)],
             objects: &[
                 ("loose_objects/stray.csv", "7,eta\n"),
                 ("loose_objects/dt=2026-05-01/part-0.csv", "8,theta\n"),
