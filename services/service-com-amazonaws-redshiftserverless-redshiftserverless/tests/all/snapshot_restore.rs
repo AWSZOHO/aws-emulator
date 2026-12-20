@@ -25,9 +25,14 @@
 //! The control-plane harness (the signed call, the error-code reader, the create helpers)
 //! is shared with `namespace_workgroup_lifecycle`, which owns it; only the two-service
 //! emulator and the Data API calls are new here.
+//!
+//! Every statement's outcome here is the ENGINE's verdict, polled for through
+//! `DescribeStatement` ([`wait_for_statement`]): the `WaitTimeSeconds` a submit carries
+//! bounds that submit's response alone, so a verdict read out of the submit's own body
+//! would be a verdict about how much work the host got through inside that wait.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -36,14 +41,55 @@ use crate::namespace_workgroup_lifecycle::{
     call, create_namespace, create_workgroup, error_code, is_uuid, ACCOUNT,
 };
 
-/// Comfortably longer than the span a clock-owed status transition falls due after
-/// (`crate::state`'s `SETTLE_AFTER`, 500 ms).
-const LONGER_THAN_SETTLE: Duration = Duration::from_millis(900);
+/// How long [`wait_until_namespace_available`] gives a namespace whose change is in
+/// flight to settle, and how long it waits between two looks at it.
+///
+/// A clock-owed transition falls due a span after the call that started it, so the test
+/// looks again until the namespace reports it has settled rather than sleeping for a span
+/// of its own. Generous, so a poll gives up because the transition never fell due and
+/// never because the machine running the test was slow.
+const SETTLED_BUDGET: Duration = Duration::from_secs(60);
+const SETTLE_POLL: Duration = Duration::from_millis(20);
 
-/// The `WaitTimeSeconds` every statement asks for: inside the modelled 1..30 range and
-/// far longer than the SQL engine's own deadline, so what decides a statement's outcome
-/// is the engine and never this request's patience on a loaded machine.
-const WAIT_SECONDS: i32 = 10;
+/// The `WaitTimeSeconds` every statement asks for: the longest wait the model admits
+/// (`WaitTimeSeconds` carries the range 1..30), so a statement the engine finishes
+/// quickly is answered inside its own submit. It bounds the submit's RESPONSE and
+/// nothing else, so no outcome here is read out of that response: the verdict is the
+/// engine's and is polled for with [`wait_for_statement`].
+const WAIT_SECONDS: i32 = 30;
+
+/// The statuses a statement's lifecycle ends at
+/// (`smithy_query(query="shape",shape="StatusString")`).
+const TERMINAL_STATUSES: [&str; 3] = ["FINISHED", "FAILED", "ABORTED"];
+
+/// The shortest wait the model admits (`WaitTimeSeconds`, range 1..30), which is the least
+/// patience a submit can carry.
+const SHORTEST_MODELLED_WAIT_SECONDS: i32 = 1;
+
+/// Every status a statement of this service reports
+/// (`smithy_query(query="shape",shape="StatementStatusString")`).
+const MODELLED_STATUSES: [&str; 6] = [
+    "ABORTED", "FAILED", "FINISHED", "PICKED", "STARTED", "SUBMITTED",
+];
+
+/// The statuses a statement that has not stopped is in, in lifecycle order: the query was
+/// submitted, it has been chosen to be run, its run has started.
+const RUNNING_STATUSES: [&str; 3] = ["SUBMITTED", "PICKED", "STARTED"];
+
+/// How long a poll of a statement waits between two looks at it. This suite's own pacing
+/// and not a duration anything publishes: it decides only how promptly the test notices
+/// that the execution has reported.
+const STATEMENT_POLL: Duration = Duration::from_millis(20);
+
+/// How long [`wait_for_statement`] gives a submitted statement to reach a terminal
+/// status.
+///
+/// An execution runs independently of the request that submitted it, and what ends it is
+/// one of the engine's own bounds — its storage bound, its deadline, its step budget —
+/// which it reaches after however much work the host can do in the meantime. Generous, so
+/// a poll gives up because a statement never settled and never because the machine
+/// running the test was slow.
+const TERMINAL_STATUS_BUDGET: Duration = Duration::from_secs(60);
 
 /// The `DbUser` every statement authenticates as. Any name does: the Data API's engine
 /// addresses a database by workgroup and database name.
@@ -99,36 +145,54 @@ async fn data_call(router: &MultiServiceRouter, operation: &str, body: Value) ->
     (status, parsed)
 }
 
-/// Run `sql` against `workgroup`/`database`, waiting for it, and answer the statement's
-/// `Id`. A statement that does not finish fails the test here rather than later.
+/// Poll the statement `id` until it reports a terminal status, and answer the record it
+/// reported.
+///
+/// A statement's outcome is the ENGINE's: the execution runs independently of the request
+/// that submitted it and reports once one of the engine's own bounds has decided it. The
+/// `WaitTimeSeconds` a submit carries bounds that submit's RESPONSE alone, so a statement
+/// whose execution outlasts it is answered with the non-terminal status it has reached by
+/// then. The verdict is therefore polled for here rather than read out of the submit's own
+/// response — what the test waits for is the statement settling, not a span of wall clock.
+async fn wait_for_statement(router: &MultiServiceRouter, label: &str, id: &str) -> Value {
+    let started = Instant::now();
+    loop {
+        let (status, described) =
+            data_call(router, "DescribeStatement", json!({ "Id": id })).await;
+        assert_eq!(
+            status, 200,
+            "DescribeStatement for {label}: expected 200, got {status} with {described}"
+        );
+        let reported = described["Status"].as_str().unwrap_or_default().to_string();
+        if TERMINAL_STATUSES.contains(&reported.as_str()) {
+            return described;
+        }
+        assert!(
+            started.elapsed() < TERMINAL_STATUS_BUDGET,
+            "{label}: the statement reported {reported:?} for {elapsed:?} and never reached a \
+             terminal status: {described}",
+            elapsed = started.elapsed()
+        );
+        tokio::time::sleep(STATEMENT_POLL).await;
+    }
+}
+
+/// Run `sql` against `workgroup`/`database`, waiting for it to settle, and answer the
+/// statement's `Id`. A statement that does not finish fails the test here rather than
+/// later.
 async fn run_sql(
     router: &MultiServiceRouter,
     workgroup: &str,
     database: &str,
     sql: &str,
 ) -> String {
-    let (status, body) = data_call(
-        router,
-        "ExecuteStatement",
-        json!({
-            "WorkgroupName": workgroup,
-            "Database": database,
-            "DbUser": DB_USER,
-            "Sql": sql,
-            "WaitTimeSeconds": WAIT_SECONDS,
-        }),
-    )
-    .await;
+    let settled = try_sql(router, workgroup, database, sql).await;
     assert_eq!(
-        status, 200,
-        "statement {sql:?} on {workgroup}/{database}: expected 200, got {status} with {body}"
-    );
-    assert_eq!(
-        body["Status"],
+        settled["Status"],
         json!("FINISHED"),
-        "statement {sql:?} on {workgroup}/{database}: expected FINISHED, got {body}"
+        "statement {sql:?} on {workgroup}/{database}: expected FINISHED, got {settled}"
     );
-    body["Id"].as_str().unwrap_or_default().to_string()
+    settled["Id"].as_str().unwrap_or_default().to_string()
 }
 
 /// The `Records` `sql` answers against `workgroup`/`database`.
@@ -148,9 +212,9 @@ async fn query(
     body["Records"].clone()
 }
 
-/// The status and body of `sql` against `workgroup`/`database`, without requiring it to
-/// finish: a statement against a table that is no longer there FAILS, and that failure is
-/// what proves the data is gone.
+/// The record `sql` settles at against `workgroup`/`database`, without requiring it to
+/// have FINISHED: a statement against a table that is no longer there FAILS, and that
+/// failure is what proves the data is gone.
 async fn try_sql(
     router: &MultiServiceRouter,
     workgroup: &str,
@@ -173,7 +237,51 @@ async fn try_sql(
         status, 200,
         "statement {sql:?} on {workgroup}/{database}: expected 200, got {status} with {body}"
     );
-    body
+    let id = body["Id"].as_str().unwrap_or_default().to_string();
+    assert!(
+        !id.is_empty(),
+        "statement {sql:?} on {workgroup}/{database}: the submit must answer with an Id, got \
+         {body}"
+    );
+    let label = format!("statement {sql:?} on {workgroup}/{database}");
+    wait_for_statement(router, &label, &id).await
+}
+
+/// Poll `namespace` until it reports `AVAILABLE` — the status a namespace with no change
+/// in flight stands at — and answer the namespace record that reported it.
+///
+/// A restore, like any other change to a namespace, reports `MODIFYING` and settles on
+/// its own once the clock owes the transition, so what a caller waiting for the change to
+/// land waits on is the STATUS and not a span of wall clock.
+async fn wait_until_namespace_available(
+    router: &MultiServiceRouter,
+    label: &str,
+    namespace: &str,
+) -> Value {
+    let started = Instant::now();
+    loop {
+        let (status, body) = call(
+            router,
+            "GetNamespace",
+            json!({ "namespaceName": namespace }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: GetNamespace expected 200, got {status} with {body}"
+        );
+        let reported = body["namespace"]["status"].as_str().unwrap_or_default();
+        if reported == "AVAILABLE" {
+            return body["namespace"].clone();
+        }
+        assert!(
+            started.elapsed() < SETTLED_BUDGET,
+            "case {label:?}: {namespace} reported {reported:?} for {elapsed:?} and never \
+             settled: {body}",
+            elapsed = started.elapsed()
+        );
+        tokio::time::sleep(SETTLE_POLL).await;
+    }
 }
 
 /// Snapshot `namespace` under `snapshot`, asserting it succeeded, and answer the snapshot
@@ -615,7 +723,9 @@ async fn a_restored_database_is_still_bounded_by_the_engines_storage_limit() {
 
     // The same statement the Data API's own bound test uses: a table far larger than a
     // database may hold, each row carrying a value just under the engine's own per-value
-    // ceiling so the bound is reached in few rows rather than many.
+    // ceiling so the bound is reached in few rows rather than many. The verdict is the
+    // ENGINE's, reached once it has written as many pages as the bound admits, so it is
+    // polled for (`try_sql`) rather than read out of the submit's own bounded response.
     let overflowing = try_sql(
         &router,
         "bound-dst-wg",
@@ -631,6 +741,12 @@ async fn a_restored_database_is_still_bounded_by_the_engines_storage_limit() {
         "a restored database must still refuse to grow past the engine's storage bound, \
          got {overflowing}"
     );
+    assert!(
+        overflowing["Error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty()),
+        "the engine's own reason for stopping the statement must say why, got {overflowing}"
+    );
     // And the restored rows are still there to read.
     let records = query(&router, "bound-dst-wg", "dev", "SELECT n FROM small").await;
     assert_eq!(
@@ -638,6 +754,143 @@ async fn a_restored_database_is_still_bounded_by_the_engines_storage_limit() {
         json!([[{"longValue": 1}]]),
         "the restored rows must survive a statement that hit the bound, got {records}"
     );
+}
+
+/// One row of the verdict table: a statement submitted against a restored workgroup, and
+/// the terminal status the engine must settle it at.
+#[derive(Debug, Clone, Copy)]
+struct VerdictCase {
+    /// What this row varies, named in every assertion.
+    label: &'static str,
+    sql: &'static str,
+    /// The terminal status the engine's own verdict for `sql` is.
+    expected: &'static str,
+}
+
+#[tokio::test]
+async fn a_statements_verdict_is_the_engines_and_is_read_back_from_describe_statement() {
+    // A submit's `WaitTimeSeconds` bounds that submit's RESPONSE and nothing else: the
+    // execution runs independently of it, so a submit whose wait runs out first is
+    // answered with the non-terminal status the statement has reached by then, and the
+    // verdict is read back through `DescribeStatement`. The rows differ along what the
+    // rule generalises over — the kind of statement and the verdict the engine reaches for
+    // it: a read, a write, a statement whose object does not exist, text the engine cannot
+    // parse, and a statement that does real work before it finishes.
+    let cases = [
+        VerdictCase {
+            label: "a read of a table the snapshot held",
+            sql: "SELECT n FROM small",
+            expected: "FINISHED",
+        },
+        VerdictCase {
+            label: "a write into a table the snapshot held",
+            sql: "INSERT INTO small (n) VALUES (2)",
+            expected: "FINISHED",
+        },
+        VerdictCase {
+            label: "a read of a table nothing created",
+            sql: "SELECT n FROM absent",
+            expected: "FAILED",
+        },
+        VerdictCase {
+            label: "text the engine cannot parse",
+            sql: "SELECT FROM WHERE",
+            expected: "FAILED",
+        },
+        VerdictCase {
+            label: "a count that does real work before it finishes",
+            sql: "WITH RECURSIVE counter(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM \
+                  counter WHERE x < 200000) SELECT count(*) FROM counter",
+            expected: "FINISHED",
+        },
+    ];
+
+    let router = emulator();
+    create_namespace(&router, "verdict-src-ns").await;
+    create_workgroup(&router, "verdict-src-wg", "verdict-src-ns").await;
+    run_sql(&router, "verdict-src-wg", "dev", "CREATE TABLE small (n INTEGER)").await;
+    run_sql(&router, "verdict-src-wg", "dev", "INSERT INTO small (n) VALUES (1)").await;
+    create_snapshot(&router, "verdict-src-ns", "verdict-snap").await;
+
+    create_namespace(&router, "verdict-dst-ns").await;
+    create_workgroup(&router, "verdict-dst-wg", "verdict-dst-ns").await;
+    let (status, body) = call(
+        &router,
+        "RestoreFromSnapshot",
+        json!({
+            "namespaceName": "verdict-dst-ns",
+            "workgroupName": "verdict-dst-wg",
+            "snapshotName": "verdict-snap",
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "RestoreFromSnapshot expected 200, got {status} with {body}"
+    );
+
+    for case in cases {
+        // The SHORTEST wait the model admits, so the submit's own patience is the least
+        // it can be and a statement that outlasts it is answered mid-flight.
+        let (status, submitted) = data_call(
+            &router,
+            "ExecuteStatement",
+            json!({
+                "WorkgroupName": "verdict-dst-wg",
+                "Database": PROVISIONED_DATABASE,
+                "DbUser": DB_USER,
+                "Sql": case.sql,
+                "WaitTimeSeconds": SHORTEST_MODELLED_WAIT_SECONDS,
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: ExecuteStatement expected 200, got {status} with {submitted}",
+            label = case.label
+        );
+        let reported = submitted["Status"].as_str().unwrap_or_default().to_string();
+        assert!(
+            MODELLED_STATUSES.contains(&reported.as_str()),
+            "case {label:?}: a submit reports a modelled status, got {submitted}",
+            label = case.label
+        );
+        // What the submit may report is either the verdict, when the execution reported
+        // inside its wait, or a status the statement is still running at — never the
+        // other verdict.
+        assert!(
+            reported == case.expected || RUNNING_STATUSES.contains(&reported.as_str()),
+            "case {label:?}: a submit reports {expected} or a running status, got \
+             {submitted}",
+            label = case.label,
+            expected = case.expected
+        );
+
+        let id = submitted["Id"].as_str().unwrap_or_default().to_string();
+        let settled = wait_for_statement(&router, case.label, &id).await;
+        assert_eq!(
+            settled["Status"],
+            json!(case.expected),
+            "case {label:?}: the engine's verdict must be {expected}, got {settled}",
+            label = case.label,
+            expected = case.expected
+        );
+        assert_eq!(
+            settled["Id"],
+            json!(id),
+            "case {label:?}: the record read back must be the statement submitted, got \
+             {settled}",
+            label = case.label
+        );
+        // A verdict carries the engine's reason exactly when it is a failure.
+        let error = settled["Error"].as_str().unwrap_or_default();
+        assert_eq!(
+            !error.is_empty(),
+            case.expected == "FAILED",
+            "case {label:?}: only a failed statement reports why, got {settled}",
+            label = case.label
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -793,15 +1046,10 @@ async fn a_restore_into_an_absent_namespace_mints_it_from_the_snapshot() {
             "case {label:?}: GetNamespace must report the minted namespace, got {read_back}",
             label = case.label
         );
-        tokio::time::sleep(LONGER_THAN_SETTLE).await;
-        let (_, settled) = call(
-            &router,
-            "GetNamespace",
-            json!({ "namespaceName": minted_namespace }),
-        )
-        .await;
+        let settled =
+            wait_until_namespace_available(&router, case.label, &minted_namespace).await;
         assert_eq!(
-            settled["namespace"]["status"],
+            settled["status"],
             json!("AVAILABLE"),
             "case {label:?}: the restored namespace settles into AVAILABLE, got {settled}",
             label = case.label
@@ -1029,7 +1277,7 @@ async fn a_restore_into_a_namespace_with_a_change_in_flight_conflicts() {
     );
 
     // Once the change the clock owed has fallen due, the same request is accepted.
-    tokio::time::sleep(LONGER_THAN_SETTLE).await;
+    wait_until_namespace_available(&router, "a change in flight", "conflict-dst-ns").await;
     let (status, body) = call(&router, "RestoreFromSnapshot", request).await;
     assert_eq!(
         status, 200,
