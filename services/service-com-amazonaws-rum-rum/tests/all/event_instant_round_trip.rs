@@ -30,7 +30,16 @@
 //! `log_stream` is the moment that delivery arrived — never the instant any of its events
 //! says it occurred at. The batch's own `BatchId` is pinned beside them, for the same
 //! reason: it is the caller's value and is echoed, not minted.
+//!
+//! The last case states the same rule PER EVENT rather than per delivery: a client that
+//! buffers a session's events and flushes them in ONE call delivers several events whose own
+//! instants differ from each other and from the moment of the flush, so the instant is a
+//! property of the EVENT and not of the batch it travelled in. Every event of one such flush
+//! is reported at its own instant, each is selected by a window covering that instant alone,
+//! none of them is selected by a window covering only the moment of the flush, and all of
+//! them carry the ONE `log_stream` instant of the delivery that carried them.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -790,6 +799,195 @@ async fn two_deliveries_of_one_event_report_the_one_supplied_instant() {
              the client supplied, got {receipt}"
         );
     }
+}
+
+/// One event of a buffered session, as the flush that delivers it carries it and as the
+/// read must then report it.
+///
+/// Its own table rather than more rows on [`BackDated`]: those rows each travel in a
+/// delivery of their own, while these all travel in ONE delivery, which is what tells an
+/// instant carried per EVENT apart from one carried per batch.
+struct Buffered {
+    case: &'static str,
+    /// `RumEvent$timestamp` as the wire carries it: the epoch seconds restJson1 carries a
+    /// `Timestamp` as.
+    delivered: Value,
+    /// The document's `event_timestamp`: that instant in epoch milliseconds.
+    millis: i64,
+}
+
+/// The events one flush of a buffered session carries: instants a decade and a year before
+/// the flush, one of those carrying a subsecond part, one before the epoch, and one a
+/// client's clock placed ahead of the flush — so the events of the one batch differ from
+/// each other in distance, in direction and in the side of the epoch they fall on, and every
+/// one of them is decades from any run's clock.
+///
+/// No instant here is the epoch itself: `TimeRange$Before` is modelled `@default(0)` and
+/// documented "If you omit this, the time range extends to the time that this operation is
+/// performed", so a window ENDING at the epoch cannot be asked for, and this table's rows are
+/// each asked for by the one instant they fall on ([`only_covering`]).
+fn buffered() -> Vec<Buffered> {
+    vec![
+        Buffered {
+            // 2015-01-01T00:00:00Z.
+            case: "the oldest event still in the buffer",
+            delivered: json!(1_420_070_400_i64),
+            millis: 1_420_070_400_000,
+        },
+        Buffered {
+            // 2016-01-01T00:00:00Z.
+            case: "an event a year later in the same session",
+            delivered: json!(1_451_606_400_i64),
+            millis: 1_451_606_400_000,
+        },
+        Buffered {
+            case: "an event carrying a subsecond part",
+            delivered: json!(1_451_606_400.75_f64),
+            millis: 1_451_606_400_750,
+        },
+        Buffered {
+            case: "an event from before the epoch",
+            delivered: json!(-86_400_i64),
+            millis: -86_400_000,
+        },
+        Buffered {
+            // 2100-01-01T00:00:00Z: a client whose own clock runs ahead of the service's.
+            case: "an event the client's clock placed ahead of the flush",
+            delivered: json!(4_102_444_800_i64),
+            millis: 4_102_444_800_000,
+        },
+    ]
+}
+
+/// The window covering the single instant `millis` and nothing else, for an instant that is
+/// not the epoch: both of `TimeRange`'s bounds are inclusive, and a `Before` of zero is the
+/// member's modelled default rather than a bound at the epoch.
+fn only_covering(millis: i64) -> Value {
+    json!({"After": millis, "Before": millis})
+}
+
+/// The documents of `reported` by the `event_id` each carries, so a case names the event it
+/// is asserting about rather than a position in the page.
+fn by_event_id(case: &str, reported: &[Value]) -> BTreeMap<String, Value> {
+    reported
+        .iter()
+        .map(|document| {
+            let id = document["event_id"].as_str().unwrap_or_else(|| {
+                panic!("case {case:?}: a reported document must carry an event_id, got {document}")
+            });
+            (id.to_string(), document.clone())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn one_flush_reports_every_buffered_event_at_its_own_instant() {
+    let emulator = Emulator::new();
+    let monitor = "buffered-session";
+    let monitor_id = emulator.create_monitor(monitor).await;
+    let batch_id = "66666666-2222-4333-8444-555555555555";
+    let rows = buffered();
+
+    // ONE call delivering every one of them: the flush a buffering client makes.
+    let events: Vec<Value> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| event_at(&event_id(index), &row.delivered))
+        .collect();
+    let received_from = now_seconds();
+    deliver(
+        &emulator,
+        "the flush",
+        &monitor_id,
+        batch(batch_id, monitor, &monitor_id, events),
+    )
+    .await;
+    let received_to = now_seconds();
+
+    // A window spanning every instant the flush delivered reports all of them, each at its
+    // OWN instant — so one delivery's events are placed at as many instants as they carry.
+    let span = json!({
+        "After": rows.iter().map(|row| row.millis).min().unwrap_or_default(),
+        "Before": rows.iter().map(|row| row.millis).max().unwrap_or_default(),
+    });
+    let reported = collected(&emulator, "the flush", monitor, span).await;
+    assert_eq!(
+        reported.len(),
+        rows.len(),
+        "case \"the flush\": a window spanning every delivered instant must report every \
+         event of the flush, got {reported:?}"
+    );
+    let documents = by_event_id("the flush", &reported);
+    for (index, row) in rows.iter().enumerate() {
+        let id = event_id(index);
+        let document = documents.get(&id).unwrap_or_else(|| {
+            panic!(
+                "case {:?}: expected the flush to report the event {id}, got {reported:?}",
+                row.case
+            )
+        });
+        assert_eq!(
+            document["event_timestamp"].as_i64(),
+            Some(row.millis),
+            "case {:?}: expected event_timestamp to be this event's own instant as {} \
+             milliseconds since the epoch, got {:?}",
+            row.case,
+            row.millis,
+            document["event_timestamp"]
+        );
+        // Every document of the flush carries the ONE instant the service measured for it,
+        // whatever instant its own event says it occurred at.
+        let receipt = log_stream_seconds(row.case, document);
+        assert!(
+            (received_from - RECEIPT_SLACK_SECONDS..=received_to + RECEIPT_SLACK_SECONDS)
+                .contains(&receipt),
+            "case {:?}: expected the log_stream instant to be the moment the flush arrived, \
+             inside {}..={}, got {receipt}",
+            row.case,
+            received_from - RECEIPT_SLACK_SECONDS,
+            received_to + RECEIPT_SLACK_SECONDS
+        );
+        assert_eq!(
+            document["batch_id"].as_str(),
+            Some(batch_id),
+            "case {:?}: expected the document to carry the BatchId the flush delivered, got \
+             {document}",
+            row.case
+        );
+
+        // And the window covering that one instant reports that one event: the events of
+        // one delivery are selected apart from each other by their own instants.
+        let alone = collected(&emulator, row.case, monitor, only_covering(row.millis)).await;
+        let selected: Vec<&str> = alone
+            .iter()
+            .filter_map(|document| document["event_id"].as_str())
+            .collect();
+        assert_eq!(
+            selected,
+            vec![id.as_str()],
+            "case {:?}: the window covering this event's own instant must report it alone, \
+             got {alone:?}",
+            row.case
+        );
+    }
+
+    // A window covering the moment of the FLUSH covers none of them: no buffered event is
+    // re-dated to the instant it was uploaded at. Every instant in [`buffered`] sits decades
+    // either side of the moment this window covers — the readings taken around the delivery,
+    // widened by the slack — which is what keeps this window clear of them; an instant added
+    // to that table nearer any run's clock than that slack would have to be excluded here.
+    let flushed_at = json!({
+        "After": received_from.saturating_mul(MILLIS_PER_SECOND),
+        "Before": received_to
+            .saturating_add(RECEIPT_SLACK_SECONDS)
+            .saturating_mul(MILLIS_PER_SECOND),
+    });
+    let at_the_flush = collected(&emulator, "the moment of the flush", monitor, flushed_at).await;
+    assert!(
+        at_the_flush.is_empty(),
+        "case \"the moment of the flush\": a window covering only the moment the batch was \
+         uploaded must report nothing, got {at_the_flush:?}"
+    );
 }
 
 #[test]
