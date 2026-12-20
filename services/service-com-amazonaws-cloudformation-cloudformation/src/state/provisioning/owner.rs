@@ -2716,6 +2716,19 @@ impl Owner {
         }
     }
 
+    /// Whether this type's provider reports the class CloudFormation filed the failure under
+    /// — see
+    /// [`Provisioner::reports_the_handler_error_class`](super::provisioner::Provisioner::reports_the_handler_error_class).
+    ///
+    /// A type this emulator has no provisioner for is reported the way every other provider's
+    /// answer is: with the class.
+    pub(super) fn reports_the_handler_error_class(self) -> bool {
+        match self {
+            Self::Builtin(provisioner) => provisioner.reports_the_handler_error_class(),
+            _ => true,
+        }
+    }
+
     /// Which `HandlerErrorCode` class this type's provider puts a refusal carrying `code`
     /// in — see
     /// [`Provisioner::handler_error_class`](super::provisioner::Provisioner::handler_error_class).

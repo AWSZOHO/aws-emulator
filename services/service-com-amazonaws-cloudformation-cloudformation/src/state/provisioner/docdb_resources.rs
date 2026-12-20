@@ -78,15 +78,29 @@ pub(crate) const DOCDB_EVENT_SUBSCRIPTION: &str = "AWS::DocDB::EventSubscription
 /// is why one arm serves both ([`super::rds_global_clusters`]).
 pub(crate) const DOCDB_GLOBAL_CLUSTER: &str = "AWS::DocDB::GlobalCluster";
 
-/// The name a provider of one of these types reports the called service under: `DocDB`, this
-/// control plane's own `sdkId` (`smithy_query(query="service_info")` on that model), which is
-/// the name of the SDK client a handler of an `AWS::DocDB::*` type holds.
+/// The name a provider of one of these types reports the called service under: `Rds`, the
+/// name of the SDK client a handler of an `AWS::DocDB::*` type holds
+/// ([`RDS_SDK_SERVICE`], the relational front door's own `sdkId`).
 ///
-/// It is NOT the signing name's service ([`RDS_SDK_SERVICE`]): three control planes share the
-/// name, the API version, the one path an awsQuery request is bound to and the action names,
-/// so nothing on the wire says which of them was called and the provider states it
-/// ([`call_query_as`]).
-pub(crate) const DOCDB_SDK_SERVICE: &str = "DocDB";
+/// It is the FRONT DOOR's name rather than this control plane's own `sdkId`, because the
+/// handler of one of these types is built against the relational client — Amazon DocumentDB's
+/// control plane is served there — and the name the exception that client raises states is
+/// what reaches the resource's failure reason. The recorded `ResourceStatusReason` of every
+/// refused `AWS::DocDB::*` resource carries it (in the behavioral corpus
+/// `simparity-behavioral-aws-v1`): an `AWS::DocDB::DBCluster` declaring an engine version this
+/// control plane publishes none of (check
+/// `cloudformation__docdb.deploy-docdb-dbcluster-invalid-engine-version-rejected-and-\
+/// rolled-back`) and an `AWS::DocDB::DBSubnetGroup` whose subnets cover one Availability Zone
+/// (check `cloudformation__docdb.deploy-docdb-dbsubnetgroup-single-az-rejected-and-rolled-\
+/// back`) each read `<the service's sentence> (Service: Rds, Status Code: 400, Request ID: …)
+/// (SDK Attempt Count: …)`.
+///
+/// The name still travels with the TYPE rather than with the signing name: three control
+/// planes share that name, the API version, the one path an awsQuery request is bound to and
+/// the action names, so nothing on the wire says which of them was called and the provider
+/// states the name its own client reports ([`call_query_as`]) — here the same one the Amazon
+/// RDS types report, which is what these recordings show.
+pub(crate) const DOCDB_SDK_SERVICE: &str = RDS_SDK_SERVICE;
 
 /// The engine every resource of these types runs: "Valid values: docdb"
 /// (`com.amazonaws.docdb#CreateDBClusterMessage$Engine`, and `CreateDBInstanceMessage`'s own

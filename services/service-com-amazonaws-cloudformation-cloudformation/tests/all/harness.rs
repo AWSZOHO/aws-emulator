@@ -959,6 +959,23 @@ pub fn quoted_and_class(case: &str, reason: &str) -> (String, String) {
 /// asserts the token is the one this service mints per resource request ([`is_a_request_id`]),
 /// rather than only what the provider said and how it was classified.
 pub fn envelope_parts(case: &str, reason: &str) -> (String, String, String) {
+    let (quoted, token, class) = envelope_parts_with_optional_class(case, reason);
+    let class = class
+        .unwrap_or_else(|| panic!("case {case:?}: expected a HandlerErrorCode, got {reason:?}"));
+    (quoted, token, class)
+}
+
+/// The same split for a suite that reads a provider whose answer may carry NO class at all:
+/// the quoted message, the `RequestToken`, and `Some(class)` only where the envelope closes
+/// on a `HandlerErrorCode`.
+///
+/// Whether a provider's answer is reported with the class CloudFormation filed the failure
+/// under is that provider's own, so the ONE reader of the envelope reads the class as the
+/// optional part it is and [`envelope_parts`] holds a caller that requires one to it.
+pub fn envelope_parts_with_optional_class(
+    case: &str,
+    reason: &str,
+) -> (String, String, Option<String>) {
     const OPENS: &str = "Resource handler returned message: \"";
     const TOKEN: &str = "\" (RequestToken: ";
     const CLASS: &str = ", HandlerErrorCode: ";
@@ -968,11 +985,17 @@ pub fn envelope_parts(case: &str, reason: &str) -> (String, String, String) {
     let (quoted, tail) = rest.split_once(TOKEN).unwrap_or_else(|| {
         panic!("case {case:?}: expected a quoted message and a RequestToken, got {reason:?}")
     });
-    let (token, class) = tail
-        .split_once(CLASS)
-        .and_then(|(token, class)| class.strip_suffix(')').map(|class| (token, class)))
-        .unwrap_or_else(|| panic!("case {case:?}: expected a HandlerErrorCode, got {reason:?}"));
-    (quoted.to_string(), token.to_string(), class.to_string())
+    let closed = tail.strip_suffix(')').unwrap_or_else(|| {
+        panic!("case {case:?}: expected the envelope to close, got {reason:?}")
+    });
+    match closed.split_once(CLASS) {
+        Some((token, class)) => (
+            quoted.to_string(),
+            token.to_string(),
+            Some(class.to_string()),
+        ),
+        None => (quoted.to_string(), closed.to_string(), None),
+    }
 }
 
 /// Hold one quoted exception to the diagnostic the owning service's SDK appends: the sentence

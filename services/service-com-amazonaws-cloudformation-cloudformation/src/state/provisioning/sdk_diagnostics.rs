@@ -3310,6 +3310,12 @@ pub(in crate::state) fn handler_failure_reason(owner: Option<Owner>, refusal: &R
         Some(provisioner) => provisioner.handler_message(class, &refusal.code, message, &token),
         None => message.to_string(),
     };
+    // The class is reported where the type's provider reports one
+    // ([`Owner::reports_the_handler_error_class`]); the answer of one whose recorded reason
+    // closes at the request token is quoted without it.
+    if owner.is_some_and(|owner| !owner.reports_the_handler_error_class()) {
+        return unclassified_provider_message(&message, &token);
+    }
     quoted_provider_message(&message, &token, class)
 }
 
@@ -3374,6 +3380,13 @@ fn quoted_provider_message(message: &str, token: &str, class: &str) -> String {
         "Resource handler returned message: \"{message}\" (RequestToken: {token}, \
          HandlerErrorCode: {class})",
     )
+}
+
+/// The same envelope from a provider that reports no CLASS with its answer
+/// ([`Owner::reports_the_handler_error_class`]): the message quoted and the token of the
+/// resource request it answered, and nothing after it.
+fn unclassified_provider_message(message: &str, token: &str) -> String {
+    format!("Resource handler returned message: \"{message}\" (RequestToken: {token})")
 }
 
 /// What a refusal STATES: the message it worded, or — for a service that worded none at all

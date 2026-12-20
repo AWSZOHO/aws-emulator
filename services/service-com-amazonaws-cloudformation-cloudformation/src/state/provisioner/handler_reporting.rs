@@ -519,4 +519,30 @@ impl Provisioner {
         }
         classified
     }
+
+    /// Whether the answer this type's provider gave for a resource it could not create is
+    /// reported WITH the class CloudFormation filed the failure under — the
+    /// `HandlerErrorCode` the quoted answer closes with
+    /// ([`super::provisioning::handler_failure_reason`]).
+    ///
+    /// Most providers' answers carry one: the class is what a client branches on to tell a
+    /// declaration to repair from a service to retry, and the recorded reasons cited
+    /// throughout this file close on it.
+    ///
+    /// The Amazon DocumentDB CLUSTER's does not. Recorded behaviour, read from the reason of
+    /// the failed cluster of a stack declaring an engine version that control plane publishes
+    /// no row for (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    /// `cloudformation__docdb.deploy-docdb-dbcluster-invalid-engine-version-rejected-and-\
+    /// rolled-back`), which closes at the token of the resource request —
+    /// `Resource handler returned message: "<the service's sentence and its SDK's diagnostic>"
+    /// (RequestToken: …)` — where the reason recorded for the SUBNET GROUP of the same control
+    /// plane closes on the class (the same corpus, check `cloudformation__docdb.deploy-docdb-\
+    /// dbsubnetgroup-single-az-rejected-and-rolled-back`, whose reason carries
+    /// `HandlerErrorCode: InvalidRequest`). So this is a fact about the TYPE's own provider,
+    /// not about its service, and it is stated per type here beside the rest of what a
+    /// provider SAYS about a resource it could not bring up. A type not named here reports the
+    /// class.
+    pub(in crate::state) fn reports_the_handler_error_class(self) -> bool {
+        !matches!(self, Self::DocdbDbCluster)
+    }
 }
