@@ -18,7 +18,11 @@
 //! 3. The PAGE is at most `maxResults` summaries from the job the `nextToken` resumes after,
 //!    with a token of its own only while jobs remain after it, so a walk terminates on a
 //!    page carrying none. The token names that job rather than a count, so a job started
-//!    between two pages of one walk shifts nothing the walk has still to report.
+//!    between two pages of one walk shifts nothing the walk has still to report, and it is
+//!    bound to the SELECTION the page was cut from ([`crate::state::page_scope`]) — the
+//!    status the request narrowed the account's jobs by — so a walk that changes what it
+//!    asked for between pages is refused rather than resumed inside a list it never
+//!    described.
 //!
 //! ## Input
 //!
@@ -96,7 +100,25 @@ use super::types::*;
 
 /// The list this operation's `nextToken` belongs to, so a token minted by another
 /// paginated operation does not silently resume this one.
+///
+/// It is the resource half of the token's kind: the SELECTION the page was computed over is
+/// composed onto it per request ([`page_kind`]).
 const PAGE_KIND: &str = "recommendations";
+
+/// The listing a `nextToken` of this operation is issued under and read back against: this
+/// operation's own list, bound to the one criterion that SELECTS which of the account's jobs
+/// a page is cut from — the `statusFilter` the request narrowed them by, or nothing when it
+/// narrowed nothing.
+///
+/// A page token is only meaningful for an otherwise identical request
+/// ([`crate::state::page_scope`], the one binding every listing of this service uses): the
+/// row a cursor names sits at one position in the filtered list and at another in the whole
+/// one, so resuming a token under a different selection would report jobs the caller's
+/// selection excludes and skip jobs it asked for. Bound this way, such a token is a token of
+/// another kind, which this operation refuses.
+fn page_kind(status_filter: Option<&str>) -> String {
+    crate::state::page_scope(PAGE_KIND, &[status_filter.unwrap_or_default()])
+}
 
 /// The page size a request that names no `maxResults` takes.
 ///
@@ -186,9 +208,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The page this listing issues a token for is the one it computed over THIS status
+        // filter, so the token is bound to it rather than resuming at a row of a differently
+        // narrowed list.
+        let page_kind = page_kind(input.status_filter.as_deref());
         let cursor = match input.next_token.as_deref() {
             None => None,
-            Some(token) => Some(crate::state::decode_next_token(PAGE_KIND, token).ok_or_else(
+            Some(token) => Some(crate::state::decode_next_token(&page_kind, token).ok_or_else(
                 || {
                     ListRecommendationsErrorModeled::ValidationException(ValidationException {
                         message: "nextToken is not a token this operation issued".to_string(),
@@ -225,7 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // while a walk is in progress cannot shift the jobs the walk has yet to report.
         let (recommendation_summaries, next_token) = crate::state::paginate_with(
             &jobs,
-            PAGE_KIND,
+            &page_kind,
             cursor.as_ref(),
             max_results,
             |job| job.recommendation_id.clone(),
