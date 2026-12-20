@@ -148,7 +148,7 @@ pub fn create_meeting(
     // meeting resource type at its word and reports a meeting nothing ever created as a live,
     // untagged resource, while this service refuses the very same ARN. Publishing the type is
     // what makes one ARN earn one verdict whichever member serves the call.
-    tags.publish_live_resource(&arn, absent_meeting_refusal());
+    tags.publish_live_resource(&arn, absent_meeting_refusal);
 
     // The pairs go to the family's shared directory, which is the one place any tagging
     // call reads them from. `Tag$Value` may be empty but a tag always has both members, so

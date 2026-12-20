@@ -265,30 +265,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // under the store guard taken above, in the lock order this crate's directories
         // document, and taken back out below if this create does not stand.
         instance_directory.lock().publish(&arn);
-        // The `Tags` this create carries go in the family's shared, ARN-keyed directory,
-        // through the one write every route of this service that writes tags makes
-        // ([`crate::state::write_tags`]), which REFUSES a write that would take the resource
-        // past the tag count the family's `TagList` bounds it by and stores NONE of the pairs
-        // when it does. That refusal is the resource-limit error this operation models, and
-        // the instance this create had just stored is taken back out, so a refused create
-        // leaves nothing behind. (An instance ARN carries a freshly minted uuid, so the
-        // directory holds no tags for it yet and the merge is refused only by a request
-        // bigger than the maximum itself; the outcome is read here because a create may not
-        // report stored tags the directory turned away, whichever way the ARN was formed.)
+        // The `Tags` this create carries go in the family's shared, ARN-keyed directory, and
+        // the instance itself is PUBLISHED there as a live resource of its kind — through the
+        // one statement every create of this service makes both writes through
+        // ([`crate::state::publish_created_resource`]). The tag write REFUSES a write that
+        // would take the resource past the tag count the family's `TagList` bounds it by and
+        // stores NONE of the pairs when it does. That refusal is the resource-limit error this
+        // operation models, and the instance this create had just stored is taken back out, so
+        // a refused create leaves nothing behind. (An instance ARN carries a freshly minted
+        // uuid, so the directory holds no tags for it yet and the merge is refused only by a
+        // request bigger than the maximum itself; the outcome is read here because a create may
+        // not report stored tags the directory turned away, whichever way the ARN was formed.)
         //
-        // LOCK ORDER: the write goes through the one statement every create of this service
-        // makes it through ([`crate::state::write_create_time_tags`]), which holds the shared
-        // tag directory for the write ALONE and releases it before the rollback below runs.
-        // The rollback takes a SECOND shared directory, and both directories state that no
-        // caller holds one of them while taking another store, so the rollback may not be
-        // nested under the tag guard.
-        let written = crate::state::write_create_time_tags(
+        // The PUBLICATION is what makes an `app-instance` ARN this service never minted earn
+        // this service's own refusal from whichever family member serves a tagging call naming
+        // it: that member cannot read this store, so without the record it takes the ARN at its
+        // word and reports an instance nobody created as a live, untagged one.
+        //
+        // LOCK ORDER: that one statement holds the shared tag directory for its two writes
+        // ALONE and releases it before the rollback below runs. The rollback takes a SECOND
+        // shared directory, and both directories state that no caller holds one of them while
+        // taking another store, so the rollback may not be nested under the tag guard.
+        let written = crate::state::publish_created_resource(
             &tag_directory,
             &arn,
             tags,
-            // An instance ARN carries a freshly minted uuid, so no earlier delete can have
-            // withdrawn it and there is no withdrawal to release.
-            crate::state::MintedArn::FreshlyGenerated,
             || {
                 // Nothing else has been written for this instance yet — the token below is
                 // recorded only once the create stands — so this is the whole of it. The

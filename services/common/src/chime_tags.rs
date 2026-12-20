@@ -38,14 +38,13 @@
 //! first (as each member's `taggable`-style check does) and read this only for an ARN it
 //! cannot resolve:
 //!
-//! * an ARN of a resource type a member owns that it never created \u2014 or that carries
-//!   another Region \u2014 was never withdrawn, so a sibling serving the call still admits it;
+//! * an ARN of a resource kind a member owns that it never created \u2014 or that carries
+//!   another Region \u2014 was never withdrawn, so a sibling serving the call takes it at its
+//!   word unless that member also PUBLISHES the resources of the kind it holds
+//!   ([`ChimeTagDirectory::publish_live_resource`]), which is what an owner's create does;
 //! * past [`MAX_WITHDRAWN_RESOURCES`] the oldest withdrawal is forgotten, after which that
-//!   ARN reads as un-withdrawn again.
-//!
-//! Closing the first gap means keying the directory on which member owns a resource type
-//! and having each of them publish its live ARNs here, which is a change to every member
-//! that binds these routes rather than to one.
+//!   ARN reads as un-withdrawn again \u2014 and is answered from the publication of its kind,
+//!   where its owner published one.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -140,15 +139,28 @@ pub const MAX_TAGGED_RESOURCES: usize = 10_000;
 /// that deletes everything it created still sees every one of those ARNs refused.
 pub const MAX_WITHDRAWN_RESOURCES: usize = MAX_TAGGED_RESOURCES;
 
-/// How many LIVE resources of ONE published resource type the directory tracks
+/// How many LIVE resources of ONE published resource kind the directory tracks
 /// ([`ChimeTagDirectory::publish_live_resource`]).
 ///
 /// An EMULATOR ceiling, for the reason [`MAX_TAGGED_RESOURCES`] gives, and far above what any
 /// publishing member's own store holds. Past it the whole publication is FORGOTTEN rather than
-/// trimmed, so an ARN of that type reads as one no member published — which is what the
+/// trimmed, so an ARN of that kind reads as one no member published — which is what the
 /// directory answered before any member published at all — because dropping entries from the
 /// set instead would make a resource that is live read as an absent one.
 pub const MAX_PUBLISHED_LIVE_RESOURCES: usize = MAX_TAGGED_RESOURCES;
+
+/// How many resource KINDS the directory holds a publication for at once
+/// ([`ChimeTagDirectory::publish_live_resource`]).
+///
+/// An EMULATOR ceiling on the publication map itself, beside the one above on each
+/// publication's own set. A kind is structural — a resource type and the segments a child
+/// nests under, with no part of any id in it ([`resource_kind`]) — so the kinds of this family
+/// are a handful and this bound is far above them. It is stated all the same, so that the one
+/// map nothing else bounds cannot grow with the calls a caller makes: past it a kind NO member
+/// has published yet is not recorded, and an ARN of it keeps being taken at its word, which is
+/// what the directory answered before any member published at all. A kind already published
+/// goes on being published, so no resource that is live reads as an absent one.
+pub const MAX_PUBLISHED_RESOURCE_KINDS: usize = 64;
 
 /// What [`ChimeTagDirectory::tag`] did, so the caller maps it to the outcome its model
 /// declares.
@@ -217,27 +229,84 @@ impl Withdrawal {
     }
 }
 
-/// What the member owning one resource TYPE publishes about it
-/// ([`ChimeTagDirectory::publish_live_resource`]): the ARNs of the resources of that type it
-/// currently holds, and the refusal it serves for an ARN of the type that names none of them.
+/// How the member owning a resource kind WORDS the refusal for an ARN of that kind which
+/// names none of the resources it holds: the class, the `Code` and the sentence it would
+/// itself answer a tagging call naming THAT ARN with.
+///
+/// A function of the ARN rather than one sentence, because a publication speaks for every
+/// absent ARN of a kind at once ([`ChimeTagDirectory::publish_live_resource`]) while a
+/// member's sentence for an absent resource may NAME the ARN it refuses — which one
+/// recorded sentence cannot do for the next ARN. A member whose sentence names no value of
+/// the request ignores the argument and answers its one refusal.
+///
+/// It is a plain function so the directory can hold it: nothing it needs is in the owner's
+/// store, since the only ARNs it is asked about are ones that store holds nothing under.
+pub type AbsentResourceRefusal = fn(&str) -> Withdrawal;
+
+/// What the member owning one resource KIND publishes about it
+/// ([`ChimeTagDirectory::publish_live_resource`]): the ARNs of the resources of that kind it
+/// currently holds, and how it words the refusal for an ARN of the kind that names none of
+/// them.
 ///
 /// The ARNs rather than the ids: a resource is addressed in a tagging call by its whole ARN,
 /// and the owner is the only component that knows which ARN it minted — so an ARN carrying a
 /// live resource's id under another Region, account or partition names no resource of the
 /// family, and the member serving the call can say so without reading the owner's store.
 #[derive(Debug, Clone)]
-struct PublishedResourceType {
-    /// The refusal a tagging call earns for an ARN of this type that is not among `live`, as
-    /// the OWNER words it — published whole for the reason [`Withdrawal`] gives.
-    refusal: Withdrawal,
-    /// The ARNs of the live resources of this type.
+struct PublishedResourceKind {
+    /// How the OWNER words the refusal a tagging call earns for an ARN of this kind that is
+    /// not among `live` — published for the reason [`Withdrawal`] gives.
+    refusal: AbsentResourceRefusal,
+    /// The ARNs of the live resources of this kind.
     live: BTreeSet<String>,
-    /// Set once `live` reached [`MAX_PUBLISHED_LIVE_RESOURCES`], after which this type is no
+    /// Set once `live` reached [`MAX_PUBLISHED_LIVE_RESOURCES`], after which this kind is no
     /// longer published at all and its ARNs are taken at their word again. Bounding the set
     /// by FORGETTING the publication rather than by dropping entries from it is what keeps a
     /// live resource from reading as an absent one: a member that publishes past the ceiling
     /// loses the refusal, never gains a wrong one.
     abandoned: bool,
+}
+
+/// The KIND of resource `resource_arn` names: the segments of its resource field that say
+/// WHAT the resource is, with the ids that say WHICH one left out — `app-instance` for
+/// `app-instance/<id>`, `app-instance/user` for `app-instance/<id>/user/<id>`, and `vc` for
+/// both `vc/<id>` and `vc:<id>`.
+///
+/// The key a publication is recorded under, rather than the leading resource TYPE alone,
+/// because members of this family SHARE a resource type: a Chime SDK Messaging channel hangs
+/// off a Chime SDK Identity app instance as `app-instance/<id>/channel/<id>`, so a publication
+/// keyed by `app-instance` would have the identity member's live set answer for a channel its
+/// own owner holds and report a live resource as an absent one. A KIND belongs to one member,
+/// and only the member that mints a kind publishes it.
+///
+/// Read through the workspace's one ARN parse ([`crate::arn`]): the TYPE is the token the
+/// parse reads before the resource field's first separator, so the two spellings of one
+/// resource (`vc/<id>`, `vc:<id>`) name one kind, and the path UNDER it is split on `/` alone,
+/// because that is the separator AWS nests a child resource's `<segment>/<id>` pair under. So
+/// no part of an id reaches the kind even when the id itself carries a colon, which several
+/// members' caller-chosen identifiers admit. `None` for a value that is no resource ARN, and
+/// for one whose resource field begins with a separator and so names no type: neither names a
+/// resource, so neither names a kind.
+fn resource_kind(resource_arn: &str) -> Option<String> {
+    let resource_type = crate::arn::resource_type(resource_arn)?;
+    let mut kind = resource_type.to_string();
+    // What the resource field carries UNDER the type: this resource's own id, and then the
+    // `<segment>/<id>` pair of each child nested inside its parent. `None` is the resource
+    // field that is the type alone, which names the type with no id and so that bare kind.
+    let Some(under_type) = crate::arn::resource_id_of_type(resource_arn, resource_type) else {
+        return Some(kind);
+    };
+    // The id comes first, so the segments that NAME a kind are every second one after it.
+    for segment in under_type.split('/').skip(1).step_by(2) {
+        // A path that ends in a separator names no deeper kind, so the kind is the one above
+        // it — the same kind the id-carrying form of that path names.
+        if segment.is_empty() {
+            break;
+        }
+        kind.push('/');
+        kind.push_str(segment);
+    }
+    Some(kind)
 }
 
 /// The directory itself: the tags of every tagged resource, keyed by resource ARN.
@@ -254,9 +323,10 @@ pub struct ChimeTagDirectory {
     withdrawn: BTreeMap<String, Withdrawal>,
     /// The order those ARNs were withdrawn in, so the oldest can be dropped first.
     withdrawn_order: VecDeque<String>,
-    /// What each member publishes about a resource TYPE it owns, keyed by that type
+    /// What each member publishes about a resource KIND it owns, keyed by that kind, at most
+    /// [`MAX_PUBLISHED_RESOURCE_KINDS`] of them
     /// ([`ChimeTagDirectory::publish_live_resource`]).
-    published: BTreeMap<String, PublishedResourceType>,
+    published: BTreeMap<String, PublishedResourceKind>,
 }
 
 impl ChimeTagDirectory {
@@ -348,8 +418,15 @@ impl ChimeTagDirectory {
     /// resource (see this module's header): the member serving the call cannot read a
     /// sibling's store, so without this it would report a deleted resource as a live,
     /// untagged one.
+    ///
+    /// A withdrawal also RELEASES the ARN from the live set published for its kind
+    /// ([`Self::release_live_resource`]), the counterpart of the readmission a publication
+    /// makes: the owner has stopped holding the resource, so once this bounded record is
+    /// forgotten the publication of its kind is what goes on answering that the ARN names
+    /// nothing.
     pub fn withdraw(&mut self, resource_arn: &str, refusal: Withdrawal) {
         self.forget(resource_arn);
+        self.release_live_resource(resource_arn);
         if self
             .withdrawn
             .insert(resource_arn.to_string(), refusal)
@@ -371,57 +448,69 @@ impl ChimeTagDirectory {
     /// Two records answer it, and both are the OWNER's:
     ///
     /// * the ARN was WITHDRAWN — the owner deleted the resource it named ([`Self::withdraw`]);
-    /// * the ARN's resource TYPE is PUBLISHED and the ARN is not among its live ones
+    /// * the ARN's resource KIND is PUBLISHED and the ARN is not among its live ones
     ///   ([`Self::publish_live_resource`]) — which is the only way a member serving the call
-    ///   can tell an ARN of a type it does not own and never held from one of a type whose
+    ///   can tell an ARN of a kind it does not own and never held from one of a kind whose
     ///   owner holds nothing under it.
     ///
     /// Every member that serves a tagging call reads this, so whichever one the request
     /// reached answers an ARN that names no live resource the same way — with the OWNER's
     /// class, `Code` and wording, the class mapped onto the error shape the SERVING member's
-    /// own model declares and the other two carried through unchanged.
+    /// own model declares and the other two carried through unchanged. The wording of a
+    /// published refusal is the owner's for THIS ARN ([`AbsentResourceRefusal`]), because a
+    /// member that names the absent ARN in its sentence serves one sentence per ARN.
     #[must_use]
-    pub fn withdrawn_refusal(&self, resource_arn: &str) -> Option<&Withdrawal> {
+    pub fn withdrawn_refusal(&self, resource_arn: &str) -> Option<Withdrawal> {
         if let Some(withdrawn) = self.withdrawn.get(resource_arn) {
-            return Some(withdrawn);
+            return Some(withdrawn.clone());
         }
-        let published = self.published.get(crate::arn::resource_type(resource_arn)?)?;
+        let published = self.published.get(&resource_kind(resource_arn)?)?;
         (!published.abandoned && !published.live.contains(resource_arn))
-            .then_some(&published.refusal)
+            .then(|| (published.refusal)(resource_arn))
     }
 
-    /// Publish `resource_arn` as a LIVE resource of its type, with the refusal a tagging call
-    /// naming an ARN of that type which is not live earns.
+    /// Publish `resource_arn` as a LIVE resource of its KIND ([`resource_kind`]), with the way
+    /// a tagging call naming an ARN of that kind which is not live is refused.
     ///
-    /// What the member OWNING a resource type calls from its create, the counterpart of
+    /// What the member OWNING a resource kind calls from its create, the counterpart of
     /// [`Self::release_live_resource`] on its delete. The family's three generic tagging
     /// routes are served by whichever member a request reached, and that member cannot read a
-    /// sibling's store, so without this it takes every ARN of a sibling's type at its word and
-    /// reports a resource nothing holds as a live, untagged one. Publishing the type is what
+    /// sibling's store, so without this it takes every ARN of a sibling's kind at its word and
+    /// reports a resource nothing holds as a live, untagged one. Publishing the kind is what
     /// turns that silence into the owner's own refusal
-    /// ([`Self::withdrawn_refusal`]): an ARN of a published type is answered from the
-    /// published set, while an ARN of a type nobody publishes keeps being taken at its word.
+    /// ([`Self::withdrawn_refusal`]): an ARN of a published kind is answered from the
+    /// published set, while an ARN of a kind nobody publishes keeps being taken at its word.
     ///
-    /// `refusal` is the class, the `Code` and the wording the owner itself serves for such an
-    /// ARN, published whole for the reason [`Withdrawal`] gives. It is recorded per TYPE, so
-    /// every absent ARN of one type earns one refusal; the last publication's wins, which is
-    /// the same value every call from one owner passes.
+    /// `refusal` words the class, the `Code` and the sentence the owner itself serves for such
+    /// an ARN, for the reason [`Withdrawal`] gives. It is recorded per KIND, so every absent
+    /// ARN of one kind is refused the one way its owner refuses it; the last publication's
+    /// wording wins, which is the same function every call from one owner passes.
     ///
     /// A publish also READMITS the ARN ([`Self::readmit`]): an owner that mints an ARN from
     /// identifiers the caller chose hands the same ARN out again after a delete and a
     /// re-create, and the resource it names then exists.
     ///
-    /// A value that is no ARN publishes nothing: it names no resource type to publish under.
-    pub fn publish_live_resource(&mut self, resource_arn: &str, refusal: Withdrawal) {
-        let Some(resource_type) = crate::arn::resource_type(resource_arn) else {
+    /// A value that is no ARN publishes nothing: it names no resource kind to publish under.
+    /// Neither does a kind past [`MAX_PUBLISHED_RESOURCE_KINDS`] that no member has published
+    /// yet, which is what bounds the map this records into.
+    pub fn publish_live_resource(&mut self, resource_arn: &str, refusal: AbsentResourceRefusal) {
+        let Some(kind) = resource_kind(resource_arn) else {
             return;
         };
+        // The ceiling is read BEFORE the entry is made, so the map never holds more than it:
+        // a kind already published is always admitted, and a new one only while there is room
+        // for it.
+        if !self.published.contains_key(&kind)
+            && self.published.len() >= MAX_PUBLISHED_RESOURCE_KINDS
+        {
+            return;
+        }
         self.readmit(resource_arn);
         let published = self
             .published
-            .entry(resource_type.to_string())
-            .or_insert_with(|| PublishedResourceType {
-                refusal: refusal.clone(),
+            .entry(kind)
+            .or_insert_with(|| PublishedResourceKind {
+                refusal,
                 live: BTreeSet::new(),
                 abandoned: false,
             });
@@ -436,15 +525,16 @@ impl ChimeTagDirectory {
         }
     }
 
-    /// Drop `resource_arn` from the live resources published for its type, so a tagging call
-    /// naming it earns the refusal that type's owner published.
+    /// Drop `resource_arn` from the live resources published for its KIND, so a tagging call
+    /// naming it earns the refusal that kind's owner published.
     ///
-    /// What the owning member calls from its delete, beside [`Self::forget`]: the resource is
-    /// gone, so every member serving a tagging call has to refuse its ARN rather than report
-    /// it as a live, untagged resource. Answers whether the ARN was published as live.
+    /// What the owning member calls from its delete, beside [`Self::forget`] — and what
+    /// [`Self::withdraw`] does for it: the resource is gone, so every member serving a tagging
+    /// call has to refuse its ARN rather than report it as a live, untagged resource. Answers
+    /// whether the ARN was published as live.
     pub fn release_live_resource(&mut self, resource_arn: &str) -> bool {
-        crate::arn::resource_type(resource_arn)
-            .and_then(|resource_type| self.published.get_mut(resource_type))
+        resource_kind(resource_arn)
+            .and_then(|kind| self.published.get_mut(&kind))
             .is_some_and(|published| published.live.remove(resource_arn))
     }
 
@@ -731,7 +821,7 @@ mod tests {
             directory.withdraw(arn, published.clone());
             assert_eq!(
                 directory.withdrawn_refusal(arn),
-                Some(&published),
+                Some(published.clone()),
                 "case {case:?}: expected the owner's class, code and wording, got {:?}",
                 directory.withdrawn_refusal(arn)
             );
@@ -745,7 +835,7 @@ mod tests {
             directory.withdraw(arn, published.clone());
             assert_eq!(
                 directory.withdrawn_refusal(arn),
-                Some(&published),
+                Some(published.clone()),
                 "case {case:?}: a repeated withdrawal changed the refusal"
             );
             assert_eq!(
@@ -805,6 +895,243 @@ mod tests {
                 "case {case:?}: expected a second readmission to release nothing"
             );
         }
+    }
+
+    /// How an owner whose sentence for an absent resource NAMES that resource words its
+    /// published refusal — the Chime SDK Identity form.
+    fn absent_identity_resource(resource_arn: &str) -> Withdrawal {
+        Withdrawal::new(
+            WithdrawnClass::InvalidRequest,
+            "NotFound",
+            format!("resource {resource_arn} does not exist"),
+        )
+    }
+
+    /// How an owner whose sentence names no value of the request words its published refusal
+    /// — the Chime SDK Voice form, which answers one sentence for every absent ARN of its
+    /// kind.
+    fn absent_connector(_resource_arn: &str) -> Withdrawal {
+        Withdrawal::new(
+            WithdrawnClass::InvalidRequest,
+            "BadRequest",
+            INVALID_TAGGED_RESOURCE,
+        )
+    }
+
+    #[test]
+    fn a_published_kind_answers_its_absent_arns_and_leaves_every_other_kind_at_its_word() {
+        // Two owners publishing from their creates: one whose resources are an app instance
+        // and the identities under it, wording an absent one by NAMING it, and one whose
+        // resource is a Voice Connector, wording every absent one the same way. A third
+        // member's resource hangs off the same app instance under a segment of its own and is
+        // published by nobody.
+        let instance = "arn:aws:chime:us-east-1:000000000000:app-instance/ai1";
+        let user = format!("{instance}/user/alice");
+        // An identity id of the form several members' caller-chosen identifiers admit: the
+        // Chime SDK Identity `AppInstanceUserId` pattern allows `:` inside the id
+        // (`smithy_query(query="shape",shape="UserId")`), so an id is not part of the kind its
+        // ARN is published under and cannot reach the key this directory records under.
+        let colon_user = format!("{instance}/user/a:b");
+        let connector = "arn:aws:chime:us-east-1:000000000000:vc/abcdefghijklmnopqrstu";
+
+        let mut directory = ChimeTagDirectory::default();
+        directory.publish_live_resource(instance, absent_identity_resource);
+        directory.publish_live_resource(&user, absent_identity_resource);
+        directory.publish_live_resource(&colon_user, absent_identity_resource);
+        directory.publish_live_resource(connector, absent_connector);
+
+        /// One row: the ARN a tagging call names and the refusal the member serving that call
+        /// reads for it, or `None` when no owner says it names nothing.
+        struct Row {
+            case: &'static str,
+            arn: String,
+            refusal: Option<Withdrawal>,
+        }
+        let absent_identity = |arn: &str| Some(absent_identity_resource(arn));
+        let absent_vc = Some(absent_connector(""));
+        // Rows span what the rule generalises over: whether the ARN is one of the live ones,
+        // which published kind it belongs to, how it fails to be live (another id, another
+        // Region, the other id separator, a kind segment with no id), which owner's wording it
+        // earns, and the kinds NOBODY published — a sibling's child under the same resource
+        // type, a path deeper than a published kind, another member's type, and a value that
+        // is no ARN.
+        let rows = vec![
+            Row {
+                case: "the live app instance's own ARN",
+                arn: instance.to_string(),
+                refusal: None,
+            },
+            Row {
+                case: "the live user's own ARN",
+                arn: user.clone(),
+                refusal: None,
+            },
+            Row {
+                case: "the live user whose id carries a colon",
+                arn: colon_user.clone(),
+                refusal: None,
+            },
+            Row {
+                case: "a user whose id carries a colon that nothing published",
+                arn: format!("{instance}/user/c:d"),
+                refusal: absent_identity(&format!("{instance}/user/c:d")),
+            },
+            Row {
+                case: "the live connector's own ARN",
+                arn: connector.to_string(),
+                refusal: None,
+            },
+            Row {
+                case: "another app instance of the published kind",
+                arn: "arn:aws:chime:us-east-1:000000000000:app-instance/ai2".to_string(),
+                refusal: absent_identity("arn:aws:chime:us-east-1:000000000000:app-instance/ai2"),
+            },
+            Row {
+                case: "the live app instance's id under another Region",
+                arn: "arn:aws:chime:eu-west-1:000000000000:app-instance/ai1".to_string(),
+                refusal: absent_identity("arn:aws:chime:eu-west-1:000000000000:app-instance/ai1"),
+            },
+            Row {
+                case: "the live app instance's id after the colon separator",
+                arn: "arn:aws:chime:us-east-1:000000000000:app-instance:ai1".to_string(),
+                refusal: absent_identity("arn:aws:chime:us-east-1:000000000000:app-instance:ai1"),
+            },
+            Row {
+                case: "a user of the live app instance that nothing published",
+                arn: format!("{instance}/user/bob"),
+                refusal: absent_identity(&format!("{instance}/user/bob")),
+            },
+            Row {
+                case: "the user segment with no id under the live app instance",
+                arn: format!("{instance}/user"),
+                refusal: absent_identity(&format!("{instance}/user")),
+            },
+            Row {
+                case: "a connector of the published kind that nothing published",
+                arn: "arn:aws:chime:us-east-1:000000000000:vc/00000000000000000000x".to_string(),
+                refusal: absent_vc.clone(),
+            },
+            Row {
+                case: "a sibling member's channel under the same app instance",
+                arn: format!("{instance}/channel/c1"),
+                refusal: None,
+            },
+            Row {
+                case: "a path deeper than the published identity kind",
+                arn: format!("{user}/endpoint/e1"),
+                refusal: None,
+            },
+            Row {
+                case: "another member's resource type, published by nobody",
+                arn: "arn:aws:chime:us-east-1:000000000000:meeting/m1".to_string(),
+                refusal: None,
+            },
+            Row {
+                case: "a value that is no ARN, which names no kind",
+                arn: "app-instance/ai1".to_string(),
+                refusal: None,
+            },
+        ];
+
+        for Row { case, arn, refusal } in rows {
+            assert_eq!(
+                directory.withdrawn_refusal(&arn),
+                refusal,
+                "case {case:?} ({arn}): expected the owner's own refusal for this very ARN, got \
+                 {:?}",
+                directory.withdrawn_refusal(&arn)
+            );
+        }
+
+        // The two halves of the publication agree: an ARN the owner RELEASES earns the same
+        // refusal as one it never published, and a withdrawal releases it too — so an ARN
+        // whose withdrawal is later forgotten does not read as live again.
+        assert!(
+            directory.release_live_resource(instance),
+            "expected the release to report the ARN it took out of the live set"
+        );
+        assert_eq!(
+            directory.withdrawn_refusal(instance),
+            absent_identity(instance),
+            "case a released app instance: expected the owner's refusal, got {:?}",
+            directory.withdrawn_refusal(instance)
+        );
+        let withdrawal = Withdrawal::new(WithdrawnClass::Forbidden, "Forbidden", "gone");
+        directory.withdraw(&user, withdrawal.clone());
+        assert_eq!(
+            directory.withdrawn_refusal(&user),
+            Some(withdrawal),
+            "case a withdrawn user: expected the withdrawal's own refusal, got {:?}",
+            directory.withdrawn_refusal(&user)
+        );
+        assert!(
+            directory.readmit(&user) && !directory.release_live_resource(&user),
+            "expected the withdrawal to have released the user from the live set, so only its \
+             withdrawal record was left to release"
+        );
+        assert_eq!(
+            directory.withdrawn_refusal(&user),
+            absent_identity(&user),
+            "case a withdrawn user whose record is forgotten: expected the publication of its \
+             kind to go on refusing it, got {:?}",
+            directory.withdrawn_refusal(&user)
+        );
+    }
+
+    #[test]
+    fn the_publication_map_is_bounded_by_the_kinds_it_may_hold() {
+        // A kind carries no part of an id, so the kinds of this family are a handful; the map
+        // is bounded all the same, and the bound is read before an entry is made. Past it a
+        // kind no member has published yet is not recorded — its ARNs keep being taken at
+        // their word, which is what the directory answered before any member published at all
+        // — while a kind already published goes on answering for its own, so no resource that
+        // is live reads as an absent one.
+        let mut directory = ChimeTagDirectory::default();
+        let held = "arn:aws:chime:us-east-1:000000000000:app-instance/ai1";
+        directory.publish_live_resource(held, absent_identity_resource);
+
+        // Every further kind, up to the ceiling and one past it. The ARNs are synthetic: what
+        // the row varies is the KIND, which is the key the bound is about.
+        for index in 0..MAX_PUBLISHED_RESOURCE_KINDS {
+            directory.publish_live_resource(
+                &format!("arn:aws:chime:us-east-1:000000000000:kind{index}/r1"),
+                absent_connector,
+            );
+        }
+        let last = format!(
+            "arn:aws:chime:us-east-1:000000000000:kind{}/r1",
+            MAX_PUBLISHED_RESOURCE_KINDS - 1
+        );
+        assert_eq!(
+            directory.withdrawn_refusal(&format!(
+                "arn:aws:chime:us-east-1:000000000000:kind{}/r2",
+                MAX_PUBLISHED_RESOURCE_KINDS - 1
+            )),
+            None,
+            "case one kind past the ceiling: expected it not to be published, so an ARN of it \
+             is taken at its word"
+        );
+        assert_eq!(
+            directory.withdrawn_refusal(&last),
+            None,
+            "case the ARN of a kind the ceiling turned away: expected it taken at its word too"
+        );
+
+        // The kinds published BEFORE the ceiling was reached are untouched by it, each still
+        // answering for the ARNs of its own kind.
+        assert_eq!(
+            directory.withdrawn_refusal("arn:aws:chime:us-east-1:000000000000:app-instance/ai2"),
+            Some(absent_identity_resource(
+                "arn:aws:chime:us-east-1:000000000000:app-instance/ai2"
+            )),
+            "case a kind published before the ceiling: expected its owner's refusal for an ARN \
+             it does not hold"
+        );
+        assert_eq!(
+            directory.withdrawn_refusal(held),
+            None,
+            "case the live resource of that kind: expected it still read as live"
+        );
     }
 
     #[test]

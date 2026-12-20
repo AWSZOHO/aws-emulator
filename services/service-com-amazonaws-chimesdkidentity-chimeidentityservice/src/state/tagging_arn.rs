@@ -38,10 +38,10 @@
 //! The WRITE itself is made in one place as well ([`write_tags`]), so the one refusal it can
 //! earn is reported where the outcome is read rather than at each route that asks for the
 //! write. A CREATE's write is made through one more statement on top of it
-//! ([`write_create_time_tags`]), which holds the shared directory for the write alone and
-//! releases it before the rollback a refused create owes: that rollback reaches other stores,
-//! and every shared directory of this family states that no caller holds one of them while
-//! taking another store.
+//! ([`publish_created_resource`]), which holds the shared directory for that write and the
+//! create's PUBLICATION alone and releases it before the rollback a refused create owes: that
+//! rollback reaches other stores, and every shared directory of this family states that no
+//! caller holds one of them while taking another store.
 //!
 //! The wording of the other refusal a tag WRITE earns — the pairs would take the resource
 //! past the tag count the family's `TagList` bounds it by, so the shared directory stores
@@ -49,16 +49,24 @@
 //! and every create that carries `Tags` answer that one refusal, so they cannot word it
 //! differently either.
 //!
-//! The same rule read the other way round is what this service's own deletes PUBLISH:
-//! [`withdrawal_for`] answers, for an ARN this service has just stopped holding, the class,
-//! the `Code` and the wording a tagging call naming it earns here, and a delete records that
-//! refusal in the shared directory. Both directions read the one refusal
-//! ([`unresolved_tagging_refusal`]), which in turn reads the class and the `Code` from the
-//! crate's single statement of that decision
+//! The same rule read the other way round is what this service PUBLISHES in that directory,
+//! from both ends of a resource's life — and both ends read the one refusal
+//! ([`unresolved_tagging_refusal`]), mapped onto the directory's vocabulary in one place
+//! ([`published_withdrawal`]):
+//!
+//! * a CREATE publishes the resource as a live one of its KIND, with the way this service
+//!   words the refusal for an ARN of that kind naming none of the resources it holds
+//!   ([`absent_resource_refusal`]) — without which the member serving a tagging call, which
+//!   cannot read this store, takes an ARN nothing here ever held at its word and reports a
+//!   resource nobody created as a live, untagged one;
+//! * a DELETE withdraws the one ARN it has just stopped holding, with the class, the `Code`
+//!   and the wording a tagging call naming it earns here ([`withdrawal_for`]).
+//!
+//! Both read the class and the `Code` from the crate's single statement of that decision
 //! ([`super::unresolved_arn::classify_unresolved_arn`], which every operation addressed by
-//! an ARN of this service reads too) and supplies only the sentence a tagging call words an
-//! absent resource with. So neither direction states a class, a code or a sentence of its
-//! own: the refusal a sibling serves for one of this service's deleted ARNs is the refusal
+//! an ARN of this service reads too) and supply only the sentence a tagging call words an
+//! absent resource with. So no direction states a class, a code or a sentence of its
+//! own: the refusal a sibling serves for one of this service's ARNs is the refusal
 //! this service serves for it, and the refusal a tagging call earns for an unresolvable ARN
 //! is the one a describe, an update or a delete earns for it — `Code` included, which is the
 //! member a client branches on.
@@ -208,51 +216,89 @@ pub fn write_tags(
     }
 }
 
-/// Whether the ARN a create has just minted is one an earlier delete can have WITHDRAWN in
-/// the family's shared tag directory.
+/// What a CREATE of this service publishes in the family's shared tag directory about the
+/// resources of the KIND it just minted one of: how this service words the refusal for an ARN
+/// of that kind which names none of the resources it holds.
 ///
-/// Read by [`write_create_time_tags`], which releases such a withdrawal once the create's tag
-/// write stands: the resource that ARN names exists again, so the record of the earlier
-/// deletion must not outlive it and have a sibling refuse a tagging call for a live resource.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MintedArn {
-    /// The create minted the ARN from identifiers the CALLER chose, so the same ARN can have
-    /// been handed out — and deleted — before.
-    FromCallerIdentifiers,
-    /// The create minted the ARN around a freshly generated id, which no earlier delete can
-    /// have named, so the directory holds no withdrawal to release.
-    FreshlyGenerated,
+/// A publication speaks for every absent ARN of one kind at once, and the sentence this
+/// service words an absent resource with NAMES that resource, so the refusal is worded for the
+/// ARN the serving member is asking about — which is what
+/// [`::service_common::chime_tags::AbsentResourceRefusal`] is.
+///
+/// The class, the `Code` and the sentence are the ones the own-store half of
+/// [`tagging_arn_refusal`] answers that very ARN with when nothing here ever held it, read
+/// through the crate's one statement of that rule
+/// ([`super::unresolved_arn::classify_unresolved_arn`]) exactly as [`withdrawal_for`] reads it
+/// for a delete — so what a sibling serves off the published record and what this service
+/// serves out of its own store are one value, down to the `Code` a client branches on.
+///
+/// The ARNs whose `AppInstance` this service DELETED earn the permanent refusal instead, and
+/// those are the ARNs each delete WITHDRAWS one by one ([`withdrawal_for`]): a publication is
+/// read without this store, so it answers the one case it can — an ARN of this service's own
+/// kinds that nothing here ever held.
+pub fn absent_resource_refusal(resource_arn: &str) -> Withdrawal {
+    published_withdrawal(
+        classify_unresolved_arn(UnresolvedArn::NeverExisted, || {
+            absent_resource_message(resource_arn)
+        })
+        .into(),
+    )
 }
 
-/// A create's tag WRITE and the ROLLBACK a refused one owes, made in the order the family's
-/// shared directories document: the directory's guard is taken for the WRITE ALONE and
-/// RELEASED before `roll_back` runs.
+/// One refusal of this service, as the family's shared directory records it: the CLASS it
+/// belongs to, with the `Code` and the sentence carried through unchanged.
+///
+/// One function because both halves of the owner-side protocol publish the same refusals —
+/// the create's publication of a kind ([`absent_resource_refusal`]) and the delete's
+/// withdrawal of one ARN ([`withdrawal_for`]) — so neither can map a class its own way.
+fn published_withdrawal(refusal: TaggingArnRefusal) -> Withdrawal {
+    match refusal {
+        TaggingArnRefusal::BadRequest { code, message } => {
+            Withdrawal::new(WithdrawnClass::InvalidRequest, code, message)
+        }
+        TaggingArnRefusal::Forbidden { code, message } => {
+            Withdrawal::new(WithdrawnClass::Forbidden, code, message)
+        }
+    }
+}
+
+/// A create's two writes in the family's shared tag directory — the resource is PUBLISHED as a
+/// live one of its kind and the create's `Tags` are stored — and the ROLLBACK a refused create
+/// owes, made in the order the family's shared directories document: the directory's guard is
+/// taken for those writes ALONE and RELEASED before `roll_back` runs.
+///
+/// The publication is the create half of the owner-side protocol of that directory: the
+/// family's three generic tagging routes are served by whichever member a request reached, and
+/// that member cannot read this store, so without the record it takes every ARN of one of this
+/// service's kinds at its word and reports a resource nothing ever created as a live, untagged
+/// one — while this service refuses the very same ARN. It is made beside the tag write, under
+/// the one guard, because the two state one fact about one resource: it exists and carries
+/// these tags. A publication also READMITS the ARN, which is what a create minting an ARN from
+/// identifiers the caller chose owes an earlier delete's withdrawal of it: the resource that
+/// ARN names exists again. Its counterpart on a delete is the withdrawal
+/// ([`withdrawal_for`]), which releases the ARN from the published set as it records it.
 ///
 /// Every shared directory of this family states that a writer takes this service's own store
 /// first and the directory second, and that no caller holds one of them while taking another
 /// store — which is what makes the order between any two of them un-invertible. A refused
 /// create has to reach other stores to undo itself: its own record out of this service's
 /// store, and, for a create that also PUBLISHED its resource in another shared directory,
-/// that directory too. So the rollback must run with this directory released, and the write
-/// is made here, under a guard that cannot outlive the call, rather than under one a handler
+/// that directory too. So the rollback must run with this directory released, and the writes
+/// are made here, under a guard that cannot outlive the call, rather than under one a handler
 /// holds across its rollback — a handler that held it would establish an order between two
 /// shared directories that nothing at its call site states, and a later writer taking those
 /// two the other way round would deadlock.
 ///
-/// One function because all three creates of this service that carry `Tags` make the same
-/// write and owe the same discipline (`smithy_query(query="digest")`: `CreateAppInstance`,
+/// One function because all three creates of this service make the same two writes and owe
+/// the same discipline (`smithy_query(query="digest")`: `CreateAppInstance`,
 /// `CreateAppInstanceUser` and `CreateAppInstanceBot`), and a copy that nested its rollback
 /// under the guard would be invisible at the call site that has to be audited for it.
 ///
-/// `minted` says whether a withdrawal can stand against the ARN this create minted; it is
-/// released under the same guard as the write it belongs to, so no reader sees the tags of a
-/// resource whose ARN still reads as withdrawn. A refused write releases nothing: the create
-/// does not stand.
-pub fn write_create_time_tags<R: FnOnce()>(
+/// A REFUSED tag write publishes nothing and releases nothing: the create does not stand.
+pub fn publish_created_resource<R: FnOnce()>(
     directory: &::engine::ServiceState<ChimeTagDirectory>,
     resource_arn: &str,
     pairs: Vec<(String, String)>,
-    minted: MintedArn,
     roll_back: R,
 ) -> Result<(), TooManyTagsRefusal> {
     // The guard lives in this block and nowhere else: whatever the caller's `roll_back` has
@@ -261,9 +307,7 @@ pub fn write_create_time_tags<R: FnOnce()>(
         let mut directory = directory.lock();
         match write_tags(&mut directory, resource_arn, pairs) {
             Ok(()) => {
-                if minted == MintedArn::FromCallerIdentifiers {
-                    let _readmitted = directory.readmit(resource_arn);
-                }
+                directory.publish_live_resource(resource_arn, absent_resource_refusal);
                 return Ok(());
             }
             Err(refusal) => refusal,
@@ -363,14 +407,10 @@ pub fn withdrawal_for(
     store: &ComAmazonawsChimesdkidentityChimeidentityserviceState,
     resource_arn: &str,
 ) -> Withdrawal {
-    match unresolved_tagging_refusal(store.unresolved_arn(resource_arn), resource_arn) {
-        TaggingArnRefusal::BadRequest { code, message } => {
-            Withdrawal::new(WithdrawnClass::InvalidRequest, code, message)
-        }
-        TaggingArnRefusal::Forbidden { code, message } => {
-            Withdrawal::new(WithdrawnClass::Forbidden, code, message)
-        }
-    }
+    published_withdrawal(unresolved_tagging_refusal(
+        store.unresolved_arn(resource_arn),
+        resource_arn,
+    ))
 }
 
 /// This service's own store and the family's shared tag directory, LOCKED TOGETHER in the
@@ -428,7 +468,7 @@ pub fn tagging_arn_refusal(
     // mapped, onto the shape THIS model declares for it; the `Code` and the sentence are the
     // owner's, carried through unchanged, because a code re-derived from the class here
     // would differ from the one the owner itself serves for that ARN.
-    directory.withdrawn_refusal(resource_arn).cloned().map(
+    directory.withdrawn_refusal(resource_arn).map(
         |Withdrawal {
              class,
              code,
@@ -442,23 +482,25 @@ pub fn tagging_arn_refusal(
 
 #[cfg(test)]
 mod tests {
-    //! The create-time tag WRITE of this service, and the lock discipline its ROLLBACK owes.
+    //! The create-time writes of this service in the family's shared tag directory, and the
+    //! lock discipline their ROLLBACK owes.
     //!
-    //! The RULE pinned here: a create holds the family's shared tag directory for the WRITE
-    //! ALONE. The write is a merge the directory refuses — storing nothing — when it would
-    //! take the resource past the tag count the family's `TagList` bounds it by, and the
+    //! The RULE pinned here: a create holds the family's shared tag directory for its own two
+    //! writes ALONE — the create's `Tags` and the PUBLICATION of the resource as a live one of
+    //! its kind. The tag write is a merge the directory refuses — storing nothing — when it
+    //! would take the resource past the tag count the family's `TagList` bounds it by, and the
     //! create that earns that refusal has to undo itself across OTHER stores, so the
     //! directory's guard is released before that rollback runs. Every shared directory of
     //! this family states that no caller holds one of them while taking another store, which
     //! is what makes the order between any two of them un-invertible; a create whose rollback
     //! ran under the tag guard would establish an order between two of them that nothing at
-    //! its call site states.
+    //! its call site states. A create that STANDS publishes its ARN — which readmits it,
+    //! whatever an earlier delete of the same ARN recorded — and a REFUSED one publishes
+    //! nothing, because the resource does not exist.
     //!
     //! The rows span what the rule generalises over: how many pairs the write carries (none,
-    //! one, the per-resource maximum, one key past it, far past it), whether the pairs merge
-    //! onto tags the ARN already carries, and which kind of ARN the create minted — one built
-    //! from identifiers the caller chose, which an earlier delete can have withdrawn, and one
-    //! carrying a freshly generated id, which it cannot.
+    //! one, the per-resource maximum, one key past it, far past it) and whether the pairs
+    //! merge onto tags the ARN already carries.
 
     use std::sync::mpsc;
     use std::thread;
@@ -500,22 +542,21 @@ mod tests {
             .collect()
     }
 
-    /// One row: the tags the ARN already carries, the pairs the create's `Tags` asks for, the
-    /// kind of ARN the create minted, and the count a refused merge would have reached.
+    /// One row: the tags the ARN already carries, the pairs the create's `Tags` asks for, and
+    /// the count a refused merge would have reached.
     struct WriteCase {
         case: &'static str,
         held: usize,
         requested: usize,
-        minted: MintedArn,
         /// `Some(count)` when the merge is past the per-resource maximum, which is the one
         /// refusal this write can earn; `None` when the directory takes it.
         refused: Option<usize>,
     }
 
-    /// RULE: a create's tag write holds the shared tag directory for the write alone — the
+    /// RULE: a create's writes hold the shared tag directory for themselves alone — the
     /// guard is released before the rollback a refused write owes runs — and a refused write
-    /// stores nothing, releases no withdrawal and reports the family's one resource-limit
-    /// refusal.
+    /// stores nothing, publishes nothing, releases no withdrawal and reports the family's one
+    /// resource-limit refusal.
     #[test]
     fn a_create_time_tag_write_releases_the_shared_directory_before_its_rollback() {
         // The per-resource maximum the family's `TagList` bounds a resource by
@@ -527,56 +568,48 @@ mod tests {
                 case: "a create carrying no Tags at all",
                 held: 0,
                 requested: 0,
-                minted: MintedArn::FreshlyGenerated,
                 refused: None,
             },
             WriteCase {
                 case: "one pair, on an ARN carrying none",
                 held: 0,
                 requested: 1,
-                minted: MintedArn::FreshlyGenerated,
                 refused: None,
             },
             WriteCase {
                 case: "the whole TagList, which is the per-resource maximum",
                 held: 0,
                 requested: max,
-                minted: MintedArn::FreshlyGenerated,
                 refused: None,
             },
             WriteCase {
                 case: "one key past the maximum",
                 held: 0,
                 requested: max + 1,
-                minted: MintedArn::FreshlyGenerated,
                 refused: Some(max + 1),
             },
             WriteCase {
                 case: "twice the maximum",
                 held: 0,
                 requested: max * 2,
-                minted: MintedArn::FreshlyGenerated,
                 refused: Some(max * 2),
             },
             WriteCase {
                 case: "a merge one key past the maximum over tags the ARN already carries",
                 held: max,
                 requested: 1,
-                minted: MintedArn::FromCallerIdentifiers,
                 refused: Some(max + 1),
             },
             WriteCase {
-                case: "one pair on an ARN built from identifiers the caller chose",
+                case: "one pair on an ARN an earlier delete withdrew",
                 held: 0,
                 requested: 1,
-                minted: MintedArn::FromCallerIdentifiers,
                 refused: None,
             },
             WriteCase {
-                case: "a merge that stays at the maximum, on a caller-named ARN",
+                case: "a merge that stays at the maximum",
                 held: max - 1,
                 requested: 1,
-                minted: MintedArn::FromCallerIdentifiers,
                 refused: None,
             },
         ];
@@ -586,7 +619,6 @@ mod tests {
                 case,
                 held,
                 requested,
-                minted,
                 refused,
             } = row;
             let engine = ::engine::InMemoryEngine::new();
@@ -610,18 +642,12 @@ mod tests {
 
             let mut rollbacks = 0_usize;
             let mut free_during_rollback = None;
-            let outcome = write_create_time_tags(
-                &directory,
-                ARN,
-                pairs("new", requested),
-                minted,
-                || {
-                    rollbacks += 1;
-                    // The rollback of a real create takes a SECOND shared directory, so what
-                    // the rule requires here is that this directory is no longer held.
-                    free_during_rollback = Some(another_party_can_take(&directory));
-                },
-            );
+            let outcome = publish_created_resource(&directory, ARN, pairs("new", requested), || {
+                rollbacks += 1;
+                // The rollback of a real create takes a SECOND shared directory, so what
+                // the rule requires here is that this directory is no longer held.
+                free_during_rollback = Some(another_party_can_take(&directory));
+            });
 
             let left = directory.lock().tags_of(ARN);
             let withdrawn = directory.lock().withdrawn_refusal(ARN).is_some();
@@ -657,7 +683,7 @@ mod tests {
                     assert!(
                         withdrawn,
                         "case {case:?}: expected a refused write to leave the withdrawal \
-                         standing, because the create does not stand"
+                         standing and to publish nothing, because the create does not stand"
                     );
                 }
                 None => {
@@ -677,12 +703,22 @@ mod tests {
                         left, expected,
                         "case {case:?}: expected the merged pairs, got {left:?}"
                     );
+                    assert!(
+                        !withdrawn,
+                        "case {case:?}: expected a write that stands to publish the ARN as a \
+                         live resource of its kind, which readmits it whatever an earlier \
+                         delete of the same ARN recorded"
+                    );
+                    // And the publication speaks for the whole KIND: another ARN of it, which
+                    // nothing here holds, earns this service's own refusal from the directory
+                    // a sibling serving a tagging call reads.
+                    let absent = format!("{ARN}-absent");
                     assert_eq!(
-                        withdrawn,
-                        minted == MintedArn::FreshlyGenerated,
-                        "case {case:?}: expected a withdrawal against a caller-named ARN to be \
-                         released by a write that stands, and one against a freshly generated \
-                         ARN to be left alone"
+                        directory.lock().withdrawn_refusal(&absent),
+                        Some(absent_resource_refusal(&absent)),
+                        "case {case:?}: expected an unminted ARN of the published kind to earn \
+                         this service's own refusal, got {:?}",
+                        directory.lock().withdrawn_refusal(&absent)
                     );
                 }
             }

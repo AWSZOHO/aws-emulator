@@ -173,7 +173,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the resource is gone is read from the shared directory its owner recorded it in.
         // Only the CLASS is mapped, onto the shape THIS model declares for it; the `Code` a
         // client branches on and the sentence are the OWNER's, carried through unchanged.
-        let withdrawn = directory.lock().withdrawn_refusal(&input.resource_arn).cloned();
+        let withdrawn = directory.lock().withdrawn_refusal(&input.resource_arn);
         if let Some(::service_common::chime_tags::Withdrawal {
             class,
             code,

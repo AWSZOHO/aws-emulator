@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The tags of a DELETED Chime SDK Identity resource, across every member that can serve a
-//! tagging call naming it.
+//! The tags of a Chime SDK Identity resource whose ARN names NO live resource, across every
+//! member that can serve a tagging call naming it.
 //!
 //! The Amazon Chime family binds the three generic tagging routes (`GET /tags?arn=…`,
 //! `POST /tags?operation=tag-resource`, `POST /tags?operation=untag-resource`) in five of its
@@ -11,19 +11,26 @@
 //! host — an SDK client pointed at the emulator's own address — is served by the family's
 //! declared tagging owner.
 //!
-//! RULE under test: the member that OWNS a Chime resource records, when it deletes it, that
-//! the resource's ARN is withdrawn — with the error class, the `Code` and the sentence that
-//! member serves for a tagging call naming it — in the family's shared ARN-keyed directory,
-//! and every member serving one of those three routes answers a withdrawn ARN with that
-//! refusal instead of reporting a deleted resource as a live, untagged one. A member serving
-//! the call cannot read the owner's store, so the record is the only thing that can tell it
-//! the resource is gone.
+//! RULE under test: the member that OWNS a Chime resource records in the family's shared
+//! ARN-keyed directory — with the error class, the `Code` and the sentence IT serves — both
+//! ways an ARN of its own can name no live resource, and every member serving one of those
+//! three routes answers such an ARN with that refusal instead of reporting a resource nothing
+//! holds as a live, untagged one. A member serving the call cannot read the owner's store, so
+//! those records are the only thing that can tell it the resource is not there:
 //!
-//! The table spans what the rule generalises over: which resource type the deleted ARN names
-//! (an app instance, an app instance user, an app instance bot), whether the delete was
-//! addressed to the resource itself, cascaded to it from its `AppInstance`, or addressed to it
-//! and followed by its `AppInstance`'s own delete, whether the resource carried tags when it
-//! was deleted, which of the three tagging routes is called, and which member serves that call
+//! * a resource it DELETED is withdrawn, one ARN at a time
+//!   (`a_deleted_identity_resource_is_refused_by_every_member_serving_the_shared_tagging_routes`);
+//! * the resources it HOLDS are published as the live ones of their kind, so an ARN of a kind
+//!   it owns that it never minted is refused too
+//!   (`an_unminted_identity_arn_is_refused_by_every_member_serving_the_shared_tagging_routes`).
+//!
+//! The tables span what the rule generalises over: which resource type the ARN names (an app
+//! instance, an app instance user, an app instance bot), whether the delete was addressed to
+//! the resource itself, cascaded to it from its `AppInstance`, or addressed to it and followed
+//! by its `AppInstance`'s own delete, how an ARN that was never minted fails to name a live
+//! resource (an id nothing minted, a live id under another Region or account, the other id
+//! separator, a kind segment with no id), whether the resource carried tags when it was
+//! deleted, which of the three tagging routes is called, and which member serves that call
 //! — each of the five that bind the routes, plus a request that names no family host at all.
 //! The status, the error shape, the `Code` and the sentence are the OWNER's and are the same
 //! from every member: the `Code` is the member a client branches on, so a serving member that
@@ -607,6 +614,110 @@ async fn an_identity_resource_created_again_under_the_same_id_is_served_by_every
                     reply.body
                 );
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unminted_identity_arn_is_refused_by_every_member_serving_the_shared_tagging_routes() {
+    // The other way an ARN of this owner's kinds names no live resource: nothing ever minted
+    // it. No delete spoke for such an ARN, so what tells the member serving the call that it
+    // names nothing is the owner's PUBLICATION of the resources it holds of that kind — without
+    // which the ARN is taken at its word and a resource nobody created is reported as a live,
+    // untagged one, while the owner's own endpoint refuses the very same ARN.
+    let router = router();
+    let instance = app_instance(&router, "minted").await;
+    let user = app_instance_user(&router, &instance, "u-minted", "tu-minted").await;
+    let bot = app_instance_bot(&router, &instance, "b-minted", "tb-minted").await;
+    tag(&router, "the live instance", MESSAGING_HOST, &instance, "owner").await;
+
+    // The app-instance ARN space this emulator mints in, so a row can spell another id,
+    // another Region, another account and the other id separator in it.
+    let (space, minted_id) = instance
+        .rsplit_once('/')
+        .expect("an app instance ARN carries its id under the app-instance type");
+
+    // Rows span how an ARN of one of this owner's three kinds fails to name a live resource.
+    let rows = [
+        (
+            "an app instance id nothing ever minted",
+            format!("{space}/00000000-0000-4000-8000-000000000000"),
+        ),
+        (
+            "the live app instance's id under another Region",
+            format!("arn:aws:chime:ap-northeast-1:000000000000:app-instance/{minted_id}"),
+        ),
+        (
+            "the live app instance's id under another account",
+            format!("arn:aws:chime:us-east-1:111122223333:app-instance/{minted_id}"),
+        ),
+        (
+            "the live app instance's id after the colon separator",
+            format!("{space}:{minted_id}"),
+        ),
+        (
+            "a user of the live app instance that nothing minted",
+            format!("{instance}/user/never-created"),
+        ),
+        (
+            "the user segment of the live app instance with no id",
+            format!("{instance}/user"),
+        ),
+        (
+            "a bot of the live app instance that nothing minted",
+            format!("{instance}/bot/00000000-0000-4000-8000-000000000000"),
+        ),
+    ];
+
+    for (case, arn) in rows {
+        let message = format!("resource {arn} does not exist");
+        for (host, served_by_owner) in SERVING_HOSTS {
+            for (operation, method, route, body) in tagging_routes(&arn) {
+                let reply = call(&router, method, host, &route, body.as_ref()).await;
+                assert_eq!(
+                    (
+                        reply.status,
+                        reply.error_type.as_str(),
+                        reply.body["Code"].as_str(),
+                        reply.body["Message"].as_str(),
+                    ),
+                    (
+                        400,
+                        "BadRequestException",
+                        Some("NotFound"),
+                        Some(message.as_str()),
+                    ),
+                    "case {case:?} ({operation} at {host}, served by the owner: \
+                     {served_by_owner}): expected the owner's whole refusal for an ARN of a \
+                     kind it owns that it never minted, from whichever member serves the call, \
+                     got {} {:?} {:?}",
+                    reply.status,
+                    reply.error_type,
+                    reply.body
+                );
+            }
+        }
+    }
+
+    // The controls: the resources that DO exist are served by every member throughout, so the
+    // refusals above belong to the ARNs and not to the publication of their kinds.
+    for (case, arn, expected) in [
+        (
+            "the live app instance",
+            instance.as_str(),
+            vec![("owner".to_string(), "crew".to_string())],
+        ),
+        ("the live user", user.as_str(), Vec::new()),
+        ("the live bot", bot.as_str(), Vec::new()),
+    ] {
+        for (host, _) in SERVING_HOSTS {
+            let (status, tags) = listed_tags(&router, host, arn).await;
+            assert_eq!(
+                (status, tags.as_slice()),
+                (200, expected.as_slice()),
+                "case {case:?}, listed at {host}: expected a live resource with {expected:?}, \
+                 got {status} {tags:?}"
+            );
         }
     }
 }

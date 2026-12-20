@@ -324,31 +324,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The `Tags` this create carries go in the family's shared, ARN-keyed directory,
-        // through the one write every route of this service that writes tags makes
-        // ([`crate::state::write_tags`]), which REFUSES a write that would take the resource
-        // past the tag count the family's `TagList` bounds it by and stores NONE of the pairs
-        // when it does. A user ARN is fully determined by the request, so the directory can
-        // already hold tags for it — written through whichever member served an earlier
-        // tagging call — and the refused merge is reachable here. The refusal is the
-        // resource-limit error this operation models, and the user this create had just
-        // stored is taken back out, so a refused create leaves nothing behind: the id is free
-        // and no token was spent on it.
+        // The `Tags` this create carries go in the family's shared, ARN-keyed directory, and
+        // the user itself is PUBLISHED there as a live resource of its kind — through the one
+        // statement every create of this service makes both writes through
+        // ([`crate::state::publish_created_resource`]). The tag write REFUSES a write that
+        // would take the resource past the tag count the family's `TagList` bounds it by and
+        // stores NONE of the pairs when it does. A user ARN is fully determined by the
+        // request, so the directory can already hold tags for it — written through whichever
+        // member served an earlier tagging call — and the refused merge is reachable here. The
+        // refusal is the resource-limit error this operation models, and the user this create
+        // had just stored is taken back out, so a refused create leaves nothing behind: the id
+        // is free and no token was spent on it.
         //
-        // LOCK ORDER: the write goes through the one statement every create of this service
-        // makes it through ([`crate::state::write_create_time_tags`]), which holds the shared
-        // tag directory for the write ALONE and releases it before the rollback runs, so no
-        // create holds one of the family's shared directories while taking another store.
-        let written = crate::state::write_create_time_tags(
+        // The PUBLICATION is what makes a user ARN this service never minted earn this
+        // service's own refusal from whichever family member serves a tagging call naming it:
+        // that member cannot read this store, so without the record it takes the ARN at its
+        // word and reports a user nobody created as a live, untagged one. It also READMITS the
+        // ARN, which this create owes: a user ARN carries the id the caller chose, so this
+        // create can mint an ARN a delete of the same id earlier WITHDREW — the resource that
+        // ARN names exists again, and without the readmission a sibling serving one of the
+        // family's shared tagging routes would keep refusing a tagging call for a live user.
+        //
+        // LOCK ORDER: that one statement holds the shared tag directory for its two writes
+        // ALONE and releases it before the rollback runs, so no create holds one of the
+        // family's shared directories while taking another store.
+        let written = crate::state::publish_created_resource(
             &tag_directory,
             &arn,
             tags,
-            // The user ARN carries the id the caller chose, so this create can mint an ARN a
-            // delete of the same id earlier WITHDREW in the shared directory. The resource
-            // that ARN names exists again, so the withdrawal is released with the write —
-            // without that, a sibling serving one of the family's shared tagging routes would
-            // keep refusing a tagging call for a live user.
-            crate::state::MintedArn::FromCallerIdentifiers,
             || {
                 // The user this create had just stored, taken back out: nothing else has
                 // been written for it yet, so this is the whole of the create.

@@ -191,10 +191,7 @@ impl Emulator {
     /// What the family's shared directory holds for `resource_arn`: the refusal its owning
     /// member published for it, or `None` while the ARN names a live resource.
     fn published_refusal(&self, resource_arn: &str) -> Option<Withdrawal> {
-        directory(&self.engine)
-            .lock()
-            .withdrawn_refusal(resource_arn)
-            .cloned()
+        directory(&self.engine).lock().withdrawn_refusal(resource_arn)
     }
 
     /// The tags the shared directory holds for `resource_arn`.

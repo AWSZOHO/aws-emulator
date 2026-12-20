@@ -85,8 +85,14 @@ pub fn lock_store_and_tag_directory<'stores>(
 /// own-store arm of [`tagging_address_refusal`] for exactly that ARN — so what a sibling
 /// serves off the published record is what this service serves out of its own store, the
 /// `Code` a client branches on included.
+///
+/// The ARN the refusal is worded for is the parameter the family's directory words every
+/// published refusal by
+/// ([`::service_common::chime_tags::AbsentResourceRefusal`]); this service's sentence is fixed
+/// text naming no value of the request, so it answers the same refusal for every ARN of its
+/// type that names no meeting.
 #[must_use]
-pub fn absent_meeting_refusal() -> ::service_common::chime_tags::Withdrawal {
+pub fn absent_meeting_refusal(_resource_arn: &str) -> ::service_common::chime_tags::Withdrawal {
     ::service_common::chime_tags::Withdrawal::new(
         ::service_common::chime_tags::WithdrawnClass::InvalidRequest,
         BAD_REQUEST_CODE,
@@ -128,7 +134,7 @@ pub fn tagging_address_refusal(
     // sibling's resources. Only the CLASS is
     // mapped, onto the shape THIS model declares for it; the `Code` a client branches on and
     // the sentence are the owner's, carried through unchanged.
-    directory.withdrawn_refusal(resource_arn).cloned().map(
+    directory.withdrawn_refusal(resource_arn).map(
         |::service_common::chime_tags::Withdrawal {
              class,
              code,

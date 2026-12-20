@@ -249,7 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ARN at its word and reports a connector nothing holds as a live, untagged one.
         directory.publish_live_resource(
             &voice_connector_arn,
-            crate::state::absent_voice_connector_refusal(),
+            crate::state::absent_voice_connector_refusal,
         );
         if !tags.is_empty() {
             directory.tag(&voice_connector_arn, tags);

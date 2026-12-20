@@ -966,8 +966,16 @@ impl ComAmazonawsChimesdkvoiceChimesdktelephonyserviceState {
 /// The same class, `Code` and sentence [`invalid_tagged_resource`] carries — the answer this
 /// service gives for exactly that ARN out of its own store — because one ARN earns one
 /// refusal whichever member a client's tagging call happens to reach.
+///
+/// The ARN the refusal is worded for is the parameter the family's directory words every
+/// published refusal by
+/// ([`::service_common::chime_tags::AbsentResourceRefusal`]); this service's sentence is fixed
+/// text naming no value of the request, so it answers the same refusal for every ARN of its
+/// type that names no connector.
 #[must_use]
-pub fn absent_voice_connector_refusal() -> ::service_common::chime_tags::Withdrawal {
+pub fn absent_voice_connector_refusal(
+    _resource_arn: &str,
+) -> ::service_common::chime_tags::Withdrawal {
     ::service_common::chime_tags::Withdrawal::new(
         ::service_common::chime_tags::WithdrawnClass::InvalidRequest,
         BAD_REQUEST_CODE,
