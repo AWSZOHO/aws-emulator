@@ -167,9 +167,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // length, at any depth — and NOT for a member the URI binds, whose refusal the recorded
         // wire carries in the validation envelope instead.
         //
-        // Every other refusal, and every operation whose own wording for this class is not
-        // recorded, keeps the framework's: which operation is being served is read from the
-        // scope that layer opens, so no wording is stated for an operation it does not cover.
+        // RULE: every OTHER constraint refusal of this service is stated in the validation
+        // envelope with NO value at all — `Value at '<member path>' failed to satisfy constraint:
+        // <requirement>`. Connect's validation layer reports WHERE the refused value sat and WHAT
+        // it had to satisfy, and never what the caller sent, so the length and the content of a
+        // refusal do not vary with the request and no caller input is reflected back into the
+        // response (the recorded refusals of this service carry that clause for a string past its
+        // bound, a number past its range, a collection shorter than its minimum and a member the
+        // request left out alike). The envelope, the member paths and every requirement stay the
+        // framework's — only the value half is dropped — and a `@pattern` requirement is quoted as
+        // the expression this service PUBLISHES, without the pair of anchors the model writes
+        // around it to make it a whole-value match, which is the expression its recorded refusals
+        // state. The check itself still runs the model's pattern as written.
         match refusal {
             Refusal::Invalid(violations)
                 if !violations.is_empty()
@@ -187,7 +196,24 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                     message: service_common::front_door::INVALID_REQUEST_BODY.to_string(),
                 })
             }
-            _ => None,
+            // The shape stays with the LAYER that refused the value: the validation layer's own,
+            // except on the plane whose recordings carry a refused request value under one of the
+            // operation's modelled errors (`wire::modelled_validation_error`), where that shape is
+            // what a client branches on. The sentence is the same either way.
+            _ => {
+                let stated =
+                    service_common::validation_message::aws_validation_refusal_withholding(
+                        refusal,
+                        |_member| true,
+                    )?;
+                Some(match wire::modelled_validation_error() {
+                    Some(shape) => Refused {
+                        code: shape.to_string(),
+                        ..stated
+                    },
+                    None => stated,
+                })
+            }
         }
     }
 

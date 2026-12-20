@@ -5,6 +5,15 @@
 //! asserts NOTHING about `GetFlowAssociation`'s real behaviour. Implement it here — this is
 //! the ONLY file to touch for this operation.
 //!
+//! What this file DOES state is how the operation reads the resource TYPE its URI names: a value
+//! outside the set the model's own enum declares is refused 400 with the sentence this service
+//! states for a parameter value it cannot act on (`crate::state::invalid_parameter_value`), which
+//! names that member and neither the rejected label nor the set it had to be a member of, under
+//! the modelled `InvalidRequestException`. The member carries `skip_validation` in
+//! `super::types` so that refusal is this operation's to state rather than the request
+//! boundary's, whose envelope names an error shape this operation models nowhere and quotes both
+//! the rejected label and the whole permitted set back to the caller.
+//!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken". Replace the `Err(..)` in [`GetFlowAssociation::handle`] with real behaviour and
 //! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
@@ -161,7 +170,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
         // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
+        let _ = (ctx, &self.engine);
+
+        // The resource type the URI names is read HERE, before anything is resolved: the member
+        // carries `skip_validation` in `super::types`, because this service answers a parameter
+        // value it cannot act on by naming that parameter and nothing else (see this module's
+        // header). The set is the model's own
+        // (`super::types::FLOW_ASSOCIATION_RESOURCE_TYPE_VALUES`), so a value this service accepts
+        // is exactly a member of the set the model declares.
+        if !FLOW_ASSOCIATION_RESOURCE_TYPE_VALUES.contains(&input.resource_type.as_str()) {
+            return Err(GetFlowAssociationErrorModeled::InvalidRequestException(
+                crate::state::invalid_parameter_value(RESOURCE_TYPE_PARAMETER),
+            )
+            .into());
+        }
+
         // Implement `GetFlowAssociation` here, then delete the SCAFFOLDED marker at the top of
         // this file. Return modeled failures as
         // `Err(GetFlowAssociationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
@@ -174,3 +197,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Err(crate::scaffolded::Scaffolded::not_implemented("GetFlowAssociation"))
     }
 }
+
+/// The name this operation's refusal gives the member whose value it could not act on: the
+/// member as the model spells it (`ResourceType`), which is what the recorded refusal names.
+const RESOURCE_TYPE_PARAMETER: &str = "ResourceType";

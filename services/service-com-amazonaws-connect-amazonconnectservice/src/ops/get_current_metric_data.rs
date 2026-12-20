@@ -255,13 +255,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             None => {}
         }
-        // The filter a real-time metric request narrows by has to name one of the two resource
+        // The filter a real-time metric request narrows by has to name ONE of the two resource
         // dimensions this endpoint reports for — "Metric data is retrieved only for the resources
         // associated with the queues or routing profiles, and by any channels included in the
         // filter" (`GetCurrentMetricDataRequest$Filters`) — so a filter naming a routing profile
-        // and no queue is one it can narrow by, and only a filter naming neither is refused, in
-        // the sentence this endpoint publishes for its own rule (a DIFFERENT one from the
-        // historical endpoint's, which narrows by the queue alone).
+        // and no queue is one it can narrow by, while a filter naming NEITHER has no dimension to
+        // narrow along and one naming BOTH asks for two at once. Each is refused in the sentence
+        // this endpoint publishes for it (both are DIFFERENT from the historical endpoint's,
+        // which narrows by the queue alone), and before the instance is resolved: a request that
+        // was never valid is a client fault whatever this account holds.
         if let Some(refusal) = crate::state::current_queue_filter_refusal(&input.filters) {
             return Err(
                 GetCurrentMetricDataErrorModeled::InvalidParameterException(refusal).into(),

@@ -247,6 +247,42 @@ pub fn invalid_enum_value(member: &str) -> InvalidRequestException {
     }
 }
 
+/// Connect's refusal for a parameter whose VALUE it cannot act on, where the plane states that
+/// the value was wrong rather than naming the parameter alone: the modelled
+/// `InvalidRequestException` (HTTP 400) carrying `Invalid parameter value for ` plus the
+/// offending member's name, spelled as the model spells it.
+///
+/// Fixed text plus one variable part — the member, taken from the request's shape position —
+/// and nothing else: neither the rejected value nor the set of values the member admits appears
+/// in it, which is what tells this sentence from the request boundary's own enum report. It is a
+/// DIFFERENT sentence from [`invalid_parameter`], which names a parameter the service cannot act
+/// on at all and travels under the other of this service's modelled 400s; an operation states the
+/// one its own wire carries (the flow-association read states this one for the resource type its
+/// URI names).
+pub fn invalid_parameter_value(member: &str) -> InvalidRequestException {
+    InvalidRequestException {
+        message: Some(format!("Invalid parameter value for {member}")),
+        reason: None,
+    }
+}
+
+/// Connect's refusal for a DATE parameter it cannot read as a date: the modelled
+/// `InvalidRequestException` (HTTP 400) carrying the fixed sentence `Invalid date`.
+///
+/// Entirely fixed text, with no variable part at all: it names neither the member it refused nor
+/// the value the caller sent, and it states no expression the value had to match — which is what
+/// tells it from the request boundary's own pattern report. The hours-of-operation plane reads
+/// the dates its reads are bounded by itself and states this sentence for one it cannot read.
+pub fn invalid_date() -> InvalidRequestException {
+    InvalidRequestException {
+        message: Some(INVALID_DATE_MESSAGE.to_string()),
+        reason: None,
+    }
+}
+
+/// See [`invalid_date`].
+pub const INVALID_DATE_MESSAGE: &str = "Invalid date";
+
 /// Connect's refusal for a value longer than the `@length` maximum the model declares
 /// for its member: `The value for <parameter> must be less than or equal to <maximum>`.
 ///

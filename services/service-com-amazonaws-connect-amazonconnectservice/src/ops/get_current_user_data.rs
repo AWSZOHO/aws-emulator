@@ -5,6 +5,15 @@
 //! asserts NOTHING about `GetCurrentUserData`'s real behaviour. Implement it here — this is
 //! the ONLY file to touch for this operation.
 //!
+//! What this file DOES state is how the operation reads the page size a request asks for: a value
+//! past the ceiling its member's modelled `@range` declares is refused 400 in the sentence the
+//! metric endpoints state for their own paging ceiling
+//! (`crate::state::max_results_above_upper_limit`, which names that modelled limit and never the
+//! value the caller asked for) under the modelled `InvalidParameterException`, and a value below
+//! the modelled minimum keeps the validation envelope, which names the member path and the bound.
+//! The member carries `skip_validation` in `super::types` so the ceiling's sentence is this
+//! operation's to state rather than the request boundary's.
+//!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken". Replace the `Err(..)` in [`GetCurrentUserData::handle`] with real behaviour and
 //! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
@@ -162,7 +171,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
         // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
+        let _ = (ctx, &self.engine);
+
+        // The page size is read HERE, before anything is resolved: the member carries
+        // `skip_validation` in `super::types`, because this endpoint states the metric family's
+        // own sentence for a page size past its ceiling (see this module's header). Both bounds
+        // are the member's own modelled `@range` (`MaxResult100`), so neither limit is written
+        // out here.
+        if let Some(requested) = input.max_results {
+            if requested < crate::state::MAX_RESULT_100_MINIMUM {
+                // Below the minimum this plane states no sentence of its own, so the refusal
+                // stays the one the request boundary states for that bound: the validation
+                // envelope, naming the member path the request carried the value under and the
+                // rule it broke, and quoting nothing the caller sent.
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::constraint_violation(
+                        MAX_RESULTS_MEMBER,
+                        &crate::state::at_least_rule(crate::state::MAX_RESULT_100_MINIMUM),
+                    ),
+                ));
+            }
+            if requested > crate::state::MAX_RESULT_100_MAXIMUM {
+                return Err(GetCurrentUserDataErrorModeled::InvalidParameterException(
+                    crate::state::max_results_above_upper_limit(crate::state::MAX_RESULT_100_MAXIMUM),
+                )
+                .into());
+            }
+        }
+
         // Implement `GetCurrentUserData` here, then delete the SCAFFOLDED marker at the top of
         // this file. Return modeled failures as
         // `Err(GetCurrentUserDataErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
@@ -175,3 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Err(crate::scaffolded::Scaffolded::not_implemented("GetCurrentUserData"))
     }
 }
+
+/// The path the validation envelope names this operation's page-size member by: the member as the
+/// service spells it in that envelope, which is its lowerCamel name.
+const MAX_RESULTS_MEMBER: &str = "maxResults";

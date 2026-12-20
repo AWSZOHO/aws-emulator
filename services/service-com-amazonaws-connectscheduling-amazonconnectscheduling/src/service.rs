@@ -82,13 +82,25 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn can_handle(&self, parts: &http::request::Parts) -> bool {
-        // Claim a request whose resolved route key is this service's signing
-        // name. Edit this for anything the model does not express — a signing
-        // name shared by several services, or access-key-id-based routing.
-        match smithy_server_runtime::resolve_route_key(parts) {
-            Some(key) => key == self.entry.identity().signing_name(),
-            None => false,
-        }
+        // This service signs as `connect` — a signing name it SHARES with Amazon Connect
+        // (`services/service-com-amazonaws-connect-amazonconnectservice`) and with Amazon
+        // Connect Contact Lens, whose endpoints are `connect` and `contact-lens` while this
+        // one's is its own. The router's routing key comes from the SigV4 credential scope
+        // first, so all three resolve to `connect` and matching on the signing name ALONE
+        // makes this service claim every request of the others — which the router answers
+        // `500 AmbiguousService` for any such request its sibling's routing table cannot
+        // name, replacing that sibling's own answer with a fault of the emulator.
+        //
+        // So the claim is narrowed the way every service sharing a signing name narrows it,
+        // through the one rule the shared crate owns: the signing name must match AND the
+        // request must address this service's own modelled URI path space. This model declares
+        // one REST protocol and no RPC one, so it is discriminated by that path space alone.
+        service_common::claims_request(
+            parts,
+            self.entry.identity().signing_name(),
+            crate::ROUTE_PATH_SEGMENTS,
+            None,
+        )
     }
 
     fn override_operation(

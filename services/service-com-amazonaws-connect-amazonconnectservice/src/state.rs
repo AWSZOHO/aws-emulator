@@ -193,7 +193,8 @@ pub use refusals::{
     addressed_instance_not_found, at_least_rule, at_most_rule, constraint_violation,
     contact_flow_not_found, duplicate_contact_flow_name, duplicate_prompt_name,
     element_member_path, enum_value_set_rule, instance_id_is_not_valid, instance_label_refusal,
-    instance_not_found, instance_not_owned, invalid_enum_value, invalid_parameter, invalid_request,
+    instance_not_found, instance_not_owned, invalid_date, invalid_enum_value, invalid_parameter,
+    invalid_parameter_value, invalid_request,
     invalid_next_token, invalid_next_token_request, invalid_request_body, length_at_least_rule,
     mandatory_parameter_values,
     max_results_above_maximum,
@@ -204,6 +205,7 @@ pub use refusals::{
     value_below_minimum, value_below_minimum_length,
     RetiredInstanceSentence,
     INSTANCE_ID_MAX_LENGTH, INSTANCE_ID_NOT_VALID_MESSAGE, INSTANCE_NOT_FOUND_MESSAGE,
+    INVALID_DATE_MESSAGE,
     INVALID_NEXT_TOKEN_MESSAGE, INVALID_REQUEST_BODY_MESSAGE, INVALID_REQUEST_MESSAGE,
     MAX_RESULT_100_MAXIMUM,
     MAX_RESULT_100_MINIMUM, QUEUE_MAX_CONTACTS_MINIMUM, QUEUE_MAX_CONTACTS_PARAMETER,
@@ -213,6 +215,12 @@ pub use refusals::{
     STORAGE_CONFIG_NOT_FOUND_MESSAGE,
 };
 
+/// The dates the hours-of-operation plane reads its date parameters as: one concern of its own,
+/// so its own file, re-exported so a handler reaches it through `crate::state` like everything
+/// else here.
+mod hours_of_operation_dates;
+pub use hours_of_operation_dates::{is_year_month_day, year_month_day_refusal};
+
 /// The rules a metric request's own members are held to — how many dimensions it may aggregate
 /// by, and the filter keys it may name — shared by the real-time and historical metric
 /// endpoints: one concern of its own, so its own file, re-exported so a handler reaches it
@@ -220,10 +228,12 @@ pub use refusals::{
 mod metric_requests;
 pub use metric_requests::{
     current_queue_filter_refusal, duplicate_filter, duplicate_filter_key, filters_refusal,
-    groupings_refusal, groupings_v2_refusal, invalid_filter_list, queue_filter_refusal,
+    groupings_refusal, groupings_v2_refusal, invalid_filter_list, max_results_above_upper_limit,
+    metric_not_valid_for_sorting, queue_and_routing_profile_exclusive, queue_filter_refusal,
     queue_or_routing_profile_required, queue_required, too_many_groupings, too_many_groupings_v2,
     MetricRequestRefusal, FILTERS_V2_MAXIMUM, FILTERS_V2_MINIMUM, GROUPINGS_MAXIMUM,
-    GROUPINGS_V2_MAXIMUM, INVALID_FILTER_LIST_MESSAGE, QUEUE_OR_ROUTING_PROFILE_REQUIRED_MESSAGE,
+    GROUPINGS_V2_MAXIMUM, INVALID_FILTER_LIST_MESSAGE,
+    QUEUE_AND_ROUTING_PROFILE_EXCLUSIVE_MESSAGE, QUEUE_OR_ROUTING_PROFILE_REQUIRED_MESSAGE,
     QUEUE_REQUIRED_MESSAGE, TOO_MANY_GROUPINGS_V2_MESSAGE,
 };
 

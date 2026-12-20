@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#GetEffectiveHoursOfOperationsRequest")]
+// `skip_validation = ["FromDate", "ToDate"]`: this operation reads the two dates its report is
+// bounded by itself, in the one fixed sentence this plane states for a date it cannot read
+// (`crate::state::year_month_day_refusal`), answered under the modelled
+// `InvalidRequestException` this operation declares. A member whose `@pattern` the boundary
+// walk can still see never reaches the handler: the walk refuses it first, with a framework
+// `ValidationException` this operation models nowhere, whose prose quotes both the expression and
+// the rejected date back to the caller. `skip_validation` drops only those two members'
+// constraint traits; `InstanceId` keeps its boundary checks.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#GetEffectiveHoursOfOperationsRequest",
+    skip_validation = ["FromDate", "ToDate"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetEffectiveHoursOfOperationsInput {
     pub instance_id: String,

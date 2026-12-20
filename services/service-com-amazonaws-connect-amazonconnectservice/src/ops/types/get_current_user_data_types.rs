@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#GetCurrentUserDataRequest")]
+// `skip_validation = ["MaxResults"]`: this endpoint states the metric family's own sentence for a
+// page size past the ceiling its member's modelled `@range` declares
+// (`crate::state::max_results_above_upper_limit`), answered under the modelled
+// `InvalidParameterException` this operation declares. A member whose `@range` the boundary walk
+// can still see never reaches the handler: the walk refuses it first, with a framework
+// `ValidationException` this operation models nowhere, whose prose quotes the rejected page size
+// back to the caller. `skip_validation` drops only that member's constraint traits; `InstanceId`,
+// `Filters` and `NextToken` keep their boundary checks.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#GetCurrentUserDataRequest",
+    skip_validation = ["MaxResults"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetCurrentUserDataInput {
     pub instance_id: String,

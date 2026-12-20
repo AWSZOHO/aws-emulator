@@ -5,6 +5,14 @@
 //! asserts NOTHING about `GetEffectiveHoursOfOperations`'s real behaviour. Implement it here — this is
 //! the ONLY file to touch for this operation.
 //!
+//! What this file DOES state is how the operation reads the two dates its report is bounded by:
+//! a value that is not of the form this plane publishes is refused 400 with that plane's own
+//! fixed sentence (`crate::state::year_month_day_refusal`) under the modelled
+//! `InvalidRequestException`, before anything is resolved. Both members carry
+//! `skip_validation` in `super::types` so that refusal is this operation's to state rather than
+//! the request boundary's, whose envelope names an error shape this operation models nowhere and
+//! quotes the rejected date back to the caller.
+//!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken". Replace the `Err(..)` in [`GetEffectiveHoursOfOperations::handle`] with real behaviour and
 //! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
@@ -159,7 +167,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
         // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
+        let _ = (ctx, &self.engine);
+
+        // The dates this read is bounded by are read HERE, before anything else: both carry
+        // `skip_validation` in `super::types`, because this plane answers a date it cannot read
+        // with its own fixed sentence (`crate::state::invalid_date`) under the modelled
+        // `InvalidParameterException`, where the request boundary's walk would instead report the
+        // member path, the expression the value had to match and the value the caller sent. The
+        // form itself is the model's, read once in `crate::state::year_month_day_refusal`, and
+        // `FromDate` is judged before `ToDate` because the request names them in that order.
+        for date in [&input.from_date, &input.to_date] {
+            if let Some(refusal) = crate::state::year_month_day_refusal(date) {
+                return Err(
+                    GetEffectiveHoursOfOperationsErrorModeled::InvalidRequestException(refusal)
+                        .into(),
+                );
+            }
+        }
+
         // Implement `GetEffectiveHoursOfOperations` here, then delete the SCAFFOLDED marker at the top of
         // this file. Return modeled failures as
         // `Err(GetEffectiveHoursOfOperationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.

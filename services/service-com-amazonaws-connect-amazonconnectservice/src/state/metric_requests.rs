@@ -14,8 +14,8 @@
 //!   that endpoint's limit;
 //! * the resources a v1 metric request's filter has to name ([`queue_filter_refusal`],
 //!   [`current_queue_filter_refusal`]) — the queue the historical endpoint narrows by, or the
-//!   queue OR routing profile the real-time endpoint does, each endpoint answering the
-//!   whole-sentence wording it publishes for its own rule; and
+//!   queue OR routing profile (one of the two, never both) the real-time endpoint does, each
+//!   endpoint answering the whole-sentence wording it publishes for its own rule; and
 //! * the filter list a metric request narrows by ([`filters_refusal`]) — a list that names the
 //!   same key twice is refused by NAMING that key, a rule the model states only in prose and one
 //!   the service checks ahead of the list's own modelled bound, so a caller repeating a key is
@@ -114,6 +114,38 @@ pub fn groupings_v2_refusal(groupings: Option<&[String]>) -> Option<InvalidParam
     (groupings.len() > GROUPINGS_V2_MAXIMUM).then(too_many_groupings_v2)
 }
 
+/// Connect's refusal for a metric a report cannot be ORDERED by: the modelled
+/// `InvalidParameterException` (HTTP 400) carrying `The metric name <metric> is not valid for
+/// sorting.`
+///
+/// Fixed text (`The metric name `, ` is not valid for sorting.`) plus one variable part — the
+/// metric the criterion named, taken from the request, because WHICH metric to drop from the
+/// order is the thing the caller has to correct and the request may name only one. The metric is
+/// a member of the set the model's own enum declares, so the sentence quotes a value this service
+/// publishes rather than arbitrary caller input.
+pub fn metric_not_valid_for_sorting(metric: &str) -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(format!("The metric name {metric} is not valid for sorting.")),
+    }
+}
+
+/// Connect's refusal, on the metric endpoints, for a page size past the ceiling its member's
+/// modelled `@range` declares: the modelled `InvalidParameterException` (HTTP 400) carrying
+/// `Requesting maxResults is breaching the upper limit: <maximum>`.
+///
+/// Fixed text whose one variable part is that member's own modelled maximum — the limit the
+/// request broke — and never the value the caller asked for. It is a DIFFERENT sentence from the
+/// one the newer plane's listings state for their own ceiling
+/// ([`super::max_results_above_maximum`]): an endpoint states the sentence its own wire carries,
+/// and the two are not interchangeable.
+pub fn max_results_above_upper_limit(maximum: i32) -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(format!(
+            "Requesting maxResults is breaching the upper limit: {maximum}"
+        )),
+    }
+}
+
 /// Whether a filter list names anything at all: an absent list and an empty one narrow nothing,
 /// so neither of them satisfies a rule that asks for a resource to be named.
 ///
@@ -183,21 +215,48 @@ pub fn queue_or_routing_profile_required() -> InvalidParameterException {
     }
 }
 
-/// How the real-time metric operation judges the resources its request's `Filters` names, or
-/// `None` for a filter that names at least one of them.
+/// Connect's refusal for a real-time metric request whose filter names BOTH of the resource
+/// dimensions that endpoint narrows metrics by: the modelled `InvalidParameterException`
+/// (HTTP 400) carrying [`QUEUE_AND_ROUTING_PROFILE_EXCLUSIVE_MESSAGE`].
+pub fn queue_and_routing_profile_exclusive() -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(QUEUE_AND_ROUTING_PROFILE_EXCLUSIVE_MESSAGE.to_string()),
+    }
+}
+
+/// The `Message` Amazon Connect's REAL-TIME metric endpoint states for a `Filters` naming BOTH
+/// resource dimensions it narrows metrics by.
 ///
-/// That endpoint narrows its metrics by EITHER of two resource dimensions — "Metric data is
+/// Entirely fixed text, with no variable part: it names the two dimensions the request may not
+/// combine and quotes nothing it carried — no queue, no routing profile and no count of either.
+/// The rule is the one that member's own documentation states, read strictly: the report is
+/// narrowed by "the queues or routing profiles", so ONE of the two is the dimension a report is
+/// cut along and a request naming both asks for two.
+pub const QUEUE_AND_ROUTING_PROFILE_EXCLUSIVE_MESSAGE: &str =
+    "You cannot filter by both Queue and Routing Profile.";
+
+/// How the real-time metric operation judges the resources its request's `Filters` names, or
+/// `None` for a filter that names exactly one of them.
+///
+/// That endpoint narrows its metrics by ONE of two resource dimensions — "Metric data is
 /// retrieved only for the resources associated with the queues or routing profiles, and by any
 /// channels included in the filter"
 /// (`smithy_query(query="doc",shape="GetCurrentMetricDataRequest",member="Filters")`) — so a
-/// filter naming a routing profile and no queue is one it can narrow by, and only a filter
-/// naming neither is refused. Lists of other kinds (channels, subtypes, agent statuses) narrow a
-/// scope rather than name one, so none of them satisfies the rule on its own.
+/// filter naming a routing profile and no queue is one it can narrow by, a filter naming NEITHER
+/// has no dimension to narrow along, and a filter naming BOTH asks for two dimensions at once.
+/// Each of those two is refused in the sentence this endpoint publishes for it, and the
+/// combination is reported first, because a request naming both resources named one of them
+/// (so the other rule has nothing to say about it). Lists of other kinds (channels, subtypes,
+/// agent statuses) narrow a scope rather than name one, so none of them satisfies the rule on its
+/// own and none of them makes a request name two dimensions.
 #[must_use]
 pub fn current_queue_filter_refusal(filters: &Filters) -> Option<InvalidParameterException> {
-    (!names_anything(filters.queues.as_ref())
-        && !names_anything(filters.routing_profiles.as_ref()))
-    .then(queue_or_routing_profile_required)
+    let queues = names_anything(filters.queues.as_ref());
+    let routing_profiles = names_anything(filters.routing_profiles.as_ref());
+    if queues && routing_profiles {
+        return Some(queue_and_routing_profile_exclusive());
+    }
+    (!queues && !routing_profiles).then(queue_or_routing_profile_required)
 }
 
 /// The modelled `@length` bounds of `com.amazonaws.connect#FiltersV2List`/// (`smithy_query(query="shape",shape="FiltersV2List")` -> length min 1 max 5), which the
@@ -413,22 +472,28 @@ mod tests {
     }
 
     /// Each v1 endpoint asks its filter for the resource dimensions IT narrows by, and refuses a
-    /// filter naming none of them in its own sentence: the real-time endpoint takes either a
-    /// queue or a routing profile, the historical one takes the queue.
+    /// filter it cannot narrow along in its own sentence: the real-time endpoint takes a queue or
+    /// a routing profile but not both, the historical one takes the queue.
     #[test]
     fn each_endpoint_asks_its_filter_for_the_resources_it_narrows_by() {
         let list = |values: &[&str]| Some(values.iter().map(|value| (*value).to_string()).collect());
-        // (case, the filter, whether the real-time endpoint refuses it, whether the historical
-        // one does). The rows span which resource list the filter names and what else it carries.
-        let rows: [(&str, Filters, bool, bool); 6] = [
-            ("a filter naming nothing at all", Filters::default(), true, true),
+        // (case, the filter, the real-time endpoint's refusal, whether the historical one
+        // refuses it). The rows span which resource list the filter names and what else it
+        // carries.
+        let rows: [(&str, Filters, Option<&str>, bool); 6] = [
+            (
+                "a filter naming nothing at all",
+                Filters::default(),
+                Some(QUEUE_OR_ROUTING_PROFILE_REQUIRED_MESSAGE),
+                true,
+            ),
             (
                 "a filter naming a queue",
                 Filters {
                     queues: list(&["QUEUE-1"]),
                     ..Filters::default()
                 },
-                false,
+                None,
                 false,
             ),
             (
@@ -437,7 +502,7 @@ mod tests {
                     routing_profiles: list(&["PROFILE-1"]),
                     ..Filters::default()
                 },
-                false,
+                None,
                 true,
             ),
             (
@@ -447,7 +512,7 @@ mod tests {
                     routing_profiles: list(&["PROFILE-1"]),
                     ..Filters::default()
                 },
-                false,
+                Some(QUEUE_AND_ROUTING_PROFILE_EXCLUSIVE_MESSAGE),
                 false,
             ),
             (
@@ -456,7 +521,7 @@ mod tests {
                     channels: list(&["CHAT"]),
                     ..Filters::default()
                 },
-                true,
+                Some(QUEUE_OR_ROUTING_PROFILE_REQUIRED_MESSAGE),
                 true,
             ),
             (
@@ -466,27 +531,21 @@ mod tests {
                     routing_profiles: Some(Vec::new()),
                     ..Filters::default()
                 },
-                true,
+                Some(QUEUE_OR_ROUTING_PROFILE_REQUIRED_MESSAGE),
                 true,
             ),
         ];
 
-        for (case, filters, real_time_refused, historical_refused) in rows {
+        for (case, filters, real_time_sentence, historical_refused) in rows {
             let real_time = current_queue_filter_refusal(&filters);
             assert_eq!(
-                real_time.is_some(),
-                real_time_refused,
-                "case {case:?} on the real-time endpoint: expected refused={real_time_refused}, \
-                 got {real_time:?}"
+                real_time
+                    .as_ref()
+                    .and_then(|refusal| refusal.message.as_deref()),
+                real_time_sentence,
+                "case {case:?} on the real-time endpoint: expected {real_time_sentence:?}, got \
+                 {real_time:?}"
             );
-            if real_time_refused {
-                let message = real_time.and_then(|refusal| refusal.message);
-                assert_eq!(
-                    message.as_deref(),
-                    Some(QUEUE_OR_ROUTING_PROFILE_REQUIRED_MESSAGE),
-                    "case {case:?} on the real-time endpoint: got {message:?}"
-                );
-            }
 
             let historical = queue_filter_refusal(&filters);
             assert_eq!(

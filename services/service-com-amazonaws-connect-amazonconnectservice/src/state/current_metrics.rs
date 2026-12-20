@@ -174,24 +174,24 @@ fn current_metric_refusal(metric: &CurrentMetric) -> Option<InvalidParameterExce
 /// can report them in.
 ///
 /// One rule, from the member's own documentation: "Sorting on SLOTS_ACTIVE and SLOTS_AVAILABLE is
-/// not supported", so a criterion naming one of those metrics
-/// ([`UNSORTABLE_CURRENT_METRICS`]) is the parameter the caller has to correct. The rejected
-/// metric is not quoted back: the sentence names the member
-/// ([`super::invalid_parameter`]), as every refusal of a parameter this service cannot act on
-/// does.
+/// not supported", so a criterion naming one of those metrics ([`UNSORTABLE_CURRENT_METRICS`]) is
+/// the parameter the caller has to correct, stated in the sentence this endpoint words PER METRIC
+/// ([`super::metric_not_valid_for_sorting`]): it names the metric the criterion asked to order by
+/// — the one thing the caller has to drop, and a value of the model's own enum — and nothing else
+/// the request carried.
 #[must_use]
 pub fn sort_criteria_refusal(
     criteria: Option<&[CurrentMetricSortCriteria]>,
 ) -> Option<InvalidParameterException> {
     criteria?
         .iter()
-        .any(|criterion| {
+        .find_map(|criterion| {
             criterion
                 .sort_by_metric
                 .as_deref()
-                .is_some_and(|metric| UNSORTABLE_CURRENT_METRICS.contains(&metric))
+                .filter(|metric| UNSORTABLE_CURRENT_METRICS.contains(metric))
         })
-        .then(|| super::invalid_parameter(SORT_CRITERIA_PARAMETER))
+        .map(super::metric_not_valid_for_sorting)
 }
 
 /// What one real-time metric request asks the report for: the scope it narrows to, the dimensions

@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#GetFlowAssociationRequest")]
+// `skip_validation = ["ResourceType"]`: this operation reads the resource type its URI names
+// itself, in the sentence this service states for a parameter value it cannot act on
+// (`crate::state::invalid_parameter_value`), answered under the modelled
+// `InvalidRequestException` this operation declares. A member whose enum the boundary walk can
+// still see never reaches the handler: the walk refuses it first, with a framework
+// `ValidationException` this operation models nowhere, whose prose quotes the rejected label and
+// the whole permitted set back to the caller. `skip_validation` drops only that member's
+// constraint traits; `InstanceId` and `ResourceId` keep their boundary checks.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#GetFlowAssociationRequest",
+    skip_validation = ["ResourceType"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetFlowAssociationInput {
     pub instance_id: String,

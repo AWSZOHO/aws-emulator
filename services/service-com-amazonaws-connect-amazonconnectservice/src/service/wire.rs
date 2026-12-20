@@ -24,7 +24,10 @@
 //!   [`VALIDATION_SHAPE`], which this model declares for no operation, and named in that layer's
 //!   own form: the shape name, a `:`, and the locator of the namespace that declares it. A
 //!   modelled error one of this service's HANDLERS answers names its shape bare, so only the
-//!   validation shape is qualified.
+//!   validation shape is qualified. Where that plane's own recordings carry a refused REQUEST
+//!   VALUE under one of the operation's modelled errors instead
+//!   ([`MODELLED_VALIDATION_ERROR_OPERATIONS`]), the service's refusal seam states that shape and
+//!   no locator reaches it.
 //! * THE BODY REJECTION — the operations named by [`GATEWAY_READ_BODY_MEMBERS`], whose request
 //!   body that gateway reads. A violation naming a member the model binds to the request BODY is
 //!   the body the gateway in front of the operation could not read against the model, whatever the
@@ -61,12 +64,61 @@ use smithy_server_runtime::{ErasedOperation, Service};
 /// key, whose wire facts this module states.
 ///
 /// Read off the recorded refusals of this service: each of these answers `$.message`, while the
-/// contact and metric operations beside them answer `$.Message`. An operation not named here
+/// contact and metric operations beside them answer `$.Message` — the whole data-table VALUE plane
+/// and the test-case listing, whose recorded constraint refusals carry their text under that key
+/// even where the shape they name is one of this model's own (see
+/// [`MODELLED_VALIDATION_ERROR_OPERATIONS`]). An operation not named here
 /// keeps the member its error shape's model declares and the shape the framework named, so
 /// adding an operation to this service changes nothing about how it answers until its own
 /// recordings say it belongs here.
-pub const LOWERCASE_DETAIL_OPERATIONS: &[&str] =
-    &["EvaluateDataTableValues", "ListTestCaseExecutions"];
+pub const LOWERCASE_DETAIL_OPERATIONS: &[&str] = &[
+    "BatchCreateDataTableValue",
+    "BatchDeleteDataTableValue",
+    "BatchDescribeDataTableValue",
+    "BatchUpdateDataTableValue",
+    "EvaluateDataTableValues",
+    "ListDataTableValues",
+    "ListTestCaseExecutions",
+];
+
+/// The operations whose REQUEST-VALIDATION refusals the recorded wire carries under one of their
+/// OWN modelled errors rather than under the validation layer's shape, and the shape they carry it
+/// under ([`MODELLED_VALIDATION_SHAPE`]).
+///
+/// The data-table VALUE plane: its recorded refusals of a value past an attribute name's bound, of
+/// a page size past its range and of an empty value list each carry the validation envelope — the
+/// member path and the rule it broke — under that modelled error, which is the same error the
+/// evaluation beside them is recorded stating the same envelope under
+/// (`crate::ops::evaluate_data_table_values`), so the plane states it in one voice. Listing the
+/// batch DELETE states that same wording for the one plane rather than a second voice for it.
+///
+/// An operation NOT listed here keeps the shape the layer that refused it named: the validation
+/// layer's own, which the recorded refusals of the test-case listing carry instead.
+pub const MODELLED_VALIDATION_ERROR_OPERATIONS: &[&str] = &[
+    "BatchCreateDataTableValue",
+    "BatchDeleteDataTableValue",
+    "BatchDescribeDataTableValue",
+    "BatchUpdateDataTableValue",
+    "ListDataTableValues",
+];
+
+/// The modelled error the operations above state a request-validation refusal under: the one this
+/// service words an invalid REQUEST with, which every one of them declares.
+pub const MODELLED_VALIDATION_SHAPE: &str = "InvalidRequestException";
+
+/// The modelled error shape the operation BEING SERVED states a request-validation refusal under,
+/// or `None` for an operation that keeps the shape the layer that refused it named.
+///
+/// For the refusal seam, which the framework hands no request: the operation comes from the scope
+/// [`LAYER`] opens, exactly as [`gateway_read_every_member`] reads it, so no shape is stated for
+/// an operation this module says nothing about.
+#[must_use]
+pub fn modelled_validation_error() -> Option<&'static str> {
+    let operation = service_common::restated_refusal::served_operation()?;
+    MODELLED_VALIDATION_ERROR_OPERATIONS
+        .contains(&operation.as_str())
+        .then_some(MODELLED_VALIDATION_SHAPE)
+}
 
 /// The operations whose request BODY the gateway in FRONT of them reads, each with the input
 /// schema this service's model generated for it.
@@ -237,6 +289,7 @@ pub fn claims(svc: &dyn Service, req: &RtRequest) -> bool {
 /// failure text travels in, or the shape the gateway in front of it names.
 fn served_through_this_layer(operation: &str) -> bool {
     LOWERCASE_DETAIL_OPERATIONS.contains(&operation)
+        || MODELLED_VALIDATION_ERROR_OPERATIONS.contains(&operation)
         || GATEWAY_READ_BODY_MEMBERS
             .iter()
             .any(|(named, _)| *named == operation)
