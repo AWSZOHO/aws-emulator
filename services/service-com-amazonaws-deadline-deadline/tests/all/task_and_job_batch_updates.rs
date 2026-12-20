@@ -26,7 +26,15 @@
 //!   that path is the modeled 404 naming that level and nothing is written;
 //! * `BatchUpdateJob` is the batch version of `UpdateJob`: the values its items carry are
 //!   persisted, and the job is worked through the update it was given — it reports
-//!   `UPDATE_SUCCEEDED` once the service has applied it, with `updatedAt`/`updatedBy` set.
+//!   `UPDATE_SUCCEEDED` once the service has applied it, with `updatedAt`/`updatedBy` set;
+//! * an item of a batch update the service cannot apply is reported as one entry of `errors`
+//!   addressed at that item's own resource, under the modeled error code of the refusal it
+//!   earned and spelling the sentence the single-resource operation answers the same update
+//!   with, while the items of the same request the service can apply are applied and the call
+//!   still answers 200;
+//! * `clientToken` is `@idempotencyToken` and what a retry must not apply twice is each
+//!   item's own update, so a retried batch applies nothing again to a job it already updated
+//!   and applies the items it names for the first time.
 //!
 //! The harness (`Emulator`) and the fleet helper are the ones the other suites drive the
 //! service with, so these tests go through routing, deserialization, constraint validation,
@@ -291,11 +299,41 @@ impl Fixture {
 
     /// `PATCH /2023-10-12/batch-update-job` with the items the request carries.
     async fn batch_update_job(&self, jobs: Value) -> (u16, Value) {
+        self.batch_update_job_with_token(jobs, None).await
+    }
+
+    /// [`Fixture::batch_update_job`] under `client_token`, the modeled
+    /// `@idempotencyToken` the server recognizes a retry of the same request by.
+    async fn batch_update_job_with_token(
+        &self,
+        jobs: Value,
+        client_token: Option<&str>,
+    ) -> (u16, Value) {
         self.emulator
             .call(
                 "PATCH",
                 "/2023-10-12/batch-update-job",
                 Some(json!({"jobs": jobs})),
+                client_token,
+            )
+            .await
+    }
+
+    /// `PATCH /2023-10-12/farms/{farmId}/queues/{queueId}/jobs/{jobId}` — the single-job
+    /// `UpdateJob` an item of `BatchUpdateJob` is the batch version of, addressed at an
+    /// arbitrary path so a level the store does not hold can be named too.
+    async fn update_job_at(
+        &self,
+        farm_id: &str,
+        queue_id: &str,
+        job_id: &str,
+        patch: Value,
+    ) -> (u16, Value) {
+        self.emulator
+            .call(
+                "PATCH",
+                &format!("/2023-10-12/farms/{farm_id}/queues/{queue_id}/jobs/{job_id}"),
+                Some(patch),
                 None,
             )
             .await
@@ -317,6 +355,17 @@ fn errors_of(case: &str, body: &Value) -> Vec<Value> {
         .as_array()
         .unwrap_or_else(|| panic!("case {case:?}: expected an errors list in {body}"))
         .clone()
+}
+
+/// One item of a batch update of jobs: the job's path plus the members `patch` carries.
+fn job_item(farm_id: &str, queue_id: &str, job_id: &str, patch: &Value) -> Value {
+    let mut item = json!({"farmId": farm_id, "queueId": queue_id, "jobId": job_id});
+    if let (Some(item), Some(patch)) = (item.as_object_mut(), patch.as_object()) {
+        for (member, value) in patch {
+            item.insert(member.clone(), value.clone());
+        }
+    }
+    item
 }
 
 #[tokio::test]
@@ -1032,6 +1081,296 @@ async fn update_task_of_a_held_step_moves_the_addressed_task_alone() {
             retried, task,
             "case {case:?}: expected the repeated update to write nothing, got {retried} \
              against {task}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_batch_item_it_cannot_apply_is_reported_as_the_refusal_the_single_job_update_answers() {
+    let fixture = Fixture::new("Batch refusal farm").await;
+
+    // The job every refused item of a real path is addressed at, and the values it stands at
+    // before any of them: a refused item writes nothing, so this is what it still stands at
+    // once they have all been refused.
+    let subject_id = fixture.job("the refused subject", 1, 30).await;
+    fixture.step_id("the refused subject", &subject_id).await;
+
+    // A job whose life has ended, which is what refuses every later update of it. Archived
+    // through the single-job operation, the only one that carries `lifecycleStatus`'s one
+    // value.
+    let archived_id = fixture.job("the archived subject", 1, 30).await;
+    fixture.step_id("the archived subject", &archived_id).await;
+    let (status, body) = fixture
+        .update_job_at(
+            &fixture.farm_id,
+            &fixture.queue_id,
+            &archived_id,
+            json!({"lifecycleStatus": "ARCHIVED"}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "archiving the subject: expected 200, got {status} with {body}"
+    );
+
+    // The rule generalises over WHY one item cannot be applied, so the rows are the refusal
+    // classes an update of a job earns: each level of the job's path the store does not hold,
+    // a value the request carries that does not hold together whatever the store holds, and a
+    // job whose life has ended. The last two name a job this store DOES hold, so a row also
+    // says that a refused item is refused on its own merits and not on its path.
+    let cases: Vec<(&str, String, String, String, Value, &str, u16)> = vec![
+        (
+            "a farm the store does not hold",
+            absent_id("farm", "000000000000000000000000000000a1"),
+            fixture.queue_id.clone(),
+            subject_id.clone(),
+            json!({"priority": 7}),
+            "ResourceNotFoundException",
+            404,
+        ),
+        (
+            "a queue the store does not hold",
+            fixture.farm_id.clone(),
+            absent_id("queue", "000000000000000000000000000000a2"),
+            subject_id.clone(),
+            json!({"priority": 7}),
+            "ResourceNotFoundException",
+            404,
+        ),
+        (
+            "a job the store does not hold",
+            fixture.farm_id.clone(),
+            fixture.queue_id.clone(),
+            absent_id("job", "000000000000000000000000000000a3"),
+            json!({"priority": 7}),
+            "ResourceNotFoundException",
+            404,
+        ),
+        (
+            "a maxWorkerCount of zero",
+            fixture.farm_id.clone(),
+            fixture.queue_id.clone(),
+            subject_id.clone(),
+            json!({"maxWorkerCount": 0}),
+            "ValidationException",
+            400,
+        ),
+        (
+            "a job whose life has ended",
+            fixture.farm_id.clone(),
+            fixture.queue_id.clone(),
+            archived_id.clone(),
+            json!({"priority": 7}),
+            "ConflictException",
+            409,
+        ),
+    ];
+
+    for (case, farm_id, queue_id, job_id, patch, code, refusal_status) in &cases {
+        // Every row's request also carries an item the service CAN apply, so the row says
+        // what the refusal did to the rest of the batch as well.
+        let applied_id = fixture.job(case, 1, 30).await;
+        fixture.step_id(case, &applied_id).await;
+
+        let (status, body) = fixture
+            .batch_update_job(json!([
+                job_item(
+                    &fixture.farm_id,
+                    &fixture.queue_id,
+                    &applied_id,
+                    &json!({"priority": 61}),
+                ),
+                job_item(farm_id, queue_id, job_id, patch),
+            ]))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected BatchUpdateJob to answer 200, got {status} with {body}"
+        );
+
+        // One entry per item it could not apply, addressed at that item's own resource and
+        // carrying the modeled code of the refusal it earned.
+        let errors = errors_of(case, &body);
+        assert_eq!(
+            errors.len(),
+            1,
+            "case {case:?}: expected one entry for the one item it could not apply, got \
+             {errors:?}"
+        );
+        let entry = &errors[0];
+        assert_eq!(
+            (
+                string_at(entry, "farmId"),
+                string_at(entry, "queueId"),
+                string_at(entry, "jobId"),
+            ),
+            (farm_id.clone(), queue_id.clone(), job_id.clone()),
+            "case {case:?}: expected the entry to name the item's own resource, got {entry}"
+        );
+        assert_eq!(
+            string_at(entry, "code"),
+            *code,
+            "case {case:?}: expected the modeled code of the refusal, got {entry}"
+        );
+
+        // "This is a batch version of the UpdateJob API", so the entry spells the very
+        // refusal the single-job operation answers the same update with: the same error and
+        // the same sentence, under that operation's own status.
+        let (status, refusal) = fixture
+            .update_job_at(farm_id, queue_id, job_id, patch.clone())
+            .await;
+        assert_eq!(
+            status, *refusal_status,
+            "case {case:?}: expected UpdateJob to answer {refusal_status}, got {status} with \
+             {refusal}"
+        );
+        assert_eq!(
+            error_code(&refusal),
+            *code,
+            "case {case:?}: expected UpdateJob to answer the same error, got {refusal}"
+        );
+        assert_eq!(
+            string_at(entry, "message"),
+            string_at(&refusal, "message"),
+            "case {case:?}: expected the entry to spell the single-job refusal, got {entry} \
+             against {refusal}"
+        );
+
+        // The items of the same request the service could apply are applied all the same.
+        let applied = fixture
+            .job_until(case, &applied_id, "UPDATE_SUCCEEDED", |job| {
+                job.get("lifecycleStatus").and_then(Value::as_str) == Some("UPDATE_SUCCEEDED")
+            })
+            .await;
+        assert_eq!(
+            applied.get("priority").and_then(Value::as_i64),
+            Some(61),
+            "case {case:?}: expected the item it could apply to be applied, got {applied}"
+        );
+        assert_stamped(case, "the job the batch could apply", &applied);
+    }
+
+    // Nothing of a refused item is applied: the job the refusals named stands exactly where
+    // the create left it, and the archived one is still at the end of its life.
+    let subject = fixture.read_job("the refused subject", &subject_id).await;
+    assert_eq!(
+        subject.get("priority").and_then(Value::as_i64),
+        Some(30),
+        "expected the refused items to have changed nothing, got {subject}"
+    );
+    assert!(
+        subject.get("updatedBy").is_none(),
+        "expected the refused items to record no update, got {subject}"
+    );
+    let archived = fixture.read_job("the archived subject", &archived_id).await;
+    assert_eq!(
+        (
+            archived.get("lifecycleStatus").and_then(Value::as_str),
+            archived.get("priority").and_then(Value::as_i64),
+        ),
+        (Some("ARCHIVED"), Some(30)),
+        "expected the archived job to keep what archiving left it, got {archived}"
+    );
+}
+
+#[tokio::test]
+async fn one_client_token_applies_a_batch_item_once() {
+    let fixture = Fixture::new("Retried batch farm").await;
+
+    // The rows differ along what the retry carries under the token the first call spent: the
+    // very same item, and an item asking for something else. Either way the token names the
+    // update that call already made, so the retry applies nothing to the job it named.
+    let cases: Vec<(&str, Value)> = vec![
+        ("the same item again", json!({"priority": 61})),
+        (
+            "another change under the spent token",
+            json!({"priority": 12, "name": "Renamed by the retry"}),
+        ),
+    ];
+
+    for (case, retry) in &cases {
+        let job_id = fixture.job(case, 1, 30).await;
+        fixture.step_id(case, &job_id).await;
+        let token = format!("retried-batch-{case}");
+
+        let (status, body) = fixture
+            .batch_update_job_with_token(
+                json!([job_item(
+                    &fixture.farm_id,
+                    &fixture.queue_id,
+                    &job_id,
+                    &json!({"priority": 61}),
+                )]),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected BatchUpdateJob to answer 200, got {status} with {body}"
+        );
+        assert!(
+            errors_of(case, &body).is_empty(),
+            "case {case:?}: expected nothing reported for an item it applied, got {body}"
+        );
+        let applied = fixture
+            .job_until(case, &job_id, "UPDATE_SUCCEEDED", |job| {
+                job.get("lifecycleStatus").and_then(Value::as_str) == Some("UPDATE_SUCCEEDED")
+            })
+            .await;
+
+        // A job the retried request names for the FIRST time is applied: the token is what
+        // the server recognizes a retry by, and what a retry must not apply twice is each
+        // item's own update.
+        let fresh_id = fixture.job(&format!("{case} fresh"), 1, 30).await;
+        fixture.step_id(case, &fresh_id).await;
+        let (status, body) = fixture
+            .batch_update_job_with_token(
+                json!([
+                    job_item(&fixture.farm_id, &fixture.queue_id, &job_id, retry),
+                    job_item(
+                        &fixture.farm_id,
+                        &fixture.queue_id,
+                        &fresh_id,
+                        &json!({"priority": 61}),
+                    ),
+                ]),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the retry to answer 200, got {status} with {body}"
+        );
+        assert!(
+            errors_of(case, &body).is_empty(),
+            "case {case:?}: expected a retry to report no failure, got {body}"
+        );
+
+        let retried = fixture.read_job(case, &job_id).await;
+        assert_eq!(
+            (
+                retried.get("priority").cloned(),
+                retried.get("name").cloned(),
+                retried.get("updatedAt").cloned(),
+            ),
+            (
+                applied.get("priority").cloned(),
+                applied.get("name").cloned(),
+                applied.get("updatedAt").cloned(),
+            ),
+            "case {case:?}: expected the retry to write nothing, got {retried} against \
+             {applied}"
+        );
+        let fresh = fixture
+            .job_until(case, &fresh_id, "UPDATE_SUCCEEDED", |job| {
+                job.get("lifecycleStatus").and_then(Value::as_str) == Some("UPDATE_SUCCEEDED")
+            })
+            .await;
+        assert_eq!(
+            fresh.get("priority").and_then(Value::as_i64),
+            Some(61),
+            "case {case:?}: expected the item the token had not been spent for to be applied, \
+             got {fresh}"
         );
     }
 }
