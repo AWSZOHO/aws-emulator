@@ -13,12 +13,21 @@
 //! `GetCredits` reports and the fact the credit-application pass decides
 //! participation by.
 //!
+//! The pair is ONE fact, so the rule holds in BOTH directions: an operation
+//! that moves the credit's status on its own record leaves the stored
+//! `credit/{creditId}/status` key reporting that same status, so the two reads
+//! of the fact — `GetCredits` and `GetBillingPreferences` — never answer a
+//! caller the opposite of each other. `SplitCredit`, which "cancels the original
+//! credit", is such an operation.
+//!
 //! The rows span what the rule generalises over: both values a
 //! `PreferenceValue` has, the status the credit already recorded (none, either
 //! value), the spelling of the id the key names the credit with, which credit of
-//! the store the key names, which option of the credit the key carries, and
-//! whether the bill the credit could pay was recorded before or after the
-//! preference was set.
+//! the store the key names, which option of the credit the key carries, whether
+//! the bill the credit could pay was recorded before or after the preference was
+//! set, and — for the write that comes the other way — the status stored before
+//! the split, the spelling of the id on each side of it, and how many portions
+//! the split divides the balance into.
 
 use std::time::SystemTime;
 
@@ -343,4 +352,218 @@ async fn re_enabling_a_credit_applies_it_to_the_bills_already_recorded() {
         Some(billing_state::amount(0).as_str()),
         "case {case:?}: expected the application to consume the balance it drew on, got {named}"
     );
+}
+
+/// A sharing option of the named credit — a key of the same feature that names
+/// no attribute of the credit, so no ledger write may move it.
+const SHARING_SLOT: &str = "credit/7/sharing";
+
+/// The `status` key of the credit no split below names.
+const OTHER_STATUS_SLOT: &str = "credit/8/status";
+
+/// `SplitCredit` of the credit `credit_id`, one portion per amount.
+async fn split(
+    router: &MultiServiceRouter,
+    credit_id: &str,
+    amounts: &[&str],
+    dry_run: bool,
+) -> (u16, Value) {
+    let portions: Vec<Value> = amounts
+        .iter()
+        .map(|amount| json!({ "amount": amount }))
+        .collect();
+    call(
+        router,
+        "SplitCredit",
+        &json!({ "creditId": credit_id, "portions": portions, "dryRun": dry_run }),
+    )
+    .await
+}
+
+/// Set one key, asserting the update was taken.
+async fn set_key(router: &MultiServiceRouter, case: &str, key: &str, value: &str) {
+    let (status, body) = update(router, &[(key, value)]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the update setting {key} to answer 200, got {status} with {body}"
+    );
+}
+
+/// The `creditId`s a `SplitCredit` answer reports.
+fn child_ids(body: &Value) -> Vec<String> {
+    body["childCredits"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|child| child["creditId"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// One row of the cancellation table: the case, the status the credit's stored
+/// `status` key holds when the split runs, the key the request set it with, the
+/// id the split names the credit with, and the portions it divides the balance
+/// into.
+type CancellationCase = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+
+/// `SplitCredit` "cancels the original credit", and the cancellation reaches
+/// BOTH faces of that one fact: the credit's own `creditStatus` and the stored
+/// `credit/{creditId}/status` preference of that credit, which
+/// `GetBillingPreferences` reports. Every other stored key is left alone, and
+/// the credits the split mints keep the status the original recorded.
+#[tokio::test]
+async fn a_split_cancels_the_original_on_both_faces_of_its_status() {
+    // The available balance of the credit each row splits: "the portions must
+    // add up to exactly the available balance", and "each portion must be at
+    // least 100.00 in the currency of the credit" (the modeled
+    // `SplitPortion$amount`), so every row's portions sum to 400.00.
+    let balance_minor = units(400);
+    let rows: Vec<CancellationCase> = vec![
+        (
+            "a participating credit, split into two equal portions",
+            "ENABLED",
+            STATUS_SLOT,
+            NAMED_CREDIT,
+            &["200.00", "200.00"],
+        ),
+        (
+            "a credit already out of the billing runs",
+            "DISABLED",
+            STATUS_SLOT,
+            NAMED_CREDIT,
+            &["200.00", "200.00"],
+        ),
+        (
+            "the status key set with a padded spelling of the credit's id",
+            "ENABLED",
+            "credit/0000007/status",
+            NAMED_CREDIT,
+            &["200.00", "200.00"],
+        ),
+        (
+            "the split naming the credit with a padded id",
+            "ENABLED",
+            STATUS_SLOT,
+            "00007",
+            &["200.00", "200.00"],
+        ),
+        (
+            "four portions",
+            "ENABLED",
+            STATUS_SLOT,
+            NAMED_CREDIT,
+            &["100.00", "100.00", "100.00", "100.00"],
+        ),
+        (
+            "two unequal portions",
+            "ENABLED",
+            STATUS_SLOT,
+            NAMED_CREDIT,
+            &["100.00", "300.00"],
+        ),
+    ];
+    for (case, stored_status, key, split_id, portions) in rows {
+        let (router, engine) = standalone_emulator_with_engine();
+        seed(
+            &engine,
+            vec![
+                a_credit(NAMED_CREDIT, balance_minor),
+                a_credit(OTHER_CREDIT, balance_minor),
+            ],
+        );
+        set_key(&router, case, key, stored_status).await;
+        set_key(&router, case, SHARING_SLOT, "ENABLED").await;
+        set_key(&router, case, OTHER_STATUS_SLOT, "ENABLED").await;
+
+        let (status, body) = split(&router, split_id, portions, false).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected SplitCredit to answer 200, got {status} with {body}"
+        );
+
+        let named = reported_credit(&router, case, NAMED_CREDIT).await;
+        assert_eq!(
+            named["creditStatus"].as_str(),
+            Some("DISABLED"),
+            "case {case:?}: expected GetCredits to report the split credit as cancelled, got \
+             {named}"
+        );
+        assert_eq!(
+            preferences(&router, case).await,
+            vec![
+                (SHARING_SLOT.to_string(), "ENABLED".to_string()),
+                (STATUS_SLOT.to_string(), "DISABLED".to_string()),
+                (OTHER_STATUS_SLOT.to_string(), "ENABLED".to_string()),
+            ],
+            "case {case:?}: expected the cancelled credit's status key to report the status the \
+             split wrote and every other key to be left alone"
+        );
+
+        let children = child_ids(&body);
+        assert_eq!(
+            children.len(),
+            portions.len(),
+            "case {case:?}: expected one new credit per portion, got {body}"
+        );
+        for child in children {
+            let reported = reported_credit(&router, case, &child).await;
+            assert_eq!(
+                reported["creditStatus"].as_str(),
+                Some(stored_status),
+                "case {case:?}: expected the new credit {child} to participate in billing runs as \
+                 the original did ({stored_status}), got {reported}"
+            );
+        }
+    }
+}
+
+/// The carry only moves a key the store already holds: a credit nobody has set a
+/// preference for gains no entry from the split that cancels it, and a `dryRun`,
+/// which changes nothing, leaves both faces exactly as they stood.
+#[tokio::test]
+async fn a_split_adds_no_preference_key_and_a_dry_run_moves_neither_face() {
+    // The case, whether the split is a dry run, and the status the named credit
+    // then reports.
+    let rows: Vec<(&str, bool, Option<&str>)> = vec![
+        ("a split of a credit no preference names", false, Some("DISABLED")),
+        ("a dry run of that same split", true, None),
+    ];
+    for (case, dry_run, expected_status) in rows {
+        let (router, engine) = standalone_emulator_with_engine();
+        seed(
+            &engine,
+            vec![
+                a_credit(NAMED_CREDIT, units(400)),
+                a_credit(OTHER_CREDIT, units(400)),
+            ],
+        );
+        // Only the OTHER credit's status key is stored, so the feature reports
+        // one entry whatever the split does.
+        set_key(&router, case, OTHER_STATUS_SLOT, "ENABLED").await;
+
+        let (status, body) = split(&router, NAMED_CREDIT, &["200.00", "200.00"], dry_run).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected SplitCredit to answer 200, got {status} with {body}"
+        );
+
+        let named = reported_credit(&router, case, NAMED_CREDIT).await;
+        assert_eq!(
+            named["creditStatus"].as_str(),
+            expected_status,
+            "case {case:?}: expected GetCredits to report {expected_status:?} for the credit, got \
+             {named}"
+        );
+        assert_eq!(
+            preferences(&router, case).await,
+            vec![(OTHER_STATUS_SLOT.to_string(), "ENABLED".to_string())],
+            "case {case:?}: expected the feature to report only the key that was set"
+        );
+    }
 }

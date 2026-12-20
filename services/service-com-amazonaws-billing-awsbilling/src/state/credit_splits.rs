@@ -13,7 +13,11 @@
 //! the credit being split, and leaves the original cancelled — recording
 //! [`super::CREDIT_STATUS_DISABLED`], the status of a credit that participates
 //! in no billing run, so the credit-application pass applies it to no further
-//! charge. What it reserved for a bill that isn't finalized "still applies to
+//! charge. That status is one fact with two faces — the credit's own record and
+//! the `credit/{creditId}/status` preference stored for it — so the
+//! cancellation is written through
+//! [`ComAmazonawsBillingAwsbillingState::set_credit_status`], which reaches
+//! both. What it reserved for a bill that isn't finalized "still applies to
 //! that bill", so that one application is still finalized by the pass when the
 //! bill is (see the `credit_application` module).
 //!
@@ -385,7 +389,10 @@ impl ComAmazonawsBillingAwsbillingState {
     /// configuration.
     ///
     /// The original credit is left cancelled: it records
-    /// [`CREDIT_STATUS_DISABLED`], and its unused balance is exactly the amount
+    /// [`CREDIT_STATUS_DISABLED`] — on its own record and on the
+    /// `credit/{creditId}/status` preference stored for it, the other face of
+    /// that same fact ([`ComAmazonawsBillingAwsbillingState::set_credit_status`])
+    /// — and its unused balance is exactly the amount
     /// that was reserved for a bill that isn't finalized, which "stays on the
     /// original credit and still applies to that bill". It therefore has no
     /// available balance left, so no later split or transfer of it is possible.
@@ -483,13 +490,18 @@ impl ComAmazonawsBillingAwsbillingState {
             if reserved_minor == 0 && stored.exhaust_date.is_none() {
                 stored.exhaust_date = Some(at);
             }
-            // "Cancels the original credit": a cancelled credit participates in
-            // no billing run, so the credit-application pass applies it to no
-            // further charge — and still finalizes the application of the
-            // reserved amount that "still applies to that bill" once the bill
-            // is finalized.
-            stored.credit_status = Some(CREDIT_STATUS_DISABLED.to_string());
         }
+        // "Cancels the original credit": a cancelled credit participates in no
+        // billing run, so the credit-application pass applies it to no further
+        // charge — and still finalizes the application of the reserved amount
+        // that "still applies to that bill" once the bill is finalized.
+        //
+        // The status goes through the store's own status writer, which carries
+        // it to the `credit/{creditId}/status` preference stored for this
+        // credit too: that key and this field are two faces of ONE fact, so a
+        // cancellation that reached only the ledger record would leave the
+        // preference surface reporting the credit as it stood before the split.
+        self.set_credit_status(&parent_key, CREDIT_STATUS_DISABLED);
         self.credit_split_lineage.insert(
             parent_key,
             CreditSplitLineage {

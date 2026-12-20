@@ -1700,6 +1700,10 @@ impl ComAmazonawsBillingAwsbillingState {
     /// so a key reaches the credit however it spelled that id. A key naming a
     /// credit this store does not hold writes nothing — the preference writers
     /// refuse such a key before they get here.
+    ///
+    /// A pair this carry keeps in step has to be kept in step from the other
+    /// side too: [`Self::set_credit_status`] is this carry run the other way,
+    /// for the ledger writers that move the credit's status themselves.
     fn apply_preference_to_named_resource(&mut self, feature: &str, key: &str, value: &str) {
         if feature != CREDIT_PREFERENCE_OPTIONS_FEATURE {
             return;
@@ -1720,6 +1724,43 @@ impl ComAmazonawsBillingAwsbillingState {
         };
         if let Some(credit) = self.credits.get_mut(&stored_id) {
             credit.credit_status = Some(value.to_string());
+        }
+    }
+
+    /// Write `status` as the `credit_status` of the credit this ledger holds
+    /// under `stored_credit_id`, and carry it to the stored
+    /// `credit/{creditId}/status` preference of that same credit.
+    ///
+    /// This is the carry [`Self::apply_preference_to_named_resource`] performs,
+    /// run the other way. The preference key and the attribute it names are two
+    /// faces of ONE fact, so a writer that moves the attribute on the resource's
+    /// own record has to leave the stored key reporting that same value — or the
+    /// two reads of the fact, `GetCredits` and `GetBillingPreferences`, answer a
+    /// caller the opposite of each other. Every write of a credit's status that
+    /// does NOT come from the preference surface therefore goes through here.
+    ///
+    /// Only a key the store ALREADY holds is moved: a feature reports the keys
+    /// that have been set ([`Self::preference_entries`]), so a credit nobody has
+    /// set a preference for gains no entry from a ledger write. The key is the
+    /// slot the credit's id is stored under ([`preference_slot_key`]), so the
+    /// carry reaches it however the request that set it spelled that id, and
+    /// whichever spelling the ledger holds the credit under.
+    ///
+    /// Nothing is written when this store holds no credit under that id.
+    pub fn set_credit_status(&mut self, stored_credit_id: &str, status: &str) {
+        let Some(credit) = self.credits.get_mut(stored_credit_id) else {
+            return;
+        };
+        credit.credit_status = Some(status.to_string());
+        let slot = (
+            CREDIT_PREFERENCE_OPTIONS_FEATURE.to_string(),
+            format!(
+                "{CREDIT_KEY_PREFIX}/{}/{CREDIT_STATUS_OPTION}",
+                canonical_credit_id(stored_credit_id)
+            ),
+        );
+        if let Some(stored) = self.billing_preferences.get_mut(&slot) {
+            status.clone_into(stored);
         }
     }
 
