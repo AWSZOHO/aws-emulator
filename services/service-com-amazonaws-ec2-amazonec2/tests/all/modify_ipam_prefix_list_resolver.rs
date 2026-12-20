@@ -236,6 +236,24 @@ fn stored_state(engine: &engine::InMemoryEngine, resolver_id: &str) -> Option<St
         .and_then(|resolver| resolver.state.clone())
 }
 
+/// The state the stored resolver `resolver_id` is in once it is `wanted`, looked at again in a
+/// loop for the same reason [`described_state_once`] is — and read off the STORE, because a
+/// resolver whose deletion has settled is one the describe no longer reports.
+async fn stored_state_once(
+    engine: &engine::InMemoryEngine,
+    resolver_id: &str,
+    wanted: &str,
+) -> String {
+    let deadline = Instant::now() + TRANSITION_DELAY * 40;
+    loop {
+        let state = stored_state(engine, resolver_id).unwrap_or_default();
+        if state == wanted || Instant::now() >= deadline {
+            break state;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 /// Whether the stored resolver `resolver_id` is in one of the two MODIFY states — what a refused
 /// modification must NOT have written.
 ///
@@ -978,9 +996,8 @@ async fn a_resolver_on_its_way_out_is_refused_as_an_incorrect_state() {
         // under way the clock may finish it between the call and this assertion, so either that
         // refusal or the state one is accepted.
         let settled = if wait {
-            described_state_once(
-                case,
-                &router,
+            stored_state_once(
+                &engine,
                 &resolver_id,
                 IPAM_PREFIX_LIST_RESOLVER_STATE_DELETE_COMPLETE,
             )

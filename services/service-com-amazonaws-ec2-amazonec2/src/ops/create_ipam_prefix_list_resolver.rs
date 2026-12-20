@@ -331,14 +331,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             address_family: Some(input.address_family.clone()),
             description: input.description.clone(),
             tags: Some(tags),
-            // "The status for the last time a version was created"
-            // (`IpamPrefixListResolver$LastVersionCreationStatus`) and its message: no version
-            // has been created for a resolver this call is still creating, so there is no last
-            // time to report.
+            // Derived by the store's one writer: the id, the ARN, the owning account, the
+            // `create-in-progress` state the resolver starts in, and the status of the first
+            // version build that creation has in flight
+            // ("the status for the last time a version was created",
+            // `IpamPrefixListResolver$LastVersionCreationStatus`, with no message until a
+            // version has actually been created).
             last_version_creation_status: None,
             last_version_creation_status_message: None,
-            // Derived by the store's one writer: the id, the ARN, the owning account and the
-            // `create-in-progress` state the resolver starts in.
             ipam_prefix_list_resolver_id: None,
             ipam_prefix_list_resolver_arn: None,
             owner_id: None,

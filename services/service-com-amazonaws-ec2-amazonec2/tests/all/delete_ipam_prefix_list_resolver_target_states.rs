@@ -179,6 +179,42 @@ async fn await_state(case: &str, router: &MultiServiceRouter, target_id: &str, w
     }
 }
 
+/// Look at the STORE's state for `target_id` until it is `wanted`, or until that same generous
+/// deadline passes.
+///
+/// The store is read directly rather than through the describe, because a target whose deletion
+/// has SETTLED is one the account no longer holds and the describe therefore no longer reports.
+async fn await_stored_state(
+    case: &str,
+    engine: &engine::InMemoryEngine,
+    target_id: &str,
+    wanted: &str,
+) {
+    let deadline = polling_deadline();
+    loop {
+        let state = stored_state(engine, target_id).unwrap_or_default();
+        if state == wanted {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: expected the clock to move {target_id} to {wanted:?}, it stayed \
+             {state:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// The state the store holds for `target_id`, or `None` when it holds no target of that id.
+fn stored_state(engine: &engine::InMemoryEngine, target_id: &str) -> Option<String> {
+    let state = ec2::state::service_state(engine).expect("the EC2 store");
+    let store = state.lock();
+    store
+        .ipam_prefix_list_resolver_targets
+        .get(target_id)
+        .and_then(|target| target.state.clone())
+}
+
 /// What the prefix list `prefix_list_id` reports about the target it is managed by: the target
 /// id it names, and whether it reports its synchronization as enabled.
 async fn prefix_list_association(
@@ -248,7 +284,7 @@ fn state_cases() -> Vec<StateCase> {
 /// `delete-complete` rather than in the state the superseded move was heading for.
 #[tokio::test]
 async fn a_target_is_deleted_from_every_state_it_can_stand_in() {
-    let (router, _engine) = emulator();
+    let (router, engine) = emulator();
     let ipam_id = create_ipam("the IPAM the resolver belongs to", &router).await;
     let resolver_id = create_resolver("the resolver the targets belong to", &router, &ipam_id).await;
 
@@ -354,9 +390,9 @@ async fn a_target_is_deleted_from_every_state_it_can_stand_in() {
         // The move the clock still owed this target is superseded: what it lands in is the
         // delete's terminal state, never the one its creation or its modification was heading
         // for.
-        await_state(
+        await_stored_state(
             case,
-            &router,
+            &engine,
             &target_id,
             IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_DELETE_COMPLETE,
         )
@@ -415,13 +451,33 @@ async fn a_target_is_deleted_from_every_state_it_can_stand_in() {
              {INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND} from the modify, got \
              {refused}"
         );
-        // ... and the target it named is still reported in the state the clock left it in,
-        // so the refused modify wrote nothing.
-        let standing = described_state(case, &router, &target_id).await;
+        // ... and the target it named is still in the state the clock left it in, so the
+        // refused modify wrote nothing — read off the store, because a settled deletion is no
+        // longer something the describe reports: that read is refused with this resource's own
+        // `NotFound` code, exactly as an id that never named a target is.
+        let standing = stored_state(&engine, &target_id).unwrap_or_default();
         assert_eq!(
             standing, IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_DELETE_COMPLETE,
             "case {case:?}: expected the gone target to stay \
              {IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_DELETE_COMPLETE}, got {standing:?}"
+        );
+        let (status, refused) = invoke(
+            &router,
+            DESCRIBE_TARGETS,
+            &indexed("IpamPrefixListResolverTargetId", &[&target_id]),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the describe of a settled deletion to be refused, got \
+             {status} with body {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND,
+            "case {case:?}: expected \
+             {INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND} from the describe, got \
+             {refused}"
         );
     }
 }

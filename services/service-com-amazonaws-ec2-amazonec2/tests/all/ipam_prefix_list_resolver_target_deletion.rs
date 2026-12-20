@@ -35,7 +35,8 @@ use ec2::state::{
     INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND,
     IPAM_PREFIX_LIST_RESOLVER_STATE_DELETE_IN_PROGRESS,
     IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_DELETE_COMPLETE,
-    IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_DELETE_IN_PROGRESS, PREFIX_LIST_ADDRESS_FAMILY_IPV4,
+    IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_DELETE_IN_PROGRESS,
+    IPAM_PREFIX_LIST_RESOLVER_TARGET_REFUSAL_NAME, PREFIX_LIST_ADDRESS_FAMILY_IPV4,
     RESOURCE_ALREADY_ASSOCIATED, RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER_TARGET, TRANSITION_DELAY,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
@@ -267,6 +268,20 @@ fn stored_target_ids(engine: &engine::InMemoryEngine) -> BTreeSet<String> {
         .collect()
 }
 
+/// The state the store holds for `target_id`, or `None` when it holds no target of that id.
+///
+/// The store is read directly rather than through the describe wherever a SETTLED deletion is
+/// waited for: a target whose deletion has settled is one the account no longer holds and the
+/// describe therefore no longer reports.
+fn stored_state(engine: &engine::InMemoryEngine, target_id: &str) -> Option<String> {
+    let state = ec2::state::service_state(engine).expect("the EC2 store");
+    let store = state.lock();
+    store
+        .ipam_prefix_list_resolver_targets
+        .get(target_id)
+        .and_then(|target| target.state.clone())
+}
+
 /// The states the store holds for its targets, by id — what proves a refusal moved nothing.
 fn stored_states(engine: &engine::InMemoryEngine) -> Vec<(String, Option<String>)> {
     let state = ec2::state::service_state(engine).expect("the EC2 store");
@@ -373,7 +388,7 @@ async fn deleting_a_target_answers_the_stored_target_in_delete_in_progress() {
     let deadline = std::time::Instant::now() + past_the_transition() * 20;
     for target_id in &deleted {
         loop {
-            let state = described_state("after the clock's move", &router, target_id).await;
+            let state = stored_state(&engine, target_id).unwrap_or_default();
             if state == IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_DELETE_COMPLETE {
                 break;
             }
@@ -389,6 +404,35 @@ async fn deleting_a_target_answers_the_stored_target_in_delete_in_progress() {
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        // And once that deletion has SETTLED the target is GONE as far as any reader is
+        // concerned: the describe scoped to its id answers this resource's own `NotFound` code
+        // and the one fixed sentence the DESCRIBES of this family word it with, which
+        // interpolates no id.
+        let (status, refused) = invoke(
+            &router,
+            DESCRIBE_TARGETS,
+            &indexed("IpamPrefixListResolverTargetId", &[target_id]),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {target_id:?}: expected the describe of a settled deletion to be refused, got \
+             {status} with body {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND,
+            "case {target_id:?}: expected \
+             {INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND}, got body {refused}"
+        );
+        assert_eq!(
+            error_message(&refused),
+            format!(
+                "The specified {IPAM_PREFIX_LIST_RESOLVER_TARGET_REFUSAL_NAME} does not exist."
+            ),
+            "case {target_id:?}: expected the fixed sentence the describes word this refusal \
+             with, got body {refused}"
+        );
     }
 }
 

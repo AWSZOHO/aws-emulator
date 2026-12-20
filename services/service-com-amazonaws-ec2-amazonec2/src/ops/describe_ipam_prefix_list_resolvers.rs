@@ -247,15 +247,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // seen anyway.
         store.materialize_due_transitions();
 
-        // An id that names no resolver of the account is an error, not an absent row. The ids
-        // are held as a SET, so resolving them is one lookup each rather than a walk of the
-        // whole store per id.
+        // An id that names no resolver of the account is an error, not an absent row — and a
+        // resolver whose deletion has SETTLED is one of those: the record left behind in
+        // `delete-complete` is a TOMBSTONE that only reports what became of it, so the account
+        // holds no resolver of that id any more ([`crate::state::ipam_prefix_list_resolver_is_deleted`]),
+        // the same reading every mutation of this resource family makes. The ids are held as a
+        // SET, so resolving them is one lookup each rather than a walk of the whole store per
+        // id.
         let wanted_ids: ::std::collections::BTreeSet<&str> =
             requested.iter().map(String::as_str).collect();
-        if wanted_ids
-            .iter()
-            .any(|id| !store.ipam_prefix_list_resolvers.contains_key(*id))
-        {
+        if wanted_ids.iter().any(|id| {
+            store
+                .ipam_prefix_list_resolvers
+                .get(*id)
+                .is_none_or(crate::state::ipam_prefix_list_resolver_is_deleted)
+        }) {
             return Err(crate::state::invalid_ipam_prefix_list_resolver_id_not_found());
         }
 
@@ -269,6 +275,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for resolver in store.ipam_prefix_list_resolvers.values() {
             if budget.exhausted() {
                 break;
+            }
+            // A tombstone is not a resolver the account holds, so it is no part of "all IPAM
+            // prefix list resolvers in your account" either — a describe that names no id
+            // reports what is there, not what was.
+            if crate::state::ipam_prefix_list_resolver_is_deleted(resolver) {
+                continue;
             }
             if !wanted_ids.is_empty()
                 && !resolver

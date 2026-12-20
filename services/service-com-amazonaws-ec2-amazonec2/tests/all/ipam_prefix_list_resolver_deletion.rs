@@ -10,7 +10,7 @@
 //!   the request names: it is answered, and read back by
 //!   `DescribeIpamPrefixListResolvers`, in the transient `delete-in-progress` state with every
 //!   other member of the stored resolver unchanged, and the CLOCK — not a later call — moves it
-//!   on to `delete-complete`;
+//!   on to `delete-complete`, after which the describe no longer reports it at all;
 //! * "before deleting a resolver, you must first delete all resolver targets associated with
 //!   it" (`DeleteIpamPrefixListResolver`): a resolver that still holds a target is refused with
 //!   EC2's code for a delete the resource's dependencies forbid, and nothing is written;
@@ -202,6 +202,28 @@ async fn described_state_once(
     let deadline = Instant::now() + TRANSITION_DELAY * 40;
     loop {
         let state = described_state(case, router, resolver_id).await;
+        if state == wanted || Instant::now() >= deadline {
+            break state;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// The state the STORE holds for `resolver_id` once it is `wanted`: looked at again in a loop
+/// until it has moved or a deadline far past [`TRANSITION_DELAY`] passes, so the wait is for the
+/// CONDITION rather than for a span of the clock.
+///
+/// The store is read directly rather than through the describe, because a resolver whose
+/// deletion has SETTLED is one the account no longer holds and the describe therefore no longer
+/// reports — the record left behind is only a tombstone saying what became of it.
+async fn stored_state_once(
+    engine: &engine::InMemoryEngine,
+    resolver_id: &str,
+    wanted: &str,
+) -> String {
+    let deadline = Instant::now() + TRANSITION_DELAY * 40;
+    loop {
+        let state = stored_state(engine, resolver_id).unwrap_or_default();
         if state == wanted || Instant::now() >= deadline {
             break state;
         }
@@ -524,15 +546,49 @@ async fn deleting_a_resolver_reports_it_deleting_and_reaches_delete_complete() {
         // The move the clock owed falls due on its own: the state is looked at again until it
         // holds, so nothing here depends on how fast the host runs.
         assert_eq!(
-            described_state_once(
-                case,
-                &router,
+            stored_state_once(
+                &engine,
                 &resolver_id,
                 IPAM_PREFIX_LIST_RESOLVER_STATE_DELETE_COMPLETE,
             )
             .await,
             IPAM_PREFIX_LIST_RESOLVER_STATE_DELETE_COMPLETE,
             "case {case:?}: the clock owed this resolver its terminal state"
+        );
+        // And once that deletion has SETTLED the resolver is GONE as far as any reader is
+        // concerned: the describe scoped to its id answers this resource's own `NotFound` code
+        // and the one fixed sentence the DESCRIBES of this family word it with, which
+        // interpolates no id, rather than a resolver that no longer exists.
+        let (status, refused) = invoke(
+            &router,
+            DESCRIBE,
+            &indexed("IpamPrefixListResolverId", &[&resolver_id]),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the describe of a settled deletion to be refused, got \
+             {status} with body {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            INVALID_IPAM_PREFIX_LIST_RESOLVER_ID_NOT_FOUND,
+            "case {case:?}: expected {INVALID_IPAM_PREFIX_LIST_RESOLVER_ID_NOT_FOUND}, got body \
+             {refused}"
+        );
+        assert_eq!(
+            error_message(&refused),
+            format!("The specified {IPAM_PREFIX_LIST_RESOLVER_REFUSAL_NAME} does not exist."),
+            "case {case:?}: expected the fixed sentence the describes word this refusal with, \
+             got body {refused}"
+        );
+        // Nor is it part of what a describe naming NO id reports any more, while the control
+        // resolver the row kept beside it still is.
+        let listed = ok(case, &router, DESCRIBE, &[]).await;
+        assert!(
+            !listed.contains(&resolver_id) && listed.contains(&control_id),
+            "case {case:?}: expected the account's resolvers to be {control_id} alone, got \
+             {listed}"
         );
         // A deleted resolver still has a state to report, so the record stays in the store and
         // the delete removed nothing.
@@ -712,9 +768,8 @@ async fn a_second_delete_is_refused_as_an_incorrect_state() {
         .await;
 
         let expected_state = if wait {
-            described_state_once(
-                case,
-                &router,
+            stored_state_once(
+                &engine,
                 &resolver_id,
                 IPAM_PREFIX_LIST_RESOLVER_STATE_DELETE_COMPLETE,
             )

@@ -262,25 +262,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`DescribeIpamPrefixListResolverTargetsRequest$IpamPrefixListResolverId`): a resolver
         // the account holds none of is an error, not an empty page — the same answer the
         // creating operation gives for one.
+        // A resolver whose deletion has SETTLED is one of those: the record left behind in
+        // `delete-complete` is a TOMBSTONE that only reports what became of it
+        // ([`crate::state::ipam_prefix_list_resolver_is_deleted`]), the same reading every
+        // mutation of this resource family makes of such a record.
         if input
             .ipam_prefix_list_resolver_id
             .as_deref()
             .is_some_and(|resolver_id| {
-                !store.ipam_prefix_list_resolvers.contains_key(resolver_id)
+                store
+                    .ipam_prefix_list_resolvers
+                    .get(resolver_id)
+                    .is_none_or(crate::state::ipam_prefix_list_resolver_is_deleted)
             })
         {
             return Err(crate::state::invalid_ipam_prefix_list_resolver_id_not_found());
         }
 
-        // An id that names no target of the account is an error, not an absent row. The ids are
+        // An id that names no target of the account is an error, not an absent row — and a
+        // target whose own deletion has settled is one of those, by that same reading of its
+        // tombstone ([`crate::state::ipam_prefix_list_resolver_target_is_deleted`]). The ids are
         // held as a SET, so resolving them is one lookup each rather than a walk of the whole
         // store per id.
         let wanted_ids: ::std::collections::BTreeSet<&str> =
             requested.iter().map(String::as_str).collect();
-        if wanted_ids
-            .iter()
-            .any(|id| !store.ipam_prefix_list_resolver_targets.contains_key(*id))
-        {
+        if wanted_ids.iter().any(|id| {
+            store
+                .ipam_prefix_list_resolver_targets
+                .get(*id)
+                .is_none_or(crate::state::ipam_prefix_list_resolver_target_is_deleted)
+        }) {
             return Err(crate::state::invalid_ipam_prefix_list_resolver_target_id_not_found());
         }
 
@@ -297,6 +308,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for target in store.ipam_prefix_list_resolver_targets.values() {
             if budget.exhausted() {
                 break;
+            }
+            // A tombstone is not a target the account holds, so it is no part of "all targets
+            // in your account" either — a describe that names no id reports what is there, not
+            // what was.
+            if crate::state::ipam_prefix_list_resolver_target_is_deleted(target) {
+                continue;
             }
             if !wanted_ids.is_empty()
                 && !target

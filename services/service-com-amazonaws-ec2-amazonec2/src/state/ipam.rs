@@ -2391,6 +2391,17 @@ impl ComAmazonawsEc2Amazonec2State {
         mut view: IpamPrefixListResolver,
     ) -> Option<String> {
         view.state = Some(IPAM_STATE_CREATE_IN_PROGRESS.to_string());
+        // The resolver's FIRST version is already being built: the snapshot is part of what this
+        // creation settling means ([`Self::materialize_due_ipam_prefix_list_resolver_creations`]
+        // takes it), so "the status for the last time a version was created"
+        // (`IpamPrefixListResolver$LastVersionCreationStatus`) reports the in-flight member of
+        // that catalog from here until the clock settles the build and
+        // [`Self::create_ipam_prefix_list_resolver_version`] records its outcome. Nothing has
+        // been created yet, so "the status message for the last time a version was created"
+        // (`$LastVersionCreationStatusMessage`) names no version until then.
+        view.last_version_creation_status =
+            Some(IPAM_PREFIX_LIST_RESOLVER_VERSION_CREATION_PENDING.to_string());
+        view.last_version_creation_status_message = None;
         let retained = client_token.unwrap_or_default().len()
             + ipam_prefix_list_resolver_rule_bytes(&rules);
         let resolver_id = self.insert_ipam_prefix_list_resolver(view)?;

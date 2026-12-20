@@ -38,6 +38,7 @@ use ec2::state::{
     ADDRESS_FAMILY_IPV4, ADDRESS_FAMILY_IPV6, IDEMPOTENT_PARAMETER_MISMATCH,
     INVALID_IPAM_ID_MALFORMED, INVALID_IPAM_ID_NOT_FOUND, INVALID_IPAM_SCOPE_ID_NOT_FOUND,
     INVALID_PARAMETER, IPAM_PREFIX_LIST_RESOLVER_ID_PREFIX,
+    IPAM_PREFIX_LIST_RESOLVER_VERSION_CREATION_PENDING,
     IPAM_PREFIX_LIST_RESOLVER_VERSION_CREATION_SUCCESS, IPAM_STATE_CREATE_COMPLETE,
     IPAM_STATE_CREATE_IN_PROGRESS, MAX_CLIENT_TOKEN_CHARS,
     MAX_IPAM_PREFIX_LIST_RESOLVER_RULES, RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER,
@@ -498,12 +499,15 @@ async fn create_stores_the_resolver_the_request_describes() {
              got {resolver:?}"
         );
         assert_eq!(
-            resolver.last_version_creation_status, None,
-            "case {case:?}: no version has been created for the resolver yet, got {resolver:?}"
+            resolver.last_version_creation_status.as_deref(),
+            Some(IPAM_PREFIX_LIST_RESOLVER_VERSION_CREATION_PENDING),
+            "case {case:?}: the resolver's first version build is still in flight, got \
+             {resolver:?}"
         );
         assert_eq!(
             resolver.last_version_creation_status_message, None,
-            "case {case:?}: and so there is no status message either, got {resolver:?}"
+            "case {case:?}: and no version has been created to name in a message yet, got \
+             {resolver:?}"
         );
 
         // What the IPAM decided, taken from the stored IPAM.

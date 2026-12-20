@@ -34,6 +34,18 @@ pub const FIRST_IPAM_PREFIX_LIST_RESOLVER_VERSION: i64 = 1;
 /// members are `pending`, `success` and `failure`).
 pub const IPAM_PREFIX_LIST_RESOLVER_VERSION_CREATION_SUCCESS: &str = "success";
 
+/// The member of that same catalog a version creation that is still UNDER WAY reports:
+/// `pending`.
+///
+/// A resolver whose creation is still in progress has its first snapshot in flight — the
+/// snapshot is part of what that creation settling MEANS
+/// ([`ComAmazonawsEc2Amazonec2State::materialize_due_ipam_prefix_list_resolver_creations`]) — so
+/// "the status for the last time a version was created"
+/// (`IpamPrefixListResolver$LastVersionCreationStatus`) is this in-flight member from the create
+/// onwards, and a client polling that member sees it move to a terminal one rather than appear
+/// out of nothing.
+pub const IPAM_PREFIX_LIST_RESOLVER_VERSION_CREATION_PENDING: &str = "pending";
+
 /// The status message AWS words a version creation that worked with: the fixed sentence
 /// "Successfully created version " and ".", around the number of the version that was
 /// created.

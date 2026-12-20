@@ -15,7 +15,8 @@
 //!   created" (`IpamPrefixListResolver$LastVersionCreationStatus`) and the message naming the
 //!   version it created (`$LastVersionCreationStatusMessage`) — on the describe and on the
 //!   delete's echo of the record it deleted alike, while a resolver whose creation has not
-//!   settled yet has created no version and reports neither;
+//!   settled yet has that first snapshot still IN FLIGHT, so it reports the catalog's in-flight
+//!   status and no message at all;
 //! * a target reports "the desired version of the prefix list that this target should
 //!   synchronize with" (`IpamPrefixListResolverTarget$DesiredVersion`) whether or not the
 //!   create named one: "if not specified, the resolver will target the latest version"
@@ -32,6 +33,7 @@ use ec2::state::{
     ADDRESS_FAMILY_IPV4, FIRST_IPAM_PREFIX_LIST_RESOLVER_VERSION, FIRST_PREFIX_LIST_VERSION,
     IPAM_PREFIX_LIST_RESOLVER_STATE_DELETE_IN_PROGRESS,
     IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_CREATE_COMPLETE,
+    IPAM_PREFIX_LIST_RESOLVER_VERSION_CREATION_PENDING,
     IPAM_PREFIX_LIST_RESOLVER_VERSION_CREATION_SUCCESS, IPAM_STATE_CREATE_COMPLETE,
     IPAM_STATE_CREATE_IN_PROGRESS, PREFIX_LIST_ADDRESS_FAMILY_IPV4,
 };
@@ -191,9 +193,9 @@ fn created_version_message(version: i64) -> String {
     format!("Successfully created version {version}.")
 }
 
-/// The rule: a resolver reports no version creation while it is still being created, and
-/// reports the outcome of the first version it created once it is active — on the describe and
-/// on the delete's echo alike.
+/// The rule: a resolver reports the status of its first version build as PENDING while that
+/// build is still in flight, and the outcome of the version it created once it is active — on
+/// the describe and on the delete's echo alike.
 #[tokio::test]
 async fn a_resolver_reports_the_outcome_of_the_version_it_created() {
     let case = "the resolver whose versions this suite reads";
@@ -213,8 +215,22 @@ async fn a_resolver_reports_the_outcome_of_the_version_it_created() {
             answered.last_version_creation_status.as_deref(),
             answered.last_version_creation_status_message.as_deref()
         ),
-        (None, None),
-        "case {case:?}: a resolver still being created has created no version, got {answered:?}"
+        (Some(IPAM_PREFIX_LIST_RESOLVER_VERSION_CREATION_PENDING), None),
+        "case {case:?}: a resolver still being created has its first version build in flight, \
+         with no version created to name in a message, got {answered:?}"
+    );
+
+    // The same two members on the first READ of the resolver, so a client that polls the
+    // describe from the moment of the create sees the status move rather than appear.
+    let polled = describe_resolver(case, &router, &resolver_id).await;
+    assert!(
+        polled
+            .last_version_creation_status
+            .as_deref()
+            .is_some_and(|status| status == IPAM_PREFIX_LIST_RESOLVER_VERSION_CREATION_PENDING
+                || status == IPAM_PREFIX_LIST_RESOLVER_VERSION_CREATION_SUCCESS),
+        "case {case:?}: expected the describe to report the version build's status, got \
+         {polled:?}"
     );
 
     // Once the resolver is active it has taken its first snapshot, so the outcome of that
