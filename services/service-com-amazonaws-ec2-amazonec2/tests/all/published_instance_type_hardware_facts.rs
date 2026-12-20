@@ -72,7 +72,7 @@ struct Published {
     /// (sustained Mbps, sustained IOPS, Mbps it reaches, IOPS it reaches).
     ebs: (i64, i64, i64, i64),
     /// The EBS volumes it can hold, and whether that limit is shared or dedicated. A figure
-    /// the published row carries (f2's 32, r5b's 31) or the one the shared attachment pool
+    /// the published row carries (f2's 32, r5b.metal's 31) or the one the shared attachment pool
     /// leaves once the device count is a published fact (d3en.8xlarge's 11,
     /// m6idn.16xlarge's 25, t3's 27 — the pool rule, not a row).
     ebs_attachments: (i64, &'static str),
@@ -187,7 +187,7 @@ async fn hardware_members_are_the_published_facts_of_the_type() {
         Published {
             instance_type: "r5b.xlarge",
             ebs: (2_500, 10_833, 10_000, 43_333),
-            ebs_attachments: (31, "shared"),
+            ebs_attachments: (27, "shared"),
             instance_store: None,
             network_performance: "Up to 10 Gigabit",
             network_limits: Some((4, 15)),

@@ -43,10 +43,12 @@ mod dense_nvme_storage_rows;
 mod eighth_generation_graviton_extended_storage_rows;
 mod eighth_generation_graviton_general_purpose_rows;
 mod eighth_generation_graviton_network_rows;
+mod eighth_generation_amd_frequency_optimized_rows;
 mod eighth_generation_graviton_storage_rows;
 mod eighth_generation_intel_compute_rows;
 mod eighth_generation_intel_memory_storage_rows;
 mod eighth_generation_intel_rows;
+mod fifth_generation_intel_block_storage_rows;
 mod fifth_generation_intel_compute_rows;
 mod fifth_generation_intel_memory_rows;
 mod fifth_generation_intel_nvme_compute_rows;
@@ -4021,103 +4023,6 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .placement_strategies(EVERY_PLACEMENT_STRATEGY)
         .root_devices(EBS_AND_INSTANCE_STORE_ROOT_DEVICES)
         .traffic_mirroring(false),
-    // R5b — memory optimized with the family's EBS-optimized hardware, 2nd generation Intel
-    // Xeon Scalable (Cascade Lake) at a sustained 3.1 GHz: up to 60 Gbps of EBS bandwidth and
-    // 260,000 IOPS, the highest of the R5 ladder, and 31 EBS volumes whatever the size — more
-    // than the shared pool leaves, those volumes being attached to the family's own EBS
-    // hardware, while the limit itself is still reported as the `shared` kind. The family is
-    // not among the hibernation prerequisites, and its bare metal size supports CloudWatch
-    // action based recovery like every other size.
-    PublishedInstanceTypeFacts::of("r5b.large")
-        .ebs(1_250, 5_417, 10_000, 43_333)
-        .ebs_attachments(31)
-        .network("Up to 10 Gigabit")
-        .interfaces(3)
-        .ipv4_per_interface(10)
-        .processor("Intel", 3.1)
-        .auto_recovery(true)
-        .hibernation(false)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("r5b.xlarge")
-        .ebs(2_500, 10_833, 10_000, 43_333)
-        .ebs_attachments(31)
-        .network("Up to 10 Gigabit")
-        .interfaces(4)
-        .ipv4_per_interface(15)
-        .processor("Intel", 3.1)
-        .auto_recovery(true)
-        .hibernation(false)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("r5b.2xlarge")
-        .ebs(5_000, 21_667, 10_000, 43_333)
-        .ebs_attachments(31)
-        .network("Up to 10 Gigabit")
-        .interfaces(4)
-        .ipv4_per_interface(15)
-        .processor("Intel", 3.1)
-        .auto_recovery(true)
-        .hibernation(false)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("r5b.4xlarge")
-        .ebs(10_000, 43_333, 10_000, 43_333)
-        .ebs_attachments(31)
-        .network("Up to 10 Gigabit")
-        .interfaces(8)
-        .ipv4_per_interface(30)
-        .processor("Intel", 3.1)
-        .auto_recovery(true)
-        .hibernation(false)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("r5b.8xlarge")
-        .ebs(20_000, 86_667, 20_000, 86_667)
-        .ebs_attachments(31)
-        .network("10 Gigabit")
-        .interfaces(8)
-        .ipv4_per_interface(30)
-        .processor("Intel", 3.1)
-        .auto_recovery(true)
-        .hibernation(false)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("r5b.12xlarge")
-        .ebs(30_000, 130_000, 30_000, 130_000)
-        .ebs_attachments(31)
-        .network("12 Gigabit")
-        .interfaces(8)
-        .ipv4_per_interface(30)
-        .processor("Intel", 3.1)
-        .auto_recovery(true)
-        .hibernation(false)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("r5b.16xlarge")
-        .ebs(40_000, 173_333, 40_000, 173_333)
-        .ebs_attachments(31)
-        .network("20 Gigabit")
-        .interfaces(15)
-        .ipv4_per_interface(50)
-        .processor("Intel", 3.1)
-        .auto_recovery(true)
-        .hibernation(false)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("r5b.24xlarge")
-        .ebs(60_000, 260_000, 60_000, 260_000)
-        .ebs_attachments(31)
-        .network("25 Gigabit")
-        .interfaces(15)
-        .ipv4_per_interface(50)
-        .processor("Intel", 3.1)
-        .auto_recovery(true)
-        .hibernation(false)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("r5b.metal")
-        .ebs(60_000, 260_000, 60_000, 260_000)
-        .ebs_attachments(31)
-        .network("25 Gigabit")
-        .interfaces(15)
-        .ipv4_per_interface(50)
-        .processor("Intel", 3.1)
-        .auto_recovery(true)
-        .hibernation(false)
-        .host_features(false, false),
     // R8ib — memory optimized on the EBS-optimized hardware the family's `b` names, 8th
     // generation Intel at a sustained 3.9 GHz: 3,125 Mbps and 15,000 IOPS of EBS performance
     // per `xlarge` of the ladder, dedicated from the 8xlarge up with the sizes below it
@@ -4799,7 +4704,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
 /// devices, the block storage optimized one and the network optimized one, and the AWS Graviton
 /// storage optimized family whose local store is the EXTENDED one its `e` names, and the
 /// media accelerated family whose accelerators transcode video, and the memory optimized family
-/// built for the network on the same Ice Lake host as its general purpose sibling.
+/// built for the network on the same Ice Lake host as its general purpose sibling, and the fifth
+/// generation Intel memory optimized family whose volumes are carried on EBS hardware of its own,
+/// and the eighth generation AMD general purpose family built for frequency and for the network.
 /// A row is reached by its instance
 /// type alone, so which table it is written in is nothing but where the figures of one group
 /// of families are kept together.
@@ -4863,6 +4770,8 @@ static PUBLISHED_ROW_TABLES: &[&[PublishedInstanceTypeFacts]] = &[
     sixth_generation_graviton_nvme_rows::SIXTH_GENERATION_GRAVITON_NVME_INSTANCE_TYPE_FACTS,
     media_accelerated_rows::MEDIA_ACCELERATED_INSTANCE_TYPE_FACTS,
     memory_optimized_network_rows::MEMORY_OPTIMIZED_NETWORK_INSTANCE_TYPE_FACTS,
+    fifth_generation_intel_block_storage_rows::FIFTH_GENERATION_INTEL_BLOCK_STORAGE_INSTANCE_TYPE_FACTS,
+    eighth_generation_amd_frequency_optimized_rows::EIGHTH_GENERATION_AMD_FREQUENCY_OPTIMIZED_INSTANCE_TYPE_FACTS,
 ];
 
 /// The published facts of `instance_type`, or `None` where the catalog holds no row for it
