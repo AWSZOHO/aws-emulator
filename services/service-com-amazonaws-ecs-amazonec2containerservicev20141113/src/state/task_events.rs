@@ -184,6 +184,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // losing them names them: `(serviceArn, clusterArn, why the launch was lost, the
         // instant it was lost at)`.
         let mut lost_launches: Vec<(String, String, Option<String>, SystemTime)> = Vec::new();
+        // The same losses by the SERVICE they belong to, which is what the scheduler reports
+        // on that service's own event stream once it cannot consistently make its launches
+        // ([`super::service_launch_throttle`]): `(the service's key, the instant the launch
+        // was lost at)`.
+        let mut lost_by_service: Vec<((String, String), SystemTime)> = Vec::new();
         // And the tasks a service's scheduler STARTED in it, as the entries that account for
         // them ([`super::service_scheduler_task_reports::ServiceTaskReport`]).
         let mut started_tasks: Vec<ServiceTaskReport> = Vec::new();
@@ -217,6 +222,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         task.stopped_reason.clone(),
                         at,
                     ));
+                    lost_by_service
+                        .push(((service.cluster_name.clone(), service.name.clone()), at));
                 }
             }
             // A task that has reached `RUNNING` since the last comparison is a task the
@@ -235,6 +242,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         }
         moved.sort_by_key(|(_, _, at, _)| *at);
         lost_launches.sort_by_key(|(_, _, _, at)| *at);
+        lost_by_service.sort_by_key(|(_, at)| *at);
+        // A service whose launches the scheduler cannot consistently make says so on its own
+        // event stream, beside the action published for each of those losses
+        // ([`super::service_launch_throttle`]).
+        self.report_throttled_service_launches(&lost_by_service);
         for (service_arn, cluster_arn, reason, at) in lost_launches {
             self.record_service_action(
                 &service_arn,

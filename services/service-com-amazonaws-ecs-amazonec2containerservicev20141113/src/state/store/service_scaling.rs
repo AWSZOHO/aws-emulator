@@ -116,7 +116,15 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // after the stop that cleared it ([`Self::awaiting_cleared_capacity`]), so a
         // ceiling with no surge room takes the service below its desired count while that
         // capacity is filled rather than swapping one task for another in one instant.
-        let placements = if self.awaiting_cleared_capacity(&service, now) {
+        //
+        // And a service whose launches keep being LOST before the task ever runs is one the
+        // scheduler is deliberately slowing down ([`super::service_launch_throttle`]): until
+        // the span those losses earned has passed, this pass places nothing for that service,
+        // while everything else the pass does for it — retiring the tasks a rollout replaces,
+        // scaling it in — is unchanged.
+        let placements = if self.awaiting_cleared_capacity(&service, now)
+            || self.launch_attempts_throttled(&service, now)
+        {
             0
         } else {
             room.placements

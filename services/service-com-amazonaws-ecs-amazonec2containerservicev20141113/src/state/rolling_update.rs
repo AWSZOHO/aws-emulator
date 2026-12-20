@@ -261,6 +261,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// out, so it cannot wake the pump twice). The replacement is read off the retired task,
     /// which keeps the instant it was stopped at for good, so only one still in the FUTURE
     /// is answered: a pass has already taken the step of one that is past.
+    ///
+    /// The third is the attempt a service whose launches keep being lost is being held back to
+    /// ([`super::service_launch_throttle`]): the scheduler owes that service a launch at that
+    /// instant and nothing else is there to make it.
     pub(super) fn next_scheduler_step_due_at(&self, now: SystemTime) -> Option<SystemTime> {
         let scheduling: Vec<&ServiceRecord> = self
             .services
@@ -297,7 +301,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             })
             .filter(|due| *due > now)
             .min();
-        [armed, clearing].into_iter().flatten().min()
+        [armed, clearing, self.next_launch_attempt_due_at(now)]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Whether the scheduler has just cleared capacity for `service` and so owes the

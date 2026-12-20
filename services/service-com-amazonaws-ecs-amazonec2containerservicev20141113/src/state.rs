@@ -682,6 +682,11 @@ mod service_steady_state;
 mod service_scheduler_task_reports;
 pub use service_scheduler_task_reports::*;
 
+/// How often that scheduler tries again for a service whose tasks keep failing to START: the
+/// throttle a launch nothing can make earns, and what the scheduler says about it.
+mod service_launch_throttle;
+pub use service_launch_throttle::*;
+
 /// The task sets of a service a controller other than the ECS scheduler deploys through:
 /// the original application task set Amazon ECS creates for a CodeDeploy-controlled
 /// service, and the replacement one a controller adds to it.
