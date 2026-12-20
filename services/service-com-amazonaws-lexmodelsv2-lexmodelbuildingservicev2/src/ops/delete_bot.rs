@@ -2,7 +2,11 @@
 
 //! @op DeleteBot
 //!
-//! Removes the stored bot and reports the `Deleting` status for the id it removed. A
+//! Removes the stored bot and reports the `Deleting` status for the id it removed, and with
+//! the bot everything defined inside it: its locales and their definitions, its versions, its
+//! aliases, and the resource policies attached to the bot and to those aliases — work
+//! `DeleteResourcePolicy` is the action of, which is why the caller is authorized for that
+//! action too (`crate::service::authorization`). A
 //! `botId` no stored bot carries is a modelled `PreconditionFailedException` (HTTP 412)
 //! — this operation declares no `ResourceNotFoundException`
 //! (`smithy_query(query="operation",operation="DeleteBot")`). Unless
@@ -213,6 +217,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let removed = store.bots.remove(&input.bot_id);
+        // A resource policy is attached to a bot or to an alias of one, so the policies of
+        // the bot and of every alias of it cannot outlive them: this delete removes them,
+        // which is the further work it performs and is authorized for beside its own action.
+        // Taken BEFORE the aliases go, so the aliases whose policies go are the ones the bot
+        // still holds.
+        store.remove_resource_policies_of_bot(&input.bot_id);
         // A locale is defined inside a bot, so the bot's locales go with it; otherwise a
         // later create of the same locale would conflict with a record no bot backs.
         store.remove_bot_locales(&input.bot_id);

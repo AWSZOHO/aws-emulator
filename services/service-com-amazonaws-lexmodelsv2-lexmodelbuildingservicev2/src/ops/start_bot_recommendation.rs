@@ -5,7 +5,11 @@
 //! Records a bot recommendation over the transcripts the request points at, in
 //! [`crate::state`]: "use this to provide your transcript data, and to start the bot
 //! recommendation process". The locale the recommendation is of is resolved against the
-//! store first, then the one precondition the feature has — a locale that already holds an
+//! store first — a bot version holding no locale with the `localeId` asked for is a
+//! precondition the caller fixes by creating that locale, so the request is refused with the
+//! modelled `PreconditionFailedException` NAMING that locale
+//! ([`crate::state::resource_name_not_found`]) — then the one precondition the feature has — a
+//! locale that already holds an
 //! intent other than the fallback intent Amazon Lex creates it with is not one a
 //! recommendation can be made for — and only then is anything read or recorded, so a refusal
 //! leaves no job behind. Before any of that, the locale is checked against the locales the
@@ -247,7 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .settled_bot_locale(&input.bot_id, &input.bot_version, &input.locale_id)
                 .is_none()
             {
-                return Err(not_found());
+                return Err(locale_missing(&input.locale_id));
             }
             if store.locale_holds_intent_other_than_fallback(
                 &input.bot_id,
@@ -304,7 +308,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .settled_bot_locale(&input.bot_id, &input.bot_version, &input.locale_id)
             .is_none()
         {
-            return Err(not_found());
+            return Err(locale_missing(&input.locale_id));
         }
         if store.locale_holds_intent_other_than_fallback(
             &input.bot_id,
@@ -436,13 +440,16 @@ const UNASSEMBLED_RESULTS: &str =
     "Amazon Lex couldn't assemble the results for the transcripts you provided. Try your \
      request again.";
 
-/// Refuse the request with the modelled `ResourceNotFoundException` (HTTP 404): the triple
-/// names no bot locale this control plane holds.
-fn not_found() -> StartBotRecommendationError {
-    StartBotRecommendationErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        // The sentence this service states for a resource it does not hold, whatever the
-        // resource and whatever identified it.
-        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+/// Refuse the request with the modelled `PreconditionFailedException` (HTTP 412): the bot
+/// version the request names holds no locale with the `localeId` it asks the recommendation
+/// for, so a request field is not valid — a precondition the caller fixes by creating that
+/// locale, which is what tells it apart from a resource that does not exist.
+///
+/// The locale is NAMED by the `localeId` the request carried
+/// ([`crate::state::resource_name_not_found`]), so a caller reads back which locale is missing.
+fn locale_missing(locale_id: &str) -> StartBotRecommendationError {
+    StartBotRecommendationErrorModeled::PreconditionFailedException(PreconditionFailedException {
+        message: Some(crate::state::resource_name_not_found(locale_id)),
     })
     .into()
 }

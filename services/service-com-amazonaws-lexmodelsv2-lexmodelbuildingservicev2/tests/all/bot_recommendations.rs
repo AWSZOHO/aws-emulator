@@ -27,6 +27,8 @@
 //!   utterances the transcripts hold for it;
 //! * a `botRecommendationId` nothing issued is refused with the 404 every read of this
 //!   service answers a resource it does not hold with;
+//! * a recommendation asked for a locale the bot version does not HOLD is refused as the
+//!   precondition it is, naming that locale, and records nothing;
 //! * the transcripts of one recommended intent are what a search filtered by its id serves.
 
 use std::time::{Duration, Instant};
@@ -36,7 +38,7 @@ use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::bot_lifecycle::{call, emulator, error_code, member, text};
-use crate::bot_locale::{host_bot, locale_body, locales_uri};
+use crate::bot_locale::{host_bot, locale_body, locale_uri, locales_uri};
 use crate::export_archive::fetch;
 use crate::intents_and_builds::{create_intent, intent_body};
 use crate::slot_type::{create_slot_type, host_locale, slot_type_body};
@@ -87,6 +89,13 @@ const NOT_SUPPORTED_MESSAGE: &str =
 /// here for the same reason as [`NOT_SUPPORTED_MESSAGE`].
 fn unsupported_locale_message(locale_id: &str) -> String {
     format!("StartBotRecommendation isn't supported in locale {locale_id}.")
+}
+
+/// The sentence Amazon Lex V2 refuses a recommendation asked for in a locale the bot version
+/// does not HOLD with — fixed text apart from the `localeId` the request named — written out
+/// here for the same reason as [`NOT_SUPPORTED_MESSAGE`].
+fn missing_locale_message(locale_id: &str) -> String {
+    format!("Failed to retrieve resource with name {locale_id} since it does not exist")
 }
 
 /// `StartBotRecommendation`'s URI, which is `ListBotRecommendations`'s too.
@@ -781,12 +790,6 @@ async fn an_unissued_identifier_is_refused() {
             recommendations_uri(uncreated_bot, LOCALE),
             json!({}),
         ),
-        (
-            "a recommendation started for a locale nothing created",
-            "PUT",
-            recommendations_uri(uncreated_bot, LOCALE),
-            start_body(bucket, Value::Null, json!({})),
-        ),
     ];
 
     for (case, method, uri, body) in rows {
@@ -801,6 +804,98 @@ async fn an_unissued_identifier_is_refused() {
             (404, "ResourceNotFoundException", state::RESOURCE_NOT_FOUND_MESSAGE),
             "case {case:?}: expected the resource this service does not hold, got {status} \
              {answered:?}"
+        );
+    }
+}
+
+/// RULE: a recommendation is started only for a locale the bot version HOLDS; a request naming
+/// one it does not hold states a precondition the caller can meet by creating that locale, so
+/// it is refused with the modelled `PreconditionFailedException` (HTTP 412) NAMING the locale
+/// the request asked for, and records nothing.
+///
+/// The rows span why the version holds no such locale — a bot that defines no locale at all,
+/// one that defines another locale Amazon Lex V2 supports, one whose locale was deleted again,
+/// and a `botId` nothing was created under — and the refusal of each names the locale its own
+/// request carried, over every locale the feature is offered in.
+#[tokio::test]
+async fn a_recommendation_for_a_locale_the_bot_does_not_hold_fails_the_precondition() {
+    // A locale Amazon Lex V2 supports that is NOT the one the request names, for the row whose
+    // bot defines a locale of its own (`state::SUPPORTED_LOCALES`).
+    const OTHER_LOCALE: &str = "de_DE";
+
+    for locale_id in state::BOT_RECOMMENDATION_LOCALE_IDS {
+        let router = emulator();
+        let bucket = "lex-recommendation-suite-precondition";
+        stage_object(&router, &format!("/{bucket}"), b"").await;
+        stage_object(
+            &router,
+            &format!("/{bucket}/turns.jsonl"),
+            logged_turn("book a flight", "BookFlight").as_bytes(),
+        )
+        .await;
+
+        let no_locale = host_bot(&router, "RecommendationNoLocaleBot").await;
+        let other_locale = host_locale(&router, "RecommendationOtherLocaleBot", OTHER_LOCALE).await;
+        let deleted_locale = host_locale(&router, "RecommendationGoneLocaleBot", locale_id).await;
+        let (status, removed) = call(
+            &router,
+            "DELETE",
+            &locale_uri(&deleted_locale, state::DRAFT_BOT_VERSION, locale_id),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 202,
+            "locale {locale_id}: expected DeleteBotLocale to answer 202, got {status} \
+             {removed:?}"
+        );
+
+        // (case, the bot the request names)
+        let rows: &[(&str, &str)] = &[
+            ("a bot that defines no locale at all", &no_locale),
+            ("a bot that defines another locale", &other_locale),
+            ("a bot whose locale was deleted again", &deleted_locale),
+            // A `botId` of the modelled `Id` shape that nothing was created under.
+            ("a bot nothing created", "Qb3Nf7Xz1R"),
+        ];
+
+        for (case, bot_id) in rows {
+            let (status, refused) = call(
+                &router,
+                "PUT",
+                &recommendations_uri(bot_id, locale_id),
+                Some(start_body(bucket, Value::Null, json!({}))),
+            )
+            .await;
+            assert_eq!(
+                (
+                    status,
+                    error_code(&refused),
+                    text(&refused, "message").as_str()
+                ),
+                (
+                    412,
+                    "PreconditionFailedException",
+                    missing_locale_message(locale_id).as_str()
+                ),
+                "case {case:?}/{locale_id}: expected the precondition naming the locale, got \
+                 {status} {refused:?}"
+            );
+        }
+
+        // And nothing was recorded for the locale the one bot of the rows DOES hold: a refused
+        // start leaves that locale's listing exactly as empty as it was.
+        let (status, listed) = call(
+            &router,
+            "POST",
+            &recommendations_uri(&other_locale, OTHER_LOCALE),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(
+            (status, member(&listed, "botRecommendationSummaries")),
+            (200, json!([])),
+            "locale {locale_id}: a refused start records nothing, got {status} {listed:?}"
         );
     }
 }

@@ -305,6 +305,31 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         self.resource_policies.remove(&resource.policy_key())
     }
 
+    /// Remove the policy attached to a bot AND the policy attached to each of its aliases, and
+    /// answer how many policies went.
+    ///
+    /// A policy is attached to a resource, so it cannot outlive the resource it is attached
+    /// to: deleting a bot deletes the bot's aliases with it, and the policies of all of them
+    /// go the same way, which is why a delete of a bot performs the work of removing them.
+    /// Call it BEFORE the aliases themselves are dropped, so the aliases whose policies go are
+    /// the ones the bot still holds.
+    pub fn remove_resource_policies_of_bot(&mut self, bot_id: &str) -> usize {
+        let mut attached = vec![PolicyResource::Bot {
+            bot_id: bot_id.to_string(),
+        }];
+        attached.extend(
+            self.bot_aliases_of_bot(bot_id)
+                .map(|alias| PolicyResource::BotAlias {
+                    bot_id: bot_id.to_string(),
+                    bot_alias_id: alias.bot_alias_id.clone(),
+                }),
+        );
+        attached
+            .iter()
+            .filter(|resource| self.remove_resource_policy(resource).is_some())
+            .count()
+    }
+
     /// Add `statement` to the policy attached to `resource`, creating that policy when the
     /// resource carries none, and answer the record as it now stands.
     ///

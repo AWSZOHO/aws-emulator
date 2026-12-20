@@ -27,6 +27,11 @@
 //! beside an allow), where the grant comes from (the identity's policies, the resource's own
 //! policy) and the principal (an assumed-role session and the account's own published
 //! credential).
+//!
+//! An operation whose own work performs a SECOND action of this service is authorized for both
+//! of them, and either one withheld refuses the call before anything is mutated: deleting a bot
+//! or an alias of one removes the resource policy attached to it, so such a delete asks for
+//! `lex:DeleteResourcePolicy` beside its own action.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -39,6 +44,7 @@ use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2::EmulatedService
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts;
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::bot_aliases::create_alias;
 use crate::bot_lifecycle::{call, create_bot, create_body, error_code, member, text};
 
 /// This service's IAM action prefix: its `arnNamespace`, which is also its `sigv4Name`
@@ -616,5 +622,365 @@ async fn a_refused_write_changes_nothing() {
         (status, member(&read, "tags")),
         (200, json!({ "env": "test" })),
         "a refused write must leave the resource as it was, got {status} {read:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The SECOND action an operation's own work performs
+// ---------------------------------------------------------------------------
+
+/// The action a delete of a resource that can carry a resource policy asks for BESIDE its own:
+/// removing that policy is the work `lex:DeleteResourcePolicy` is the permission for.
+const DELETE_RESOURCE_POLICY_ACTION: &str = "lex:DeleteResourcePolicy";
+
+/// Which of the actions a delete asks for a refusal names.
+#[derive(Debug, Clone, Copy)]
+enum Asked {
+    /// The operation's own action, `lex:<OperationName>`.
+    Own,
+    /// The action of the resource-policy removal the delete also performs.
+    ResourcePolicy,
+}
+
+/// What the gate answers one delete under the document a row puts in force.
+#[derive(Debug, Clone, Copy)]
+enum Expected {
+    /// Every action the call asks for is allowed, so it reaches the operation.
+    Served,
+    /// It is refused, naming `asked` with IAM's explicit-deny clause where `explicit_deny`
+    /// says so and its default-deny clause otherwise.
+    Refused { asked: Asked, explicit_deny: bool },
+}
+
+/// One row of the second-action table: the case, the document in force on the role as a
+/// function of the delete's own action, and what the gate answers.
+type SecondActionRow = (&'static str, fn(&str) -> Option<Value>, Expected);
+
+/// One delete of a resource that can carry a resource policy, as the gate sees it.
+struct Deletion {
+    /// The operation the request names, and so the operation's own action.
+    operation: &'static str,
+    /// The request that performs the delete, and the read that says whether the resource is
+    /// still there — one URI under two methods.
+    uri: String,
+    /// The ARN the request addresses, which a refusal names.
+    resource: String,
+    /// That resource as the store holds its policy under.
+    policy_resource: state::PolicyResource,
+}
+
+/// The URI one resource's policy is addressed at: `/policy/{resourceArn}`, whose label IS the
+/// ARN of the bot or alias the policy is attached to.
+fn policy_uri(resource_arn: &str) -> String {
+    format!(
+        "/policy/{}",
+        ::percent_encoding::utf8_percent_encode(resource_arn, ::percent_encoding::NON_ALPHANUMERIC)
+    )
+}
+
+/// Create the resource a row deletes — a bot, or an alias of a fresh bot — attach a resource
+/// policy to it, and answer the delete that addresses it.
+///
+/// The document attached grants a SERVICE principal a runtime action, so it decides nothing
+/// about the session the rows sign as; what it is there for is that the delete has a policy to
+/// remove.
+async fn given_deletion(router: &MultiServiceRouter, bot_name: &str, of_alias: bool) -> Deletion {
+    let bot_id = create_bot(router, &create_body(bot_name, 300, json!({}))).await;
+    let deletion = if of_alias {
+        let (status, alias) =
+            create_alias(router, &bot_id, json!({ "botAliasName": "Prod" })).await;
+        assert_eq!(
+            status, 202,
+            "the alias to delete must be created, got {status} {alias:?}"
+        );
+        let bot_alias_id = text(&alias, "botAliasId");
+        Deletion {
+            operation: "DeleteBotAlias",
+            uri: format!("/bots/{bot_id}/botaliases/{bot_alias_id}"),
+            resource: bot_alias_arn(&bot_id, &bot_alias_id),
+            policy_resource: state::PolicyResource::BotAlias {
+                bot_id: bot_id.clone(),
+                bot_alias_id,
+            },
+        }
+    } else {
+        Deletion {
+            operation: "DeleteBot",
+            uri: format!("/bots/{bot_id}"),
+            resource: bot_arn(&bot_id),
+            policy_resource: state::PolicyResource::Bot {
+                bot_id: bot_id.clone(),
+            },
+        }
+    };
+    let (status, attached) = call(
+        router,
+        "POST",
+        &policy_uri(&deletion.resource),
+        Some(json!({
+            "policy": json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Sid": "RuntimeAccess",
+                    "Effect": "Allow",
+                    "Principal": { "Service": "lambda.amazonaws.com" },
+                    "Action": "lex:RecognizeText",
+                }],
+            })
+            .to_string(),
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the policy the delete removes must be attached, got {status} {attached:?}"
+    );
+    deletion
+}
+
+/// Whether the store still holds a resource policy for `resource`: what tells a policy the
+/// delete removed from one it left standing.
+fn holds_policy(engine: &Arc<engine::InMemoryEngine>, resource: &state::PolicyResource) -> bool {
+    let store = state::service_state(&**engine).expect("the Lex Models V2 store");
+    let held = store.lock().resource_policy(resource).is_some();
+    held
+}
+
+/// RULE: an operation whose own work performs a SECOND action of this service is authorized for
+/// both, and either one withheld refuses the call before anything is mutated — deleting a bot
+/// or an alias of one removes the resource policy attached to it, which is the work
+/// `lex:DeleteResourcePolicy` is the permission for.
+///
+/// The rows span the document in force (none, the delete's own action alone, the
+/// resource-policy action alone, both, every action of this service, and both beside an
+/// explicit deny of the second) and the resource deleted (a bot and an alias of one, the two
+/// resources of this service a resource policy attaches to). A served delete removes the
+/// policy with the resource; a refused one leaves both exactly as they were.
+#[tokio::test]
+async fn a_delete_is_authorized_for_the_resource_policy_action_its_own_work_performs() {
+    let (router, engine) = emulator_with_identity();
+    given_session(&engine);
+
+    // (case, the document in force on the role as a function of the delete's own action, what
+    // the gate answers)
+    let rows: Vec<SecondActionRow> = vec![
+        (
+            "no policy at all",
+            |_| None,
+            Expected::Refused {
+                asked: Asked::Own,
+                explicit_deny: false,
+            },
+        ),
+        (
+            "the delete's own action alone",
+            |own| Some(allow(json!([own]), json!("*"))),
+            Expected::Refused {
+                asked: Asked::ResourcePolicy,
+                explicit_deny: false,
+            },
+        ),
+        (
+            "the resource-policy action alone",
+            |_| Some(allow(json!([DELETE_RESOURCE_POLICY_ACTION]), json!("*"))),
+            Expected::Refused {
+                asked: Asked::Own,
+                explicit_deny: false,
+            },
+        ),
+        (
+            "both actions",
+            |own| Some(allow(json!([own, DELETE_RESOURCE_POLICY_ACTION]), json!("*"))),
+            Expected::Served,
+        ),
+        (
+            "every action of this service",
+            |_| Some(allow(json!("lex:*"), json!("*"))),
+            Expected::Served,
+        ),
+        (
+            "both actions beside an explicit deny of the resource-policy one",
+            |own| {
+                Some(json!({
+                    "Version": "2012-10-17",
+                    "Statement": [
+                        {
+                            "Effect": "Allow",
+                            "Action": [own, DELETE_RESOURCE_POLICY_ACTION],
+                            "Resource": "*",
+                        },
+                        {
+                            "Effect": "Deny",
+                            "Action": DELETE_RESOURCE_POLICY_ACTION,
+                            "Resource": "*",
+                        },
+                    ],
+                }))
+            },
+            Expected::Refused {
+                asked: Asked::ResourcePolicy,
+                explicit_deny: true,
+            },
+        ),
+    ];
+
+    for (index, (case, document, expected)) in rows.iter().enumerate() {
+        for of_alias in [false, true] {
+            let kind = if of_alias { "Alias" } else { "Bot" };
+            let deletion =
+                given_deletion(&router, &format!("GateDelete{index}{kind}"), of_alias).await;
+            let own = format!("{ACTION_PREFIX}:{}", deletion.operation);
+            given_role_policy(&engine, document(&own).as_ref());
+
+            let (status, answered) =
+                call_as(&router, SESSION_KEY_ID, "DELETE", &deletion.uri, None).await;
+            let (read_status, read) = call(&router, "GET", &deletion.uri, None).await;
+            let held = holds_policy(&engine, &deletion.policy_resource);
+            match expected {
+                Expected::Served => {
+                    assert_eq!(
+                        status, 202,
+                        "case {case:?}/{}: a delete allowed both its actions must be served, \
+                         got {status} {answered:?}",
+                        deletion.operation
+                    );
+                    assert_ne!(
+                        read_status, 200,
+                        "case {case:?}/{}: the deleted resource must be gone, got {read_status} \
+                         {read:?}",
+                        deletion.operation
+                    );
+                    assert!(
+                        !held,
+                        "case {case:?}/{}: the policy attached to {} must go with it",
+                        deletion.operation, deletion.resource
+                    );
+                }
+                Expected::Refused {
+                    asked,
+                    explicit_deny,
+                } => {
+                    let action = match asked {
+                        Asked::Own => own.clone(),
+                        Asked::ResourcePolicy => DELETE_RESOURCE_POLICY_ACTION.to_string(),
+                    };
+                    let reason = if *explicit_deny {
+                        "with an explicit deny in an identity-based policy".to_string()
+                    } else {
+                        default_deny(&action)
+                    };
+                    assert_eq!(
+                        (status, error_code(&answered)),
+                        (ACCESS_DENIED_STATUS, ACCESS_DENIED),
+                        "case {case:?}/{}: expected HTTP {ACCESS_DENIED_STATUS} \
+                         {ACCESS_DENIED}, got {status} {answered:?}",
+                        deletion.operation
+                    );
+                    assert_eq!(
+                        text(&answered, "message"),
+                        not_authorized(&action, Some(&deletion.resource), &reason),
+                        "case {case:?}/{}: expected the refusal to name {action}, got \
+                         {answered:?}",
+                        deletion.operation
+                    );
+                    assert_eq!(
+                        read_status, 200,
+                        "case {case:?}/{}: a refused delete must leave the resource standing, \
+                         got {read_status} {read:?}",
+                        deletion.operation
+                    );
+                    assert!(
+                        held,
+                        "case {case:?}/{}: a refused delete must leave the policy attached to \
+                         {} standing",
+                        deletion.operation, deletion.resource
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The actions the automated chatbot designer asks for BESIDE `lex:StartBotRecommendation`: it
+/// proposes the intents, slots and slot types of the locale it is started for and writes them
+/// into that locale, which is the create and the delete of each of those three resources.
+const DESIGNER_ACTIONS: &[&str] = &[
+    "lex:CreateIntent",
+    "lex:DeleteIntent",
+    "lex:CreateSlot",
+    "lex:DeleteSlot",
+    "lex:CreateSlotType",
+    "lex:DeleteSlotType",
+];
+
+/// RULE (the same one, over an operation whose further work is not a delete): starting a bot
+/// recommendation asks for every action the designer performs beside
+/// `lex:StartBotRecommendation` itself, and ANY one of them withheld refuses the call naming
+/// that action.
+///
+/// The rows span which action is withheld — each of the designer's six in turn — beside the
+/// grant of all of them, which reaches the operation and is answered by the operation itself.
+#[tokio::test]
+async fn starting_a_recommendation_needs_every_action_the_designer_performs() {
+    let (router, engine) = emulator_with_identity();
+    given_session(&engine);
+    // A bot holding no locale: a grant of every action reaches the operation, which refuses the
+    // request on its own locale precondition rather than on authorization — which is what tells
+    // "the gate let it through" from "the gate refused it".
+    let bot_id = create_bot(&router, &create_body("DesignerGateBot", 300, json!({}))).await;
+    let bot = bot_arn(&bot_id);
+    let start = format!(
+        "/bots/{bot_id}/botversions/DRAFT/botlocales/{}/botrecommendations",
+        state::BOT_RECOMMENDATION_LOCALE_IDS[0]
+    );
+    let body = json!({
+        "transcriptSourceSetting": {
+            "s3BucketTranscriptSource": {
+                "s3BucketName": "designer-gate-transcripts",
+                "transcriptFormat": state::TRANSCRIPT_FORMATS[0],
+            },
+        },
+    });
+    let own = format!("{ACTION_PREFIX}:StartBotRecommendation");
+    let granted: Vec<Value> = std::iter::once(json!(own))
+        .chain(DESIGNER_ACTIONS.iter().map(|action| json!(action)))
+        .collect();
+
+    // Every action the designer asks for, withheld one at a time.
+    for withheld in DESIGNER_ACTIONS {
+        let allowed: Vec<Value> = granted
+            .iter()
+            .filter(|action| action.as_str() != Some(*withheld))
+            .cloned()
+            .collect();
+        given_role_policy(&engine, Some(&allow(Value::Array(allowed), json!(bot))));
+        let (status, refused) =
+            call_as(&router, SESSION_KEY_ID, "PUT", &start, Some(body.clone())).await;
+        assert_eq!(
+            (status, error_code(&refused)),
+            (ACCESS_DENIED_STATUS, ACCESS_DENIED),
+            "case {withheld:?} withheld: expected HTTP {ACCESS_DENIED_STATUS} {ACCESS_DENIED}, \
+             got {status} {refused:?}"
+        );
+        assert_eq!(
+            text(&refused, "message"),
+            not_authorized(withheld, Some(&bot), &default_deny(withheld)),
+            "case {withheld:?} withheld: expected the refusal to name it, got {refused:?}"
+        );
+    }
+
+    // With every one of them granted the call reaches the operation, which answers the locale
+    // precondition a bot holding no locale fails.
+    given_role_policy(
+        &engine,
+        Some(&allow(Value::Array(granted.clone()), json!(bot))),
+    );
+    let (status, answered) =
+        call_as(&router, SESSION_KEY_ID, "PUT", &start, Some(body.clone())).await;
+    assert_ne!(
+        (status, error_code(&answered)),
+        (ACCESS_DENIED_STATUS, ACCESS_DENIED),
+        "a session granted every action the call asks for must reach the operation, got \
+         {status} {answered:?}"
     );
 }

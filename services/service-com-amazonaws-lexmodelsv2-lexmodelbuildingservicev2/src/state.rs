@@ -1023,6 +1023,21 @@ pub const DEFAULT_RESOLUTION_STRATEGY: &str = "OriginalValue";
 /// rather than one error shape's wording.
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "Failed to retrieve resource since it does not exist";
 
+/// The same statement WITH the resource NAMED: the fixed text is
+/// `Failed to retrieve resource with name ` and ` since it does not exist`, and `name` is how
+/// the request named the resource that did not resolve, copied verbatim — so a caller reading
+/// the message sees which value it has to fix.
+///
+/// It is [`RESOURCE_NOT_FOUND_MESSAGE`] with the name clause: where a recorded refusal of an
+/// operation states the resource it could not find, that is the form that operation answers,
+/// and the sentence's fixed text is the same one either way. [`named_resource_not_found`] is
+/// this sentence with the identifier LABELLED as well, for the operations whose recorded
+/// refusal names which identifier failed.
+#[must_use]
+pub fn resource_name_not_found(name: &str) -> String {
+    format!("Failed to retrieve resource with name {name} since it does not exist")
+}
+
 /// What this control plane says when a listing is given a `nextToken` it did not issue.
 ///
 /// Every paginated listing of this service hands out an opaque token

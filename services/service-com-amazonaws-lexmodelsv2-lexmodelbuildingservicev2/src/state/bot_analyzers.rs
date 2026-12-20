@@ -158,14 +158,14 @@ pub const BOT_ANALYZER_RECOMMENDATIONS_PER_ANALYSIS: usize = MAX_LIST_PAGE;
 /// What this control plane says when a request names a resource it does not hold AND states
 /// WHICH identifier failed to resolve.
 ///
-/// It is [`RESOURCE_NOT_FOUND_MESSAGE`] with the resource named: the fixed text is
+/// It is [`resource_name_not_found`] with the identifier labelled: the fixed text is
 /// `Failed to retrieve resource with name ` and ` since it does not exist`, and the variable
 /// parts are how the service names the identifier that failed ([`LOCALE_ID_LABEL`],
 /// [`BOT_ID_LABEL`]) and the value the REQUEST carried for it, copied verbatim — so a caller
 /// reading the message sees which identifier it has to fix. No other identifier of the request
 /// is part of it.
 pub fn named_resource_not_found(label: &str, value: &str) -> String {
-    format!("Failed to retrieve resource with name {label} {value} since it does not exist")
+    resource_name_not_found(&format!("{label} {value}"))
 }
 
 /// How Amazon Lex V2 names a locale id in that sentence. See [`named_resource_not_found`].

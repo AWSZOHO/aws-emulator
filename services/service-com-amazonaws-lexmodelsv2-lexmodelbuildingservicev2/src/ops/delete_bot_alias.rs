@@ -3,7 +3,10 @@
 //! @op DeleteBotAlias
 //!
 //! Removes the alias the pair names from [`crate::state`], so `DescribeBotAlias` can no
-//! longer find it and `ListBotAliases` can no longer report it. The status reported back
+//! longer find it and `ListBotAliases` can no longer report it, and with it the resource
+//! policy that was attached to the alias — work `DeleteResourcePolicy` is the action of, which
+//! is why the caller is authorized for that action too (`crate::service::authorization`). The
+//! status reported back
 //! is the one the delete itself puts the alias into. The alias Amazon Lex keeps for
 //! testing a bot ([`crate::state::TEST_BOT_ALIAS_ID`]) is not the caller's to remove, so a
 //! delete addressing it is refused
@@ -220,6 +223,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.bot_id,
                 &input.bot_alias_id,
             ));
+        // A resource policy is attached to a bot or to an alias of one, so the alias's policy
+        // cannot outlive the alias: deleting the alias removes it, which is the further work
+        // this delete performs and is authorized for beside its own action. A later
+        // `DescribeResourcePolicy` for the alias's ARN therefore finds nothing, and a new
+        // alias minted under the same id carries no policy it never had.
+        store.remove_resource_policy(&crate::state::PolicyResource::BotAlias {
+            bot_id: input.bot_id.clone(),
+            bot_alias_id: input.bot_alias_id.clone(),
+        });
 
         Ok(DeleteBotAliasOutput {
             bot_alias_id: Some(input.bot_alias_id),

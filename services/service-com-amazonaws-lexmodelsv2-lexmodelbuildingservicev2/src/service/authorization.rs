@@ -40,6 +40,13 @@
 //! identity rather than restated here, so one statement scoped to this service's actions
 //! covers every operation of it and nothing outside it.
 //!
+//! An operation whose own work also performs OTHER actions of this service asks for each of
+//! them BESIDE its own, and any one withheld refuses the call: deleting a bot or an alias of one
+//! removes the resource policy attached to it, which is the work `lex:DeleteResourcePolicy` is
+//! the permission for, and the automated chatbot designer writes the intents, slots and slot
+//! types it proposes into the locale it was started for ([`ALSO_PERFORMED`]). All of them are
+//! decided before the operation runs, so a caller allowed only some of them changes nothing.
+//!
 //! The resource is the one the REQUEST addresses ([`judged_resource`]): the ARN of the bot or
 //! bot alias its URI names, in this control plane's own two ARN spellings
 //! (`crate::state::policy_resource`), and [`ANY_RESOURCE`] for a request that addresses no
@@ -239,21 +246,90 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     operation: &str,
     resource: &str,
 ) -> Result<(), Denial> {
-    let action = iam::iam_action(ctx.identity().signing_name(), operation);
     let caller = caller(engine, ctx);
     let attached = attached_policy(engine, resource);
+    let documents = iam::prepare_documents(&caller.documents);
+    // EVERY action the call asks for, and any one withheld refuses it: an operation whose own
+    // work also performs other actions of this service needs those as well
+    // ([`ALSO_PERFORMED`]).
+    for action in authorized_actions(ctx, operation) {
+        decide(&caller, &documents, attached.as_deref(), &action, resource)?;
+    }
+    Ok(())
+}
+
+/// Every IAM action a call to `operation` asks for: the operation's own action, and the
+/// actions of the further work that operation performs ([`ALSO_PERFORMED`]), in that order —
+/// so a caller holding none of them is refused on the operation it named.
+///
+/// Each is `<this service's action namespace>:<OperationName>`, qualified off the request's own
+/// resolved identity rather than restated here.
+fn authorized_actions(ctx: &OperationContext<'_>, operation: &str) -> Vec<String> {
+    let namespace = ctx.identity().signing_name();
+    let mut actions = vec![iam::iam_action(namespace, operation)];
+    actions.extend(
+        ALSO_PERFORMED
+            .iter()
+            .filter(|(performed_by, _)| *performed_by == operation)
+            .map(|(_, performed)| iam::iam_action(namespace, performed)),
+    );
+    actions
+}
+
+/// The operations of this control plane whose own work performs FURTHER actions of it, each
+/// paired with the operation such an action belongs to.
+///
+/// Two kinds of further work, each a fact about what the operation does:
+///
+/// * a resource policy of this control plane is attached to a bot or to an alias of one
+///   ([`crate::state::PolicyResource`]), and deleting such a resource removes the policy
+///   attached to it — the work `DeleteResourcePolicy` is the action of — so a delete of one
+///   performs that action too;
+/// * the automated chatbot designer `StartBotRecommendation` drives proposes the INTENTS, SLOTS
+///   and SLOT TYPES of the locale it is started for and writes them into that locale, so the
+///   call performs the create and the delete of each of those three resources.
+///
+/// Authorization is not expressed in the Smithy model, so what belongs here is the recorded
+/// behaviour of this service's operations.
+const ALSO_PERFORMED: &[(&str, &str)] = &[
+    ("DeleteBot", DELETE_RESOURCE_POLICY_OPERATION),
+    ("DeleteBotAlias", DELETE_RESOURCE_POLICY_OPERATION),
+    ("StartBotRecommendation", "CreateIntent"),
+    ("StartBotRecommendation", "DeleteIntent"),
+    ("StartBotRecommendation", "CreateSlot"),
+    ("StartBotRecommendation", "DeleteSlot"),
+    ("StartBotRecommendation", "CreateSlotType"),
+    ("StartBotRecommendation", "DeleteSlotType"),
+];
+
+/// The operation whose action removing a resource policy asks for, as the model names it
+/// (`smithy_query(query="digest")`).
+const DELETE_RESOURCE_POLICY_OPERATION: &str = "DeleteResourcePolicy";
+
+/// ONE action's decision, under IAM's own evaluation order: `Ok(())` where IAM permits
+/// `action` on `resource` to this caller, the refusal otherwise.
+///
+/// `documents` are the caller's identity-based documents already prepared, and `attached` the
+/// resource's own policy, both read once for the whole call — the decision below is what
+/// differs per action.
+fn decide(
+    caller: &Caller,
+    documents: &[iam::PreparedDocument],
+    attached: Option<&str>,
+    action: &str,
+    resource: &str,
+) -> Result<(), Denial> {
     // Every spelling of the caller, the account's own included: this is the comparison a DENY
     // is decided under, because a statement denying the account denies each of its principals.
     let mut named = caller.principals.clone();
     named.extend(caller.account_principals.iter().cloned());
-    let denying = iam::Request::new(&action, resource, &named);
+    let denying = iam::Request::new(action, resource, &named);
     // The caller's own spellings only: this is the comparison a GRANT is decided under,
     // because naming the account delegates rather than grants.
-    let granting = iam::Request::new(&action, resource, &caller.principals);
+    let granting = iam::Request::new(action, resource, &caller.principals);
 
-    let documents = iam::prepare_documents(&caller.documents);
-    let identity_said = iam::identity_decision_prepared(&documents, &granting);
-    let refusal = |reason: &str| not_authorized(&caller.arn, &action, resource, reason);
+    let identity_said = iam::identity_decision_prepared(documents, &granting);
+    let refusal = |reason: &str| not_authorized(&caller.arn, action, resource, reason);
     // The decision is taken FIRST, so an explicit `Deny` in a document that CAN be read
     // refuses the request whatever else the principal carries — including a grant this
     // emulator cannot read, which only lifts the DEFAULT deny of a request no readable
@@ -262,7 +338,6 @@ pub fn authorize<Eng: Send + Sync + 'static>(
         return Err(refusal(iam::IDENTITY_POLICY_EXPLICIT_DENY));
     }
     if attached
-        .as_deref()
         .is_some_and(|document| iam::resource_decision(document, &denying) == Decision::Denied)
     {
         return Err(refusal(iam::RESOURCE_POLICY_EXPLICIT_DENY));
@@ -271,16 +346,15 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     // boundary does not limit the permissions granted to the entity by a resource-based
     // policy that names it as a principal": such a grant stands whatever the boundary says.
     if attached
-        .as_deref()
         .is_some_and(|document| iam::resource_decision(document, &granting) == Decision::Allowed)
     {
         return Ok(());
     }
     let granted = iam::is_allowed(identity_said, Decision::NotStated)
-        || may_allow(&documents, &action, resource)
+        || may_allow(documents, action, resource)
         || caller.identity_is_unbounded();
     if !granted {
-        return Err(refusal(&iam::no_identity_policy_allows(&action)));
+        return Err(refusal(&iam::no_identity_policy_allows(action)));
     }
     // "A permissions boundary sets the maximum permissions that an identity-based policy can
     // grant" (IAM, permissions boundaries): a grant the boundary does not also allow is not a
@@ -294,10 +368,10 @@ pub fn authorize<Eng: Send + Sync + 'static>(
             // policies gave.
             Decision::Denied => iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string(),
             Decision::NotStated => {
-                if may_allow(&boundary, &action, resource) {
+                if may_allow(&boundary, action, resource) {
                     return Ok(());
                 }
-                iam::no_permissions_boundary_allows(&action)
+                iam::no_permissions_boundary_allows(action)
             }
         };
         return Err(refusal(&reason));
