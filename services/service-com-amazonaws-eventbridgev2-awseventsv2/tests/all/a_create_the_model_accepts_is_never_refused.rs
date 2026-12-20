@@ -4,9 +4,9 @@
 //! the `rpcv2Cbor` wire.
 //!
 //! The rule under test: **a create this service's model accepts is SERVED — 200 carrying the
-//! whole minted bus — whatever other optional members the request states or omits, the
-//! idempotency token included
-//! (`crate::a_call_omitting_the_idempotency_token_is_served`); the 400 class of this operation
+//! whole minted bus — whatever other optional members the request states or omits, beside the
+//! idempotency token this service requires on the wire
+//! (`crate::an_idempotency_token_is_required`); the 400 class of this operation
 //! is reserved for
 //! an input the
 //! MODEL itself refuses (`InvalidInputException`) and for a breach of the account's quota
@@ -27,9 +27,9 @@
 //!
 //! * which optional members a served create states — only the member the model requires beside
 //!   the token a code-generated client fills in, each of the others, and the token at each
-//!   published bound of its `@length` and at both ends of its `@pattern`'s character range (a
-//!   create stating no token at all is served too, whose whole rule is
-//!   `crate::a_call_omitting_the_idempotency_token_is_served`);
+//!   published bound of its `@length` and at both ends of its `@pattern`'s character range (what
+//!   a create stating no token at all earns is
+//!   `crate::an_idempotency_token_is_required`'s rule);
 //! * the published bounds of the name grammar and of the retention period;
 //! * which CONSTRAINT a refused create breaks, over three different members and both
 //!   constraint kinds (`@length`/`@range` and `@pattern`), so the 400 is keyed to the model
@@ -93,9 +93,9 @@ const IDEMPOTENT_PARAMETER_MISMATCH_EXCEPTION: &str = "IdempotentParameterMismat
 const CONFLICT_STATUS: u16 = 409;
 
 /// A create naming `name` and stating a fresh idempotency token — the member the model
-/// declares for a retry to replay on, which a code-generated client fills in
-/// ([`crate::a_call_omitting_the_idempotency_token_is_served`]) — and nothing else: no storage
-/// configuration, no description and no tags.
+/// declares for a retry to replay on, which a code-generated client fills in and which this
+/// service requires on the wire ([`crate::an_idempotency_token_is_required`]) — and nothing
+/// else: no storage configuration, no description and no tags.
 fn create(name: &str) -> CreateEventBusInput {
     CreateEventBusInput {
         name: name.to_string(),

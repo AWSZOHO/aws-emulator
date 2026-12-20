@@ -13,7 +13,7 @@
 //! built on that bus — the subscriber and the delivery it owes — is impossible, and a client
 //! watching the target queue sees a depth that never rises and a receive that returns nothing.
 //! What each create does with the idempotency token it carries is
-//! `crate::a_call_states_its_idempotency_token`'s rule; what is pinned HERE is that a
+//! `crate::an_idempotency_token_is_required`'s rule; what is pinned HERE is that a
 //! built chain really does carry an event to its target.
 //!
 //! The rows span the number of events one publish carries — one, two, and more than the ten a
@@ -69,7 +69,7 @@ async fn tokenless_active_bus(router: &MultiServiceRouter, case: &str, name: &st
         router,
         &CreateEventBusInput {
             name: name.to_string(),
-            // The token the create is served with (`crate::a_call_states_its_idempotency_token`);
+            // The token the create is served with (`crate::an_idempotency_token_is_required`);
             // what this suite is about is the DELIVERY chain, not the member.
             client_token: Some(format!("{name}-token")),
             ..Default::default()

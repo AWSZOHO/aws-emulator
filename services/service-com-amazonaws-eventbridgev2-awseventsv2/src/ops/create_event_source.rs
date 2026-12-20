@@ -202,6 +202,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The idempotency token is required ON THE WIRE: a request stating the member not at
+        // all is refused for that member, decided from the REQUEST alone and asked FIRST —
+        // ahead of the bus this create names, so a request with nothing to be idempotent on is
+        // never answered by the resolution of a resource it should not have reached
+        // (`crate::state::missing_idempotency_token`).
+        if let Some(refusal) = crate::state::missing_idempotency_token(input.client_token.as_deref())
+        {
+            return Err(CreateEventSourceErrorModeled::InvalidInputException(refusal).into());
+        }
         let Some(store) = crate::state::service_state(&*self.engine) else {
             return Err(CreateEventSourceErrorModeled::InternalException(InternalException {
                 message: Some("the event bus store is unavailable on this engine".to_string()),

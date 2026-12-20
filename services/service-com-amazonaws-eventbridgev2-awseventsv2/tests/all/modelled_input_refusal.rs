@@ -19,12 +19,13 @@
 //! requests are held to.
 //!
 //! RULE 2 — the `@idempotencyToken` `ClientToken` each create of this service models, which
-//! the model leaves OPTIONAL (a code-generated client fills it in): a request stating one
+//! the model leaves OPTIONAL (a code-generated client fills it in) and which recorded
+//! behaviour requires on the wire: a request stating one
 //! is served and mints its resource, a repeat
 //! carrying the same token replays the one resource that token minted, and a second create
 //! of a name already taken under a token of its own is the name collision. What a create
 //! stating NO value in that member is answered is
-//! `crate::a_call_omitting_the_idempotency_token_is_served`'s rule.
+//! `crate::an_idempotency_token_is_required`'s rule.
 //!
 //! RULE 3 — `DescribeEventBus` resolves the whole `EventBusArn` it is given, identifier
 //! segment included: an ARN carrying an identifier this service never minted addresses no
@@ -444,8 +445,8 @@ pub(crate) fn unminted_arn(region: &str, name: &str, bus_id: &str) -> String {
 }
 
 /// A `CreateEventBusInput` naming `name`, with `client_token` as the caller supplied it:
-/// `None` is the request that STATES the member not at all, which this service serves
-/// (`crate::a_call_omitting_the_idempotency_token_is_served`), and `Some("")` the one that
+/// `None` is the request that STATES the member not at all, which this service refuses for that
+/// member (`crate::an_idempotency_token_is_required`), and `Some("")` the one that
 /// states it with a value its `@length` 1..64 cannot carry, refused in the constraint
 /// envelope (`crate::idempotency_token_value_boundary`). A case that means a create REPLAYABLE
 /// under a token of its own states one, or passes the request through [`with_client_token`].
@@ -904,8 +905,8 @@ async fn every_wrapped_operation_reports_the_auth_schemes_of_the_operation_it_fr
 /// `ClientToken` the model gives it is served and mints the bus — over rows varying the
 /// name grammar and the storage configuration, so neither the answer nor the mint is keyed
 /// to one request shape — and the bus it reports is the bus the store holds. What the same
-/// row stating that member with nothing in it is answered is
-/// `crate::a_call_omitting_the_idempotency_token_is_served`'s rule, driven across every call
+/// row stating that member not at all is answered is
+/// `crate::an_idempotency_token_is_required`'s rule, driven across every call
 /// that takes it.
 #[tokio::test]
 async fn a_bus_create_is_served_when_it_states_the_idempotency_token() {

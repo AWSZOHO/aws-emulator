@@ -16,6 +16,8 @@
 //! publish operations share about an entry they are about to store, and
 //! [`bus_states`] which lifecycle states of a bus each operation is served in,
 //! with the refusal every other one takes.
+//! [`idempotency_token`] is the one reading of the `ClientToken` member every call that
+//! is idempotent on a token declares, and the refusal of a request stating none.
 //! [`pagination`] is the one reading of the page size and the page token every
 //! List operation shares, and the `tags` module resolves one taggable ARN
 //! against all three registries, because tagging spans them.
@@ -32,6 +34,7 @@ mod bus_states;
 mod event_expressions;
 mod event_sources;
 mod forwarding;
+mod idempotency_token;
 mod pagination;
 mod publishing;
 mod resource_policies;
@@ -48,6 +51,7 @@ pub use bus_states::*;
 pub use event_expressions::*;
 pub use event_sources::*;
 pub use forwarding::*;
+pub use idempotency_token::*;
 pub use pagination::*;
 pub use publishing::*;
 pub use resource_policies::*;
@@ -173,25 +177,6 @@ pub fn idempotent_parameter_mismatch() -> IdempotentParameterMismatchException {
     IdempotentParameterMismatchException {
         message: Some(IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE.to_string()),
     }
-}
-
-/// The member every call of this service that is idempotent on a token takes
-/// that token in: the creates of a bus, an EventSource and a subscriber, and the
-/// rotation of a webhook credential.
-pub const CLIENT_TOKEN_MEMBER: &str = "ClientToken";
-
-/// The idempotency token `client_token` carries for the call to be idempotent ON —
-/// the member stated, with a value the member can carry.
-///
-/// The ONE reading of that member for this service, so no two handlers can disagree about
-/// which call is idempotent on a token. It decides REPLAY: a stored resource's own token
-/// is what a later retry is matched against, and a request stating none is idempotent on
-/// nothing — the member is `@idempotencyToken` and OPTIONAL, which a code-generated client
-/// fills in for every call it sends ("The SDK generates one automatically when the field is
-/// omitted") and the service requires of none.
-#[must_use]
-pub fn idempotency_token_of(client_token: Option<&str>) -> Option<&str> {
-    client_token.filter(|token| !token.trim().is_empty())
 }
 
 /// The whole `Message` of the `ResourceNotFoundException` answered for a value
