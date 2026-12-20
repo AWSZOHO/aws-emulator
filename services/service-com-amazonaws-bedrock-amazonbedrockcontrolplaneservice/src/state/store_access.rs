@@ -1150,6 +1150,17 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
         }
     }
 
+    /// Materialise the advanced prompt optimization job transitions the clock has made due at
+    /// `now`, so a listing reports the status each job holds at `now` — the same status a read
+    /// of that one job reports at the same instant
+    /// ([`AdvancedPromptOptimizationJobRecord::settle`]), for the reason
+    /// [`Self::settle_model_invocation_jobs`] exists.
+    pub fn settle_advanced_prompt_optimization_jobs(&mut self, now: SystemTime) {
+        for record in self.advanced_prompt_optimization_jobs.values_mut() {
+            record.settle(now);
+        }
+    }
+
     /// The runs the batch inference jobs of `region` still owe, taken ONCE
     /// ([`ModelInvocationJobRecord::due_run`]) and at most
     /// [`model_invocation_run::MAX_RUNS_PER_REQUEST`] of them per call.

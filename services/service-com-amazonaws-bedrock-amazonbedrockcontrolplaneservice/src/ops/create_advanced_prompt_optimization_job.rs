@@ -22,7 +22,11 @@
 //! so a submission naming a bucket the object store does not hold describes work that can
 //! never be carried out: it is refused with the modelled `ValidationException` (HTTP 400)
 //! stating the location it could not reach and the exception the Amazon S3 client raised for
-//! it, with no job minted ([`crate::state::job_s3_locations`]).
+//! it, with no job minted ([`crate::state::job_s3_locations`]). The prompt-template ENTRIES
+//! that input file carries are read for the same reason: an entry bringing an evaluation
+//! metric of the caller's own with no label to report its scores under, and one naming a
+//! Lambda function that cannot be reached, are refused with the same error and mint nothing
+//! ([`crate::state::prompt_optimization_entries`]).
 //!
 //! `jobName` is NOT an identifier of this resource — an
 //! `AdvancedPromptOptimizationJobIdentifier` is the job ARN or the minted id alone
@@ -234,6 +238,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
+        }
+
+        // The prompt-template ENTRIES the submitted input file carries, each of which may
+        // bring an evaluation metric of the caller's own: an entry that brings one and no
+        // label to report its scores under, and one naming a Lambda function that cannot be
+        // reached, describe an optimization that could never be attributed or run, so such a
+        // submission is refused as input with nothing stored
+        // ([`crate::state::prompt_optimization_entries`]). Asked after the locations and with
+        // no store guard held — the questions go to the services that own objects and
+        // functions.
+        if let Some(refusal) = crate::state::prompt_optimization_entries::refusing_input_entries(
+            ctx,
+            &region,
+            input.input_config.s3_uri.as_str(),
+        )
+        .await
+        {
+            return Err(
+                CreateAdvancedPromptOptimizationJobErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(refusal),
+                    },
+                )
+                .into(),
+            );
         }
 
         let mut store = state.lock();

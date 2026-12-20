@@ -219,7 +219,8 @@ use ::service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::
 use ::service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::inference_profile_registry as runtime_profiles;
 
 use crate::ops::types::{
-    AdvancedPromptOptimizationInputConfig, AdvancedPromptOptimizationOutputConfig,
+    AdvancedPromptOptimizationInputConfig, AdvancedPromptOptimizationJobSummary,
+    AdvancedPromptOptimizationOutputConfig,
     AutomatedReasoningPolicyAnnotation,
     AutomatedReasoningPolicyDefinition, AutomatedReasoningPolicyScenario,
     AutomatedReasoningPolicyTestCase,
@@ -304,6 +305,14 @@ pub use logging_destination::*;
 /// means asking the service that OWNS buckets, while the records the decision guards live
 /// here.
 pub mod job_s3_locations;
+
+/// Whether the prompt-template entries an advanced prompt optimization job submits describe an
+/// optimization Amazon Bedrock could run: the label a caller's own evaluation metric reports
+/// its scores under, and whether the Lambda function such an entry names is reachable. Beside
+/// this module for the reason [`job_s3_locations`] is: deciding it means reading the submitted
+/// input file out of the service that OWNS objects and resolving the function against the
+/// service that OWNS functions, while the records the decision guards live here.
+pub mod prompt_optimization_entries;
 
 /// The foundation-model catalogue this emulator publishes, and the renderings the model
 /// and inference profile surfaces report it through. Here rather than in this file so one

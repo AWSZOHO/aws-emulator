@@ -34,6 +34,10 @@ hex = { workspace = true }
 # result records with, over the in-process callback into this same emulator (no network
 # client feature is enabled: the transport is the emulator's own).
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# The AWS Lambda client an advanced prompt optimization job resolves the evaluation metric
+# function its input entries name with, over the same in-process callback (see
+# `src/state/prompt_optimization_entries.rs`).
+aws-sdk-lambda = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 # The Bedrock Runtime emulator's inference path: a batch inference job invokes the model
 # over every record of its input through the very functions that service's `InvokeModel`
 # and `Converse` handlers answer from, so a batch record and a synchronous call carrying
@@ -70,6 +74,10 @@ hex = { workspace = true }
 # records back into it, which is asserted end to end by staging the input through S3 and
 # fetching the output back through it.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# The AWS Lambda emulator, mounted beside this service so the evaluation metric function an
+# advanced prompt optimization job's input entries name is resolved against the service that
+# OWNS functions.
+service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
 # The CloudWatch Logs emulator, mounted beside this service so the log group a model
 # invocation logging destination names is resolved against the service that OWNS it.
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }

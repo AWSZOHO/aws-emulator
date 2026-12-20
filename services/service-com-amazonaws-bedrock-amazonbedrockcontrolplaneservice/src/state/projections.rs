@@ -1171,6 +1171,25 @@ pub fn model_invocation_job_summary(record: &ModelInvocationJobRecord) -> ModelI
     }
 }
 
+/// The `AdvancedPromptOptimizationJobSummary` a listing reports for a stored advanced prompt
+/// optimization job.
+///
+/// Lives here rather than in `ops/list_advanced_prompt_optimization_jobs.rs` because every
+/// member it carries is also a member `GetAdvancedPromptOptimizationJob` reports, and the two
+/// must agree about them: a listed summary is the same record the read of that one job finds.
+#[must_use]
+pub fn advanced_prompt_optimization_job_summary(
+    record: &AdvancedPromptOptimizationJobRecord,
+) -> AdvancedPromptOptimizationJobSummary {
+    AdvancedPromptOptimizationJobSummary {
+        job_arn: record.arn.clone(),
+        job_name: record.name.clone(),
+        job_status: record.status.to_string(),
+        creation_time: date_time(record.created_at),
+        last_modified_time: Some(date_time(record.last_modified_at)),
+    }
+}
+
 /// The `CustomModelSummary` a listing reports for a stored custom model.
 ///
 /// Lives here rather than in `ops/list_custom_models.rs` because every member it carries
