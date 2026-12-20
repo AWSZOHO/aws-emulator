@@ -285,6 +285,33 @@ pub const FULL_BUFFER_DELIVERY_SPAN: Duration = Duration::from_millis(250);
 /// A destination asking for LESS than this span still gets exactly the window it asked for.
 pub const TRANSFORMED_BUFFER_DELIVERY_SPAN: Duration = Duration::from_secs(3);
 
+/// How long this emulator holds a buffer whose destination asked for NO buffering window of
+/// its own: no `BufferingHints` member, a member stating neither parameter, or a member
+/// stating nothing but the values the service applies anyway ("The default value is 5", "The
+/// default value is 300").
+///
+/// All three are ONE configuration — `BufferingHints` is "the buffering option. If no value is
+/// specified, BufferingHints object default values are used" — so the window in force on such a
+/// buffer is the SERVICE's own rather than one the destination asked for, and which value the
+/// service holds it for is the service's to choose: "These options are treated as hints, and
+/// therefore Firehose might choose to use different values when it is optimal"
+/// (`BufferingHints`). This is the value this emulator chooses, a CHOSEN span like
+/// [`TRANSFORMED_BUFFER_DELIVERY_SPAN`] and like the span this crate's clock-owed transitions
+/// take: a producer makes no Firehose call after its put and verifies the delivery by reading
+/// the destination back, so what a put was accepted for has to become readable inside that
+/// session — an object nobody can wait for is no destination at all.
+///
+/// It is counted from the instant the buffer OPENED ([`destination_due_with`]) rather than laid
+/// on the stream's flush cadence, because a destination that asked for no window asked for no
+/// cadence of its own either, and it never shortens a window a destination DID ask for: an
+/// `IntervalInSeconds` of the caller's own — including one stated beside a `SizeInMBs` of the
+/// caller's own — is held in full ([`delivery_window`]).
+///
+/// What such a destination REPORTS is untouched: a description of it still states the
+/// documented defaults (`crate::state::destination_defaults`), which are the values it asked
+/// the service to apply.
+pub const UNSTATED_BUFFER_DELIVERY_SPAN: Duration = Duration::from_secs(3);
+
 /// `HttpEndpointRetryOptions$DurationInSeconds` when the configuration names none, and the
 /// same span for every other destination whose buffer is attempted against an endpoint and
 /// whose own `RetryOptions` member declares no default either ([`splunk`]).
@@ -984,6 +1011,31 @@ fn buffer_limits(hints: Option<&BufferingHints>) -> (usize, Duration) {
     (size, interval)
 }
 
+/// Whether `hints` state a buffering condition of the destination's OWN.
+///
+/// False where the configuration carries no `BufferingHints` at all, where the member states
+/// neither parameter, and where every parameter it does state holds the value the service
+/// applies anyway ("The default value is 5", "The default value is 300") — all three being the
+/// same configuration, since "if no value is specified, BufferingHints object default values
+/// are used". Such a destination has asked for no window of its own and is held for
+/// [`UNSTATED_BUFFER_DELIVERY_SPAN`].
+///
+/// True as soon as ONE parameter holds a value of its own, whichever of the two it is: that
+/// destination has configured its buffering, so both conditions in force on it are what it
+/// asked for — the value it stated, and the service's own default beside it.
+fn states_its_own_buffering(hints: Option<&BufferingHints>) -> bool {
+    let Some(hints) = hints else {
+        return false;
+    };
+    let own_size = hints
+        .size_in_m_bs
+        .is_some_and(|size| usize::try_from(size).ok() != Some(DEFAULT_BUFFER_SIZE_IN_MIB));
+    let own_interval = hints.interval_in_seconds.is_some_and(|interval| {
+        u64::try_from(interval).ok().map(Duration::from_secs) != Some(DEFAULT_BUFFER_INTERVAL)
+    });
+    own_size || own_interval
+}
+
 /// How long a buffer holding `buffered_bytes` under these hints is held at the longest —
 /// the PERIOD of the cadence its destination is flushed on ([`destination_due`]).
 ///
@@ -991,10 +1043,12 @@ fn buffer_limits(hints: Option<&BufferingHints>) -> (usize, Duration) {
 /// incoming data for the specified period of time, in seconds, before delivering it to the
 /// destination" (`BufferingHints$IntervalInSeconds`) — so that interval is the WHOLE window
 /// its records are held for, to the second and anywhere across that member's published
-/// range. A destination that asked for NO window of its own is held for the interval the
-/// SERVICE applies in its place, the one that member documents ([`DEFAULT_BUFFER_INTERVAL`]):
-/// the hints a destination states are what it ASKS for, and where it states none the
-/// service's own values stand. Nothing else shortens a window but another condition
+/// range, and a destination stating a `SizeInMBs` of its own has asked for the service's
+/// default interval beside it in the same way. A destination that asked for NO window at all
+/// ([`states_its_own_buffering`]) is held for the window the SERVICE applies in its place,
+/// which is this emulator's own ([`UNSTATED_BUFFER_DELIVERY_SPAN`]): the hints a destination
+/// states are what it ASKS for, and where it states none the service's own choice stands.
+/// Nothing else shortens a window but another condition
 /// in force on the same buffer: a buffer that has reached `SizeInMBs` is due at
 /// [`FULL_BUFFER_DELIVERY_SPAN`] instead, whichever interval was configured, and a buffer the
 /// destination is going to TRANSFORM has the processor's own conditions beside those two
@@ -1006,8 +1060,10 @@ pub fn delivery_window(hints: Option<&BufferingHints>, buffered_bytes: usize) ->
     let (size, interval) = buffer_limits(hints);
     let window = if buffered_bytes >= size {
         FULL_BUFFER_DELIVERY_SPAN
-    } else {
+    } else if states_its_own_buffering(hints) {
         interval
+    } else {
+        UNSTATED_BUFFER_DELIVERY_SPAN
     };
     window.max(FULL_BUFFER_DELIVERY_SPAN)
 }
@@ -1639,6 +1695,12 @@ pub fn due_at(stream: &DeliveryStream) -> Option<SystemTime> {
 /// AT MOST that span longer: a buffer opened inside the span before a turn is flushed on the
 /// following one, since the turn it would otherwise ride comes before the put that opened it
 /// has been answered.
+///
+/// A destination that asked for no window of its own ([`states_its_own_buffering`]) is on no
+/// cadence of its own: it is held for the span the service applies in its place
+/// ([`UNSTATED_BUFFER_DELIVERY_SPAN`]) counted from the instant its buffer opened, so the
+/// records a put accepted are written that span after that put rather than at a turn laid down
+/// by a window the configuration never asked for.
 fn destination_due(
     anchor: SystemTime,
     opened_at: SystemTime,
@@ -1665,6 +1727,14 @@ fn destination_due_with(
     let earliest = opened_at + FULL_BUFFER_DELIVERY_SPAN;
     if window <= FULL_BUFFER_DELIVERY_SPAN {
         return earliest;
+    }
+    if !states_its_own_buffering(hints) {
+        // A destination that asked for no window of its own asked for no flush cadence of its
+        // own either, so the span the service holds such a buffer for
+        // ([`UNSTATED_BUFFER_DELIVERY_SPAN`]) is counted from the instant the buffer opened:
+        // the records a put accepted are then written that span after it and not at a turn of
+        // a cadence they happen to have arrived just short of.
+        return opened_at + window;
     }
     flush_turn_at_or_after(anchor, window, earliest)
 }

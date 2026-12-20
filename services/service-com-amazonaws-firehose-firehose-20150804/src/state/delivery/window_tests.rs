@@ -13,16 +13,19 @@ use super::{
     admissible_program, delivery_window, flush_turn_at_or_after, hadoop_snappy, snappy,
     BufferingHints, BYTES_PER_MIB, DEFAULT_BUFFER_INTERVAL, DEFAULT_BUFFER_SIZE_IN_MIB,
     FULL_BUFFER_DELIVERY_SPAN, MAX_PROGRAM_CONSTRUCTIONS, MAX_PROGRAM_ITERATIONS,
-    SNAPPY_STREAM_BLOCK_BYTES, SNAPPY_STREAM_MAGIC,
+    SNAPPY_STREAM_BLOCK_BYTES, SNAPPY_STREAM_MAGIC, UNSTATED_BUFFER_DELIVERY_SPAN,
 };
 
 /// RULE: the window a buffer is held for is the `IntervalInSeconds` its hints ask for, to
 /// the second and anywhere across that member's published range, down to the span a buffer
 /// that has reached its size is delivered in, which is also the floor the shortest interval
-/// the member admits gets. A configuration that asks for no buffering of its own — no hints
-/// at all, or either parameter left out — is held for the value the SERVICE applies in its
-/// place, which the member documents ("The default value is 5", "The default value is 300").
-/// A buffer holding at least `SizeInMBs`
+/// the member admits gets — and a destination stating a `SizeInMBs` of its own has asked for
+/// the service's default interval beside it in the same way. A configuration that asks for no
+/// buffering of its own — no hints at all, a member stating neither parameter, or one stating
+/// nothing but the values the service applies anyway ("The default value is 5", "The default
+/// value is 300") — is one configuration with the member left out, so it is held for the
+/// window the service applies in its place, which is the one this emulator chooses. A buffer
+/// holding at least `SizeInMBs`
 /// is due in the delivery span whatever interval was asked for, because the first of the
 /// two conditions satisfied is what flushes a buffer.
 #[test]
@@ -32,8 +35,8 @@ fn the_window_is_the_interval_the_hints_ask_for() {
     // gives it). The rows span what the rule generalises over: no hints at all, each
     // parameter left out beside a stated one, an interval at each end of the modelled
     // `@range` 0..900 and values across it — seconds, tens of seconds and minutes — the
-    // documented defaults stated explicitly and stated beside a size of the caller's own,
-    // and a buffer at and past the size threshold.
+    // documented defaults stated explicitly, stated one at a time and stated beside a value
+    // of the caller's own, and a buffer at and past the size threshold.
     let full = DEFAULT_BUFFER_SIZE_IN_MIB * BYTES_PER_MIB;
     let default_size = i32::try_from(DEFAULT_BUFFER_SIZE_IN_MIB).unwrap_or_default();
     let default_interval =
@@ -41,22 +44,34 @@ fn the_window_is_the_interval_the_hints_ask_for() {
     type Hints = Option<(Option<i32>, Option<i32>)>;
     let rows: Vec<(&str, Hints, usize, Duration)> = vec![
         (
-            "no hints at all: the interval the service applies",
+            "no hints at all: the window the service applies",
             None,
             1,
-            DEFAULT_BUFFER_INTERVAL,
+            UNSTATED_BUFFER_DELIVERY_SPAN,
         ),
         (
             "the documented defaults stated explicitly: the same window",
             Some((Some(default_size), Some(default_interval))),
             1,
-            DEFAULT_BUFFER_INTERVAL,
+            UNSTATED_BUFFER_DELIVERY_SPAN,
         ),
         (
             "an empty hints structure, which states neither parameter",
             Some((None, None)),
             1,
-            DEFAULT_BUFFER_INTERVAL,
+            UNSTATED_BUFFER_DELIVERY_SPAN,
+        ),
+        (
+            "the documented default size alone, which asks for no window either",
+            Some((Some(default_size), None)),
+            1,
+            UNSTATED_BUFFER_DELIVERY_SPAN,
+        ),
+        (
+            "the documented default interval alone, which asks for no window either",
+            Some((None, Some(default_interval))),
+            1,
+            UNSTATED_BUFFER_DELIVERY_SPAN,
         ),
         (
             "the documented default interval beside a size of the caller's own",
