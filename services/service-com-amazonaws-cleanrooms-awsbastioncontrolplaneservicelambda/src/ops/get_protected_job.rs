@@ -11,6 +11,10 @@
 //! membership in the path is a `ResourceNotFoundException` even when another membership holds
 //! a job under it.
 //!
+//! Jobs are an ability of the COLLABORATION behind that membership: one whose members hold no
+//! `CAN_RUN_JOB` ability runs no job, so this read is denied for that collaboration
+//! (`crate::state::protected_job_plane_denial`) BEFORE the job itself is looked up.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -178,6 +182,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                     resource_id: membership_id,
                     resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                },
+            )
+            .into());
+        }
+
+        // Jobs are an ability of the COLLABORATION the membership joined: one no member holds
+        // `CAN_RUN_JOB` in runs no job at all, so the read is denied for the collaboration
+        // rather than answered about the job — which is why this decision precedes the lookup
+        // below (`crate::state::protected_job_plane_denial`).
+        if let Some(message) = store.protected_job_plane_denial(&membership_id) {
+            return Err(GetProtectedJobErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                    reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
                 },
             )
             .into());

@@ -7,6 +7,10 @@
 //! the jobs were started in, reversed, so a token handed out by one call resumes at the
 //! same row on the next one. An unknown membership has no listing (404).
 //!
+//! Jobs are an ability of the COLLABORATION behind that membership: one whose members hold no
+//! `CAN_RUN_JOB` ability runs no job, so this listing is denied for that collaboration
+//! (`crate::state::protected_job_plane_denial`) rather than reported as empty.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -180,6 +184,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                     resource_id: input.membership_identifier,
                     resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                },
+            )
+            .into());
+        }
+
+        // Jobs are an ability of the COLLABORATION the membership joined: one no member holds
+        // `CAN_RUN_JOB` in runs no job at all, so the listing is denied for that collaboration
+        // rather than answered — empty — about jobs it could never hold
+        // (`crate::state::protected_job_plane_denial`).
+        if let Some(message) = store.protected_job_plane_denial(&input.membership_identifier) {
+            return Err(ListProtectedJobsErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                    reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
                 },
             )
             .into());

@@ -9,6 +9,10 @@
 //! idempotent); one settled in any other status can no longer reach it, which is an
 //! inconsistent state. A job stays stored, and listed, in whatever status it settles in.
 //!
+//! Jobs are an ability of the COLLABORATION behind the membership in the path: one whose
+//! members hold no `CAN_RUN_JOB` ability runs no job, so this call is denied for that
+//! collaboration (`crate::state::protected_job_plane_denial`) BEFORE the job is looked up.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -194,6 +198,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                     resource_id: membership_id,
                     resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                },
+            )
+            .into());
+        }
+
+        // Jobs are an ability of the COLLABORATION the membership joined: one no member holds
+        // `CAN_RUN_JOB` in runs no job at all, so the request is denied for the collaboration
+        // rather than answered about the job — which is why this decision precedes the lookup
+        // below (`crate::state::protected_job_plane_denial`).
+        if let Some(message) = store.protected_job_plane_denial(&membership_id) {
+            return Err(UpdateProtectedJobErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                    reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
                 },
             )
             .into());

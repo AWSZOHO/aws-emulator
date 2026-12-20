@@ -135,6 +135,23 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
             .collect()
     }
 
+    /// The sentence the protected-job plane of `membership_id` is DENIED with, or `None` when
+    /// the collaboration that membership joined holds a member that can run jobs.
+    ///
+    /// Jobs are the `CAN_RUN_JOB` ability of a COLLABORATION: one no member holds it in runs
+    /// none, so every protected-job operation taken against a membership of it is refused with
+    /// the modelled `AccessDeniedException` — before the job the request addresses is looked up,
+    /// because the decision is about the collaboration and not about that job.
+    ///
+    /// `None` too when nothing resolves the membership or the collaboration it joined, which is
+    /// the missing resource each operation's own lookup reports.
+    pub fn protected_job_plane_denial(&self, membership_id: &str) -> Option<String> {
+        let membership = self.memberships.get(membership_id)?;
+        let record = self.collaborations.get(&membership.collaboration_id)?;
+        (!collaboration_has_job_runner(record))
+            .then(|| no_job_runner_in_collaboration_message(&record.id))
+    }
+
     /// The protected job `job_id`, but only when the membership that started it is
     /// `membership_id`: a job is addressed under its own membership
     /// (`/memberships/{membershipIdentifier}/protectedJobs/{protectedJobIdentifier}`), so one
@@ -501,6 +518,44 @@ pub fn job_compute_payer(record: &CollaborationRecord) -> Option<String> {
     accounts
         .into_iter()
         .find(|account| is_job_compute_payer_candidate(record, account))
+}
+
+/// Whether this collaboration holds a member that can RUN JOBS: an account it still holds a
+/// grant for, carrying the `CAN_RUN_JOB` ability of the model's `MemberAbility` catalog
+/// (CAN_QUERY | CAN_RECEIVE_RESULTS | CAN_RUN_JOB | CAN_EXPORT_QUERY_ANALYSIS_LOG), which
+/// `JobComputePaymentConfig$isResponsible` calls the ability of "the member who can run queries
+/// and jobs".
+///
+/// A party the creator has REMOVED is not one of them: a removed member "can't interact with the
+/// collaboration", so the ability it was declared with runs nothing
+/// ([`CleanRoomsState::collaboration_grant`]).
+pub fn collaboration_has_job_runner(record: &CollaborationRecord) -> bool {
+    record
+        .party_accounts()
+        .into_iter()
+        .filter(|account| !record.is_removed(account))
+        .any(|account| {
+            record.grant_for(&account).is_some_and(|grant| {
+                grant
+                    .member_abilities
+                    .iter()
+                    .any(|ability| ability == ABILITY_CAN_RUN_JOB)
+            })
+        })
+}
+
+/// The sentence the protected-job plane of a membership is DENIED with when the collaboration
+/// behind it holds no member that can run jobs: no account of that collaboration may run or
+/// report a job, so there is no protected job to start, read, list or move in it at all.
+///
+/// Entirely fixed text but for the collaboration, which is the one the addressed membership
+/// joined — read from state, because these requests name a membership and never a
+/// collaboration.
+pub fn no_job_runner_in_collaboration_message(collaboration_id: &str) -> String {
+    format!(
+        "The action could not be completed because there is no member with CAN_RUN_JOB \
+         abilities in collaboration {collaboration_id}."
+    )
 }
 
 /// Where a protected job's results GO: the configuration a read of the job reports, the Amazon
@@ -1301,11 +1356,10 @@ mod tests {
             .await
     }
 
-    /// An `AnalysisTemplateArn` under `membership_id`, in the form the model's pattern declares
+    /// An `AnalysisTemplateArn` under `membership_id` that NO create ever minted, in the form
+    /// the model's pattern declares
     /// (`^arn:aws[-a-z]*:cleanrooms:[\w]{2}-[\w]{4,9}-[\d]:[\d]{12}:membership/[\d\w-]+/analysistemplate/[\d\w-]+$`).
-    /// No create here mints one: what a job does with the analysis the ARN names is pinned
-    /// where the run lives (`crate::state::protected_job_run`, and the router's own suite).
-    fn analysis_template_arn(membership_id: &str) -> String {
+    fn absent_analysis_template_arn(membership_id: &str) -> String {
         format!(
             "arn:aws:cleanrooms:{}:{}:membership/{membership_id}/analysistemplate/{}",
             st::DEFAULT_REGION,
@@ -1314,11 +1368,40 @@ mod tests {
         )
     }
 
-    /// A minimal valid `StartProtectedJob` body: the required `type` and job parameters.
-    fn minimal_job_body(membership_id: &str) -> Value {
+    /// The PySpark analysis the templates of this suite hold: it raises at once, so a job whose
+    /// run falls due settles in the terminal FAILED status without this suite depending on the
+    /// data plane a successful run reads. What a run that succeeds COMPUTES is pinned where that
+    /// rule lives (`crate::state::protected_job_run`, and the router's own suite).
+    const RAISING_ANALYSIS: &str = "def entrypoint(context):\n    raise ValueError(\"no rows\")\n";
+
+    /// Create a PySpark analysis template under `membership_id` and answer its ARN — the
+    /// analysis a job of that membership names, which `StartProtectedJob` resolves in the
+    /// membership's collaboration before it accepts the job.
+    async fn analysis_template_arn(emulator: &Emulator, membership_id: &str, name: &str) -> String {
+        let (status, created) = emulator
+            .cleanrooms(
+                "POST",
+                &format!("/memberships/{membership_id}/analysistemplates"),
+                Some(json!({
+                    "name": name,
+                    "format": "PYSPARK_1_0",
+                    "source": { "text": RAISING_ANALYSIS },
+                })),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "setup {name:?}: CreateAnalysisTemplate answered {created}"
+        );
+        at(&created, "/analysisTemplate/arn").to_string()
+    }
+
+    /// A minimal valid `StartProtectedJob` body: the required `type` and the job parameters
+    /// naming `template_arn`.
+    fn minimal_job_body(template_arn: &str) -> Value {
         json!({
             "type": "PYSPARK",
-            "jobParameters": { "analysisTemplateArn": analysis_template_arn(membership_id) },
+            "jobParameters": { "analysisTemplateArn": template_arn },
         })
     }
 
@@ -1505,13 +1588,19 @@ mod tests {
             )
             .await;
 
-            let mut body = minimal_job_body(&joined.id);
+            let template_arn =
+                analysis_template_arn(&emulator, &joined.id, &format!("job-start-{index}")).await;
+            let mut body = minimal_job_body(&template_arn);
             if let Some(extra) = case.extra.as_object() {
                 for (member, value) in extra {
                     body[member.as_str()] = value.clone();
                 }
             }
-            let parameters = body["jobParameters"].clone();
+            // The runtime configuration the response carries is the one the call named, and a
+            // call that named none still carries the EMPTY map
+            // (`ProtectedJobParameters$parameters`).
+            let mut parameters = body["jobParameters"].clone();
+            parameters["parameters"] = json!({});
 
             let (status, answered) = start_job(&emulator, &joined.id, body).await;
             assert_eq!(
@@ -1606,20 +1695,22 @@ mod tests {
     }
 
     /// RULE: a start is refused by the STATE it was made against — a membership the store does
-    /// not hold, a membership whose collaboration is gone, a caller the collaboration granted no
-    /// `CAN_RUN_JOB` ability, and a payer the collaboration does not hold are each refused with
-    /// the error the model declares for that condition.
+    /// not hold, a membership whose collaboration is gone, a collaboration no member can run
+    /// jobs in, a caller the collaboration granted no `CAN_RUN_JOB` ability, an analysis
+    /// template the collaboration does not hold, and a payer the collaboration does not hold are
+    /// each refused with the error the model declares for that condition.
     #[tokio::test]
     async fn start_protected_job_is_refused_by_the_state_it_was_made_against() {
         let emulator = Emulator::new();
         let joined = membership(&emulator, "job-refusal-collab").await;
+        let joined_template = analysis_template_arn(&emulator, &joined.id, "job-refusal").await;
         let unknown_membership = st::new_uuid();
 
         // A membership the store does not hold.
         let (status, answered) = start_job(
             &emulator,
             &unknown_membership,
-            minimal_job_body(&unknown_membership),
+            minimal_job_body(&absent_analysis_template_arn(&unknown_membership)),
         )
         .await;
         assert_eq!(
@@ -1636,7 +1727,7 @@ mod tests {
         assert_eq!(at(&answered, "/resourceType"), st::RESOURCE_TYPE_MEMBERSHIP);
 
         // A payer the collaboration does not hold.
-        let mut body = minimal_job_body(&joined.id);
+        let mut body = minimal_job_body(&joined_template);
         body["jobComputePayerAccountId"] = json!(OTHER_ACCOUNT);
         let (status, answered) = start_job(&emulator, &joined.id, body).await;
         assert_eq!(
@@ -1654,7 +1745,26 @@ mod tests {
             "the refusal must name the account it refused: {answered}"
         );
 
-        // A caller the collaboration granted no CAN_RUN_JOB ability.
+        // An analysis template the collaboration does not hold.
+        let absent_template = absent_analysis_template_arn(&joined.id);
+        let (status, answered) =
+            start_job(&emulator, &joined.id, minimal_job_body(&absent_template)).await;
+        assert_eq!(
+            status, 404,
+            "an analysis nothing holds is a missing resource, got {status}: {answered}"
+        );
+        assert_eq!(error_code(&answered), "ResourceNotFoundException");
+        assert_eq!(
+            error_message(&answered),
+            st::analysis_template_not_found_in_collaboration_message(
+                &absent_template,
+                &joined.collaboration_id
+            ),
+            "the refusal must name the analysis and the collaboration it was looked for in: \
+             {answered}"
+        );
+
+        // A collaboration no member of which can run jobs at all.
         let no_jobs = membership_of(
             &emulator,
             "job-ability-collab",
@@ -1662,8 +1772,45 @@ mod tests {
             None,
         )
         .await;
-        let (status, answered) =
-            start_job(&emulator, &no_jobs.id, minimal_job_body(&no_jobs.id)).await;
+        let (status, answered) = start_job(
+            &emulator,
+            &no_jobs.id,
+            minimal_job_body(&absent_analysis_template_arn(&no_jobs.id)),
+        )
+        .await;
+        assert_eq!(
+            status, 403,
+            "a collaboration with no job runner runs nothing, got {status}: {answered}"
+        );
+        assert_eq!(error_code(&answered), "AccessDeniedException");
+        assert_eq!(
+            error_message(&answered),
+            st::no_job_runner_in_collaboration_message(&no_jobs.collaboration_id),
+            "the denial must name the collaboration that can run no job: {answered}"
+        );
+
+        // A caller the collaboration granted no CAN_RUN_JOB ability, in a collaboration where
+        // ANOTHER member holds it. The analysis the call names exists nowhere, so this also
+        // pins that the authorization decision precedes the analysis lookup.
+        let not_mine = membership_paying(
+            &emulator,
+            "job-other-runner-collab",
+            &["CAN_QUERY"],
+            None,
+            json!([{
+                "accountId": OTHER_ACCOUNT,
+                "displayName": "the runner",
+                "memberAbilities": ["CAN_RUN_JOB"],
+            }]),
+            None,
+        )
+        .await;
+        let (status, answered) = start_job(
+            &emulator,
+            &not_mine.id,
+            minimal_job_body(&absent_analysis_template_arn(&not_mine.id)),
+        )
+        .await;
         assert_eq!(
             status, 403,
             "running a job without the ability is denied, got {status}: {answered}"
@@ -1671,7 +1818,7 @@ mod tests {
         assert_eq!(error_code(&answered), "AccessDeniedException");
         assert_eq!(
             error_message(&answered),
-            st::authorization_denied_message("StartProtectedJob", &no_jobs.arn),
+            st::authorization_denied_message("StartProtectedJob", &not_mine.arn),
             "the denial must name the principal, the action and the resource: {answered}"
         );
 
@@ -1688,7 +1835,7 @@ mod tests {
             "setup: DeleteCollaboration answered {status}: {deleted}"
         );
         let (status, answered) =
-            start_job(&emulator, &joined.id, minimal_job_body(&joined.id)).await;
+            start_job(&emulator, &joined.id, minimal_job_body(&joined_template)).await;
         assert_eq!(
             status, 404,
             "a membership whose collaboration is gone has nothing to run against, got {status}: \
@@ -1858,7 +2005,9 @@ mod tests {
             )
             .await;
 
-            let mut body = minimal_job_body(&joined.id);
+            let template_arn =
+                analysis_template_arn(&emulator, &joined.id, &format!("job-payer-{index}")).await;
+            let mut body = minimal_job_body(&template_arn);
             if let Some(extra) = case.extra.as_object() {
                 for (member, value) in extra {
                     body[member.as_str()] = value.clone();
@@ -1993,7 +2142,10 @@ mod tests {
             )
             .await;
 
-            let mut body = minimal_job_body(&joined.id);
+            let template_arn =
+                analysis_template_arn(&emulator, &joined.id, &format!("job-destination-{index}"))
+                    .await;
+            let mut body = minimal_job_body(&template_arn);
             if let Some(requested) = case.requested.clone() {
                 body["resultConfiguration"] = requested;
             }
@@ -2055,8 +2207,9 @@ mod tests {
         let owner = membership(&emulator, "job-read-collab").await;
         let other = membership(&emulator, "other-job-read-collab").await;
 
+        let template_arn = analysis_template_arn(&emulator, &owner.id, "job-read").await;
         let (status, started) =
-            start_job(&emulator, &owner.id, minimal_job_body(&owner.id)).await;
+            start_job(&emulator, &owner.id, minimal_job_body(&template_arn)).await;
         assert_eq!(status, 200, "setup: StartProtectedJob answered {started}");
         let job_id = at(&started, "/protectedJob/id").to_string();
 
@@ -2094,18 +2247,41 @@ mod tests {
         assert_eq!(at(&answered, "/protectedJob/id"), job_id);
     }
 
-    /// RULE: the analysis a job runs is the STORED analysis template its parameters name, so a
-    /// job whose ARN names none settles in FAILED reporting the category of a referenced
-    /// resource that does not exist — never a SUCCESS with results nothing computed.
+    /// RULE: the analysis a job runs is the STORED analysis template its parameters name, read
+    /// again when the run falls due, so a job whose template is no longer stored by then settles
+    /// in FAILED reporting the category of a referenced resource that does not exist — never a
+    /// SUCCESS with results nothing computed.
+    ///
+    /// A start naming a template the collaboration does not hold is refused outright, so the
+    /// only way a job reaches its run without one is for the template to be DELETED after the
+    /// job was accepted, which is what this drives.
     #[tokio::test]
     async fn a_job_naming_an_analysis_template_nothing_holds_fails_as_a_missing_resource() {
         let emulator = Emulator::new();
         let joined = membership(&emulator, "job-missing-analysis-collab").await;
-        let body = minimal_job_body(&joined.id);
-        let arn = at(&body, "/jobParameters/analysisTemplateArn").to_string();
+        let arn = analysis_template_arn(&emulator, &joined.id, "job-missing-analysis").await;
+        let body = minimal_job_body(&arn);
 
         let (status, started) = start_job(&emulator, &joined.id, body).await;
         assert_eq!(status, 200, "setup: StartProtectedJob answered {started}");
+
+        // The analysis goes away before the run the clock owes this job falls due: nothing has
+        // read the job yet, and only a read performs that run.
+        let (status, deleted) = emulator
+            .cleanrooms(
+                "DELETE",
+                &format!(
+                    "/memberships/{}/analysistemplates/{}",
+                    joined.id,
+                    st::analysis_template_id_of_arn(&arn)
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(
+            status, 204,
+            "setup: DeleteAnalysisTemplate answered {status}: {deleted}"
+        );
         let job_id = at(&started, "/protectedJob/id").to_string();
 
         let job = settled(&emulator, &joined.id, &job_id).await;

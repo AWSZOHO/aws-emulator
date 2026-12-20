@@ -107,26 +107,54 @@ async fn job_membership(emulator: &Emulator, name: &str) -> String {
         .to_string()
 }
 
+/// The PySpark analysis the templates this suite creates hold: it raises at once, so a job
+/// whose run falls due settles in the terminal FAILED status — which is the "settled in another
+/// status" row below. What a run that succeeds COMPUTES is pinned in the router's own suite
+/// (`core/router/tests/all/cleanrooms_protected_job_execution.rs`).
+const RAISING_ANALYSIS: &str = "def entrypoint(context):\n    raise ValueError(\"no rows\")\n";
+
+/// Create a PySpark analysis template under `membership_id` and answer its ARN.
+///
+/// `StartProtectedJob` resolves the analysis its parameters name in the membership's
+/// collaboration before it accepts a job, so every job here names a template that really exists.
+/// The name is unique per call, because a template's name identifies it within its membership.
+async fn given_analysis_template(emulator: &Emulator, membership_id: &str) -> String {
+    let (status, created) = emulator
+        .call(
+            "POST",
+            &format!("/memberships/{membership_id}/analysistemplates"),
+            Some(json!({
+                "name": format!("analysis-{}", cleanrooms_state::new_uuid()),
+                "format": "PYSPARK_1_0",
+                "source": { "text": RAISING_ANALYSIS },
+            })),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "setup: CreateAnalysisTemplate answered {status} with {created}"
+    );
+    created["analysisTemplate"]["arn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no analysisTemplate.arn in {created}"))
+        .to_string()
+}
+
 /// `POST /memberships/{membershipIdentifier}/protectedJobs` with the required members, and the
 /// id of the job it started.
 ///
-/// The analysis template the parameters name is one nothing created: what a job does with the
-/// analysis behind that ARN is pinned where the run lives, and every row here either cancels
-/// the job before its run falls due or wants the FAILED outcome such an ARN settles in.
+/// The analysis template the parameters name is one this membership really holds, as a start
+/// requires; every row here either cancels the job before its run falls due or wants the FAILED
+/// outcome that analysis settles in.
 async fn started_job_id(emulator: &Emulator, membership_id: &str) -> String {
+    let template_arn = given_analysis_template(emulator, membership_id).await;
     let (status, started) = emulator
         .call(
             "POST",
             &format!("/memberships/{membership_id}/protectedJobs"),
             Some(json!({
                 "type": "PYSPARK",
-                "jobParameters": {
-                    "analysisTemplateArn": format!(
-                        "arn:aws:cleanrooms:us-east-1:{}:membership/{membership_id}/\
-                         analysistemplate/{ABSENT_UUID}",
-                        account_id()
-                    ),
-                },
+                "jobParameters": { "analysisTemplateArn": template_arn },
                 "computeConfiguration": { "worker": { "type": "CR.1X", "number": 4 } },
             })),
         )
@@ -272,7 +300,7 @@ enum Prior {
     /// The cancellation has settled.
     Cancelled,
     /// Settled in another status: the run the clock owed it has fallen due, and the analysis
-    /// its parameters name exists nowhere, so the run failed.
+    /// its template holds raises, so the run failed.
     SettledOtherwise,
 }
 

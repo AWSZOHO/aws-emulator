@@ -6,14 +6,21 @@
 //! record, so `GetProtectedJob` reports exactly what this call returned.
 //!
 //! Every resource check reads state: the membership must exist, the collaboration it joined
-//! must still exist, and the calling account must hold the `CAN_RUN_JOB` ability the
-//! collaboration granted it. The collaboration must also have somebody to charge the job
+//! must still exist, that collaboration must hold a member with the `CAN_RUN_JOB` ability at
+//! all (`crate::state::collaboration_has_job_runner`), the calling account must hold the
+//! `CAN_RUN_JOB` ability the collaboration granted it, and the analysis template
+//! `jobParameters.analysisTemplateArn` names must be one of that collaboration's templates
+//! (`crate::state::CleanRoomsState::analysis_template_at_arn_in_collaboration`) — a job cannot
+//! be started against an analysis the collaboration does not hold. The collaboration must also
+//! have somebody to charge the job
 //! compute to (`crate::state::job_compute_payer_candidates`), because nothing makes a payer of
 //! an account the creator did not configure as one. The members the SERVICE decides are derived
 //! from state too — where the results go falls back to the membership's stored default for a job
 //! and resolves the location a receiving member's own membership configured
 //! (`crate::state::CleanRoomsState::job_result_destination`), and the job-compute payer to the
-//! collaboration's payer candidate (`crate::state::job_compute_payer`).
+//! collaboration's payer candidate (`crate::state::job_compute_payer`). The runtime
+//! configuration the job carries is the map the call named, as the EMPTY map where it named
+//! none (`ProtectedJobParameters$parameters`).
 //!
 //! The analysis itself is RUN: a `PYSPARK` job's analysis template holds a PySpark program, so
 //! the accepted job enters `SUBMITTED` and the clock owes it the outcome of that run a span
@@ -218,6 +225,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // Jobs are an ability of the COLLABORATION itself: one no member holds `CAN_RUN_JOB` in
+        // runs no job for anybody, which is a refusal about that collaboration rather than
+        // about this caller (`crate::state::protected_job_plane_denial`), so it is taken before
+        // the caller's own grant is read.
+        if !st::collaboration_has_job_runner(&record) {
+            return Err(StartProtectedJobErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(st::no_job_runner_in_collaboration_message(&record.id)),
+                    reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
+                },
+            )
+            .into());
+        }
+
         // Running a job is the `CAN_RUN_JOB` ability the collaboration granted: the model's
         // `MemberAbility` catalog (CAN_QUERY | CAN_RECEIVE_RESULTS | CAN_RUN_JOB |
         // CAN_EXPORT_QUERY_ANALYSIS_LOG) names it, and `JobComputePaymentConfig$isResponsible`
@@ -241,6 +262,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &membership.arn,
                     )),
                     reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // The analysis the job is to run has to EXIST in the collaboration it runs in:
+        // `jobParameters.analysisTemplateArn` is required, and an analysis template reaches
+        // exactly one collaboration — through the membership it was created under — so an ARN
+        // naming none of that collaboration's templates references a resource that does not
+        // exist. Resolved here, before any job state is written, exactly as every other
+        // collaboration-scoped read of a template resolves one
+        // (`CleanRoomsState::analysis_template_at_arn_in_collaboration`).
+        let template_arn = input.job_parameters.analysis_template_arn.clone();
+        if store
+            .analysis_template_at_arn_in_collaboration(&record.id, &template_arn)
+            .is_none()
+        {
+            return Err(StartProtectedJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: st::analysis_template_not_found_in_collaboration_message(
+                        &template_arn,
+                        &record.id,
+                    ),
+                    resource_id: st::analysis_template_id_of_arn(&template_arn).to_string(),
+                    resource_type: st::RESOURCE_TYPE_ANALYSIS_TEMPLATE.to_string(),
                 },
             )
             .into());
@@ -316,6 +362,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let started_at = ::std::time::SystemTime::now();
         let id = st::new_uuid();
+        // The runtime configuration the analysis reads is a MAP this service always carries:
+        // `ProtectedJobParameters$parameters` is "runtime configuration values passed to the
+        // PySpark analysis script", and a job started with none ran with none — which is the
+        // EMPTY map, not an absent member — so it is materialized here and every read of the
+        // job reports it.
+        let mut job_parameters = input.job_parameters;
+        job_parameters.parameters.get_or_insert_with(Default::default);
         // Where the results go, in which format and as which role: the destination the call
         // named, else the membership's stored default for a job
         // (`CleanRoomsState::job_result_destination`). The format, the role and the Amazon S3
@@ -338,7 +391,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             membership_arn: membership.arn.clone(),
             // Stated to the millisecond, as every instant this service reports is.
             create_time: st::to_timestamp(started_at),
-            job_parameters: Some(input.job_parameters),
+            job_parameters: Some(job_parameters),
             // The clock owes this job its run; until then it is the job the service has
             // accepted but not finished.
             status: st::PROTECTED_JOB_STATUS_SUBMITTED.to_string(),
