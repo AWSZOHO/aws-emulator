@@ -231,6 +231,68 @@ pub fn trust_policy_document_defect(document: &str) -> Option<PolicyDocumentDefe
     })
 }
 
+/// The element a statement names the principals it EXCLUDES under — the complement of
+/// `Principal`, which the policy language admits in a resource-based policy generally but
+/// which a role's trust policy may not carry.
+const NOT_PRINCIPAL_ELEMENT: &str = "NotPrincipal";
+
+/// The `Effect` an ALLOW statement declares, spelled as the policy language spells it.
+const EFFECT_ALLOW: &str = "Allow";
+
+/// The fixed sentence IAM refuses an `Allow` statement carrying `NotPrincipal` with.
+///
+/// "Using `NotPrincipal` with `Allow` … is not recommended" and IAM does not accept it at
+/// all in a trust policy: an allow written as "everyone except" grants the role to every
+/// principal the element does not name, which is not a trust a role can state. Fixed text —
+/// it names neither the excluded principals nor the statement.
+pub const ALLOW_WITH_NOT_PRINCIPAL: &str = "Allow with NotPrincipal is not allowed.";
+
+/// The fixed sentence IAM refuses any OTHER statement of a role's trust policy carrying
+/// `NotPrincipal` with — a `Deny`, or one whose `Effect` is not the allow the language
+/// spells.
+///
+/// Where the sentence above states the policy language's own rule about an allow, this one
+/// states the rule about the DOCUMENT CLASS: an AssumeRole policy does not carry the element
+/// at all. Fixed text, naming neither the statement nor what it excluded.
+pub const ASSUME_ROLE_POLICY_STATES_NOT_PRINCIPAL: &str =
+    "AssumeRole policy must not contain NotPrincipal field.";
+
+/// The sentence a role's trust policy carrying `NotPrincipal` is refused with, or `None`
+/// when no statement of `document` carries that element.
+///
+/// A role's trust policy may not exclude principals: the document says who may TAKE ON the
+/// role, and a statement written as "everyone except" states a trust IAM does not hold. IAM
+/// words the refusal by the statement's `Effect` — the policy language's own rule about an
+/// allow written that way ([`ALLOW_WITH_NOT_PRINCIPAL`]) for a statement whose effect is
+/// [`EFFECT_ALLOW`], and the document class's rule
+/// ([`ASSUME_ROLE_POLICY_STATES_NOT_PRINCIPAL`]) for every other statement — and both
+/// sentences are entirely fixed text.
+///
+/// The statements are the same ones the rest of this reading walks, so a document written as
+/// one statement object or as a list of them is held alike, and the FIRST statement carrying
+/// the element decides. The ONE definition of the rule, shared by both operations that write
+/// the member (`CreateRole` and `UpdateAssumeRolePolicy`), so a document one of them refuses
+/// is refused by the other.
+#[must_use]
+pub fn trust_policy_not_principal_refusal(document: &str) -> Option<&'static str> {
+    let statements = declared_statements(document).ok()?;
+    statements.iter().find_map(|statement| {
+        let elements = statement.as_object()?;
+        if !elements.contains_key(NOT_PRINCIPAL_ELEMENT) {
+            return None;
+        }
+        let allows = elements
+            .get("Effect")
+            .and_then(::serde_json::Value::as_str)
+            .is_some_and(|effect| effect == EFFECT_ALLOW);
+        Some(if allows {
+            ALLOW_WITH_NOT_PRINCIPAL
+        } else {
+            ASSUME_ROLE_POLICY_STATES_NOT_PRINCIPAL
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

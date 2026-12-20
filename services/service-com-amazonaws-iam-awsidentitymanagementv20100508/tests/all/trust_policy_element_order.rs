@@ -7,8 +7,9 @@
 //! the caller's serializer wrote them. What the account HOLDS is IAM's own writing of that
 //! policy: the whitespace between the JSON tokens dropped, and the policy's elements in the
 //! order a held policy states them — `Version`, `Id`, `Statement`, and inside a statement its
-//! `Sid`, then the `Effect`, the `Principal` it names (or the `NotPrincipal` it excludes), the
-//! `Action` it covers, the `Resource` it is taken against and the `Condition` it holds under.
+//! `Sid`, then the `Effect`, the `Principal` it names, the
+//! `Action` it covers (or the `NotAction` it excludes), the `Resource` it is taken against and
+//! the `Condition` it holds under.
 //! Every read of the role reports that text (`GetRole`, `ListRoles`, and the roles an
 //! instance-profile read embeds), so two callers that submit the same policy with their members
 //! in different orders read back one text and a client may hash or diff what it read.
@@ -21,7 +22,7 @@
 //!
 //! Each suite is a TABLE whose rows differ along what the rule generalises over: how far the
 //! submitted order is from the held one, which elements the statement carries, which spelling of
-//! the principal and action elements it uses, how many statements the document holds, how the
+//! the action element it uses, how many statements the document holds, how the
 //! document is laid out, and whether `Statement` is a list or the single object the grammar
 //! admits. Every assertion drives a `MultiServiceRouter` holding this service over one shared
 //! `InMemoryEngine`, exactly as the production router does, so what is under test is the HTTP
@@ -77,9 +78,9 @@ fn rows() -> Vec<OrderRow> {
             held: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}"#.to_string(),
         },
         OrderRow {
-            case: "the complement spellings stand where the elements they complement do",
-            submitted: r#"{"Statement":[{"NotAction":"sts:TagSession","NotPrincipal":{"Service":"ec2.amazonaws.com"},"Effect":"Deny","Sid":"not"}],"Version":"2012-10-17"}"#.to_string(),
-            held: r#"{"Version":"2012-10-17","Statement":[{"Sid":"not","Effect":"Deny","NotPrincipal":{"Service":"ec2.amazonaws.com"},"NotAction":"sts:TagSession"}]}"#.to_string(),
+            case: "the complement action spelling stands where the element it complements does",
+            submitted: r#"{"Statement":[{"NotAction":"sts:TagSession","Principal":{"Service":"ec2.amazonaws.com"},"Effect":"Deny","Sid":"not"}],"Version":"2012-10-17"}"#.to_string(),
+            held: r#"{"Version":"2012-10-17","Statement":[{"Sid":"not","Effect":"Deny","Principal":{"Service":"ec2.amazonaws.com"},"NotAction":"sts:TagSession"}]}"#.to_string(),
         },
         OrderRow {
             case: "two statements keep the order the list holds them in, each ordered in itself",

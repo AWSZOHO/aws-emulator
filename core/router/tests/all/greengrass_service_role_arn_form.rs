@@ -242,10 +242,13 @@ fn accepted_rows() -> Vec<Accepted> {
             document: Some(trust("Allow", &["greengrass.amazonaws.com"])),
         },
         Accepted {
-            case: "a role under the service-linked role path",
+            // The path AWS reserves for its own service-linked roles, which `CreateRole`
+            // refuses outright — so the row carries a well-formed ARN under that path that
+            // IAM holds no role under, which is what varies the ARN's resource field here.
+            case: "a role ARN under the service-linked role path",
             name: "AWSServiceRoleForGreengrass".to_string(),
             path: "/aws-service-role/greengrass.amazonaws.com/",
-            document: Some(trust("Allow", &["greengrass.amazonaws.com"])),
+            document: None,
         },
         Accepted {
             // The modelled bound of `CreateRole$RoleName`, so the longest resource field a
@@ -272,9 +275,10 @@ async fn the_service_role_association_admits_every_well_formed_role_arn_whatever
         let arn = match &row.document {
             Some(document) => role_arn(&router, &row.name, row.path, document).await,
             // Nothing is created under the name, so the value is the ARN a request carries
-            // for a role this account's IAM does not hold. Asserted below through IAM's own
+            // for a role this account's IAM does not hold — spelled with the row's own path,
+            // which is what varies the ARN's resource field. Asserted below through IAM's own
             // read, so the row tests an absent role rather than a typo.
-            None => format!("arn:aws:iam::{ACCOUNT}:role/{}", row.name),
+            None => format!("arn:aws:iam::{ACCOUNT}:role{}{}", row.path, row.name),
         };
 
         if row.document.is_none() {

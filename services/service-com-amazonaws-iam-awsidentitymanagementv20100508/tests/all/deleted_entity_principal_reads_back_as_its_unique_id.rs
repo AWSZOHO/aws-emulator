@@ -13,7 +13,7 @@
 //! The rows differ along what the rule generalises over: which KIND of entity is deleted (a role
 //! and a user), the ENTITY'S PATH (the account root and a nested path, which the ARN carries),
 //! WHERE the value sits in the element (alone, inside a list beside a value the rule does not
-//! touch, and under the complement spelling `NotPrincipal`), and what the same document names
+//! touch, and in a statement whose `Effect` is `Deny`), and what the same document names
 //! BESIDE it (a surviving role, a service principal) — each of which must survive unchanged.
 //!
 //! Beside the table, two boundaries: the RELINK one — the deleted entity is created again, at
@@ -187,15 +187,15 @@ fn rows() -> Vec<Row> {
             survives: &["root"],
         },
         Row {
-            case: "a role under the complement spelling NotPrincipal",
+            case: "a role named by a Deny statement",
             entity: Entity::Role,
             path: "/",
             trust: |arn| {
                 format!(
-                    r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Deny","NotPrincipal":{{"AWS":"{arn}"}},"Action":"sts:AssumeRole"}}]}}"#
+                    r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Deny","Principal":{{"AWS":"{arn}"}},"Action":"sts:AssumeRole"}}]}}"#
                 )
             },
-            survives: &["NotPrincipal", "Deny"],
+            survives: &["Deny"],
         },
         Row {
             case: "a role beside a service principal, which the rewrite does not touch",

@@ -286,6 +286,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A role's trust policy says who may TAKE ON the role, and the policy language's
+        // complement element — the one a statement excludes principals under — states a trust
+        // IAM does not hold: an AssumeRole policy may not carry it, whatever effect the
+        // statement declares. The rule is the shared one both writers of this member apply
+        // (`crate::state::trust_policy_not_principal_refusal`), which also words the refusal
+        // by that effect, and nothing is created.
+        if let Some(refusal) =
+            crate::state::trust_policy_not_principal_refusal(&input.assume_role_policy_document)
+        {
+            return Err(CreateRoleErrorModeled::MalformedPolicyDocumentException(
+                MalformedPolicyDocumentException {
+                    message: Some(refusal.to_string()),
+                },
+            )
+            .into());
+        }
+
         // A role's trust policy governs the role it is attached to, so the grammar gives its
         // statements no resource to name: a statement carrying the element describes a grant
         // over something else. The rule is the shared one both writers of this member apply
@@ -402,6 +419,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_else(|| crate::state::DEFAULT_PATH.to_string());
         if !::service_common::iam_entity_path::is_published_form(&path) {
             return Err(crate::state::invalid_entity_path());
+        }
+
+        // Two identifier forms belong to AWS's own service-linked roles — the path such a
+        // role is filed under and the prefix its name carries — and both are RESERVED, so a
+        // `CreateRole` asking for either is refused before anything is stored and the account
+        // holds no role that reads as a service's. The rule is the one reading of that
+        // reservation this crate holds (`crate::state::reserved_role_identifier_refusal`),
+        // and the sentence it answers is entirely fixed text: nothing in it comes from the
+        // request, because what it reports is the reservation rather than the value supplied.
+        if let Some(refusal) = crate::state::reserved_role_identifier_refusal(&path, &input.role_name)
+        {
+            return Err(CreateRoleErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(refusal.to_string()),
+                },
+            )
+            .into());
         }
 
         let mut store = state.lock();

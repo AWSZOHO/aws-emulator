@@ -340,12 +340,15 @@ async fn a_name_the_account_holds_no_service_linked_role_under_is_not_found() {
         "the fixture create must succeed, got {status}: {body}"
     );
     // A role of the account's filed at a path of its own, so the refusal does not turn
-    // on the name alone.
+    // on the path either. The name AWS reserves for a service-linked role cannot be used
+    // here: `CreateRole` refuses that prefix outright
+    // (`tests/all/reserved_service_linked_role_identifiers.rs`), so a role the account holds
+    // and that is linked to no service carries an ordinary name.
     let (status, body) = call(
         &router,
         "CreateRole",
         &[
-            ("RoleName", "AWSServiceRoleForNothing"),
+            ("RoleName", "pathed-role"),
             ("Path", "/eng/"),
             ("AssumeRolePolicyDocument", TRUST_POLICY),
         ],
@@ -360,14 +363,16 @@ async fn a_name_the_account_holds_no_service_linked_role_under_is_not_found() {
     // roles above (held, but linked to no service), a name AWS publishes for a
     // service-linked role the account never created (the provisioned role
     // `tests/all/service_provisioned_roles.rs` covers, which `GetRole` reports and this
-    // submit does not delete), and a name at the longest length `roleNameType` admits.
+    // submit does not delete), a name carrying AWS's reserved prefix that no service
+    // publishes, and a name at the longest length `roleNameType` admits.
     let longest = "r".repeat(state::MAX_ROLE_NAME_CHARACTERS);
     for absent in [
         "nobody",
         "plain-rol",
         "plain-role",
-        "AWSServiceRoleForNothing",
+        "pathed-role",
         "AWSServiceRoleForECS",
+        "AWSServiceRoleForNothing",
         longest.as_str(),
     ] {
         let (status, body) = call(
@@ -398,7 +403,7 @@ async fn a_name_the_account_holds_no_service_linked_role_under_is_not_found() {
 
     // And neither refused submit deleted the role it named.
     let held = listed_role_names(&router).await;
-    for name in ["plain-role", "AWSServiceRoleForNothing"] {
+    for name in ["plain-role", "pathed-role"] {
         assert!(
             held.contains(&name.to_string()),
             "case {name:?}: a refused submit deleted the role anyway, got {held:?}"

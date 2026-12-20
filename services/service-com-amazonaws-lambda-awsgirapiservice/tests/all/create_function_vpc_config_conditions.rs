@@ -424,6 +424,11 @@ fn create_body(name: &str, attachment: Option<&Value>) -> Value {
 
 /// An identity-based document allowing [`ACTION`] on every resource under the `Condition` block
 /// `condition` (no block at all for `Value::Null`).
+///
+/// Every row's create HANDS Lambda an execution role, which is `iam:PassRole` on that role and
+/// a decision of its own (`tests/all/create_function_pass_role_condition.rs` owns it), so the
+/// document also allows that action unconditionally: what each row below varies is the
+/// placement keys alone.
 fn grant(condition: Value) -> Value {
     let mut statement = json!({
         "Effect": "Allow",
@@ -433,7 +438,13 @@ fn grant(condition: Value) -> Value {
     if !condition.is_null() {
         statement["Condition"] = condition;
     }
-    json!({ "Version": "2012-10-17", "Statement": [statement] })
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [
+            statement,
+            { "Effect": "Allow", "Action": "iam:PassRole", "Resource": "*" },
+        ],
+    })
 }
 
 /// The sentence IAM refuses a call no readable identity-based document allows with, as
@@ -771,6 +782,9 @@ async fn a_deny_over_the_published_keys_refuses_an_unapproved_placement() {
             "Version": "2012-10-17",
             "Statement": [
                 { "Effect": "Allow", "Action": ACTION, "Resource": "*" },
+                // The hand-over of the execution role every create makes, which this suite is
+                // not about (see [`grant`]).
+                { "Effect": "Allow", "Action": "iam:PassRole", "Resource": "*" },
                 {
                     "Effect": "Deny",
                     "Action": ACTION,

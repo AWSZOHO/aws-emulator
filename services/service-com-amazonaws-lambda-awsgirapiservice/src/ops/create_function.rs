@@ -358,6 +358,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request carry — the configuration its `CodeSigningConfigArn` asks for and the
         // placement its `VpcConfig` asks for — so a caller the documents in force do not allow
         // never reaches this handler and nothing is created for it.
+        //
+        // What that gate does NOT decide is the HAND-OVER of the execution role: a request
+        // that configures a function with a role asks Lambda to ACT AS it, which IAM decides as
+        // `iam:PassRole` on the ROLE rather than on the function, under the condition key
+        // naming the service it is handed to. That is an IAM-layer decision too, so it is taken
+        // here before anything about the request is read and before anything is created
+        // (`crate::state::authorize_passed_role`, the one reading of it this crate holds).
+        crate::state::authorize_passed_role(&*self.engine, ctx, &input.role)?;
+
         let reference = crate::state::parse_function_reference(&input.function_name)
             .ok_or_else(|| invalid_parameter(format!(
                 "1 validation error detected: Value '{}' at 'functionName' failed to satisfy \

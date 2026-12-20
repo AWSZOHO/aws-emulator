@@ -430,6 +430,13 @@ pub use invoke_authorization::{
 pub mod caller_authorization;
 pub use caller_authorization::{authorize_caller, published_action};
 
+/// Whether IAM lets the caller HAND THIS SERVICE the execution role a request names — the
+/// `iam:PassRole` decision, taken on the ROLE rather than on the function — lives in
+/// [`pass_role`], beside the gate above whose evaluation it reuses. It is re-exported here
+/// for the same reason as [`capacity_provider`]: a handler names it as `crate::state::…`.
+pub mod pass_role;
+pub use pass_role::{authorize_passed_role, PASS_ROLE_ACTION};
+
 /// WHICH FUNCTION a call made with an execution-role credential came from — the value this
 /// service puts into the request context of every AWS API call a function's code makes, which
 /// is what lets a grant on a shared execution role be narrowed to one function — lives in

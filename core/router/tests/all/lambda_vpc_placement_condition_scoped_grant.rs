@@ -265,6 +265,10 @@ async fn given_execution_role(router: &MultiServiceRouter) {
 /// Replace the caller role's inline policy with one allowing both write actions on every
 /// resource under the `Condition` block `condition` (no block at all for `Value::Null`), so the
 /// next call judged on that role sees exactly this document.
+///
+/// Every create below HANDS Lambda an execution role, which is `iam:PassRole` on that role and
+/// a decision of its own, so the document also allows that action unconditionally: what each row
+/// varies is the placement keys alone.
 async fn given_caller_policy(router: &MultiServiceRouter, role: &str, condition: &Value) {
     let mut statement = json!({
         "Effect": "Allow",
@@ -274,7 +278,14 @@ async fn given_caller_policy(router: &MultiServiceRouter, role: &str, condition:
     if !condition.is_null() {
         statement["Condition"] = condition.clone();
     }
-    let document = json!({ "Version": "2012-10-17", "Statement": [statement] }).to_string();
+    let document = json!({
+        "Version": "2012-10-17",
+        "Statement": [
+            statement,
+            { "Effect": "Allow", "Action": "iam:PassRole", "Resource": "*" },
+        ],
+    })
+    .to_string();
     query(
         router,
         "iam",

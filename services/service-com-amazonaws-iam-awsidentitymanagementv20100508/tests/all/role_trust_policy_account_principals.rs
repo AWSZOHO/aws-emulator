@@ -19,7 +19,7 @@
 //! No single recorded request is the specification, so the suite is a TABLE whose rows differ
 //! along what the rule generalises over: WHICH account is named (this emulator's own and
 //! another), where the principal sits (alone, in a one-element list, in a list of several,
-//! beside principals of other types, under the complement `NotPrincipal`), the spacing of the
+//! beside principals of other types, under a `Deny` statement), the spacing of the
 //! submitted document, and the values the rule does not touch (an ARN, a wildcard, a service
 //! principal, a figure named where no principal is, an account id under another element).
 //!
@@ -125,12 +125,12 @@ fn rows() -> Vec<Row> {
             )),
         },
         Row {
-            case: "the complement element names an account id too",
+            case: "a Deny statement names an account id too",
             submitted: format!(
-                r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Deny","NotPrincipal":{{"AWS":"{OTHER_ACCOUNT}"}},"Action":"sts:AssumeRole"}}]}}"#
+                r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Deny","Principal":{{"AWS":"{OTHER_ACCOUNT}"}},"Action":"sts:AssumeRole"}}]}}"#
             ),
             stored: format!(
-                r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Deny","NotPrincipal":{{"AWS":"{other_root}"}},"Action":"sts:AssumeRole"}}]}}"#
+                r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Deny","Principal":{{"AWS":"{other_root}"}},"Action":"sts:AssumeRole"}}]}}"#
             ),
         },
         Row {

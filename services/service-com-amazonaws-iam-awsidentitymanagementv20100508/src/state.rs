@@ -80,9 +80,11 @@ pub mod trust_policy_principal_types;
 pub mod trust_policy_principals;
 pub mod virtual_mfa_devices;
 mod managed_policy_catalog;
+mod reserved_role_identifiers;
 mod saml_metadata;
 mod session_scope;
 mod service_linked_role_catalog;
+pub use reserved_role_identifiers::*;
 pub use service_linked_role_catalog::*;
 pub use session_scope::*;
 pub use saml_metadata::*;
@@ -3361,6 +3363,29 @@ pub const DELETE_CONFLICT_DELETE_LOGIN_PROFILE: &str =
 /// with subordinates: IAM words each class of blocking dependent its own way.
 pub const DELETE_CONFLICT_DEACTIVATE_MFA_DEVICE: &str =
     "MFA VirtualDevice in use. Must deactivate first.";
+
+/// How IAM refuses the delete of a PRINCIPAL that still has an MFA device enabled for it:
+/// the device is a TOKEN the principal holds, which `DeactivateMFADevice` is what removes.
+///
+/// A different class from the one above, and worded differently: that sentence refuses the
+/// delete of the DEVICE while a user still holds it, where this one refuses the delete of the
+/// USER while the device is still enrolled. Fixed text — it names neither the user nor the
+/// device nor how many there are, as every `DeleteConflictException` sentence does.
+pub const DELETE_CONFLICT_REMOVE_TOKENS: &str =
+    "Cannot delete entity, must remove tokens from principal first.";
+
+/// How IAM refuses a delete whose entity still holds a credential of a class the sentence
+/// does not name individually — the SSH public keys and the service-specific (Git)
+/// credentials a user holds, both of which `DeleteUser`'s own documentation lists among the
+/// items to remove first.
+///
+/// Fixed text, and deliberately the GENERIC one: where IAM words a class of blocking
+/// dependent its own way (the policies, the access keys, the signing certificates, the login
+/// profile, the group memberships, the tokens above), the remaining referenced objects share
+/// this one sentence, so a caller branching on the text is told to look for what still
+/// references the entity.
+pub const DELETE_CONFLICT_REMOVE_REFERENCED_OBJECTS: &str =
+    "Cannot delete entity, must remove referenced objects first.";
 
 /// How IAM refuses a `DeletePolicy` whose managed policy still carries a version other
 /// than its default: three sentences of entirely fixed text, which state the condition,

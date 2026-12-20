@@ -1817,6 +1817,21 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
             .count()
     }
 
+    /// How many sets of service-specific credentials the user keyed by `user_key` holds, for
+    /// every service at once — the question a DELETE of that user asks, where the per-service
+    /// count above is the one the create's quota is taken against.
+    ///
+    /// The user name is compared case-insensitively, for the reason the stores key on it that
+    /// way: IAM entity names "are not distinguished by case".
+    ///
+    /// A READ: it only consults the store.
+    pub fn service_specific_credentials_held_by(&self, user_key: &str) -> usize {
+        self.service_specific_credentials
+            .values()
+            .filter(|credential| name_key(&credential.user_name) == user_key)
+            .count()
+    }
+
     /// What the (user, credential id) PAIR an operation on a service-specific credential
     /// was addressed by resolves to.
     ///

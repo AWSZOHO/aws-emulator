@@ -286,6 +286,23 @@ impl Emulator {
         );
     }
 
+    /// Put one role into IAM's store at `path`, holding `document` as its trust policy.
+    ///
+    /// A role under the path IAM reserves for a SERVICE-LINKED role is a precondition no
+    /// sequence of client calls reaches: `CreateRole` refuses that path outright and the
+    /// service's own mint composes the trust document itself, so a role filed there carrying
+    /// anything else is a state only the store can be put in — the same reason the quota fills
+    /// above go through it.
+    pub(crate) fn seed_role_at(&self, path: &str, name: &str, document: &str) {
+        let store = self.iam_store();
+        let mut store = store.lock();
+        let mut role = seeded_role(name, store.roles.len());
+        role.path = path.to_string();
+        role.arn = iam::role_arn(path, name);
+        role.assume_role_policy_document = Some(document.to_string());
+        store.roles.insert(iam::name_key(name), role);
+    }
+
     /// Fill the account's IAM instance profiles to
     /// [`iam::MAX_INSTANCE_PROFILES_PER_ACCOUNT`], so IAM refuses every further profile.
     pub(crate) fn fill_instance_profile_quota(&self) {

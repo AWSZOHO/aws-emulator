@@ -112,11 +112,11 @@ fn refused_documents() -> Vec<Refused> {
         document: trust(&format!("\"{miscased}\"")),
         rejected: miscased,
     });
-    // The complement element names principals too.
+    // A Deny statement names principals too.
     rows.push(Refused {
-        case: "the complement element",
+        case: "a Deny statement",
         document: format!(
-            r#"{{"Statement":[{{"Effect":"Deny","NotPrincipal":{{"Service":"{}"}},"Action":"sts:AssumeRole"}}]}}"#,
+            r#"{{"Statement":[{{"Effect":"Deny","Principal":{{"Service":"{}"}},"Action":"sts:AssumeRole"}}]}}"#,
             first.principal
         ),
         rejected: first.principal.to_string(),
@@ -549,8 +549,8 @@ fn refused_principal_forms() -> Vec<RefusedPrincipal> {
         ),
         // Where in the document the value sits does not change the answer.
         refused(
-            "the complement element names it",
-            r#"{"Statement":[{"Effect":"Deny","NotPrincipal":{"AWS":"sqs.amazonaws.com"},"Action":"sts:AssumeRole"}]}"#
+            "a Deny statement names it",
+            r#"{"Statement":[{"Effect":"Deny","Principal":{"AWS":"sqs.amazonaws.com"},"Action":"sts:AssumeRole"}]}"#
                 .to_string(),
             "AWS",
             "sqs.amazonaws.com",

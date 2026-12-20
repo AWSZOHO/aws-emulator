@@ -483,6 +483,11 @@ async fn stored_association(router: &MultiServiceRouter, name: &str) -> Option<S
 
 /// An identity-based document allowing `action` on every resource, under the `Condition` block
 /// `condition` (no block at all for `Value::Null`).
+///
+/// Every row's create HANDS Lambda an execution role, which is `iam:PassRole` on that role and
+/// a decision of its own (`tests/all/create_function_pass_role_condition.rs` owns it), so the
+/// document also allows that action unconditionally: what each row below varies is the
+/// code-signing key alone.
 fn grant(action: &str, condition: Value) -> Value {
     let mut statement = json!({
         "Effect": "Allow",
@@ -492,7 +497,13 @@ fn grant(action: &str, condition: Value) -> Value {
     if !condition.is_null() {
         statement["Condition"] = condition;
     }
-    json!({ "Version": "2012-10-17", "Statement": [statement] })
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [
+            statement,
+            { "Effect": "Allow", "Action": "iam:PassRole", "Resource": "*" },
+        ],
+    })
 }
 
 /// The sentence IAM refuses a call no readable identity-based document allows with, as

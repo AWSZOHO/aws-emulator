@@ -496,6 +496,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // settled first, under a guard scoped to the read so none is held across the
         // in-process hop to IAM.
         if let Some(role) = input.role.as_deref() {
+            // Handing Lambda a role is an action on the ROLE, decided before anything about
+            // the function is resolved: the shared `iam:PassRole` gate this crate holds
+            // (`crate::state::authorize_passed_role`), the same one creation takes for the
+            // first role, so a caller may not swap in a role it holds no grant to pass.
+            crate::state::authorize_passed_role(&*self.engine, ctx, role)?;
             let held = {
                 let store = state.lock();
                 store.function(&region, &reference.name).is_some()

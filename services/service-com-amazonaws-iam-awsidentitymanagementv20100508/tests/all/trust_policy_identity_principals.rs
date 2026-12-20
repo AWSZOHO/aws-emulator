@@ -3,7 +3,7 @@
 //! The ACCOUNT IDENTITIES a role's trust policy may name, end to end over the awsQuery wire.
 //!
 //! RULE: IAM resolves every identity of its own account that a trust policy names — the
-//! values under the `AWS` type of a statement's `Principal` or `NotPrincipal` element that
+//! values under the `AWS` type of a statement's `Principal` element that
 //! are an IAM user or role ARN of this account — and refuses the write when the account holds
 //! no such entity: the modelled `MalformedPolicyDocumentException` (HTTP 400, awsQuery code
 //! `MalformedPolicyDocument`) with `Invalid principal in policy: "AWS":"<the rejected
@@ -16,7 +16,7 @@
 //! No single recorded request is the specification, so each suite is a TABLE whose rows differ
 //! along what the rule generalises over: the entity TYPE the ARN names (a user, a role),
 //! whether the account holds it, the path the ARN carries, the form the value takes (one
-//! string, a list, the second entry of a list), the element it sits under, which statement
+//! string, a list, the second entry of a list), the effect the statement declares, which statement
 //! names it, the form `Statement` takes, the casing of the name, the account the ARN names,
 //! and the operation that writes the member. The awsQuery harness (router, call, element,
 //! error_code) is the one `tests/all/user_lifecycle.rs` owns and every suite in this crate
@@ -114,9 +114,9 @@ fn refused_documents() -> Vec<Refused> {
             rejected: absent_role.clone(),
         },
         Refused {
-            case: "the complement element names it",
+            case: "a Deny statement names it",
             document: format!(
-                r#"{{"Statement":[{{"Effect":"Deny","NotPrincipal":{{"AWS":"{absent_role}"}},"Action":"sts:AssumeRole"}}]}}"#
+                r#"{{"Statement":[{{"Effect":"Deny","Principal":{{"AWS":"{absent_role}"}},"Action":"sts:AssumeRole"}}]}}"#
             ),
             rejected: absent_role.clone(),
         },

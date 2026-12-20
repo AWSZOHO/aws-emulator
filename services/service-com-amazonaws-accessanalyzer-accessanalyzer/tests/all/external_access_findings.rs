@@ -23,7 +23,7 @@
 //! The table spans the classes that rule generalises over: both resource types whose
 //! policy this emulator holds (an IAM role's trust policy, an S3 bucket's bucket policy),
 //! every principal form the IAM grammar keys (`AWS` as an account id, as an account root
-//! ARN and as a role ARN, `Service`, `Federated`, the `*` wildcard and `NotPrincipal`),
+//! ARN and as a role ARN, `Service`, `Federated` and the `*` wildcard),
 //! `Allow` against `Deny`, an unscoped wildcard against a scoped one, one statement against
 //! several, and an internal principal against an external one. The recorded
 //! external-trust-is-reported and service-principal-trust-is-not cases are two of its rows.
@@ -1476,21 +1476,10 @@ async fn findings_are_the_external_access_the_accounts_policies_grant() {
             vec![Expected::role("AWS", "*", false, &[ASSUME_ROLE])],
         ),
         (
-            "a role trust policy excluding this account with NotPrincipal",
-            Resource::Role(
-                json!({
-                    "Version": "2012-10-17",
-                    "Statement": [{
-                        "Effect": "Allow",
-                        "NotPrincipal": {"AWS": own.clone()},
-                        "Action": ASSUME_ROLE,
-                    }],
-                })
-                .to_string(),
-            ),
-            vec![Expected::role("AWS", "*", true, &[ASSUME_ROLE])],
-        ),
-        (
+            // A role trust policy may not EXCLUDE principals at all — IAM refuses the
+            // complement element in an AssumeRole policy — so the `Allow`-with-exclusion
+            // reading is exercised on a RESOURCE policy of a kind that does carry it (the
+            // bucket row below), and no role row states one.
             "a role trust policy denying another account",
             Resource::Role(policy(
                 "Deny",

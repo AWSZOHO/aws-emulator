@@ -312,6 +312,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // A role's trust policy says who may TAKE ON the role, and the policy language's
+        // complement element — the one a statement excludes principals under — states a trust
+        // IAM does not hold: an AssumeRole policy may not carry it, whatever effect the
+        // statement declares. The rule is the shared one both writers of this member apply
+        // (`crate::state::trust_policy_not_principal_refusal`), which also words the refusal
+        // by that effect, and a refused update leaves the document the role held.
+        if let Some(refusal) =
+            crate::state::trust_policy_not_principal_refusal(&input.policy_document)
+        {
+            return Err(
+                UpdateAssumeRolePolicyErrorModeled::MalformedPolicyDocumentException(
+                    MalformedPolicyDocumentException {
+                        message: Some(refusal.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // A role's trust policy governs the role it is attached to, so the grammar gives its
         // statements no resource to name: a statement carrying the element describes a grant
         // over something else. The rule is the shared one both writers of this member apply

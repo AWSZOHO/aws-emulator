@@ -25,7 +25,7 @@
 //! parameter through `Ref`, a literal id, an `Fn::Sub` inside a list), WHICH account is named
 //! (this emulator's own and another), where the principal sits (alone, in a one-element list,
 //! in a list beside a root ARN, a cross-account role ARN and the wildcard, beside principals of
-//! other types, under the complement `NotPrincipal`), and the values the rule does not touch (a
+//! other types, in a `Deny` statement), and the values the rule does not touch (a
 //! condition value that is a figure, a service and a federated principal). Every row's document
 //! carries TWO statements, so the rewrite is asserted to reach each of them rather than only the
 //! first.
@@ -157,13 +157,13 @@ fn root_arn(id: &str) -> String {
     format!("arn:{partition}:iam::{id}:root")
 }
 
-/// One row: the `Principal`/`NotPrincipal` element a template declares and the one IAM must
+/// One row: the `Principal` element a template declares and the one IAM must
 /// report for it.
 struct Row {
     /// What a failing assertion calls this row.
     case: &'static str,
-    /// The element the statements name their party under, in either spelling the policy
-    /// language admits.
+    /// The element the statements name their party under — a role's trust policy names the
+    /// parties it trusts and may not EXCLUDE any, so this is always the naming spelling.
     element: &'static str,
     /// The `Effect` the statements carry.
     effect: &'static str,
@@ -237,8 +237,8 @@ fn rows() -> Vec<Row> {
             }),
         },
         Row {
-            case: "the complement element names another account's id too",
-            element: "NotPrincipal",
+            case: "a Deny statement names another account's id too",
+            element: "Principal",
             effect: "Deny",
             declared: json!({ "AWS": OTHER_ACCOUNT }),
             reported: json!({ "AWS": other_root }),

@@ -297,6 +297,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // An MFA device still ENABLED for the user is a dependent too: this operation's own
+        // documentation lists "Multi-factor authentication (MFA) device (DeactivateMFADevice,
+        // DeleteVirtualMFADevice)" among the items to remove before deleting a user, so a
+        // user with a device enrolled is refused rather than having the enrolment dropped
+        // behind the caller's back — and the sentence names the TOKEN class, which is how IAM
+        // words this dependent (`crate::state::DELETE_CONFLICT_REMOVE_TOKENS`).
+        // `EnableMFADevice` is what writes the enrolment, over the devices of every kind the
+        // account keeps (`crate::state::mfa_devices_held_by`).
+        if store.mfa_devices_held_by(&key) > 0 {
+            return Err(DeleteUserErrorModeled::DeleteConflictException(
+                DeleteConflictException {
+                    message: Some(crate::state::DELETE_CONFLICT_REMOVE_TOKENS.to_string()),
+                },
+            )
+            .into());
+        }
+        // The classes left are the ones IAM words with the GENERIC referenced-objects
+        // sentence: an SSH public key ("SSH public key (DeleteSSHPublicKey)") and a
+        // service-specific credential ("Git credentials (DeleteServiceSpecificCredential)"),
+        // both listed among the same items. A user that still holds either is refused rather
+        // than having the credential dropped behind the caller's back; `UploadSSHPublicKey`
+        // and `CreateServiceSpecificCredential` are what write them.
+        if store.ssh_public_keys_held_by(&key) > 0
+            || store.service_specific_credentials_held_by(&key) > 0
+        {
+            return Err(DeleteUserErrorModeled::DeleteConflictException(
+                DeleteConflictException {
+                    message: Some(
+                        crate::state::DELETE_CONFLICT_REMOVE_REFERENCED_OBJECTS.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
         // A group membership is a dependent too: this operation's own documentation
         // lists "Group memberships (RemoveUserFromGroup)" among the items to remove
         // before deleting a user, so a user that still belongs to a group is refused

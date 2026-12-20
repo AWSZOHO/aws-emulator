@@ -18,8 +18,9 @@
 //!
 //! The rows differ along the FORM of the trust document the held role carries, which is what
 //! the rule generalises over — not the request, which carries no members at all, but the state
-//! the attempt reads. Each precondition is reached through IAM's OWN front door, so every row
-//! starts from a state a client could have put the account in.
+//! the attempt reads. The path such a role is filed under is the one IAM RESERVES for its own
+//! mint, so each precondition is seeded into IAM's own store: a role filed there carrying
+//! anything but the document IAM composes is a state no sequence of client calls reaches.
 //!
 //! The sibling suite `initialization_establishes_each_profiles_own_role.rs` pins the same rule
 //! for the roles a server INSTANCE PROFILE holds; `account_initialization.rs` pins what an
@@ -38,26 +39,23 @@ const NO_CONTENT_STATUS: u16 = 204;
 /// the fixed text whose variable part names which kind of resource failed.
 const FAILED_TO_CREATE_SLR: &str = "Failed to create SLR";
 
-/// The role the account holds under that path, as a client could have created it: the name IAM
-/// publishes for this service's principal — so the attempt's own create finds the name taken —
-/// under the path IAM files such a role under, carrying `document`.
+/// The role the account holds under that path, carrying `document`: the name IAM publishes for
+/// this service's principal — so the attempt's own create finds the name taken — under the path
+/// IAM files such a role under.
+///
+/// Written straight into IAM's store rather than through `CreateRole`, because that path is the
+/// one IAM RESERVES for a service-linked role: `CreateRole` refuses it, and the service's own
+/// mint composes the trust document itself, so a role filed there carrying any other document is
+/// a state only the store can be put in ([`Emulator::seed_role_at`]).
 async fn hold_service_linked_role(emulator: &Emulator, document: &str) {
     let path = iam::service_linked_role_path(SERVICE_PRINCIPAL);
     let name = iam::published_service_linked_role_name(SERVICE_PRINCIPAL)
         .expect("IAM publishes a service-linked role name for this service principal");
-    let (status, body) = emulator
-        .iam(
-            "CreateRole",
-            &[
-                ("RoleName", name),
-                ("Path", &path),
-                ("AssumeRolePolicyDocument", document),
-            ],
-        )
-        .await;
+    emulator.seed_role_at(&path, name, document);
+    let (status, body) = emulator.iam("GetRole", &[("RoleName", name)]).await;
     assert_eq!(
         status, 200,
-        "seeding the role {name:?} under {path:?}: expected 200, got {status} with {body}"
+        "seeding the role {name:?} under {path:?}: IAM must hold it, got {status} with {body}"
     );
 }
 
