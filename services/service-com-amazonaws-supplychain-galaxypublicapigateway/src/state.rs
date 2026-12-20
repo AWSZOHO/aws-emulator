@@ -787,6 +787,35 @@ pub fn event_idempotency_key(instance_id: &str, client_token: &str) -> EventIdem
     (instance_id.to_string(), client_token.to_string())
 }
 
+/// How long a `SendDataIntegrationEvent$clientToken` stays active after the send that
+/// used it.
+///
+/// DOCUMENTED, not chosen: the member states "The token is active for 8 hours, and within
+/// its lifetime, it ensures the request completes only once upon retry with same client
+/// token"
+/// (`smithy_query(query="doc", shape="SendDataIntegrationEventRequest", member="clientToken")`),
+/// so the span is the published one rather than a span this emulator picked — a token
+/// presented INSIDE it replays the event its first send recorded, and one presented after
+/// it has stopped being active and names nothing, so its send is taken as a fresh one.
+pub const EVENT_IDEMPOTENCY_TOKEN_LIFETIME: Duration = Duration::from_secs(8 * 60 * 60);
+
+/// What this store remembers about one used `SendDataIntegrationEvent$clientToken`: the
+/// event that send recorded, and the instant the token stops being active.
+///
+/// The instant is held ON the entry, as every other clock-owed fact of this store is held on
+/// the record it is owed for ([`InstanceRecord::active_due`],
+/// [`DataIntegrationFlowExecutionRecord::settle_due`]), so the one question a replay asks —
+/// is this token still active at `now`? — is answered from the stored value rather than
+/// from when anybody happened to look.
+#[derive(Debug, Clone)]
+pub struct EventIdempotencyRecord {
+    /// The event the first send under this token recorded.
+    pub event: DataIntegrationEventKey,
+    /// The instant the token stops being active:
+    /// [`EVENT_IDEMPOTENCY_TOKEN_LIFETIME`] after the send that used it.
+    pub active_until: SystemTime,
+}
+
 /// One persisted data-integration event — the whole record, not the wire shape.
 /// [`DataIntegrationEventRecord::to_wire`] projects it onto the modelled
 /// `DataIntegrationEvent` structure, so every handler answers from exactly these stored
@@ -1774,18 +1803,31 @@ pub struct ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// addresses one by. A `BTreeMap` so one instance's events are contiguous and in
     /// `eventId` order, which is the order `ListDataIntegrationEvents` pages through.
     pub events: BTreeMap<DataIntegrationEventKey, DataIntegrationEventRecord>,
-    /// `(instanceId, clientToken)` -> the event that token recorded, so a replayed
-    /// `SendDataIntegrationEvent` (the operation is `@idempotent` and its `clientToken` is
-    /// an `@idempotencyToken`) answers with the event the first call recorded instead of
-    /// recording a second one.
+    /// `(instanceId, clientToken)` -> what the token recorded and how long it stays active,
+    /// so a replayed `SendDataIntegrationEvent` (the operation is `@idempotent` and its
+    /// `clientToken` is an `@idempotencyToken` documented as active for
+    /// [`EVENT_IDEMPOTENCY_TOKEN_LIFETIME`]) answers with the event the first call recorded
+    /// instead of recording a second one — for as long as that token is still active, and no
+    /// longer ([`Self::event_replayed_by_token`]).
     ///
     /// Keyed by [`event_idempotency_key`] rather than by the token alone: a token is a value
     /// the REQUEST chooses, and an event belongs to the instance that was sent it, so a
     /// token one instance used must name no event of another's — the same instance-scoped
     /// key discipline the event store itself keeps. An entry is only ever written beside an
-    /// event and dropped with it, so this table holds no more entries than there are stored
-    /// events.
-    pub event_idempotency: HashMap<EventIdempotencyKey, DataIntegrationEventKey>,
+    /// event and dropped with it or when its token stops being active, so this table holds
+    /// no more entries than there are stored events.
+    pub event_idempotency: HashMap<EventIdempotencyKey, EventIdempotencyRecord>,
+    /// The earliest instant a remembered send token stops being active, or `None` when this
+    /// store remembers no token.
+    ///
+    /// The same discipline as [`Self::next_flow_run_settlement`], and for the same reason:
+    /// letting a token's lifetime run out is the clock's work, so it belongs in
+    /// [`Self::materialize_due_transitions`], and naming the next instant anything is due
+    /// keeps that pass off the calls where no token has stopped being active. Maintained at
+    /// the two places that can move it — the site that remembers a token
+    /// ([`Self::remember_event_send`]) and the pass itself, which recomputes it from the
+    /// entries that remain.
+    pub next_event_token_expiry: Option<SystemTime>,
     /// Every live data-integration flow, keyed by [`FlowKey`] (`instanceId` then `name`)
     /// — the pair that identifies one flow, as every flow operation's two `@httpLabel`
     /// members do.
@@ -1822,7 +1864,7 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// they are the clock's work, not the reader's. Nothing else about a record changes
     /// here, so repeated reads stay identical once the transitions are done.
     ///
-    /// Three transitions are owed:
+    /// Four transitions are owed:
     ///
     /// * `Initializing` -> `Active`, [`INSTANCE_ACTIVATION_DELAY`] after the create;
     /// * the REMOVAL of an instance whose deletion was accepted, together with everything
@@ -1832,13 +1874,17 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     ///   ([`DataIntegrationFlowExecutionRecord::settle`]),
     ///   [`FLOW_EXECUTION_SETTLE_DELAY`] after it began — which is why a listing taken
     ///   straight after the flow write still reports the run `IN_PROGRESS`, and a client
-    ///   polling for it to finish converges.
+    ///   polling for it to finish converges;
+    /// * the END of a send token's lifetime ([`EVENT_IDEMPOTENCY_TOKEN_LIFETIME`] after the
+    ///   send that used it), which is why a token presented past it names no event any more
+    ///   and its send is recorded as a fresh one.
     ///
     /// The scan runs under the state lock. Its instance pass is bounded by
     /// [`MAX_INSTANCES`] — the cap `CreateInstance` enforces — and its run pass is both
     /// bounded by the per-instance cap on runs ([`MAX_FLOW_EXECUTIONS_PER_INSTANCE`]) and
     /// skipped entirely unless a settlement is due ([`Self::next_flow_run_settlement`]), so
-    /// a call that has no clock work to do pays nothing for the runs the store holds.
+    /// a call that has no clock work to do pays nothing for the runs the store holds; the
+    /// token pass is skipped on the same terms ([`Self::next_event_token_expiry`]).
     pub fn materialize_due_transitions(&mut self, now: SystemTime) {
         for record in self.instances.values_mut() {
             if record.state == INSTANCE_STATE_INITIALIZING && record.active_due <= now {
@@ -1851,6 +1897,9 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         {
             self.settle_due_flow_runs(now);
         }
+        if self.next_event_token_expiry.is_some_and(|due| due <= now) {
+            self.expire_due_event_tokens(now);
+        }
         let settled: Vec<String> = self
             .instances
             .values()
@@ -1860,6 +1909,28 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         for instance_id in settled {
             self.remove_instance(&instance_id);
         }
+    }
+
+    /// Forget every send token whose lifetime has run out at `now`, and record when the next
+    /// one runs out.
+    ///
+    /// A token that has stopped being active names no event any more, so the entry goes
+    /// rather than being kept and skipped: the store then holds exactly the tokens a replay
+    /// could be answered from. The pass leaves [`Self::next_event_token_expiry`] naming the
+    /// earliest lifetime still running — `None` once no token is remembered at all, which is
+    /// what keeps later calls off this pass.
+    fn expire_due_event_tokens(&mut self, now: SystemTime) {
+        let mut next: Option<SystemTime> = None;
+        self.event_idempotency.retain(|_, record| {
+            if record.active_until <= now {
+                return false;
+            }
+            next = Some(next.map_or(record.active_until, |held: SystemTime| {
+                held.min(record.active_until)
+            }));
+            true
+        });
+        self.next_event_token_expiry = next;
     }
 
     /// Settle every run whose terminal status the clock owes at `now`, and record when the
@@ -2256,6 +2327,56 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         // replayed send cannot be answered with an event the store no longer holds.
         self.event_idempotency
             .retain(|(instance, _), _| instance != instance_id);
+    }
+
+    /// The event a send presenting `client_token` to `instance_id` REPLAYS at `now`, or
+    /// `None` when nothing does.
+    ///
+    /// Nothing does when the token was never used against this instance, when the event it
+    /// named is gone — and when the token has stopped being active, which is the whole of
+    /// what its documented lifetime means ([`EVENT_IDEMPOTENCY_TOKEN_LIFETIME`]): inside the
+    /// lifetime the token ensures the send completes only once, and after it the token
+    /// names nothing, so the send that presents it is a fresh send rather than a retry.
+    /// Asked of the stored instant rather than of the expiry pass, so the answer is the same
+    /// whether or not anybody called in between.
+    pub fn event_replayed_by_token(
+        &self,
+        instance_id: &str,
+        client_token: &str,
+        now: SystemTime,
+    ) -> Option<&DataIntegrationEventRecord> {
+        self.event_idempotency
+            .get(&event_idempotency_key(instance_id, client_token))
+            .filter(|record| record.active_until > now)
+            .and_then(|record| self.events.get(&record.event))
+    }
+
+    /// Remember that the send `client_token` carried recorded `event`, with the token active
+    /// from `now` for [`EVENT_IDEMPOTENCY_TOKEN_LIFETIME`].
+    ///
+    /// Called by the one site that records an event, beside the insert of the event itself.
+    /// A token used again once its lifetime has run out is remembered afresh here, against
+    /// the event that later send recorded, so its lifetime runs from the send that used it
+    /// rather than from the first send that ever did.
+    pub fn remember_event_send(
+        &mut self,
+        instance_id: &str,
+        client_token: &str,
+        event: DataIntegrationEventKey,
+        now: SystemTime,
+    ) {
+        let active_until = now + EVENT_IDEMPOTENCY_TOKEN_LIFETIME;
+        self.event_idempotency.insert(
+            event_idempotency_key(instance_id, client_token),
+            EventIdempotencyRecord {
+                event,
+                active_until,
+            },
+        );
+        self.next_event_token_expiry = Some(
+            self.next_event_token_expiry
+                .map_or(active_until, |held| held.min(active_until)),
+        );
     }
 
     /// A fresh `eventId` for `instance_id`: a lowercase-hex v4 UUID, as the model's `UUID`

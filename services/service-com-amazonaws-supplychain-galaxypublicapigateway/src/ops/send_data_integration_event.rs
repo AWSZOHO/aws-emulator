@@ -12,8 +12,10 @@
 //! whose `eventType` and `datasetTarget` do not go together — the one type that names its
 //! own target dataset without one, or any other type with one — is the modelled
 //! `ValidationException` (400); a send past the per-instance event cap is the modelled
-//! `ServiceQuotaExceededException` (402); and a replayed `clientToken` answers with the
-//! event the first call recorded.
+//! `ServiceQuotaExceededException` (402); and a `clientToken` replayed while it is still
+//! active (the member documents a lifetime of
+//! [`crate::state::EVENT_IDEMPOTENCY_TOKEN_LIFETIME`]) answers with the event the first call
+//! recorded, while one presented after its lifetime has run out records an event of its own.
 //!
 //! An event of any OTHER type is loaded into the data entity the service KEEPS for that type
 //! (`crate::state::ENTITY_EVENT_DATASETS`, in the pre-defined `asc` namespace every instance
@@ -268,20 +270,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A replayed `clientToken` answers with the event the first call recorded: the
-        // operation is `@idempotent` and its token is an `@idempotencyToken`, so a retry
-        // must not record a second event. The token is remembered per INSTANCE, so a token
-        // another instance used names no event of this one and such a send is recorded as
-        // the first send of its own instance.
+        // A `clientToken` that is STILL ACTIVE answers with the event the first call
+        // recorded: the operation is `@idempotent` and its token is an `@idempotencyToken`
+        // whose member documents a lifetime, so within that lifetime a retry must not record
+        // a second event, and past it the token names nothing and the send it carries is a
+        // fresh send rather than a retry (see
+        // [`crate::state::ComAmazonawsSupplychainGalaxypublicapigatewayState::event_replayed_by_token`]).
+        // The token is remembered per INSTANCE, so a token another instance used names no
+        // event of this one and such a send is recorded as the first send of its own
+        // instance.
         if let Some(token) = input.client_token.as_deref() {
-            if let Some(recorded) = store
-                .event_idempotency
-                .get(&crate::state::event_idempotency_key(
-                    &input.instance_id,
-                    token,
-                ))
-                .and_then(|key| store.events.get(key))
-            {
+            if let Some(recorded) = store.event_replayed_by_token(&input.instance_id, token, now) {
                 return Ok(SendDataIntegrationEventOutput {
                     event_id: recorded.event_id.clone(),
                 });
@@ -412,11 +411,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let key = crate::state::data_integration_event_key(&input.instance_id, &event_id);
         store.events.insert(key.clone(), record);
+        // The token this send carried is remembered against the event it recorded, active
+        // from THIS send for the lifetime the member documents, so a retry inside that span
+        // replays this event and a send presenting the same value afterwards is recorded on
+        // its own.
         if let Some(token) = input.client_token {
-            store.event_idempotency.insert(
-                crate::state::event_idempotency_key(&input.instance_id, &token),
-                key,
-            );
+            store.remember_event_send(&input.instance_id, &token, key, now);
         }
 
         // The records this send LOADED are new data at the loaded dataset, and a flow a caller
