@@ -329,9 +329,10 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
     },
     ProfileTemplateQuestionEntry {
         question_id: "profile-industry",
-        title: "Which industry best describes the workloads this profile is used to review?",
+        title: "Which industries best describe the workloads this profile is used to review?",
         description: "The industry a workload serves decides which best practices a review \
-                      raises first, so exactly one of these describes it.",
+                      raises first, and a profile covers a set of workloads that may serve \
+                      more than one, so select the industries that describe them.",
         choices: &[
             ProfileTemplateChoiceEntry {
                 choice_id: "financial-services",
@@ -380,8 +381,15 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
                 description: "An industry none of the choices above describes.",
             },
         ],
+        // A profile covers a SET of workloads, and that set serves as many industries as the
+        // organization has lines of business — a payments platform beside the retail
+        // storefront it settles for is the ordinary case — so an answer selects every industry
+        // that describes them. Bounded BELOW the industries the question offers, for the
+        // reason the question after it is: a profile records the few industries a review is
+        // weighed for, and a selection covering the whole catalog would prioritize nothing, so
+        // the published maximum stays a bound a caller can reach and exceed.
         min_selected_choices: 1,
-        max_selected_choices: 1,
+        max_selected_choices: 3,
         answer_required: true,
     },
     ProfileTemplateQuestionEntry {

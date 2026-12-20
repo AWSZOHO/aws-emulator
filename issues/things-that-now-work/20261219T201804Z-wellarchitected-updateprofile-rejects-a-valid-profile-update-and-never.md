@@ -21,6 +21,23 @@ Issue-Commit: d737b3e401ee4886a3e3f26e9b3bec2a101ae0b2
 
 # UpdateProfile rejects a valid profile update and never applies it
 
+## Resolution
+
+All four causes follow from ONE fault: the published profile template declared the question about
+the industries a profile's workloads serve as taking exactly one of its nine choices, so
+`state/profiles.rs::recorded_profile_questions` refused a two-industry answer before the store was
+touched and the whole revision — the description with it — was discarded.
+
+* Cause 1: that question now publishes `MaxSelectedChoices` 3, like the other question about the set
+  of workloads a profile covers, so a selection of several industries is recorded and answered 200.
+* Causes 2-4 (the stale description and version at `GetProfile`, `ListProfiles` and `GetWorkload`):
+  they follow cause 1 and hold once the revision lands — `UpdateProfile` publishes the next version
+  and every reader projects the same stored profile.
+
+`tests/all/profile_multi_choice_revisions.rs` pins both halves: the bound the template publishes for
+every question it asks, and — for every question whose bound admits several — a revision of each
+admissible size reaching all three readers.
+
 > _Note: this issue was identified against the code base at commit `d737b3e401ee4886a3e3f26e9b3bec2a101ae0b2`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

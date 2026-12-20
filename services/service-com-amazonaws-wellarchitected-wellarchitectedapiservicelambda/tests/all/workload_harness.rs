@@ -1074,10 +1074,21 @@ pub(crate) fn template_choice(index: usize, choice: usize) -> &'static str {
 /// asks for exactly one of its choices refuses a larger selection, which is the published
 /// per-question bound both writers enforce. Read off `state::PROFILE_TEMPLATE_QUESTIONS`,
 /// so it follows a revision of the template.
+///
+/// Of those questions it names one a create does NOT have to answer when the template asks
+/// such a question, because a suite that watches a question go from unanswered to answered
+/// needs a question a create leaves out; the first multi-choice question of any kind
+/// otherwise.
 pub(crate) fn multi_choice_question_index() -> usize {
-    state::PROFILE_TEMPLATE_QUESTIONS
+    let published = state::PROFILE_TEMPLATE_QUESTIONS;
+    published
         .iter()
-        .position(|question| question.max_selected_choices > 1)
+        .position(|question| question.max_selected_choices > 1 && !question.answer_required)
+        .or_else(|| {
+            published
+                .iter()
+                .position(|question| question.max_selected_choices > 1)
+        })
         .expect("the published template asks a question that accepts several choices")
 }
 
