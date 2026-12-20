@@ -149,9 +149,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(app) = store.mlflow_apps.get_mut(&input.arn) else {
             // The one wording this service has for an ARN no MLflow app was created under,
             // shared with every operation addressed by `MlflowAppArn`.
-            return Err(DeleteMlflowAppErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(crate::state::mlflow_app_not_found(&input.arn)),
-            })
+            return Err(DeleteMlflowAppErrorModeled::ResourceNotFound(
+                crate::state::mlflow_app_not_found(),
+            )
             .into());
         };
 

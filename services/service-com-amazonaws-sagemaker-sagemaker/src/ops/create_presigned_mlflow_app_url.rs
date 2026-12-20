@@ -9,8 +9,9 @@
 //! response for this operation on a missing MLflow App carries the error code
 //! `ValidationException` and that message (corpus unit
 //! `sagemaker.presigned-mlflow-app-url-not-found-for-missing-app`), and the recorded
-//! status, code and fixed text are what a client sees. `DescribeMlflowApp` keeps its own
-//! recorded refusal (`ResourceNotFound`, naming the ARN) — one operation's wire behaviour
+//! status, code and fixed text are what a client sees. The operations addressed by
+//! `MlflowAppArn` keep their own recorded refusal (`ResourceNotFound` with the fixed
+//! sentence `crate::state::mlflow_app_not_found` carries) — one operation's wire behaviour
 //! is no evidence about another's.
 //!
 //! The URL is the address THIS emulator serves the app's MLflow session at

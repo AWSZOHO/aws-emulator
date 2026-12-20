@@ -224,6 +224,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 name: input.tracking_server_name.clone(),
                 arn: arn.clone(),
                 artifact_store_uri: input.artifact_store_uri,
+                // Where this server's MLflow UI is served, resolved ONCE here: a reader of
+                // the server reports this address as `TrackingServerUrl` and
+                // `CreatePresignedMlflowTrackingServerUrl` publishes it with a grant token on
+                // it, so both name the one endpoint
+                // `crate::service::presigned_session` serves for the server.
+                url: crate::state::served_ui_url(
+                    ctx,
+                    crate::state::TRACKING_SERVER_KIND,
+                    &input.tracking_server_name,
+                ),
                 // "The default MLflow Tracking Server configuration size is "Small"".
                 size: input
                     .tracking_server_size

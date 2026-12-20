@@ -210,9 +210,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // maintenance attempt whose status to report.
             tracking_server_maintenance_status: None,
             is_active: Some(server.is_active().to_string()),
-            // The MLflow UI is a server this emulator does not run, so there is no
-            // address to hand out: a synthesised host would be one nothing answers on.
-            tracking_server_url: None,
+            // The MLflow UI attached to this server, served by
+            // `crate::service::presigned_session` at the address the create resolved for it
+            // and read off the stored server rather than composed here.
+            tracking_server_url: Some(server.url.clone()),
             weekly_maintenance_window_start: server.weekly_maintenance_window_start.clone(),
             automatic_model_registration: Some(server.automatic_model_registration),
             creation_time: Some(crate::state::timestamp(server.creation_time)),

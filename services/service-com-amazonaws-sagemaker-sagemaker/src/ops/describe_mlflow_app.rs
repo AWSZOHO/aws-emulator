@@ -9,6 +9,15 @@
 //! transition the clock already owed (see [`crate::state::MlflowApp::settle_status`]),
 //! which was due at the stored instant whether or not anybody described the app.
 //!
+//! The app's MLflow tracking UI is reported as `Url`: the address this emulator serves that
+//! app's MLflow session at, resolved by the create and stored on the app
+//! (`crate::state::MlflowApp::url`), so every reader replays the one address
+//! `crate::service::presigned_session` answers for it — and `CreatePresignedMlflowAppUrl`
+//! publishes that same address with a grant token on it, because a presigned URL is this UI
+//! signed in to. The member is recorded behaviour rather than a modelled one, so it is
+//! written through this crate's one place for such members
+//! ([`crate::state::types_local::DescribeMlflowAppRecordedOutput`]).
+//!
 //! One output member this emulator leaves absent, because it holds nothing to report it
 //! from rather than because it is unimplemented: `MaintenanceStatus` (no maintenance has
 //! run on an app this emulator holds). `MlflowVersion` and
@@ -17,12 +26,6 @@
 //! `LastModifiedBy` report the identity the creating request signed with, as
 //! [`crate::state::caller_user_context`] builds it for every creator attribution in this
 //! crate.
-//!
-//! No address of the app's MLflow UI is reported: this emulator runs no MLflow server, so
-//! a host in a response would be one nothing answers on — the same reason
-//! `DescribeMlflowTrackingServer` reports no `TrackingServerUrl` for the sibling
-//! resource. The authenticated session this emulator DOES serve for an app is published
-//! by `CreatePresignedMlflowAppUrl`.
 //!
 //! ## Shape of an operation
 //!
@@ -116,6 +119,8 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+#[allow(unused_imports)]
+use crate::state::types_local::*;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -172,7 +177,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for DescribeMlflowApp<Eng>
 {
     type Input = DescribeMlflowAppInput;
-    type Output = DescribeMlflowAppOutput;
+    type Output = DescribeMlflowAppRecordedOutput;
     type Error = DescribeMlflowAppError;
 
     const NAME: &'static str = "DescribeMlflowApp";
@@ -192,9 +197,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(app) = store.mlflow_apps.get_mut(&input.arn) else {
             // The one wording this service has for an ARN no MLflow app was created under,
             // shared with every operation addressed by `MlflowAppArn`.
-            return Err(DescribeMlflowAppErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(crate::state::mlflow_app_not_found(&input.arn)),
-            })
+            return Err(DescribeMlflowAppErrorModeled::ResourceNotFound(
+                crate::state::mlflow_app_not_found(),
+            )
             .into());
         };
 
@@ -227,6 +232,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             weekly_maintenance_window_start: Some(app.weekly_maintenance_window_start.clone()),
             maintenance_status: None,
         };
+        // The address the app's MLflow tracking UI is served at, read off the app the create
+        // stored rather than composed here.
+        let output = DescribeMlflowAppRecordedOutput::new(output, app.url.clone());
         let arn = app.arn.clone();
         drop(store);
 

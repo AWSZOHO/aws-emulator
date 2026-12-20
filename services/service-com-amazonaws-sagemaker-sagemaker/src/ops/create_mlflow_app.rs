@@ -192,11 +192,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::admission::UNABLE_TO_PERFORM_ASSUME_ROLE,
             ));
         }
-        let arn = crate::state::resource_arn(
-            &region,
-            crate::state::MLFLOW_APP_ARN_KIND,
-            &crate::state::mint_mlflow_app_id(),
-        );
+        // The app's own identifier: the resource segment of its ARN, and the segment that
+        // addresses its MLflow UI below.
+        let id = crate::state::mint_mlflow_app_id();
+        let arn = crate::state::resource_arn(&region, crate::state::MLFLOW_APP_ARN_KIND, &id);
+        // Where this app's MLflow tracking UI is served, resolved ONCE here: a reader of the
+        // app reports this address and `CreatePresignedMlflowAppUrl` publishes it with a
+        // grant token on it, so both name the one endpoint
+        // `crate::service::presigned_session` serves for the app.
+        let url = crate::state::served_ui_url(ctx, crate::state::MLFLOW_APP_ARN_KIND, &id);
 
         let now = ::std::time::SystemTime::now();
         let created_at = now + crate::state::MLFLOW_APP_CREATED_AFTER;
@@ -238,6 +242,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 arn: arn.clone(),
                 name: input.name,
                 artifact_store_uri: input.artifact_store_uri,
+                url,
                 role_arn: input.role_arn,
                 kms_key_id: input.kms_key_id,
                 // The access control the request declared, as sent: an app that declared

@@ -35,7 +35,8 @@
 //! Nothing here decides a VALUE: every member is written from what the reading operation
 //! passes in (`ops::describe_domain`, `ops::describe_feature_group`,
 //! `ops::describe_hyper_parameter_tuning_job`, `ops::describe_image_version`,
-//! `ops::describe_training_job`), which reads it off the stored resource. Nor can anything
+//! `ops::describe_mlflow_app`, `ops::describe_training_job`), which reads it off the stored
+//! resource. Nor can anything
 //! here panic: no value is indexed, sliced, unwrapped or arithmetic, and a member reported
 //! only for some resources is written under an `if let` over an `Option`.
 
@@ -44,9 +45,9 @@ use ::aws_smithy_schema::{Schema, ShapeId, ShapeType};
 
 use crate::ops::types::{
     Channel, DescribeDomainOutput, DescribeFeatureGroupOutput,
-    DescribeHyperParameterTuningJobOutput, DescribeImageVersionOutput, DescribeTrainingJobOutput,
-    HyperParameterTrainingJobDefinition, HyperParameterTuningJobConsumedResources, OutputDataConfig,
-    ResourceConfig,
+    DescribeHyperParameterTuningJobOutput, DescribeImageVersionOutput, DescribeMlflowAppOutput,
+    DescribeTrainingJobOutput, HyperParameterTrainingJobDefinition,
+    HyperParameterTuningJobConsumedResources, OutputDataConfig, ResourceConfig,
 };
 
 /// The namespace the members the on-disk model does not declare sit in: NOT this service's
@@ -248,6 +249,42 @@ impl SerializableStruct for DescribeImageVersionRecordedOutput {
         if let Some(soci) = self.soci_image {
             s.write_boolean(&Self::M_SOCI_IMAGE, soci)?;
         }
+        Ok(())
+    }
+}
+
+/// `DescribeMlflowApp`'s answer: the modelled response, plus the address of the app's MLflow
+/// tracking UI, which the recorded service carries on every successful read of an app.
+///
+/// The modelled members keep the indices the model gives them (0..=16); the recorded one is
+/// appended after them.
+#[derive(Debug, Clone)]
+pub struct DescribeMlflowAppRecordedOutput {
+    /// Every member `DescribeMlflowAppResponse` declares.
+    pub modelled: DescribeMlflowAppOutput,
+    /// Where the app's MLflow tracking UI is served, as `crate::state::MlflowApp::url` holds
+    /// it — the address the create resolved for the app, not a value composed on the read
+    /// path.
+    pub url: String,
+}
+
+impl DescribeMlflowAppRecordedOutput {
+    const M_URL: Schema =
+        recorded_member!("DescribeMlflowAppResponse", "Url", ShapeType::String, 17);
+
+    /// The modelled response beside the UI address of the app it read. Every app carries one
+    /// — the create resolves it before the app is stored — so the member is reported for the
+    /// life of the app rather than only for some of them.
+    #[must_use]
+    pub fn new(modelled: DescribeMlflowAppOutput, url: String) -> Self {
+        Self { modelled, url }
+    }
+}
+
+impl SerializableStruct for DescribeMlflowAppRecordedOutput {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        self.modelled.serialize_members(s)?;
+        s.write_string(&Self::M_URL, self.url.as_str())?;
         Ok(())
     }
 }

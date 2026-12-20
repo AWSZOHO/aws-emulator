@@ -80,6 +80,12 @@ pub struct MlflowTrackingServer {
     pub name: String,
     pub arn: String,
     pub artifact_store_uri: String,
+    /// Where this server's MLflow UI is served, as `DescribeMlflowTrackingServer` reports it
+    /// in `TrackingServerUrl`: the address the create resolved for the server
+    /// ([`served_ui_url`]), minted ONCE on the write path so every later reader replays the
+    /// same endpoint and `CreatePresignedMlflowTrackingServerUrl` publishes that same address
+    /// with a grant on it.
+    pub url: String,
     pub size: String,
     pub mlflow_version: Option<String>,
     pub role_arn: String,

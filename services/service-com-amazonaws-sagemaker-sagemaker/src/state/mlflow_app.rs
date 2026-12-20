@@ -5,6 +5,7 @@
 //! it runs and the maintenance window it schedules).
 
 use super::*;
+use crate::ops::types::ResourceNotFound;
 
 /// The MLflow release an app this service stands up runs, reported as
 /// `DescribeMlflowApp`'s `MlflowVersion` (`MlflowVersion`, `len 0..16`, `pattern
@@ -62,12 +63,22 @@ pub const MLFLOW_APP_DELETED_AFTER: Duration = MLFLOW_APP_CREATED_AFTER;
 /// How this service states that the account holds no MLflow app under the ARN a request
 /// named — never created, or addressed in another Region or account.
 ///
-/// One function for every operation addressed by `MlflowAppArn` that answers the modelled
-/// `ResourceNotFound`, so the read, the update and the delete cannot drift on how a missing
-/// app is worded. The sentence's only variable part is the ARN the request presented.
+/// Recorded wire behaviour: the sentence is WHOLLY fixed for this error class and
+/// interpolates nothing from the request — no ARN, no name, no id — because the caller
+/// already addressed the app it asked about, so every ARN that resolves to no app is
+/// refused with the identical body.
+pub const MLFLOW_APP_DOES_NOT_EXIST: &str = "MLflow app entity does not exist.";
+
+/// The modelled `ResourceNotFound` every operation addressed by `MlflowAppArn` answers when
+/// the store holds no app under that ARN, carrying [`MLFLOW_APP_DOES_NOT_EXIST`].
+///
+/// One constructor for the read, the update and the delete, so the three cannot drift on how
+/// a missing app is reported.
 #[must_use]
-pub fn mlflow_app_not_found(arn: &str) -> String {
-    format!("Could not find MLflow App \"{arn}\".")
+pub fn mlflow_app_not_found() -> ResourceNotFound {
+    ResourceNotFound {
+        message: Some(MLFLOW_APP_DOES_NOT_EXIST.to_string()),
+    }
 }
 
 /// How this service states that an MLflow app cannot take the change asked of it from the
@@ -127,6 +138,11 @@ pub struct MlflowApp {
     pub arn: String,
     pub name: String,
     pub artifact_store_uri: String,
+    /// Where this app's MLflow tracking UI is served, as `DescribeMlflowApp` reports it:
+    /// the address the create resolved for the app ([`served_ui_url`]), minted ONCE on the
+    /// write path so every later reader replays the same endpoint and
+    /// `CreatePresignedMlflowAppUrl` publishes that same address with a grant on it.
+    pub url: String,
     pub role_arn: String,
     pub kms_key_id: Option<String>,
     /// The fine-grained access control configuration the create (or a later update)

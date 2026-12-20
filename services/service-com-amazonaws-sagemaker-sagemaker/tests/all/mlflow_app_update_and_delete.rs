@@ -363,8 +363,9 @@ async fn deleting_an_mlflow_app_drives_it_to_deleted_and_keeps_it_there() {
 }
 
 /// RULE: an `MlflowAppArn` no app was created under resolves to no app, so both the update
-/// and the delete refuse with their modelled `ResourceNotFound` (HTTP 400) naming the ARN
-/// they could not find — and the app that does exist is untouched.
+/// and the delete refuse with their modelled `ResourceNotFound` (HTTP 400) carrying the one
+/// FIXED sentence this error class has — which repeats nothing from the request — and the app
+/// that does exist is untouched.
 #[tokio::test]
 async fn updating_or_deleting_an_arn_no_app_was_created_under_is_refused() {
     let emulator = Emulator::new();
@@ -409,8 +410,14 @@ async fn updating_or_deleting_an_arn_no_app_was_created_under_is_refused() {
             );
             assert_eq!(
                 message(&refused),
-                format!("Could not find MLflow App \"{arn}\"."),
-                "case {case:?} {target}: expected the family's not-found sentence, got {:?}",
+                "MLflow app entity does not exist.",
+                "case {case:?} {target}: expected the family's fixed not-found sentence, got {:?}",
+                message(&refused)
+            );
+            assert!(
+                !message(&refused).contains(arn.as_str()),
+                "case {case:?} {target}: the sentence is fixed, so it must repeat nothing from \
+                 the request, got {:?}",
                 message(&refused)
             );
         }

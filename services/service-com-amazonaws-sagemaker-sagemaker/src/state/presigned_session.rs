@@ -179,15 +179,35 @@ pub fn presigned_session_path(kind: &str, resource: &str) -> String {
     )
 }
 
-/// The URL an operation publishes for a session this emulator serves: the endpoint the
-/// request arrived on, the session path of `kind`/`resource`, the grant `token`, and
-/// whatever `extra` query fields that operation's URL carries.
+/// The address the WEB UI of the resource `kind`/`resource` is served at: the endpoint the
+/// request arrived on plus that resource's own session path.
 ///
-/// The host is NEVER one of AWS's own names: a URL the caller is told to fetch has to
-/// resolve to where the caller is already talking, which is what
+/// The host is NEVER one of AWS's own names: an address a caller is handed is one it
+/// FOLLOWS, so it has to resolve to where the caller is already talking, which is what
 /// [`::smithy_server_runtime::OperationContext::endpoint`] reports ("the base URL a later
 /// request addresses"). What is the RESOURCE's own half of the address is therefore its path,
 /// which is what the one endpoint this emulator serves can carry.
+///
+/// This is the address a READ of such a resource reports as its UI endpoint (an MLflow App's
+/// `Url`, a tracking server's `TrackingServerUrl`) and the address a presigned URL for it is
+/// that same UI SIGNED IN TO ([`presigned_session_url`] appends the grant to it), so both are
+/// built here and the UI a client is told about is the one
+/// `crate::service::presigned_session` serves.
+pub fn served_ui_url(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    kind: &str,
+    resource: &str,
+) -> String {
+    format!(
+        "{endpoint}{path}",
+        endpoint = ctx.endpoint().as_str().trim_end_matches('/'),
+        path = presigned_session_path(kind, resource),
+    )
+}
+
+/// The URL an operation publishes for a session this emulator serves: the resource's own UI
+/// address ([`served_ui_url`]), the grant `token`, and whatever `extra` query fields that
+/// operation's URL carries.
 pub fn presigned_session_url(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     kind: &str,
@@ -196,9 +216,8 @@ pub fn presigned_session_url(
     extra: &[(&str, &str)],
 ) -> String {
     format!(
-        "{endpoint}{path}?{query}",
-        endpoint = ctx.endpoint().as_str().trim_end_matches('/'),
-        path = presigned_session_path(kind, resource),
+        "{url}?{query}",
+        url = served_ui_url(ctx, kind, resource),
         query = session_query(presigned_session_token_field(kind), token, extra),
     )
 }

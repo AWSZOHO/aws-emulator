@@ -66,10 +66,10 @@ fn field(body: &Value, member: &str) -> Value {
 }
 
 /// The output members this emulator never fills, each for a reason the handler states:
-/// there is no MLflow UI to address, no Studio user profile behind an IAM-signed call,
-/// and no maintenance attempt whose status to report.
-const ALWAYS_ABSENT: [&str; 4] = [
-    "TrackingServerUrl",
+/// there is no Studio user profile behind an IAM-signed call, and no maintenance attempt
+/// whose status to report. (`TrackingServerUrl` IS reported — the MLflow UI this emulator
+/// serves the server's session at; `mlflow_served_ui_url` is its subject.)
+const ALWAYS_ABSENT: [&str; 3] = [
     "CreatedBy",
     "LastModifiedBy",
     "TrackingServerMaintenanceStatus",

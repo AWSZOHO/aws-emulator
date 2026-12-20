@@ -411,7 +411,8 @@ async fn every_create_mints_an_independent_app_even_for_a_name_already_in_use() 
 }
 
 /// RULE: a reader asked for an ARN no app was created under refuses with the operation's
-/// modelled `ResourceNotFound` (HTTP 400) and names the ARN it could not find.
+/// modelled `ResourceNotFound` (HTTP 400) carrying the one FIXED sentence this error class
+/// has, which repeats nothing from the request.
 #[tokio::test]
 async fn describing_an_arn_no_app_was_created_under_is_refused_with_resource_not_found() {
     let emulator = Emulator::new();
@@ -453,9 +454,16 @@ async fn describing_an_arn_no_app_was_created_under_is_refused_with_resource_not
             "ResourceNotFound",
             "case {case:?}: expected the operation's modelled error code, got {parsed:?}"
         );
+        assert_eq!(
+            message(&parsed),
+            "MLflow app entity does not exist.",
+            "case {case:?}: expected the family's fixed not-found sentence, got {:?}",
+            message(&parsed)
+        );
         assert!(
-            message(&parsed).contains(arn.as_str()),
-            "case {case:?}: the refusal must name the ARN it could not find, got {:?}",
+            !message(&parsed).contains(arn.as_str()),
+            "case {case:?}: the sentence is fixed, so it must repeat nothing from the \
+             request, got {:?}",
             message(&parsed)
         );
     }
