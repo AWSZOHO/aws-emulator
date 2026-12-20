@@ -22,8 +22,8 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_appflow_sandstoneconfigurationservicelambda::ops::types::ConnectorDetail;
 use service_com_amazonaws_appflow_sandstoneconfigurationservicelambda::state::{
-    service_state, CONNECTOR_MODE_DESTINATION, CONNECTOR_MODE_SOURCE, CONNECTOR_TYPE_CUSTOM,
-    VENDED_CONNECTORS,
+    service_state, ConnectorRegistration, CONNECTOR_MODE_DESTINATION, CONNECTOR_MODE_SOURCE,
+    CONNECTOR_TYPE_CUSTOM, VENDED_CONNECTORS,
 };
 
 use super::flow_lifecycle::{appflow, appflow_with_engine, call, Answer, ACCOUNT};
@@ -192,24 +192,27 @@ fn member(configuration: &Value, member: &str) -> String {
 }
 
 /// The registration a caller holds, as `RegisterConnector` would store it.
-fn registered(case: &Registration) -> ConnectorDetail {
-    ConnectorDetail {
-        connector_label: Some(case.label.to_string()),
-        connector_name: Some(format!("{} connector", case.label)),
-        connector_description: Some("A connector this account registered".to_string()),
-        connector_owner: Some("an independent publisher".to_string()),
-        connector_version: Some(case.version.to_string()),
-        connector_type: Some(CONNECTOR_TYPE_CUSTOM.to_string()),
-        connector_provisioning_type: Some("LAMBDA".to_string()),
-        connector_modes: Some(case.modes.iter().map(|mode| (*mode).to_string()).collect()),
-        supported_data_transfer_types: Some(
-            case.data_transfer_types
-                .iter()
-                .map(|kind| (*kind).to_string())
-                .collect(),
-        ),
-        registered_by: Some(format!("arn:aws:iam::{ACCOUNT}:user/publisher")),
-        ..ConnectorDetail::default()
+fn registered(case: &Registration) -> ConnectorRegistration {
+    ConnectorRegistration {
+        detail: ConnectorDetail {
+            connector_label: Some(case.label.to_string()),
+            connector_name: Some(format!("{} connector", case.label)),
+            connector_description: Some("A connector this account registered".to_string()),
+            connector_owner: Some("an independent publisher".to_string()),
+            connector_version: Some(case.version.to_string()),
+            connector_type: Some(CONNECTOR_TYPE_CUSTOM.to_string()),
+            connector_provisioning_type: Some("LAMBDA".to_string()),
+            connector_modes: Some(case.modes.iter().map(|mode| (*mode).to_string()).collect()),
+            supported_data_transfer_types: Some(
+                case.data_transfer_types
+                    .iter()
+                    .map(|kind| (*kind).to_string())
+                    .collect(),
+            ),
+            registered_by: Some(format!("arn:aws:iam::{ACCOUNT}:user/publisher")),
+            ..ConnectorDetail::default()
+        },
+        ..ConnectorRegistration::default()
     }
 }
 

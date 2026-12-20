@@ -30,8 +30,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_appflow_sandstoneconfigurationservicelambda::ops::types::ConnectorDetail;
 use service_com_amazonaws_appflow_sandstoneconfigurationservicelambda::state::{
     connector_type_of_published_token, destination_catalog_agrees, destination_connector_types,
-    published_connector_token, service_state, CONNECTOR_MODE_DESTINATION, CONNECTOR_MODE_SOURCE,
-    CONNECTOR_TYPE_CUSTOM, DESTINATION_CONNECTORS, PUBLISHED_CONNECTOR_TOKENS, VENDED_CONNECTORS,
+    published_connector_token, service_state, ConnectorRegistration, CONNECTOR_MODE_DESTINATION,
+    CONNECTOR_MODE_SOURCE, CONNECTOR_TYPE_CUSTOM, DESTINATION_CONNECTORS,
+    PUBLISHED_CONNECTOR_TOKENS, VENDED_CONNECTORS,
 };
 
 use super::flow_lifecycle::{appflow, appflow_with_engine, call};
@@ -151,25 +152,28 @@ fn list(configuration: &Value, member: &str) -> Vec<String> {
 
 /// A registration of a custom connector, as `RegisterConnector` stores one: it declares
 /// both connection modes and the data transfer types it moves.
-fn registered(label: &str, data_transfer_types: &[&str]) -> ConnectorDetail {
-    ConnectorDetail {
-        connector_label: Some(label.to_string()),
-        connector_name: Some(format!("{label} connector")),
-        connector_description: Some(format!("The {label} application")),
-        connector_type: Some(CONNECTOR_TYPE_CUSTOM.to_string()),
-        connector_version: Some("1.0".to_string()),
-        connector_provisioning_type: Some("LAMBDA".to_string()),
-        connector_modes: Some(vec![
-            CONNECTOR_MODE_SOURCE.to_string(),
-            CONNECTOR_MODE_DESTINATION.to_string(),
-        ]),
-        supported_data_transfer_types: Some(
-            data_transfer_types
-                .iter()
-                .map(|kind| (*kind).to_string())
-                .collect(),
-        ),
-        ..ConnectorDetail::default()
+fn registered(label: &str, data_transfer_types: &[&str]) -> ConnectorRegistration {
+    ConnectorRegistration {
+        detail: ConnectorDetail {
+            connector_label: Some(label.to_string()),
+            connector_name: Some(format!("{label} connector")),
+            connector_description: Some(format!("The {label} application")),
+            connector_type: Some(CONNECTOR_TYPE_CUSTOM.to_string()),
+            connector_version: Some("1.0".to_string()),
+            connector_provisioning_type: Some("LAMBDA".to_string()),
+            connector_modes: Some(vec![
+                CONNECTOR_MODE_SOURCE.to_string(),
+                CONNECTOR_MODE_DESTINATION.to_string(),
+            ]),
+            supported_data_transfer_types: Some(
+                data_transfer_types
+                    .iter()
+                    .map(|kind| (*kind).to_string())
+                    .collect(),
+            ),
+            ..ConnectorDetail::default()
+        },
+        ..ConnectorRegistration::default()
     }
 }
 
@@ -539,11 +543,16 @@ async fn every_configuration_reports_whether_an_api_version_must_be_pinned() {
         for (label, modes) in registrations {
             store.registered_connectors.insert(
                 label.to_string(),
-                ConnectorDetail {
-                    connector_label: Some((*label).to_string()),
-                    connector_type: Some(CONNECTOR_TYPE_CUSTOM.to_string()),
-                    connector_modes: Some(modes.iter().map(|mode| (*mode).to_string()).collect()),
-                    ..ConnectorDetail::default()
+                ConnectorRegistration {
+                    detail: ConnectorDetail {
+                        connector_label: Some((*label).to_string()),
+                        connector_type: Some(CONNECTOR_TYPE_CUSTOM.to_string()),
+                        connector_modes: Some(
+                            modes.iter().map(|mode| (*mode).to_string()).collect(),
+                        ),
+                        ..ConnectorDetail::default()
+                    },
+                    ..ConnectorRegistration::default()
                 },
             );
         }

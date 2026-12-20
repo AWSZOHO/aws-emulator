@@ -22,8 +22,9 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_appflow_sandstoneconfigurationservicelambda::ops::types::ConnectorDetail;
 use service_com_amazonaws_appflow_sandstoneconfigurationservicelambda::state::{
-    connector_type_of_published_token, encode_cursor, service_state, CONNECTOR_TYPE_CUSTOM,
-    DEFAULT_CONNECTOR_PAGE_SIZE, FLOW_CURSOR, SCHEDULE_FREQUENCIES, VENDED_CONNECTORS,
+    connector_type_of_published_token, encode_cursor, service_state, ConnectorRegistration,
+    CONNECTOR_TYPE_CUSTOM, DEFAULT_CONNECTOR_PAGE_SIZE, FLOW_CURSOR, SCHEDULE_FREQUENCIES,
+    VENDED_CONNECTORS,
 };
 
 use super::flow_lifecycle::{appflow, appflow_with_engine, call, Answer};
@@ -169,18 +170,22 @@ fn list(configuration: &Value, member: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A connector detail of the kind `RegisterConnector` stores, so a read can be seen to
-/// answer from the store.
-fn registered(label: &str) -> ConnectorDetail {
-    ConnectorDetail {
-        connector_label: Some(label.to_string()),
-        connector_name: Some(label.to_string()),
-        connector_owner: Some("an independent publisher".to_string()),
-        connector_version: Some("1.0".to_string()),
-        connector_type: Some(CONNECTOR_TYPE_CUSTOM.to_string()),
-        connector_provisioning_type: Some("LAMBDA".to_string()),
-        supported_data_transfer_types: Some(vec!["RECORD".to_string()]),
-        ..ConnectorDetail::default()
+/// A connector registration of the kind `RegisterConnector` stores, so a read can be seen
+/// to answer from the store. The members the connector itself publishes are seeded here as
+/// well, which a read reports whatever wrote them.
+fn registered(label: &str) -> ConnectorRegistration {
+    ConnectorRegistration {
+        detail: ConnectorDetail {
+            connector_label: Some(label.to_string()),
+            connector_name: Some(label.to_string()),
+            connector_owner: Some("an independent publisher".to_string()),
+            connector_version: Some("1.0".to_string()),
+            connector_type: Some(CONNECTOR_TYPE_CUSTOM.to_string()),
+            connector_provisioning_type: Some("LAMBDA".to_string()),
+            supported_data_transfer_types: Some(vec!["RECORD".to_string()]),
+            ..ConnectorDetail::default()
+        },
+        ..ConnectorRegistration::default()
     }
 }
 

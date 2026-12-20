@@ -31,6 +31,9 @@ mod caller_identity;
 /// The CONNECTOR PROFILES of this account: the instance of a connector a flow reads from
 /// or writes to.
 mod connector_profiles;
+/// The custom connectors this account REGISTERED: what a flow reaches through a connector
+/// the account deployed itself rather than one AppFlow vends.
+mod registered_connectors;
 /// Which URL properties of a connector profile's configuration AppFlow accepts, asked before
 /// either operation that stores one writes anything.
 mod connector_profile_urls;
@@ -56,6 +59,7 @@ mod refusals;
 
 pub use caller_identity::*;
 pub use connector_profiles::*;
+pub use registered_connectors::*;
 pub use connector_profile_urls::*;
 pub use managed_credentials_secret::*;
 pub use service_principal_call::*;
@@ -900,9 +904,11 @@ pub struct ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
     /// `DescribeConnectorProfiles` pages in a stable order, and bounded by
     /// [`MAX_CONNECTOR_PROFILES_PER_ACCOUNT`].
     pub connector_profiles: BTreeMap<String, ConnectorProfileRecord>,
-    /// Reserved for the connector-registration slice (`RegisterConnector`), which is
-    /// still scaffolded. Keyed by `connectorLabel`.
-    pub registered_connectors: BTreeMap<String, crate::ops::types::ConnectorDetail>,
+    /// Every custom connector this account registered, keyed by `connectorLabel` — which
+    /// AppFlow treats as the registration's unique name. `BTreeMap`, so `DescribeConnectors`
+    /// reports them in a stable order, and bounded by
+    /// [`MAX_REGISTERED_CONNECTORS_PER_ACCOUNT`].
+    pub registered_connectors: BTreeMap<String, ConnectorRegistration>,
     /// The key id of the KMS key this account's flows fall back to where no KMS store on
     /// this engine can resolve the service's predefined alias at all (see
     /// [`managed_kms_key_arn`]), minted on the first flow that names no key of its own
@@ -935,6 +941,21 @@ impl ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
         self.connector_profiles
             .values()
             .find(|profile| profile.client_token.as_deref() == Some(client_token))
+    }
+
+    /// The connector registration a repeated `RegisterConnector` `@idempotencyToken` already
+    /// stored, if any.
+    ///
+    /// Scans the registrations, which [`MAX_REGISTERED_CONNECTORS_PER_ACCOUNT`] bounds, instead
+    /// of consulting a store-wide token map that nothing would ever reclaim — the same reading
+    /// [`Self::connector_profile_for_client_token`] takes of a profile's token.
+    pub fn connector_registration_for_client_token(
+        &self,
+        client_token: &str,
+    ) -> Option<&ConnectorRegistration> {
+        self.registered_connectors
+            .values()
+            .find(|registration| registration.client_token.as_deref() == Some(client_token))
     }
 
     /// The flow of this account that USES the connector profile `connector_profile_name`
@@ -1859,10 +1880,15 @@ fn with_derived_members(mut configuration: ConnectorConfiguration) -> ConnectorC
 /// no PrivateLink connection and no application event belong to it; a destination it
 /// serves accepts the write operations the connector interface defines, which is what
 /// the Lambda implements, and it moves the data transfer types the registration declared.
+///
+/// The PROVISIONING of the connector is reported as the registration stated it: the
+/// configuration naming the Lambda the connector is deployed as, which is part of what the
+/// caller registered and so part of what a read of the registration reports.
 pub fn registered_connector_configuration(
-    detail: &crate::ops::types::ConnectorDetail,
+    registration: &ConnectorRegistration,
     region: &str,
 ) -> ConnectorConfiguration {
+    let detail = &registration.detail;
     let declares = |mode: &str| {
         detail
             .connector_modes
@@ -1881,6 +1907,7 @@ pub fn registered_connector_configuration(
         connector_version: detail.connector_version.clone(),
         connector_modes: detail.connector_modes.clone(),
         connector_provisioning_type: detail.connector_provisioning_type.clone(),
+        connector_provisioning_config: registration.connector_provisioning_config.clone(),
         registered_at: detail.registered_at,
         registered_by: detail.registered_by.clone(),
         connector_arn: detail

@@ -210,7 +210,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // label and answers with that connector's configuration. The list is as
                 // bounded as the store is: the registration slice bounds what it writes
                 // there, the way flow storage is bounded.
-                None => connectors.extend(store.registered_connectors.values().cloned()),
+                None => connectors.extend(
+                    store
+                        .registered_connectors
+                        .values()
+                        .map(|registration| registration.detail.clone()),
+                ),
             }
         }
 

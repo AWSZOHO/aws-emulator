@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op RegisterConnector
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `RegisterConnector`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`RegisterConnector::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -180,18 +171,152 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `RegisterConnector` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(RegisterConnectorErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("RegisterConnector"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            RegisterConnectorErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the AppFlow emulator holds no state on this engine".to_string()),
+            })
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let refused = |message: &str| {
+            RegisterConnectorErrorModeled::ValidationException(ValidationException {
+                message: Some(message.to_string()),
+            })
+        };
+
+        // A custom connector IS the Lambda the caller deployed it as, and its label is what
+        // identifies the registration in the account, so a request carrying neither names
+        // nothing to register and nothing to register it under. Judged first, before
+        // anything is read or written.
+        if input
+            .connector_provisioning_config
+            .as_ref()
+            .and_then(|config| config.lambda.as_ref())
+            .is_none()
+        {
+            return Err(refused(crate::state::REGISTRATION_NAMES_NO_LAMBDA).into());
+        }
+        let connector_label = input
+            .connector_label
+            .clone()
+            .ok_or_else(|| refused(crate::state::REGISTRATION_NAMES_NO_LABEL))?;
+
+        // WHO registered the connector: the principal the request's credential speaks for,
+        // resolved the one way this service resolves it. Asked before the store's guard is
+        // taken, because the question is put to the stores that hold the account's records of
+        // its principals.
+        let registered_by = crate::state::caller_arn(&*self.engine, ctx);
+        let registered_at = ::std::time::SystemTime::now();
+
+        // A registration this service cannot render is a fault in the service, not in the
+        // request, so it is reported as one rather than as a rejected input.
+        let unrenderable = || {
+            RegisterConnectorErrorModeled::InternalServerException(InternalServerException {
+                message: Some(
+                    "the AppFlow emulator could not render this connector provisioning \
+                     configuration for comparison"
+                        .to_string(),
+                ),
+            })
+        };
+        let requested = crate::state::connector_registration_descriptor(
+            &connector_label,
+            input.description.as_deref(),
+            input.connector_provisioning_type.as_deref(),
+            input.connector_provisioning_config.as_ref(),
+        )
+        .ok_or_else(unrenderable)?;
+
+        let mut store = state.lock();
+
+        // A retried register carrying the same `@idempotencyToken` answers with the FIRST
+        // result rather than the conflict a second register would raise — unless its INPUT
+        // differs from that first request, which the contract calls an error ("If you specify
+        // input parameters that differ from your first request, an error occurs"). The whole
+        // registration is compared, the Lambda it names included, so a retry that would have
+        // stored something else is refused instead of being answered 200 with a registration
+        // nobody persisted.
+        if let Some(stored) = input
+            .client_token
+            .as_deref()
+            .and_then(|token| store.connector_registration_for_client_token(token))
+        {
+            let held_label = stored.detail.connector_label.clone().unwrap_or_default();
+            let held = crate::state::connector_registration_descriptor(
+                &held_label,
+                stored.detail.connector_description.as_deref(),
+                stored.detail.connector_provisioning_type.as_deref(),
+                stored.connector_provisioning_config.as_ref(),
+            )
+            .ok_or_else(unrenderable)?;
+            if held != requested {
+                return Err(RegisterConnectorErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(
+                            crate::state::idempotency_record_does_not_match_request(),
+                        ),
+                    },
+                )
+                .into());
+            }
+            return Ok(RegisterConnectorOutput {
+                connector_arn: Some(crate::state::connector_arn(&region, &held_label)),
+            });
+        }
+
+        // The label "is unique for each ConnectorRegistration in your Amazon Web Services
+        // account", so a second registration under one the account already holds is the
+        // conflict rather than a re-registration.
+        if store.registered_connectors.contains_key(&connector_label) {
+            return Err(RegisterConnectorErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::connector_label_already_exists(&connector_label)),
+                },
+            )
+            .into());
+        }
+        if store.registered_connectors.len() >= crate::state::MAX_REGISTERED_CONNECTORS_PER_ACCOUNT
+        {
+            return Err(
+                RegisterConnectorErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(format!(
+                            "This account already holds the maximum of {} registered connectors",
+                            crate::state::MAX_REGISTERED_CONNECTORS_PER_ACCOUNT
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // What the registration REPORTS: the members this call stated, plus the ones AppFlow
+        // records of its own. Everything the CONNECTOR publishes about itself — its name, its
+        // owner, its version, its application type, the connection modes it supports and the
+        // data transfer types it moves — is what AppFlow learns by calling the connector's own
+        // Lambda, which this emulator does not call, so those members stay unset rather than
+        // being filled with values nothing published.
+        let registration = crate::state::ConnectorRegistration {
+            detail: ConnectorDetail {
+                connector_label: Some(connector_label.clone()),
+                // A registered connector is of the one `ConnectorType` that stands for a
+                // connector a caller deployed rather than one AppFlow vends.
+                connector_type: Some(crate::state::CONNECTOR_TYPE_CUSTOM.to_string()),
+                connector_description: input.description,
+                connector_provisioning_type: input.connector_provisioning_type,
+                registered_at: Some(crate::state::to_date_time(registered_at)),
+                registered_by: Some(registered_by),
+                ..ConnectorDetail::default()
+            },
+            connector_provisioning_config: input.connector_provisioning_config,
+            client_token: input.client_token,
+        };
+        store
+            .registered_connectors
+            .insert(connector_label.clone(), registration);
+        drop(store);
+
+        Ok(RegisterConnectorOutput {
+            connector_arn: Some(crate::state::connector_arn(&region, &connector_label)),
+        })
     }
 }

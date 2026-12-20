@@ -161,7 +161,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let store = state.lock();
-        let detail = store
+        let registration = store
             .registered_connectors
             .get(&connector_label)
             .ok_or_else(|| {
@@ -177,7 +177,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         Ok(DescribeConnectorOutput {
             connector_configuration: Some(crate::state::registered_connector_configuration(
-                detail, &region,
+                registration,
+                &region,
             )),
         })
     }
