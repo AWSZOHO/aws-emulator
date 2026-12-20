@@ -30,8 +30,8 @@ pub struct Statement {
     /// submissions.
     pub seq: u64,
     /// The SQL text as submitted, reported as `QueryString`. Empty for a batch,
-    /// whose statements each carry their own text and whose `QueryString` is
-    /// read off them ([`Statement::query_string`]).
+    /// which submitted no single statement of its own: its texts are its
+    /// statements' own ([`Statement::query_string`]).
     pub(super) sql: String,
     /// The caller's `StatementName`, if any.
     pub statement_name: Option<String>,
@@ -345,29 +345,20 @@ impl Statement {
         super::result_format_is_csv(&self.result_format)
     }
 
-    /// `QueryString`: "the SQL statement text" of this submission, which every
-    /// record of a statement carries.
+    /// `QueryString`: "the SQL statement text" of this submission — the ONE
+    /// statement it submitted.
     ///
-    /// A single submission reports the one text it submitted. A BATCH submitted
-    /// several, which it ran TOGETHER as one submission: its `QueryString` is
-    /// therefore its statements' texts run together in submission order — the
-    /// same texts it reports one by one as `QueryStrings` and as
-    /// `SubStatements`. The texts are concatenated exactly as the caller wrote
-    /// them, so whatever separates two statements is whatever the caller's own
-    /// text carries between them.
+    /// A BATCH submitted several, and none of them is "the" statement text of
+    /// the submission, so a batch record reports no `QueryString` at all: its
+    /// texts are reported one per statement, as the `QueryString` of each
+    /// `SubStatements` entry and one by one as `QueryStrings`, both in
+    /// submission order. Each statement of a batch is itself a statement and
+    /// reports its own text here.
     pub fn query_string(&self) -> Option<String> {
         if self.is_batch {
-            return Some(self.batch_query_string());
+            return None;
         }
         Some(self.sql.clone())
-    }
-
-    /// The texts of a batch's statements run together, in submission order.
-    fn batch_query_string(&self) -> String {
-        self.sub_statements
-            .iter()
-            .map(|sub_statement| sub_statement.sql.as_str())
-            .collect()
     }
 
     /// `QueryStrings`: the texts of a batch's statements, in submission order.

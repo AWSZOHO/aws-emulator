@@ -167,14 +167,12 @@ async fn a_batch_reports_each_statement_it_ran_in_order() {
             "case {}: TRANSACTION is the default ExecutionMode, got {described}",
             case.label
         );
-        // "The SQL statement": a batch ran its statements together as one
-        // submission, so its own record reports their texts run together, in
-        // submission order.
-        assert_eq!(
-            described["QueryString"],
-            json!(case.sqls.concat()),
-            "case {}: a batch reports its statements run together as QueryString, got \
-             {described}",
+        // "The SQL statement text": a batch submitted several and none of them
+        // is the submission's own text, so a batch record carries no
+        // QueryString at all — its texts live one per SubStatements entry.
+        assert!(
+            described.get("QueryString").is_none(),
+            "case {}: a batch record carries no QueryString, got {described}",
             case.label
         );
         // The rows belong to the statements, so the batch reports the modelled
@@ -287,19 +285,18 @@ async fn a_batch_reports_each_statement_it_ran_in_order() {
             }
 
             // And it describes itself through the same `Id`, which answers with
-            // the BATCH's record — the batch's `Id`, the batch's own
-            // `QueryString`, and `SubStatements` narrowed to the addressed
-            // position, which is where this statement's own SQL is read.
+            // the BATCH's record — the batch's `Id`, no `QueryString` of its
+            // own, and `SubStatements` narrowed to the addressed position,
+            // which is where this statement's own SQL is read.
             let described_sub = emulator
                 .ok(
                     "DescribeStatement",
                     &json!({"Id": format!("{id}:{position}")}),
                 )
                 .await;
-            assert_eq!(
-                described_sub["QueryString"],
-                json!(case.sqls.concat()),
-                "case {}: a batch record reports the batch's QueryString, got {described_sub}",
+            assert!(
+                described_sub.get("QueryString").is_none(),
+                "case {}: a batch record carries no QueryString, got {described_sub}",
                 case.label
             );
             let narrowed = sub_statements(&described_sub);
@@ -754,10 +751,9 @@ async fn list_statements_reports_a_batch_once_with_its_query_strings() {
         json!(sqls),
         "the batch reports its statements' texts in order: {batch_entry}"
     );
-    assert_eq!(
-        batch_entry["QueryString"],
-        json!(sqls.concat()),
-        "the batch reports its statements run together as QueryString: {batch_entry}"
+    assert!(
+        batch_entry.get("QueryString").is_none(),
+        "the batch carries no single QueryString: {batch_entry}"
     );
 
     let single_entry = statements

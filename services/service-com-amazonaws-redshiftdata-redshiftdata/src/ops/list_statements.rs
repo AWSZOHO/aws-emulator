@@ -314,7 +314,8 @@ fn statement_data(statement: &Statement) -> StatementData {
     StatementData {
         id: statement.id.clone(),
         // "The SQL statement": the text of the one statement a single
-        // submission ran, and of the statements a BATCH ran together.
+        // submission ran. A BATCH ran several and reports none here, carrying
+        // them one by one as `QueryStrings` instead.
         query_string: statement.query_string(),
         // `QueryStrings` carries a batch request's statements one by one —
         // "each query string in the array corresponds to one of the queries in

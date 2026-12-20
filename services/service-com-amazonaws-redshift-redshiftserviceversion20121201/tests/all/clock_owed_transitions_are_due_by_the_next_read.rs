@@ -202,12 +202,12 @@ async fn read_status(emulator: &Emulator, row: &Transition) -> Option<String> {
 /// settled status: every transition this service announces is observable and
 /// converges without the client waiting for, or moving, this emulator's clock.
 ///
-/// The transient status is asserted on the ANNOUNCING call rather than on a read
-/// taken after it, because the span is shorter than the round trip of the next
-/// call a client of the served emulator makes (see
-/// [`state::PROVISIONING_SPAN`]) — which is exactly what makes those reads
-/// converge. The window itself, and the state gates that go with it, are pinned
-/// by the stopped-clock case below.
+/// The transient status is asserted on the ANNOUNCING call as well as on the
+/// reads that follow it, because a client reads it there first; what this case
+/// is about is that the reads alone CONVERGE on the settled status, with no
+/// other call made and nothing done to this emulator's clock. The window itself,
+/// and the state gates that go with it, are pinned by the stopped-clock case
+/// below and by [`crate::transient_states_outlive_the_next_call`].
 ///
 /// The loop waits for the CONDITION rather than for a fixed time (it is the
 /// harness's [`Emulator::poll_until`]), so a slow or loaded host only costs it

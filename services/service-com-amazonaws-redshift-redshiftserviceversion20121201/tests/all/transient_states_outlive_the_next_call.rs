@@ -344,6 +344,106 @@ async fn the_call_after_the_announcing_one_still_sees_the_work_in_flight() {
     }
 }
 
+/// How many times in a row a client's burst repeats its probe inside one window.
+///
+/// A client does not make ONE call after an asynchronous one: it polls, so the
+/// window has to outlast the whole run of calls it makes, not just the first.
+/// Each of these is a fresh request issued straight after the last, with no wait
+/// of any kind between them.
+const BURST: usize = 4;
+
+/// Every row again, this time with the probe repeated as a client's own poll
+/// loop repeats it: the window the announcing call opened outlasts the WHOLE
+/// burst, and the client's reads then observe it close rather than finding the
+/// work already done.
+///
+/// This is the half of the rule a single probe cannot show. A window shorter
+/// than a client's round trip still answers the transient status to a call made
+/// inside this process, where a dispatch costs microseconds, and yet is already
+/// over by the first call a client of the SERVED emulator makes — which is
+/// indistinguishable from no window at all. So each row here asserts that the
+/// transition is observed BY THE READ LOOP (it takes more than one poll), and
+/// that every call of the burst before it still saw the work in flight.
+///
+/// Nothing stops or advances the clock, and nothing waits for a fixed time: the
+/// settling is waited for as a CONDITION, under the harness's generous deadline,
+/// so a loaded host only costs a row more polls.
+#[tokio::test]
+async fn the_window_outlasts_a_whole_burst_of_calls_and_the_reads_observe_it_close() {
+    let emulator = Emulator::new();
+
+    for row in rows() {
+        create(&emulator, &row).await;
+        if row.serving_first {
+            emulator
+                .poll_until(
+                    row.case,
+                    "DescribeClusters",
+                    &[("ClusterIdentifier", row.cluster)],
+                    |answer| {
+                        answer.text("ClusterStatus").as_deref() == Some(state::STATUS_AVAILABLE)
+                    },
+                )
+                .await;
+        }
+
+        let revision = if row.probe_current_revision {
+            Some(current_revision(&emulator, row.case, row.cluster).await)
+        } else {
+            None
+        };
+
+        if let Some((action, params)) = &row.announce {
+            let announced = emulator.call(action, &params.clone()).await;
+            assert_eq!(
+                announced.status, 200,
+                "case {}: expected {action} 200, got {} with body {}",
+                row.case, announced.status, announced.body
+            );
+        }
+
+        // The BURST: the probe repeated as a client repeats it, every round of
+        // it served from inside the one window the announcing call opened.
+        let (action, params) = &row.probe;
+        let mut probe_params: Vec<(&str, &str)> = params.clone();
+        if let Some(revision) = revision.as_deref() {
+            probe_params.push(("RevisionTarget", revision));
+        }
+        for _round in 1..=BURST {
+            let answered = emulator.call(action, &probe_params).await;
+            assert_probe(&row, &answered);
+        }
+
+        // And the client's READS observe the window close: the transition falls
+        // due during the loop rather than before its first poll, which is what a
+        // window shorter than a client's call cannot show. The read is the one
+        // that reports on the resource whose window this row is about — the
+        // row's own probe where that probe is a read, and the cluster the busy
+        // state is reported on where it is a gate.
+        let (settle_action, settle_params, settle_member) = match &row.expected {
+            Expected::Reports { member, .. } => (*action, params.clone(), *member),
+            Expected::Refused { .. } => (
+                "DescribeClusters",
+                vec![("ClusterIdentifier", row.cluster)],
+                "ClusterStatus",
+            ),
+        };
+        let (settled, polls) = emulator
+            .poll_until(row.case, settle_action, &settle_params, |answer| {
+                answer.text(settle_member).as_deref() == Some(state::STATUS_AVAILABLE)
+            })
+            .await;
+        assert!(
+            polls > 1,
+            "case {}: expected the reads to observe {settle_member} leave its transient status, \
+             but the first poll already found it {:?} after {polls} poll(s); body {}",
+            row.case,
+            settled.text(settle_member),
+            settled.body
+        );
+    }
+}
+
 /// A zero-ETL integration carries the same rule: the delete of one its target
 /// warehouse has not finished taking is refused by the call made straight after
 /// the create, and an integration a delete accepted stays readable in the status

@@ -7,9 +7,9 @@
 //! transient `creating` status — Amazon Redshift brings the cluster up by itself
 //! and the only way a client learns it is up is by reading it again — and the
 //! `creating` -> `available` transition this service owes its own clock
-//! ([`state::PROVISIONING_SPAN`]) is crossed by the time that client's next call
-//! is served, so the reads it takes converge on `available` whatever wall-clock
-//! budget its session has left and however little it is willing to wait. Once
+//! ([`state::PROVISIONING_SPAN`]) is crossed by the READS that client takes, so
+//! a client that only polls the cluster back converges on `available` without
+//! any other call having to be made. Once
 //! they have converged the cluster publishes its connection endpoint, and the
 //! cluster-scoped surface Amazon Redshift gates on `ClusterStatus` — the usage
 //! limits set on the cluster's features — is served rather than refused with
