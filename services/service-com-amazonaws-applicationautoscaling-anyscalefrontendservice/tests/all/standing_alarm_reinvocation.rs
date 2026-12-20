@@ -24,6 +24,14 @@
 //! capacity its one invocation moved holds — with no wait of the policy's own to explain it
 //! ([`an_alarm_standing_in_alarm_over_no_new_measurement_adds_nothing`]).
 //!
+//! And the WAIT itself, pinned where it is the only thing that can be holding the capacity: a
+//! policy whose `Cooldown` is longer than the cadence a standing alarm re-invokes at is invoked
+//! again INSIDE the wait its first movement started — the cadence is what the first suite shows
+//! adds a step as soon as the wait is shorter than it — and every such invocation adds nothing:
+//! the capacity holds where that first movement left it until the wait measured from its
+//! activity's `EndTime` has run, and the ledger gains nothing for the invocations it withheld
+//! ([`a_wait_still_in_effect_withholds_every_invocation_a_standing_alarm_raises_inside_it`]).
+//!
 //! Every case goes through the front door a client uses: the target, the policy, the alarm, the
 //! published datapoints and the read-back of the ECS service are all requests.
 
@@ -57,6 +65,19 @@ const ALARM_PERIOD_SECS: i64 = 10;
 
 /// The policy name every row puts.
 const POLICY_NAME: &str = "step-policy";
+
+/// The ECS service every row scales, inside a cluster of its own.
+const SERVICE: &str = "web";
+
+/// What a row needs to keep ONE breach alive and to read the capacity it drives: the case it
+/// fails under, the cluster whose service carries that capacity, and how far past the threshold
+/// each published datapoint is.
+#[derive(Debug, Clone, Copy)]
+struct Breaching {
+    case: &'static str,
+    cluster: &'static str,
+    breach: f64,
+}
 
 /// How often a row publishes the datapoint that keeps its breach alive, and looks again at what
 /// the capacity has reached.
@@ -114,6 +135,17 @@ struct StandingRow {
     /// first one applies, and the step the next one adds once the wait has elapsed — the last of
     /// them being the bound of the registered window where the climb reaches it.
     capacities: &'static [i64; 2],
+}
+
+impl StandingRow {
+    /// The breach this row keeps alive, and where it reads the capacity that breach drives.
+    fn breaching(&self) -> Breaching {
+        Breaching {
+            case: self.case,
+            cluster: self.cluster,
+            breach: self.breach,
+        }
+    }
 }
 
 /// The rows differ along what the rule generalises over: how the adjustment is interpreted, its
@@ -286,11 +318,18 @@ async fn given_alarm(
 /// a time, which is what makes each publish a measurement the alarm has not graded yet.
 fn graded_window_stamp() -> f64 {
     let period = ALARM_PERIOD_SECS as f64;
-    let now = std::time::SystemTime::now()
+    ((now_secs() / period).floor() - 1.0) * period + period / 2.0
+}
+
+/// The clock an activity's `StartTime` and `EndTime` are stamped on, in epoch seconds.
+///
+/// What a wait measured from an activity's end is measured ON, so a row that watches such a
+/// wait reads its boundary from the ledger rather than from a span of its own.
+fn now_secs() -> f64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("the clock is after the epoch")
-        .as_secs_f64();
-    ((now / period).floor() - 1.0) * period + period / 2.0
+        .as_secs_f64()
 }
 
 /// Publish one datapoint `offset` past the threshold, the way a client under a load that does
@@ -382,14 +421,14 @@ async fn movements(emulator: &Emulator, resource_id: &str, case: &str) -> Vec<Va
 /// the alarm breaching, so what the row waits on is the next invocation of a standing alarm.
 async fn await_while_breaching(
     emulator: &Emulator,
-    row: &StandingRow,
+    breaching: Breaching,
     expected: i64,
     wait: Duration,
 ) -> i64 {
     let deadline = std::time::Instant::now() + wait;
     loop {
-        publish_breach(emulator, row.breach, row.case).await;
-        let last = emulator.ecs_desired_count(row.cluster, "web").await;
+        publish_breach(emulator, breaching.breach, breaching.case).await;
+        let last = emulator.ecs_desired_count(breaching.cluster, SERVICE).await;
         if last == expected || std::time::Instant::now() >= deadline {
             return last;
         }
@@ -405,12 +444,12 @@ async fn await_while_breaching(
 async fn await_movement_end(
     emulator: &Emulator,
     resource_id: &str,
-    row: &StandingRow,
+    breaching: Breaching,
 ) -> Option<f64> {
     let deadline = std::time::Instant::now() + FIRST_STEP_WAIT;
     loop {
-        publish_breach(emulator, row.breach, row.case).await;
-        let ended = movements(emulator, resource_id, row.case)
+        publish_breach(emulator, breaching.breach, breaching.case).await;
+        let ended = movements(emulator, resource_id, breaching.case)
             .await
             .last()
             .and_then(|activity| activity["EndTime"].as_f64());
@@ -425,9 +464,8 @@ async fn await_movement_end(
 async fn drive_standing_row(row: &StandingRow) {
     let case = row.case;
     let emulator = Emulator::empty();
-    let service = "web";
     let resource_id = emulator
-        .given_ecs_service(row.cluster, service, row.starting)
+        .given_ecs_service(row.cluster, SERVICE, row.starting)
         .await;
     register(&emulator, &resource_id, row.min, row.max, case).await;
     let policy_arn = put_step_policy(
@@ -473,13 +511,13 @@ async fn drive_standing_row(row: &StandingRow) {
     // The alarm's move into `ALARM` invokes the policy, so the capacity moves by the step whose
     // interval the breach falls in.
     let first = row.capacities[0];
-    let reached = await_while_breaching(&emulator, row, first, FIRST_STEP_WAIT).await;
+    let reached = await_while_breaching(&emulator, row.breaching(), first, FIRST_STEP_WAIT).await;
     assert_eq!(
         reached, first,
         "case {case:?}: expected the alarm's first invocation to drive the ECS desiredCount to \
          {first}, got {reached:?}"
     );
-    let first_end = await_movement_end(&emulator, &resource_id, row).await;
+    let first_end = await_movement_end(&emulator, &resource_id, row.breaching()).await;
     let first_end = first_end.unwrap_or_else(|| {
         panic!("case {case:?}: expected the first movement to report an EndTime")
     });
@@ -495,7 +533,7 @@ async fn drive_standing_row(row: &StandingRow) {
     // the poll keeps publishing, so it invokes the policy again — and the first invocation after
     // the wait has elapsed applies the next step, clamped into the registered window.
     let next = row.capacities[1];
-    let climbed = await_while_breaching(&emulator, row, next, NEXT_STEP_WAIT).await;
+    let climbed = await_while_breaching(&emulator, row.breaching(), next, NEXT_STEP_WAIT).await;
     assert_eq!(
         climbed, next,
         "case {case:?}: expected the standing alarm's next invocation to add the next step and \
@@ -674,5 +712,249 @@ async fn an_alarm_standing_in_alarm_over_no_new_measurement_adds_nothing() {
         described,
         vec!["Setting desired count to 2."],
         "case {case:?}: expected exactly the one movement, got {moved:?}"
+    );
+}
+
+/// How much of the wait a held row stops watching before its end.
+///
+/// The boundary is the instant the next step becomes due, and a movement taken at it reaches the
+/// ECS service a moment later, so what a row pins is the capacity INSIDE the wait rather than the
+/// instant the wait closes on.
+const WINDOW_MARGIN_SECS: f64 = 10.0;
+
+/// One standing breach whose policy asks for a wait LONGER than the cadence a standing alarm
+/// re-invokes its actions at: the first invocation moves capacity and every further invocation
+/// the same alarm raises inside that wait has to add nothing.
+struct HeldRow {
+    case: &'static str,
+    /// The cluster the row's own ECS service is created under, so two rows driven together
+    /// cannot read each other's capacity.
+    cluster: &'static str,
+    /// The `desiredCount` the ECS service is created with.
+    starting: i64,
+    min: i64,
+    max: i64,
+    adjustment_type: &'static str,
+    steps: &'static [Step],
+    /// The policy's `Cooldown`, in seconds: longer than the roughly one-minute cadence at which
+    /// a standing alarm goes on invoking the actions its state names, so at least one such
+    /// invocation falls strictly inside the wait the first movement starts.
+    cooldown: i64,
+    /// The alarm's `ComparisonOperator`, which names the side of the threshold it breaches on.
+    comparison_operator: &'static str,
+    /// How far past the threshold each published datapoint is, signed in the direction of the
+    /// breach.
+    breach: f64,
+    /// The capacity the first invocation lands the target on, and the one it still holds when
+    /// the wait that movement started closes.
+    first: i64,
+}
+
+impl HeldRow {
+    /// The breach this row keeps alive, and where it reads the capacity that breach drives.
+    fn breaching(&self) -> Breaching {
+        Breaching {
+            case: self.case,
+            cluster: self.cluster,
+            breach: self.breach,
+        }
+    }
+}
+
+/// The rows differ along what the rule generalises over: the DIRECTION the policy moves capacity
+/// in, how its adjustment is interpreted, the magnitude of the step the wait holds back, and the
+/// length of the wait itself.
+const HELD_CATALOG: &[HeldRow] = &[
+    // One task added, and then nothing for the rest of the wait.
+    HeldRow {
+        case: "one task added, then held for the whole wait",
+        cluster: "held-one",
+        starting: 1,
+        min: 1,
+        max: 9,
+        adjustment_type: "ChangeInCapacity",
+        steps: &[Step { lower: Some(0.0), upper: None, adjustment: 1 }],
+        cooldown: 75,
+        comparison_operator: "GreaterThanThreshold",
+        breach: 25.0,
+        first: 2,
+    },
+    // The mirror of it: tasks REMOVED by a breach below the threshold, and then nothing while
+    // the wait that removal started runs.
+    HeldRow {
+        case: "three tasks removed, then held for the whole wait",
+        cluster: "held-in",
+        starting: 9,
+        min: 1,
+        max: 20,
+        adjustment_type: "ChangeInCapacity",
+        steps: &[Step { lower: None, upper: Some(0.0), adjustment: -3 }],
+        cooldown: 80,
+        comparison_operator: "LessThanThreshold",
+        breach: -25.0,
+        first: 6,
+    },
+    // A percentage of the capacity the first invocation found, held for a wait longer again.
+    HeldRow {
+        case: "a percentage added, then held for the whole wait",
+        cluster: "held-percent",
+        starting: 4,
+        min: 1,
+        max: 20,
+        adjustment_type: "PercentChangeInCapacity",
+        steps: &[Step { lower: Some(0.0), upper: None, adjustment: 50 }],
+        cooldown: 85,
+        comparison_operator: "GreaterThanThreshold",
+        breach: 25.0,
+        first: 6,
+    },
+];
+
+/// The span a held row's watch is bounded by whatever the ledger says, so a row whose boundary
+/// never arrives fails on the capacity it saw rather than running forever.
+///
+/// Generous: the wait itself, and a minute on top of it for the clocks that grade the alarm,
+/// execute its invocations and deliver a movement to the ECS service.
+fn held_watch(cooldown: i64) -> Duration {
+    Duration::from_secs(cooldown.unsigned_abs() + 60)
+}
+
+/// Drive one row of [`HELD_CATALOG`] end to end.
+async fn drive_held_row(row: &HeldRow) {
+    let case = row.case;
+    let emulator = Emulator::empty();
+    let resource_id = emulator
+        .given_ecs_service(row.cluster, SERVICE, row.starting)
+        .await;
+    register(&emulator, &resource_id, row.min, row.max, case).await;
+    let policy_arn = put_step_policy(
+        &emulator,
+        &resource_id,
+        json!({
+            "AdjustmentType": row.adjustment_type,
+            "StepAdjustments": step_adjustments(row.steps),
+            "MetricAggregationType": "Maximum",
+            "Cooldown": row.cooldown,
+        }),
+        case,
+    )
+    .await;
+    let alarm_name = format!("{}-alarm", row.cluster);
+    given_alarm(
+        &emulator,
+        &alarm_name,
+        &policy_arn,
+        row.comparison_operator,
+        // The series is published into throughout, so no period of it is missing.
+        "notBreaching",
+        case,
+    )
+    .await;
+
+    // The alarm's move into `ALARM` invokes the policy, so the capacity moves by the step whose
+    // interval the breach falls in — and that movement starts the wait the rest of the row is
+    // about.
+    let breaching = row.breaching();
+    let reached = await_while_breaching(&emulator, breaching, row.first, FIRST_STEP_WAIT).await;
+    assert_eq!(
+        reached, row.first,
+        "case {case:?}: expected the alarm's first invocation to drive the ECS desiredCount to \
+         {}, got {reached:?}",
+        row.first
+    );
+    let first_end = await_movement_end(&emulator, &resource_id, breaching)
+        .await
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected the first movement to report an EndTime")
+        });
+    let (state, transitioned) = alarm_state(&emulator, &alarm_name, case).await;
+    assert_eq!(
+        state, "ALARM",
+        "case {case:?}: expected the alarm to report ALARM after the first step, got {state:?}"
+    );
+
+    // And the breach does not let up. The alarm goes on reporting `ALARM` over the datapoints
+    // this loop keeps publishing, so it goes on invoking the policy — and every invocation
+    // raised while the wait the first movement started is still in effect adds NOTHING. The
+    // window is read off the ledger, "the amount of time, in seconds, to wait for a previous
+    // scaling activity to take effect" after the instant that activity ended, rather than being
+    // a span of the row's own.
+    let closes = first_end + row.cooldown as f64 - WINDOW_MARGIN_SECS;
+    let give_up = std::time::Instant::now() + held_watch(row.cooldown);
+    let mut seen: Vec<i64> = vec![reached];
+    while now_secs() < closes && std::time::Instant::now() < give_up {
+        publish_breach(&emulator, row.breach, case).await;
+        let now = emulator.ecs_desired_count(row.cluster, SERVICE).await;
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    assert_eq!(
+        seen,
+        vec![row.first],
+        "case {case:?}: expected the capacity to hold at {} for the whole {}s wait the first \
+         movement started at its EndTime {first_end}, got {seen:?}",
+        row.first,
+        row.cooldown
+    );
+
+    // With the alarm standing exactly where it was: the same state, reached at the same instant,
+    // so what those invocations were raised by was the standing breach rather than a fresh move
+    // into `ALARM`.
+    let (state, still_transitioned) = alarm_state(&emulator, &alarm_name, case).await;
+    assert_eq!(
+        state, "ALARM",
+        "case {case:?}: expected the alarm never to have left ALARM, got {state:?}"
+    );
+    assert_eq!(
+        still_transitioned, transitioned,
+        "case {case:?}: expected the held wait to come with NO fresh transition of the alarm, \
+         but its StateTransitionedTimestamp moved from {transitioned:?} to \
+         {still_transitioned:?}"
+    );
+
+    // And the ledger says what the capacity says: the one movement the first invocation made,
+    // naming the capacity it set and the alarm and policy that caused it. Read UNFILTERED, so
+    // what it pins is that an invocation the wait withheld records nothing AT ALL — not even the
+    // not-scaled record a decision a registered bound withheld would carry.
+    let recorded = activities(&emulator, &resource_id, case).await;
+    let described: Vec<String> = recorded
+        .iter()
+        .map(|activity| {
+            activity["Description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        described,
+        vec![format!("Setting desired count to {}.", row.first)],
+        "case {case:?}: expected exactly the one movement for the whole wait, with nothing \
+         recorded for the invocations it withheld, got {recorded:?}"
+    );
+    let expected_cause = alarm_triggered_cause(&alarm_name, POLICY_NAME);
+    let only = recorded
+        .first()
+        .unwrap_or_else(|| panic!("case {case:?}: expected one activity, got {recorded:?}"));
+    assert_eq!(
+        only["Cause"],
+        json!(expected_cause),
+        "case {case:?}: expected the movement's Cause to name the alarm and the policy as \
+         {expected_cause:?}, got {only:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_wait_still_in_effect_withholds_every_invocation_a_standing_alarm_raises_inside_it() {
+    // The rows are driven TOGETHER, each on an emulator of its own: every row watches a wait
+    // rather than work, so overlapping them is what keeps the suite's own wall time to one
+    // row's.
+    let (one, two, three) = (&HELD_CATALOG[0], &HELD_CATALOG[1], &HELD_CATALOG[2]);
+    tokio::join!(
+        drive_held_row(one),
+        drive_held_row(two),
+        drive_held_row(three),
     );
 }
