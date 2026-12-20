@@ -76,6 +76,41 @@ Cause 4 — fixture outposts-catalog-list-orderable-instance-types, step task#1,
 
 Supporting code read in the checkout: services/service-com-amazonaws-outposts-outpostsolafservice/src/state/catalog.rs — KNOWN_PUBLISHED_SKU_CODES (lines 729-735) lists only five published codes and CATALOG_ITEMS (from line 779) is the service's own invented row set; CatalogConfiguration::power_kva is f32 (line 658); services/service-com-amazonaws-outposts-outpostsolafservice/src/ops/list_orderable_instance_types.rs lines 186-200 apply the generation narrowing from input.outpost_generation_filter.
 
+## Resolution
+
+Cause 4 — FIXED, and the diagnosis in this report is not what it turned out to be: the
+generation filter does bind and does narrow (the crate's own suite drives
+`?OutpostGenerationFilter=GENERATION_1|GENERATION_2` over the wire and passes), and the
+recorded request carries no filter at all — the emulator answered the whole catalog
+because the catalog itself published too much. `ListOrderableInstanceTypes` lists "the
+instance types that can be ordered for an Outpost", so an entry belongs to it because
+capacity can be ordered in it NOW, not because some Outpost runs it: the orderable
+catalog is the whole host of each rack family of the generation still being ordered, and
+the hosts of a superseded generation stay in this service's instance-type
+specifications, where every report about hardware already installed is answered from.
+The replayed read now passes.
+
+Cause 1 — FIXED for the configuration this report documents: the catalog publishes
+OR-O5R8AD6 (RACK/AVAILABLE/AC/OUTPOST_RACK/HEIGHT_42U/MULTI_RACK, EBS, uplinks
+[10,40,100], 13.16 kVA, 1382 lb, three whole c8i hosts), and `GetCatalogItem` resolves
+it without any handler change. The replayed read of it (task#3) passes.
+
+Cause 2 — DECLINED. `CatalogItem$PowerKva` targets `CatalogItemPowerKva`, a `float`, so
+the figure a read carries is a single-precision value: the two adjacent single-precision
+values around the figure in question widen to 14.161998748779297 and
+14.161999702453613, and the figure this report expects lies strictly between the second
+and the double below it — no value a `float` can hold renders as it. The serialization
+itself is faithful, which the newly published configuration proves: its 13.16 kVA
+reaches the wire as the recorded decimal exactly, and that read now passes.
+
+Causes 1 and 3 — declined residue: the published SkuCode of the catalog's remaining
+configurations is an opaque identity no rule produces and no source in the checkout
+names. This report identifies two of the 37 entries (one already published, one added
+here) and one further code with none of its figures; the rest keep this service's own
+configurations, so a replay of `ListCatalogItems` and of the nine other single reads
+still reports them as divergent. They cannot be derived, only guessed, and a figure
+guessed under a code AWS publishes would be worse than no row at all.
+
 ## Steps to Reproduce
 1. Boot the emulator from this checkout and replay trace set simparity-wire-aws-v1.
 2. Cause 1: GET /catalog/item/OR-O5R8AD6 (any CatalogItemId the recorded catalog publishes but the emulator's table omits) -> emulator answers 404 NotFoundException; AWS answers 200 with the CatalogItem. Fixture outposts-catalog-get-catalog-item, step task#3 (same for task#4..task#12).
