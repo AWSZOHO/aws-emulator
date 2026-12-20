@@ -30,6 +30,15 @@
 //! payload, and an identifier past its `@length` maximum), and which operation carries it.
 //! The control rows hold the ARN fixed and send a request inside every modelled
 //! constraint, where the scope sentence IS the answer.
+//!
+//! The same order decides the other side of the rule: a refusal this service makes up
+//! ITSELF, about values no modelled constraint says anything about, is answered only AFTER
+//! the scope decision, because a request the model admits owes no refusal about its own
+//! values and the scope of the `JobArn` it carries is then the answer. One operation makes
+//! such a check — `UpdateReward` on the size of the score list — and it is taken from the
+//! one position the shared rollout resolution takes an operation's own checks from
+//! (`crate::state::serve_rollout_trajectory`), so no operation can pre-empt the scope
+//! sentence with a requirement of its own invention.
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -66,6 +75,11 @@ const SAMPLING_OPERATIONS: [(&str, &str); 2] = [
     ("SampleWithResponseStream", "/sample-with-response-stream"),
 ];
 
+/// The URI `UpdateReward` is bound to (`smithy_query(query="digest")`), which is the one
+/// operation of this service that makes a check of its OWN about the request's values —
+/// one the model does not state.
+const UPDATE_REWARD_PATH: &str = "/update-reward";
+
 /// The account and the Region this emulator serves, which is where the SageMaker control
 /// plane mints a job ARN.
 const ACCOUNT: &str = "000000000000";
@@ -90,6 +104,12 @@ const ABSENT_PAYLOAD_MESSAGE: &str =
 
 /// The envelope a refusal of exactly one broken constraint opens with.
 const ONE_CLAUSE: &str = "1 validation error detected: ";
+
+/// The sentence `UpdateReward` refuses a score list with nothing in it with — the one
+/// check this service makes about a request's own values that the MODEL does not state
+/// (`Rewards` targets `DoubleList`, which declares no `@length` at all). Written out here
+/// rather than taken from the code under test.
+const EMPTY_REWARDS_SENTENCE: &str = "Rewards list cannot be empty";
 
 /// Every fragment one of the three scope sentences would bring into a `Message`: no
 /// refusal about the request's own values may state any of them.
@@ -267,6 +287,32 @@ fn chat_payload() -> Vec<u8> {
         .expect("a serializable payload")
 }
 
+/// One `UpdateReward` call, carrying `rewards` as its whole score list — the member this
+/// service makes a check of its own about, so a row can send a list the model admits and
+/// the service refuses.
+async fn update_reward(
+    router: &MultiServiceRouter,
+    arn: &str,
+    trajectory_id: &str,
+    rewards: &[f64],
+) -> Answer {
+    let body = json!({
+        "TrajectoryId": trajectory_id,
+        "Rewards": rewards,
+        "ClientToken": "tok-reward",
+    });
+    dispatch(
+        router,
+        UPDATE_REWARD_PATH,
+        &[
+            (JOB_ARN_HEADER, arn),
+            ("content-type", state::JSON_CONTENT_TYPE),
+        ],
+        serde_json::to_vec(&body).expect("a serializable body"),
+    )
+    .await
+}
+
 /// One call of the operation bound at `path`, carrying `arn` and `trajectory_id` and, for
 /// the sampling pair, `payload` as the whole request body — empty meaning the request
 /// carries no payload member at all. The rollout pair binds no payload member, so it
@@ -299,23 +345,9 @@ async fn call(
             )
             .await
         }
-        "/update-reward" => {
-            let body = json!({
-                "TrajectoryId": trajectory_id,
-                "Rewards": [1.0],
-                "ClientToken": "tok-reward",
-            });
-            dispatch(
-                router,
-                path,
-                &[
-                    (JOB_ARN_HEADER, arn),
-                    ("content-type", state::JSON_CONTENT_TYPE),
-                ],
-                serde_json::to_vec(&body).expect("a serializable body"),
-            )
-            .await
-        }
+        // One score, which is a list inside every modelled constraint and one this
+        // service's own check on the submitted scores accepts.
+        "/update-reward" => update_reward(router, arn, trajectory_id, &[1.0]).await,
         _ => {
             dispatch(
                 router,
@@ -419,6 +451,111 @@ async fn an_in_constraint_request_is_answered_the_scope_sentence() {
                 answer.message
             );
         }
+    }
+}
+
+/// RULE (the invented check): a refusal this service makes up ITSELF — one about the
+/// request's own values that no modelled constraint states — is answered only AFTER the
+/// scope of the `JobArn` has been decided, so it cannot pre-empt the fact a caller that
+/// addressed another partition, another Region or a job category no job is created under
+/// has to be told; the model's own requirements keep their place ahead of the scope
+/// decision, and the invented check still stands for a call this endpoint answers for.
+///
+/// The check this service invents is `UpdateReward`'s refusal of a score list with nothing
+/// in it: `Rewards` is `@required` targeting `DoubleList`, which declares no `@length` at
+/// all (`smithy_query(query="shape",shape="DoubleList")`), so an empty list is inside every
+/// modelled constraint and the refusal is the service's own.
+///
+/// Rows span which scope fact the ARN gets wrong, the size of the identifier the request
+/// carries beside the empty list (one character, the modelled maximum, and one past it, the
+/// last being the modelled requirement that still comes first), and whether the ARN is one
+/// this endpoint answers for at all.
+#[tokio::test]
+async fn an_invented_check_is_answered_after_the_arn_scope() {
+    // Identifiers inside `TrajectoryId`'s modelled `@length` 1..256, and one past it.
+    let shortest = "t".to_string();
+    let at_the_maximum = "t".repeat(TRAJECTORY_ID_MAX);
+    let past_the_maximum = "t".repeat(TRAJECTORY_ID_MAX + 1);
+
+    for (arn_case, arn, scope_sentence) in out_of_scope_arns() {
+        for (id_case, trajectory_id) in [
+            ("a one-character trajectory id", &shortest),
+            ("a trajectory id at its maximum", &at_the_maximum),
+        ] {
+            let case = format!("{arn_case}, no score at all, {id_case}, on UpdateReward");
+            let (_engine, router) = mounted_with_job(&arn);
+            let answer = update_reward(&router, &arn, trajectory_id, &[]).await;
+            assert_eq!(
+                (answer.status, answer.code.as_str()),
+                (400, "ValidationException"),
+                "case {case:?}: expected 400 ValidationException for an ARN this endpoint does \
+                 not answer for, got {} {:?} / {}",
+                answer.status,
+                answer.code,
+                answer.text()
+            );
+            assert_eq!(
+                answer.message, scope_sentence,
+                "case {case:?}: expected the scope sentence rather than this service's own \
+                 {EMPTY_REWARDS_SENTENCE:?}, got {:?}",
+                answer.message
+            );
+        }
+
+        // The MODEL's own requirement, broken by the same request that carries the empty
+        // list: it keeps its place ahead of the scope decision, so neither the scope
+        // sentence nor the invented one is the answer.
+        let case = format!("{arn_case}, no score at all and a trajectory id past its maximum");
+        let (_engine, router) = mounted_with_job(&arn);
+        let answer = update_reward(&router, &arn, &past_the_maximum, &[]).await;
+        refused_about_its_own_values(&case, &answer);
+        assert!(
+            answer.message.starts_with(ONE_CLAUSE) && answer.message.contains("at 'trajectoryId'"),
+            "case {case:?}: expected one clause about the trajectory id rather than the scope \
+             sentence {scope_sentence:?} or {EMPTY_REWARDS_SENTENCE:?}, got {:?}",
+            answer.message
+        );
+    }
+
+    // The control: for an ARN this endpoint DOES answer for, nothing pre-empts the invented
+    // check and it is the answer — while a list with a score in it passes it and the call
+    // goes on to be answered about the trajectory the pair names, which this store holds
+    // none of.
+    let served_arn = job_arn("aws", REGION, "AgentRFT", "in-scope-run");
+    for (id_case, trajectory_id) in [
+        ("a one-character trajectory id", &shortest),
+        ("a trajectory id at its maximum", &at_the_maximum),
+    ] {
+        let case = format!("an ARN this endpoint answers for, no score at all, {id_case}");
+        let (_engine, router) = mounted_with_job(&served_arn);
+        let answer = update_reward(&router, &served_arn, trajectory_id, &[]).await;
+        assert_eq!(
+            (answer.status, answer.code.as_str(), answer.message.as_str()),
+            (400, "ValidationException", EMPTY_REWARDS_SENTENCE),
+            "case {case:?}: expected 400 ValidationException {EMPTY_REWARDS_SENTENCE:?}, got {} \
+             {:?} / {}",
+            answer.status,
+            answer.code,
+            answer.text()
+        );
+
+        let case = format!("an ARN this endpoint answers for, one score, {id_case}");
+        let (_engine, router) = mounted_with_job(&served_arn);
+        let answer = update_reward(&router, &served_arn, trajectory_id, &[1.0]).await;
+        assert_eq!(
+            (answer.status, answer.code.as_str()),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: expected the call to pass the invented check and be answered about \
+             the trajectory, got {} {:?} / {}",
+            answer.status,
+            answer.code,
+            answer.text()
+        );
+        assert!(
+            !answer.message.contains(EMPTY_REWARDS_SENTENCE),
+            "case {case:?}: expected no sentence about the score list, got {:?}",
+            answer.message
+        );
     }
 }
 

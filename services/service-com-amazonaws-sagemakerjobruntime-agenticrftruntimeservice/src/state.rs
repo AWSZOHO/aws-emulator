@@ -1208,11 +1208,22 @@ impl RolloutRefusal {
 /// and before anything the request names is looked up
 /// ([`unservable_job_arn_message`] — a `JobArn` naming another Region addresses an
 /// endpoint this call did not reach, and one naming an unknown job category names no job
-/// of any), and only then is the pair looked up in this service's
+/// of any), then the calling operation's own request checks are taken
+/// (`own_request_checks`), and only then is the pair looked up in this service's
 /// own map. The job itself is NOT resolved here: a rollout-lifecycle call routes no turn to
 /// a model session and carries no inference, it moves the lifecycle status of a trajectory
 /// this service owns, which is why the only absence it reports is the trajectory's and is
 /// reported for the ACCOUNT the call is served for ([`trajectory_not_found_message`]).
+///
+/// `own_request_checks` is where a refusal an operation makes up ITSELF — one about the
+/// request's own values that the model does not state, so the validating walk in front of
+/// the handler cannot take it — is answered from, and it answers the sentence or `None`.
+/// It is called AFTER the scope decision, which is what keeps one invented check from
+/// pre-empting the fact a caller that addressed the wrong partition, Region or job
+/// category has to be told; a refusal the MODEL requires of the request's own values is
+/// not taken here at all, being answered before any handler of this service runs
+/// (`crate::service::InModelledEnvelope`), which is what puts it ahead of the scope
+/// decision instead.
 ///
 /// What a pair the store holds nothing under owes the caller is the calling operation's to
 /// state ([`MissingTrajectory`]): a call that scores a trajectory, or one that claims a
@@ -1236,12 +1247,22 @@ pub fn serve_rollout_trajectory<T, F>(
     job_arn: &str,
     trajectory_id: &str,
     missing: MissingTrajectory,
+    own_request_checks: impl FnOnce() -> Option<String>,
     apply: F,
 ) -> Result<T, RolloutRefusal>
 where
     F: FnOnce(&mut Trajectory, SystemTime) -> T,
 {
     if let Some(message) = unservable_job_arn_message(job_arn, region) {
+        return Err(RolloutRefusal::invalid(message));
+    }
+    // The calling operation's OWN request checks — the ones this service makes about the
+    // request's values that the model does not state — are taken from HERE, which is the
+    // one position they can be taken from: after the scope of the ARN, because a request
+    // the model admits owes no refusal about its own values and the scope of the ARN it
+    // carries is then the answer, and before the store is locked, because they are about
+    // the request alone and so cannot depend on anything it names.
+    if let Some(message) = own_request_checks() {
         return Err(RolloutRefusal::invalid(message));
     }
     let now = SystemTime::now();
@@ -2030,6 +2051,8 @@ mod tests {
                 &first,
                 "traj-1",
                 MissingTrajectory::Create,
+                // This row invents no check about the request's own values.
+                || None,
                 |trajectory, now| {
                     trajectory.status = TrajectoryStatus::Failed;
                     trajectory.completion_status = Some(CompletionStatus::Failed);
@@ -2188,6 +2211,8 @@ mod tests {
                     &first,
                     "traj-1",
                     MissingTrajectory::Refuse,
+                    // This row invents no check about the request's own values.
+                    || None,
                     |_trajectory, _now| (),
                 )
                 .expect_err("a pair this store holds nothing under is refused");

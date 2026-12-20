@@ -324,6 +324,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.job_arn,
             &input.trajectory_id,
             crate::state::MissingTrajectory::for_seal(requested),
+            // This operation invents no check of its own about the request's values: the
+            // one requirement it states here, the `Status` value set, is the modelled
+            // `CompletionStatus` enum, so it is answered about the request's own values
+            // ahead of the scope of the ARN (above) rather than from the position the
+            // shared resolution takes an operation's OWN checks from.
+            || None,
             |trajectory, now| {
                 // One lifecycle, one predicate: a trajectory already in a terminal status
                 // cannot be sealed again, not even with the status it already holds.

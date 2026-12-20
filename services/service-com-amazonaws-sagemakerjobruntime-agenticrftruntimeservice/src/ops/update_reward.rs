@@ -102,6 +102,11 @@
 //! input ARN this data plane performs ([`crate::state::unservable_job_arn_message`], reached
 //! through [`crate::state::serve_rollout_trajectory`]): an ARN addressed to another Region,
 //! or naming a job category no job is created under, is refused 400 `ValidationException`.
+//! That settling comes before this operation's own check on the submitted scores too
+//! (`EMPTY_REWARDS_MESSAGE`), no modelled constraint being broken by a request that
+//! carries an empty list: only a requirement the MODEL states about the request's own
+//! values is answered ahead of the scope of the ARN, and that one is answered before any
+//! handler of this service runs.
 //! The JOB itself is not resolved here — this call routes no turn to a model session — so the
 //! only absence it reports is the trajectory's.
 
@@ -174,6 +179,12 @@ fn not_found(message: String) -> UpdateRewardError {
 /// handler; the service refuses it anyway, because a reward submission with no score in
 /// it carries nothing to record. The sentence is the one the service answers, observed
 /// in the recorded `UpdateReward` call that sent `Rewards: []`.
+///
+/// Being a refusal no modelled constraint states, it is answered from the position the
+/// shared resolution takes an operation's own checks from, AFTER the scope of the
+/// `JobArn` (`crate::state::serve_rollout_trajectory`): a call carrying an ARN this
+/// endpoint does not answer for is told that, which is the one thing the scope rules
+/// exist to tell it, rather than told about a list no requirement of the model is about.
 const EMPTY_REWARDS_MESSAGE: &str = "Rewards list cannot be empty";
 
 /// How this service refuses a `Rewards` list that carries a different number of
@@ -245,13 +256,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // error.
         let state = crate::state::require_service_state(&*self.engine, internal_service_error)?;
 
-        // Request validation comes before the trajectory is looked up, so a call that
-        // carries no reward at all is refused as invalid whether or not the trajectory
-        // it names exists.
-        if input.rewards.is_empty() {
-            return Err(validation(EMPTY_REWARDS_MESSAGE.to_string()));
-        }
-
         // The `(JobArn, TrajectoryId)` pair is resolved through the ONE resolution both
         // rollout-lifecycle operations serve a call by, so this operation cannot disagree
         // with `CompleteRollout` about how an ARN is read, which pairs are refused, in which
@@ -266,6 +270,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.job_arn,
             &input.trajectory_id,
             crate::state::MissingTrajectory::Refuse,
+            // This operation's OWN check on the submitted scores, taken from the position
+            // the shared resolution takes an operation's invented checks from: a reward
+            // submission with no score in it carries nothing to record, and no modelled
+            // constraint says so (`EMPTY_REWARDS_MESSAGE`), so it is answered after the
+            // scope of the ARN has been settled and still before the trajectory it names is
+            // looked up, the check being about the request alone.
+            || input
+                .rewards
+                .is_empty()
+                .then(|| EMPTY_REWARDS_MESSAGE.to_string()),
             |trajectory, now| {
                 // "Transitions it to reward-received status": one lifecycle, one
                 // predicate — only a trajectory `CompleteRollout` sealed eligible for
