@@ -227,10 +227,11 @@ pub fn quota_message(resource: &str, maximum: usize) -> String {
 ///
 /// One fixed sentence for the one rule, carrying the maximum and nothing from the request:
 /// the layer states the ceiling it holds a resource to, not how many entries the call
-/// carried. It answers BOTH ways that ceiling is reached — a request whose own `tags` map
-/// is longer than the declared length of `TagrisTagsMap`, and a merge into tags a resource
-/// already holds that would take it past the ceiling — so the two cannot drift into two
-/// sentences.
+/// carried. It answers EVERY way that ceiling is reached — a request whose own `tags` map
+/// is longer than the declared length of `TagrisTagsMap`, on the tagging endpoint's own
+/// write or beside the resource one of Batch's creates describes, and a merge into tags a
+/// resource already holds that would take it past the ceiling — so they cannot drift into
+/// several sentences.
 pub fn tag_set_limit_message() -> String {
     format!(
         "The resultant tag set must not have more than {} user tags.",

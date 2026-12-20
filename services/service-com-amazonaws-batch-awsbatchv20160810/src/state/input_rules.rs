@@ -584,21 +584,6 @@ pub fn bounded_value_message(path: &str) -> Option<String> {
     (path == JOB_EXECUTION_TIMEOUT_PATH).then(job_execution_timeout_range_message)
 }
 
-/// What AWS Batch's own control plane answers a request whose `tags` map carries more entries
-/// than one resource may hold.
-///
-/// The tag map arrives on Batch's own operations (the creates, the registration, the submits)
-/// as an optional member, and Batch counts it itself: the sentence states the ceiling and
-/// nothing of the request, so every such operation refuses a map past it in the same words.
-/// The tagging endpoint's own refusal of a resultant tag set past that ceiling is a different
-/// layer's and keeps its own sentence ([`super::tag_set_limit_message`]).
-pub fn tag_count_exceeded_detail() -> String {
-    format!(
-        "Number of tags exceeds {}.",
-        limits::MAX_TAGS_PER_RESOURCE
-    )
-}
-
 /// The detail a service environment's `capacityLimits` is refused with, or `None` when
 /// every entry that states a `maxCapacity` allocates capacity the environment can hold.
 ///

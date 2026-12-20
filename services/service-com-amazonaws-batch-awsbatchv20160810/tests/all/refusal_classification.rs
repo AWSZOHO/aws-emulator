@@ -9,13 +9,12 @@
 //! The rules under test:
 //!
 //! * a request whose RESULTANT tag set would leave one resource holding more user tags
-//!   than `TagrisTagsMap` admits is refused by the LAYER the request reached: the tagging
-//!   endpoint states one fixed sentence naming that maximum — the same code and the same
-//!   words whether its own request carries too many tags or the merge into the tags the
-//!   resource already holds takes it past the ceiling — while an operation of Batch's own
-//!   control plane, where the map is one optional member beside the resource's own, answers
-//!   the `ClientException` its model declares with Batch's own enveloped sentence counting
-//!   the map, whichever operation carried it;
+//!   than `TagrisTagsMap` admits is refused by the layer that OWNS the tag map, under its
+//!   own code and in its one fixed sentence naming that maximum — the same code and the
+//!   same words on the tagging endpoint's own write, on every operation of Batch's control
+//!   plane that carries the map beside the resource it creates, and whether the request
+//!   alone carries too many tags or the merge into the tags the resource already holds
+//!   takes it past the ceiling;
 //! * a delete of a resource whose state still accepts work states the rule — the KIND of
 //!   resource that cannot be deleted while enabled, and the state to set it to first —
 //!   and carries nothing from the request;
@@ -57,11 +56,6 @@ const TAGGING_BAD_REQUEST: &str = "BadRequestException";
 pub(crate) const TAG_SET_LIMIT_DETAIL: &str =
     "The resultant tag set must not have more than 50 user tags.";
 
-/// The sentence BATCH'S OWN control plane refuses a `tags` map past that ceiling with, as a
-/// client reads it inside the frontend envelope — the layer in front of its operations is not
-/// what counts a map arriving beside the resource a create describes.
-pub(crate) const TAG_COUNT_DETAIL: &str = "Number of tags exceeds 50.";
-
 /// `count` distinct tags, as the `tags` member of a request.
 fn many_tags(count: usize) -> Value {
     tags_body(
@@ -70,6 +64,10 @@ fn many_tags(count: usize) -> Value {
             .collect::<Vec<(String, String)>>(),
     )
 }
+
+/// The header this protocol reports a refusal's error SHAPE in, which is what a client
+/// branching on the failure reads ahead of the document.
+const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";
 
 /// Assert `body` is the tagging layer's refusal of a resultant tag set past the ceiling.
 fn assert_tag_set_refusal(case: &str, status: u16, body: &Value) {
@@ -90,10 +88,27 @@ fn assert_tag_set_refusal(case: &str, status: u16, body: &Value) {
     );
 }
 
-/// Assert `body` is Batch's OWN control-plane refusal of a `tags` map past the ceiling: the
-/// modelled `ClientException` with the enveloped sentence counting the map.
-fn assert_tag_count_refusal(case: &str, status: u16, body: &Value) {
-    assert_enveloped_refusal(case, status, body, &state::tag_count_exceeded_detail());
+/// [`assert_tag_set_refusal`] plus the error SHAPE the response reports in its header: a
+/// client that branches on the header, not on the document, has to read the same
+/// classification — the tag layer's, never the `ClientException` an operation of Batch's own
+/// plane declares.
+fn assert_tag_set_refusal_reported(
+    case: &str,
+    status: u16,
+    headers: &http::HeaderMap,
+    body: &Value,
+) {
+    assert_tag_set_refusal(case, status, body);
+    let reported = headers
+        .get(ERROR_TYPE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("<none>");
+    let shape = reported.rsplit(['#', '/']).next().unwrap_or(reported);
+    assert_eq!(
+        shape, TAGGING_BAD_REQUEST,
+        "case {case:?}: expected {ERROR_TYPE_HEADER} to report {TAGGING_BAD_REQUEST}, got \
+         {reported:?}"
+    );
 }
 
 /// Assert `body` is the modelled `ClientException` whose message is `detail` inside Batch's
@@ -116,13 +131,14 @@ fn assert_enveloped_refusal(case: &str, status: u16, body: &Value, detail: &str)
 }
 
 /// RULE: a request whose resultant tag set would exceed the maximum `TagrisTagsMap`
-/// declares is refused by the layer it reached — the tagging endpoint with its one fixed
-/// sentence naming that maximum, Batch's own control plane with the modelled
-/// `ClientException` and its own enveloped sentence counting the map.
+/// declares is refused by the layer that owns the tag map, under that layer's own code and
+/// in its one fixed sentence naming that maximum — bare, with nothing of the request in it —
+/// whichever operation carried the map.
 ///
-/// The rows differ along what the rule generalises over: WHICH operation carries the map,
-/// how far past the ceiling the request goes, and whether the ceiling is reached by one
-/// request or by a merge into tags the resource already holds.
+/// The rows differ along what the rule generalises over: WHICH operation carries the map —
+/// the tagging endpoint's own write and four operations of Batch's control plane — how far
+/// past the ceiling the request goes, and whether the ceiling is reached by one request or
+/// by a merge into tags the resource already holds.
 #[tokio::test]
 async fn a_resultant_tag_set_past_the_ceiling_is_refused_with_the_one_tag_set_sentence() {
     let batch = Batch::new();
@@ -181,17 +197,9 @@ async fn a_resultant_tag_set_past_the_ceiling_is_refused_with_the_one_tag_set_se
             }),
         ),
     ];
-    // The sentence Batch's own plane counts the map with names the same maximum, so the
-    // crate's bound and the literal asserted here cannot drift apart either.
-    assert_eq!(
-        state::tag_count_exceeded_detail(),
-        TAG_COUNT_DETAIL,
-        "case the sentence the control plane emits: expected {TAG_COUNT_DETAIL:?}, got {:?}",
-        state::tag_count_exceeded_detail()
-    );
     for (case, uri, body) in carried {
-        let (status, refused) = batch.call(uri, body).await;
-        assert_tag_count_refusal(&case, status, &refused);
+        let (status, headers, refused) = batch.send_reported("POST", uri, Some(body)).await;
+        assert_tag_set_refusal_reported(&case, status, &headers, &refused);
     }
 
     // The tagging endpoint itself, which carries nothing else.

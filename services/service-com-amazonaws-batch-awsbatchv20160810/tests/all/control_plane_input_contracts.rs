@@ -14,9 +14,10 @@
 //!   `@required` only on the tagging endpoint's own write), so a request carrying it EMPTY is
 //!   a request that supplies no tags: it is accepted, the resource is created with no tags,
 //!   and both tag surfaces report an empty map for it;
-//! * a `tags` map past the maximum `TagrisTagsMap` declares is refused by that plane with the
-//!   modelled `ClientException` and Batch's enveloped sentence counting the map, and nothing
-//!   is created; a map AT the maximum is accepted and round-trips on both tag surfaces;
+//! * a `tags` map past the maximum `TagrisTagsMap` declares is refused by the layer that owns
+//!   the tag map — under that layer's own code, in its one fixed sentence naming the maximum —
+//!   and nothing is created; a map AT the maximum is accepted and round-trips on both tag
+//!   surfaces;
 //! * a value outside the published range of `UpdatePolicy$jobExecutionTimeoutMinutes`
 //!   (`@range(min: 1, max: 7200)`) is refused, at either end, with the modelled
 //!   `ClientException` carrying that member's own BARE sentence, and the stored update policy
@@ -52,6 +53,11 @@ use crate::resource_tags::listed;
 /// `ClientException` (HTTP 400) and `ServerException` (HTTP 500), so no other code is a
 /// response one of them can produce.
 const CLIENT_EXCEPTION: &str = "ClientException";
+
+/// The code the layer that owns the TAG MAP refuses a resultant tag set past its ceiling
+/// under, written out as the literal a client sees: that layer is in front of this service's
+/// operations, so the code is none of the two the model declares.
+const TAG_LAYER_BAD_REQUEST: &str = "BadRequestException";
 
 /// The only `ServiceEnvironmentType` the model declares
 /// (`smithy_query(query="shape", shape="ServiceEnvironmentType")`).
@@ -196,16 +202,17 @@ async fn an_empty_tag_map_creates_a_resource_with_no_tags() {
     );
 }
 
-/// RULE: a `tags` map past the maximum `TagrisTagsMap` declares is refused by Batch's own
-/// plane with the modelled `ClientException` and its enveloped sentence counting the map, and
-/// nothing is created; a map AT that maximum is accepted and round-trips on both surfaces.
+/// RULE: a `tags` map past the maximum `TagrisTagsMap` declares is refused by the layer that
+/// owns the tag map — under that layer's own code, in its one fixed sentence naming the
+/// maximum and nothing of the request — and nothing is created; a map AT that maximum is
+/// accepted and round-trips on both surfaces.
 ///
 /// The rows differ along how far past the maximum the request goes and, at the bound, along
 /// nothing but the count — which is what the rule is about.
 #[tokio::test]
 async fn a_tag_map_past_the_maximum_is_refused_and_creates_nothing() {
     let batch = Batch::new();
-    let detail = state::tag_count_exceeded_detail();
+    let sentence = state::tag_set_limit_message();
 
     for count in [
         limits::MAX_TAGS_PER_RESOURCE + 1,
@@ -226,7 +233,21 @@ async fn a_tag_map_past_the_maximum_is_refused_and_creates_nothing() {
                 }),
             )
             .await;
-        assert_enveloped(&case, status, &refused, &detail);
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            TAG_LAYER_BAD_REQUEST,
+            "case {case:?}: expected the tag layer's {TAG_LAYER_BAD_REQUEST}, got {refused}"
+        );
+        assert_eq!(
+            error_message(&refused),
+            sentence,
+            "case {case:?}: expected the bare sentence {sentence:?}, got {:?}",
+            error_message(&refused)
+        );
         assert!(
             described_environment(&batch, &name).await.is_none(),
             "case {case:?}: a refused create must store nothing, got a described environment"

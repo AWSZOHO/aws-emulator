@@ -1042,9 +1042,10 @@ fn tagged_requests(tag_map: Value) -> Vec<(&'static str, &'static str, Value)> {
 }
 
 /// RULE: a `tags` map past the maximum `TagrisTagsMap` declares is refused on EVERY
-/// operation of Batch's own control plane that takes one, with the modelled
-/// `ClientException` and the sentence that plane counts the map with — and a map at the
-/// maximum, or an EMPTY map, is accepted, so the refusal is the ceiling and not the member.
+/// operation of Batch's own control plane that takes one, by the layer that owns the tag
+/// map — under that layer's own code, in its one fixed sentence naming the maximum — and a
+/// map at the maximum, or an EMPTY map, is accepted, so the refusal is the ceiling and not
+/// the member.
 ///
 /// The empty map is the row the declared minimum would refuse and AWS accepts: `tags` is an
 /// optional member on each of these operations, so a caller that supplies no tags (an SDK
@@ -1067,14 +1068,15 @@ async fn an_out_of_bounds_tag_map_is_refused_with_the_tag_count_sentence() {
             );
             assert_eq!(
                 error_code(&refused),
-                "ClientException",
-                "case {operation} with {count} tags: expected the modelled ClientException, \
-                 got {refused}"
+                "BadRequestException",
+                "case {operation} with {count} tags: expected the tag layer's \
+                 BadRequestException, got {refused}"
             );
-            assert!(
-                error_message(&refused).contains(&state::tag_count_exceeded_detail()),
+            assert_eq!(
+                error_message(&refused),
+                state::tag_set_limit_message(),
                 "case {operation} with {count} tags: expected the sentence {:?}, got {refused}",
-                state::tag_count_exceeded_detail()
+                state::tag_set_limit_message()
             );
         }
     }
