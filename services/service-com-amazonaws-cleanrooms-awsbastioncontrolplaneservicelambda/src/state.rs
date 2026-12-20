@@ -1098,6 +1098,41 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
             .map(|(record, _)| record)
     }
 
+    /// The stored membership as a READ of it reports it to `account_id`.
+    ///
+    /// Two members of a membership describe the COLLABORATION rather than the membership —
+    /// its human-readable name (`Membership$collaborationName`) and the display name its
+    /// creator goes by (`Membership$collaborationCreatorDisplayName`) — so a read resolves
+    /// them against the collaboration the membership was joined with, and reports them
+    /// EMPTY once that collaboration no longer resolves for the caller: it was deleted, or
+    /// the caller was removed from it (see [`Self::collaboration_grant`]). The membership's
+    /// own members and the collaboration's IDENTIFIERS (`collaborationId`,
+    /// `collaborationArn`, `collaborationCreatorAccountId`) are stored on the membership
+    /// record and are reported whatever became of the collaboration.
+    pub fn membership_view(&self, membership: &Membership, account_id: &str) -> Membership {
+        let collaboration = self.visible_collaboration(&membership.collaboration_id, account_id);
+        Membership {
+            collaboration_name: collaboration
+                .map(|record| record.name.clone())
+                .unwrap_or_default(),
+            collaboration_creator_display_name: collaboration
+                .map(|record| record.creator_display_name.clone())
+                .unwrap_or_default(),
+            ..membership.clone()
+        }
+    }
+
+    /// The `MembershipSummary` a LISTING reports to `account_id`: the summary of
+    /// [`Self::membership_view`], so a listed row carries the same collaboration metadata
+    /// as a read of the same membership — blank included.
+    pub fn membership_summary_for(
+        &self,
+        membership: &Membership,
+        account_id: &str,
+    ) -> MembershipSummary {
+        membership_summary(&self.membership_view(membership, account_id))
+    }
+
     /// The membership `account_id` holds in `collaboration_id`, if any.
     pub fn membership_of(&self, collaboration_id: &str, account_id: &str) -> Option<&Membership> {
         let id = self

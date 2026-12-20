@@ -157,6 +157,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let store = state.lock();
+        let caller = st::caller_account_id();
         // Insertion order, so a token handed out by one call resumes at the same row on
         // the next one.
         let summaries: Vec<MembershipSummary> = store
@@ -169,7 +170,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_ref()
                     .is_none_or(|wanted| &membership.status == wanted)
             })
-            .map(st::membership_summary)
+            // A listed row carries the collaboration metadata a read of the same
+            // membership carries: resolved against the collaboration, blank once that
+            // collaboration no longer resolves for the caller.
+            .map(|membership| store.membership_summary_for(membership, caller))
             .collect();
 
         let (membership_summaries, next_token) = st::page(

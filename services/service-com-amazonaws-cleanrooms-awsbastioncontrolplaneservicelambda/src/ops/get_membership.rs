@@ -5,6 +5,11 @@
 //! Reporting only: returns the persisted `Membership` by id, or the modelled
 //! `ResourceNotFoundException` (404) when no membership carries that id.
 //!
+//! The two members of a membership that describe the COLLABORATION rather than the
+//! membership — `collaborationName` and `collaborationCreatorDisplayName` — are resolved
+//! against that collaboration by [`crate::state::CleanRoomsState::membership_view`], so
+//! they come back empty once it no longer resolves for the caller.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -156,7 +161,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let caller = st::caller_account_id();
         match store.memberships.get(&input.membership_identifier) {
             Some(membership) => Ok(GetMembershipOutput {
-                membership: membership.clone(),
+                membership: store.membership_view(membership, caller),
             }),
             None => Err(GetMembershipErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
