@@ -231,7 +231,12 @@ async fn one_detection_is_reported_as_part_of_the_document_it_stands_in() {
 /// one frame: three personal names of three characters, each heading a two-word name of
 /// eight. A scorer counting how many characters a rule accounted for reports them all
 /// alike; one counting what those characters narrow in this document separates them.
-const EQUAL_LENGTH_DETECTIONS: &str = "Contact Ann Wood, Bob Zinn and Eve Sayx about the plan.";
+///
+/// All three given names are ones the service's own given-name lexicon holds
+/// (`crate::ops::detect_entities::GIVEN_NAMES`), which is what makes the row below a
+/// row about the MATERIAL: a capitalised form the lexicon does not hold is read off
+/// the capital alone and is therefore read by a different cue.
+const EQUAL_LENGTH_DETECTIONS: &str = "Contact Ann Wood, Bob Zinn and Zoe Sayx about the plan.";
 
 #[tokio::test]
 async fn detections_of_one_length_in_one_document_are_separated_by_their_own_spellings() {
@@ -246,7 +251,7 @@ async fn detections_of_one_length_in_one_document_are_separated_by_their_own_spe
         .ok("DetectSyntax", &document(EQUAL_LENGTH_DETECTIONS))
         .await;
     let tokens = token_scores(case, &syntax);
-    let given: Vec<(&str, f64)> = ["Ann", "Bob", "Eve"]
+    let given: Vec<(&str, f64)> = ["Ann", "Bob", "Zoe"]
         .into_iter()
         .map(|name| (name, score_of(case, name, &tokens)))
         .collect();
@@ -265,7 +270,7 @@ async fn detections_of_one_length_in_one_document_are_separated_by_their_own_spe
         .ok("DetectKeyPhrases", &document(EQUAL_LENGTH_DETECTIONS))
         .await;
     let reported = phrase_scores(case, &key_phrases);
-    let names: Vec<(&str, f64)> = ["Bob Zinn", "Eve Sayx"]
+    let names: Vec<(&str, f64)> = ["Bob Zinn", "Zoe Sayx"]
         .into_iter()
         .map(|name| (name, score_of(case, name, &reported)))
         .collect();

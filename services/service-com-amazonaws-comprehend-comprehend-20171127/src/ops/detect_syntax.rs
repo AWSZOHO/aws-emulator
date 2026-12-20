@@ -169,6 +169,14 @@ const CUE_NAME_LEXICON: f64 = 0.5;
 const CUE_MORPHOLOGY: f64 = 0.3;
 
 /// The open-class default: a word no other cue speaks for is a common noun.
+///
+/// It is also the reading a BARE CAPITAL leaves open. A capital is evidence about how a
+/// word is USED and says nothing about its class — English capitalises common nouns
+/// inside a title, a heading, a list entry, and inside a compound borrowed from a
+/// language that capitalises every noun it writes — so a word nothing but the capital
+/// speaks for keeps this reading beside the name reading, and is reported with the
+/// share each of the two holds rather than as a certainty. The capital still weighs
+/// more ([`CUE_CAPITALISATION`]), so the reported class is unchanged.
 const CUE_OPEN_CLASS: f64 = 0.2;
 
 /// A word English's own COMMON-NOUN class holds ([`COMMON_NOUNS`]).
@@ -1028,10 +1036,16 @@ impl Tagger {
         // are evidence of a proper noun — in a sentence that draws the distinction at
         // all. Where every word of the sentence carries a capital there is no such
         // evidence to read (`capitals_are_evidence`).
-        if capitals_are_evidence && (is_acronym(token) || (!sentence_initial && starts_uppercase(token)))
-        {
+        let acronym = is_acronym(token);
+        let plain_capital = !sentence_initial && starts_uppercase(token) && !acronym;
+        if capitals_are_evidence && (acronym || plain_capital) {
             readings.support("PROPN", CUE_CAPITALISATION);
         }
+        // Whether that capital is the ONLY thing that has spoken for the token so far.
+        // The reading it leaves open is added below, after the remaining cues have had
+        // their say, so any cue that speaks for the WORD clears this.
+        let mut capital_alone =
+            capitals_are_evidence && plain_capital && readings.readings.len() == 1;
         // A word a NAME lexicon carries NAMES one particular thing, which is what
         // `PROPN` is for, wherever in the sentence it stands: at the start of one the
         // capital is the orthography's and says nothing, but the lexicon still does
@@ -1063,6 +1077,7 @@ impl Tagger {
                     || reads_as_plural(&lower)))
         {
             readings.support("PROPN", CUE_NAME_LEXICON);
+            capital_alone = false;
         }
         // Derivational morphology: the first suffix that matches, longest first.
         let length = lower.chars().count();
@@ -1071,8 +1086,23 @@ impl Tagger {
             // every other length in this handler.
             if length > suffix.chars().count() + 1 && lower.ends_with(suffix) {
                 readings.support(tag, CUE_MORPHOLOGY);
+                capital_alone = false;
                 break;
             }
+        }
+        // A capital is evidence about the USE of a word, not about its class: English
+        // capitalises common nouns as well — inside a title, a heading, a list entry,
+        // a compound borrowed from a language that capitalises its nouns — so a word
+        // NOTHING but the capital speaks for keeps the open-class reading
+        // ([`CUE_OPEN_CLASS`]) the capital cannot close off. Both readings stay live
+        // and the token is reported with the share each of them holds, which is the
+        // "the tagger read this off the orthography alone" signal a caller filters on;
+        // the capital still leads, so the reported Tag is unchanged. A word any other
+        // cue reaches — a word class, an inflection, English's own common-noun class, a
+        // name lexicon, a derivational suffix — is read by that cue instead and is not
+        // touched here.
+        if capital_alone {
+            readings.support("NOUN", CUE_OPEN_CLASS);
         }
         if readings.readings.is_empty() {
             readings.support("NOUN", CUE_OPEN_CLASS);
