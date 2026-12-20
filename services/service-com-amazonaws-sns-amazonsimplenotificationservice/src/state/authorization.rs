@@ -95,13 +95,13 @@
 //!   it. (A cross-service caller that has a resource policy of its own to satisfy reads it
 //!   where that question belongs — the alarm action that publishes to a topic asks the topic's
 //!   policy about the CloudWatch service principal, which is not this account's credential.)
-//! * **The account's own published credential, presented from outside.** It speaks for the
-//!   account itself — the position AWS account root credentials are in — which holds no
-//!   identity-based policies, so it needs no grant. What DOES refuse it is an explicit `Deny`
-//!   in the resource's own policy that names EVERY principal, which is a statement about every
-//!   caller there is, so a topic whose owner has locked it with such a statement takes no call
-//!   from anybody. A `Deny` naming an identity of this account, or the account itself, is about
-//!   an identity the account holds no record for here, and so does not reach it.
+//! * **The account's own published credential, presented from outside.** It holds no
+//!   identity-based policies, so it needs no grant. What it is NOT past is the explicit
+//!   `Deny` half of the decision: an explicit `Deny` in the resource's own policy refuses it
+//!   wherever that statement names it — every principal, the principal the credential speaks
+//!   for, or the account that principal belongs to, since a statement denying an account
+//!   refuses each of that account's principals — so a topic whose owner has locked it with
+//!   such a statement takes no call from the owner either.
 //! * **A principal holding an attachment this emulator cannot read.** An AWS-managed policy
 //!   belongs to AWS rather than to this account, so the account's store holds no document
 //!   for it; refusing on a grant this emulator cannot see would deny access AWS permits. An
@@ -457,18 +457,12 @@ fn refusal(
     }
     let prepared = resource_policy.map(PreparedDocument::read);
     // A statement that DENIES the account refuses each of the account's principals, so the
-    // deny is read with the account's own spellings beside the principal's — except for the
-    // account's own published credential, which the account holds no identity record for at
-    // all: a statement naming an identity of this account, or the account itself, is about an
-    // identity that credential is not, so only a statement denying EVERY principal is about it
-    // (see the module docs).
-    let denying = if caller.account_credential {
-        Vec::new()
-    } else {
-        let mut delegated = caller.principals.clone();
-        delegated.extend(iam::account_principals(&caller.arn));
-        delegated
-    };
+    // deny is read with the account's own spellings beside the principal's — for EVERY caller
+    // this gate bounds, the account's own published credential included: that credential
+    // speaks for a principal of this account, so a statement naming it, or naming the account
+    // it belongs to, is about it (see the module docs).
+    let mut denying = caller.principals.clone();
+    denying.extend(iam::account_principals(&caller.arn));
     let denying = iam::Request::new(action, resource, &denying)
         .with_context(&conditions.carried)
         .with_published_keys(&conditions.published);
@@ -917,12 +911,13 @@ mod tests {
 
     /// RULE: the account's own published credential — the one an emulated service signs its
     /// in-process calls with — holds no identity-based document and needs no grant, so a topic
-    /// that merely grants it nothing does not refuse it and a statement about an identity of
-    /// this account does not reach it; an explicit `Deny` naming EVERY principal refuses it
-    /// where the request came from OUTSIDE the emulator, while the in-process call one emulated
-    /// service makes into this one has no document of this account in force on it at all.
+    /// that merely grants it nothing does not refuse it; an explicit `Deny` of the resource's
+    /// own policy refuses it wherever that statement names it — every principal, the principal
+    /// it speaks for, or the account that principal belongs to — where the request came from
+    /// OUTSIDE the emulator, while the in-process call one emulated service makes into this one
+    /// has no document of this account in force on it at all.
     #[test]
-    fn the_accounts_own_credential_is_refused_only_by_a_deny_of_every_principal() {
+    fn the_accounts_own_credential_is_refused_by_a_deny_that_names_it() {
         let topic = topic_arn();
         let denied_everyone = r#"{"Statement":[{"Effect":"Deny","Principal":"*","Action":"*",
             "Resource":"*"}]}"#
@@ -933,6 +928,19 @@ mod tests {
             r#"{{"Statement":[{{"Effect":"Deny","Principal":{{"AWS":"{account_root}"}},
             "Action":"*","Resource":"*"}}]}}"#
         );
+        let denied_account_id = format!(
+            r#"{{"Statement":[{{"Effect":"Deny","Principal":{{"AWS":"{}"}},
+            "Action":"*","Resource":"*"}}]}}"#,
+            super::super::owner_account_id()
+        );
+        let denied_this_principal = format!(
+            r#"{{"Statement":[{{"Effect":"Deny","Principal":{{"AWS":"{}"}},
+            "Action":"*","Resource":"*"}}]}}"#,
+            account_caller(false).arn
+        );
+        let denied_someone_else = r#"{"Statement":[{"Effect":"Deny","Principal":{"AWS":
+            "arn:aws:iam::210987654321:root"},"Action":"*","Resource":"*"}]}"#
+            .to_string();
         let granted_nobody = r#"{"Statement":[{"Effect":"Allow","Principal":{"AWS":
             "arn:aws:iam::000000000000:role/someone-else"},"Action":"*","Resource":"*"}]}"#
             .to_string();
@@ -945,9 +953,24 @@ mod tests {
                 false,
             ),
             (
+                "a topic policy denying another account's identities",
+                Some(&denied_someone_else),
+                false,
+            ),
+            (
                 "a topic policy denying the account's own identities",
                 Some(&denied_account),
-                false,
+                true,
+            ),
+            (
+                "the same deny written as the bare account id",
+                Some(&denied_account_id),
+                true,
+            ),
+            (
+                "a topic policy denying the principal this credential speaks for",
+                Some(&denied_this_principal),
+                true,
             ),
             (
                 "a topic policy denying every principal every action",

@@ -5,7 +5,8 @@
 //! A delivery policy is schema-validated when it is WRITTEN, so a retry budget the
 //! service would never run under is refused rather than stored: "the value must be a
 //! delivery policy document" ([`super::delivery_policy_refusal`]) judges the document's
-//! SHAPE, and the bounds here judge the numbers in it.
+//! SHAPE, and the rules here judge its retry policy member by member — the numbers against
+//! their published bounds, and the backoff curve against the published vocabulary.
 //!
 //! The same retry policy appears in both documents a delivery policy is written as — a
 //! topic's `http.defaultHealthyRetryPolicy` and a subscription's own
@@ -97,8 +98,8 @@ const RETRY_POLICY_BOUNDS: &[RetryPolicyBound] = &[
     },
 ];
 
-/// The WHOLE `InvalidParameter` message a delivery policy whose retry member is outside
-/// its documented bounds is refused with: the attribute, the member that failed by the
+/// The reason clause a delivery policy whose retry member is outside
+/// its documented bounds is refused for: the member that failed by the
 /// path it is written at, and the bound it crossed.
 ///
 /// The limit is the DOCUMENTED bound rather than anything the request carried, and the
@@ -108,26 +109,62 @@ fn bound_reason(path: &str, member: &str, relation: &str, limit: i64) -> String 
     format!("{path}.{member} must be {relation} {limit}")
 }
 
+/// The member of a retry policy that names the curve its retry delays follow.
+const BACKOFF_FUNCTION_MEMBER: &str = "backoffFunction";
+
+/// The reason clause a retry policy naming a backoff curve outside the published vocabulary
+/// is refused for, or `None` when it names one of them (and for a policy that names none at
+/// all, which keeps the account system default).
+///
+/// The curve is a closed set rather than a range ([`super::BACKOFF_FUNCTIONS`]), and the set
+/// is matched without regard to CASE: the recorded service accepts a published curve written
+/// in another case and refuses only a name that is none of the four however it is spelled.
+///
+/// The clause is the one SNS words for a member whose VALUE its document reader does not
+/// accept: the member by the path the document writes it at, and the value the request
+/// carried, each in brackets. The bracketed value comes from the request so the caller can
+/// see which of its members the service read. Like every bound above, it is FRAMED by the
+/// caller, so one clause serves both documents and both input members.
+fn backoff_function_reason(retry: &ConfiguredRetryPolicy, path: &str) -> Option<String> {
+    let function = retry.backoff_function.as_deref()?;
+    super::published_backoff_function(function)
+        .is_none()
+        .then(|| {
+            format!(
+                "Invalid JSON member value [{path}.{BACKOFF_FUNCTION_MEMBER}]: the value \
+                 [{function}] is not a valid backoff function"
+            )
+        })
+}
+
 /// Why the retry policy a caller wrote is outside its documented bounds, or `None` when
 /// every member it names is within them.
 ///
 /// `path` is where the document carries this retry policy
 /// ([`SUBSCRIPTION_RETRY_POLICY_PATH`] / [`TOPIC_RETRY_POLICY_PATH`]), which is how the
 /// refusal names the member.
+///
+/// The numeric members are judged in the order the document lists them, and the backoff
+/// curve — the one member whose domain is a vocabulary rather than a range
+/// ([`backoff_function_reason`]) — last, which is where the document writes it.
 fn retry_policy_refusal(retry: &ConfiguredRetryPolicy, path: &str) -> Option<String> {
-    RETRY_POLICY_BOUNDS.iter().find_map(|bound| {
-        let value = (bound.value)(retry)?;
-        if value < bound.minimum {
-            return Some(bound_reason(
-                path,
-                bound.member,
-                "greater than or equal to",
-                bound.minimum,
-            ));
-        }
-        let maximum = bound.maximum?;
-        (value > maximum).then(|| bound_reason(path, bound.member, "less than or equal to", maximum))
-    })
+    RETRY_POLICY_BOUNDS
+        .iter()
+        .find_map(|bound| {
+            let value = (bound.value)(retry)?;
+            if value < bound.minimum {
+                return Some(bound_reason(
+                    path,
+                    bound.member,
+                    "greater than or equal to",
+                    bound.minimum,
+                ));
+            }
+            let maximum = bound.maximum?;
+            (value > maximum)
+                .then(|| bound_reason(path, bound.member, "less than or equal to", maximum))
+        })
+        .or_else(|| backoff_function_reason(retry, path))
 }
 
 /// The WHOLE message a write of a SUBSCRIPTION's `DeliveryPolicy` is refused with when

@@ -750,8 +750,13 @@ async fn a_batch_publish_is_decided_by_the_same_rule() {
     );
 }
 
+/// RULE: the account's own published credential needs no grant — nothing of this account's
+/// IAM is in force on it — but an explicit `Deny` in the topic's own policy binds it like any
+/// other principal of the account: the owner's own publish is refused with the modelled
+/// `AuthorizationErrorException` naming the resource-based policy that denied it, nothing is
+/// delivered, and lifting the statement makes the same publish succeed again.
 #[tokio::test]
-async fn the_accounts_own_credential_publishes_and_a_topic_policy_does_not_bound_it() {
+async fn the_accounts_own_credential_publishes_until_a_topic_policy_denies_it() {
     let emulator = emulator();
     let (topic, queue) = given_topic_with_a_subscribed_queue(&emulator, "ambient").await;
 
@@ -777,25 +782,68 @@ async fn the_accounts_own_credential_publishes_and_a_topic_policy_does_not_bound
          message(s)"
     );
 
-    // Neither document is in force on that credential, so a topic policy that grants nobody
-    // — even one denying the account outright — leaves the in-process callers of this service
-    // reachable, which is the exemption the gate states.
+    // A statement that DENIES the account denies each of that account's principals, and the
+    // published credential speaks for one of them: the owner's own publish is refused, and
+    // the refusal names the document that denied it.
     let account_root = format!("arn:aws:iam::{}:root", engine::emulator_account_id());
+    let deny = policy(json!({
+        "Effect": "Deny",
+        "Principal": {"AWS": account_root},
+        "Action": "SNS:Publish",
+        "Resource": topic,
+    }));
     sns(
         &emulator,
         "SetTopicAttributes",
         &[
             ("TopicArn", &topic),
             ("AttributeName", "Policy"),
-            (
-                "AttributeValue",
-                &policy(json!({
-                    "Effect": "Deny",
-                    "Principal": {"AWS": account_root},
-                    "Action": "SNS:Publish",
-                    "Resource": topic,
-                })),
-            ),
+            ("AttributeValue", &deny),
+        ],
+    )
+    .await;
+    let (status, body) = sns_as(
+        &emulator,
+        AMBIENT_KEY,
+        "Publish",
+        &[("TopicArn", &topic), ("Message", "probe")],
+    )
+    .await;
+    assert_eq!(
+        status, 403,
+        "case \"a topic policy denying the owner\": expected the publish to be refused, got \
+         {status} / {body}"
+    );
+    assert_eq!(
+        text_of(&body, "Code"),
+        "AuthorizationError",
+        "case \"a topic policy denying the owner\": expected the modelled code, got {body}"
+    );
+    assert_eq!(
+        text_of(&body, "Message"),
+        not_authorized(
+            &::service_common::caller_principal::ambient_user_arn(),
+            &topic,
+            RESOURCE_DENY
+        ),
+        "case \"a topic policy denying the owner\": unexpected sentence in {body}"
+    );
+    let delivered = depth(&emulator, &queue).await;
+    assert_eq!(
+        delivered, 0,
+        "case \"a topic policy denying the owner\": the refused publish must deliver nothing, \
+         got {delivered} message(s)"
+    );
+
+    // Lifting the statement lifts the refusal: the same call is served again, and the message
+    // is delivered.
+    sns(
+        &emulator,
+        "SetTopicAttributes",
+        &[
+            ("TopicArn", &topic),
+            ("AttributeName", "Policy"),
+            ("AttributeValue", ""),
         ],
     )
     .await;
@@ -808,14 +856,12 @@ async fn the_accounts_own_credential_publishes_and_a_topic_policy_does_not_bound
     .await;
     assert_eq!(
         status, 200,
-        "case \"a topic policy over the account's own credential\": expected the publish to be \
-         served, got {status} / {body}"
+        "case \"the deny lifted\": expected the publish to be served, got {status} / {body}"
     );
     let delivered = depth(&emulator, &queue).await;
     assert_eq!(
         delivered, 1,
-        "case \"a topic policy over the account's own credential\": expected the message \
-         delivered, got {delivered} message(s)"
+        "case \"the deny lifted\": expected the message delivered, got {delivered} message(s)"
     );
 }
 

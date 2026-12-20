@@ -166,7 +166,10 @@ async fn an_archiving_topic_reports_where_its_replayable_window_starts() {
     }
 
     // A topic with no archive policy reports no window; one given a policy afterwards
-    // reports one; one whose policy is removed reports none again.
+    // reports one; one whose policy is removed reports none again. Each form a write
+    // STOPS the archiving with is one row: the empty value every policy-valued attribute
+    // is removed by, the empty document SNS documents as the policy that sets no retention
+    // period, and a document that states members but no retention period at all.
     let topic = sns.topic("archive-lifecycle.fifo").await;
     let held = attributes(&sns, &topic).await;
     assert_eq!(
@@ -175,34 +178,59 @@ async fn an_archiving_topic_reports_where_its_replayable_window_starts() {
         "a topic that archives nothing has no replayable window, got {held:?}"
     );
 
-    let (status, body) = set_topic_attribute(&sns, &topic, "ArchivePolicy", &archive_policy("7")).await;
-    assert_eq!(
-        status, 200,
-        "SetTopicAttributes expected 200, got {status} / {body}"
-    );
-    let held = attributes(&sns, &topic).await;
-    assert!(
-        held.contains_key(BEGINNING),
-        "a topic given an archive policy reports where its window starts, got {held:?}"
-    );
+    // (case, the value that stops the archiving)
+    let stopping: &[(&str, &str)] = &[
+        ("an empty value", ""),
+        ("an empty policy document", "{}"),
+        (
+            "a document stating no retention period",
+            r#"{"OtherMember":"1"}"#,
+        ),
+    ];
+    let mut previous_window: Option<f64> = None;
+    for (case, stop) in stopping {
+        let (status, body) =
+            set_topic_attribute(&sns, &topic, "ArchivePolicy", &archive_policy("7")).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: SetTopicAttributes expected 200, got {status} / {body}"
+        );
+        let held = attributes(&sns, &topic).await;
+        let reported = held
+            .get(BEGINNING)
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: no {BEGINNING} in {held:?}"));
+        // Archiving was off until this write, so the window it reports starts no earlier
+        // than the one the previous round reported: each enabling takes the instant it
+        // came into force afresh.
+        let window = epoch_seconds(case, &reported);
+        if let Some(earlier) = previous_window {
+            assert!(
+                window >= earlier,
+                "case {case:?}: re-enabling must not report a window earlier than the one \
+                 before it, got {window} after {earlier}"
+            );
+        }
+        previous_window = Some(window);
 
-    // An empty value removes the policy, and with it the window.
-    let (status, body) = set_topic_attribute(&sns, &topic, "ArchivePolicy", "").await;
-    assert_eq!(
-        status, 200,
-        "removing the archive policy expected 200, got {status} / {body}"
-    );
-    let held = attributes(&sns, &topic).await;
-    assert_eq!(
-        held.get("ArchivePolicy"),
-        None,
-        "a removed archive policy must not be reported, got {held:?}"
-    );
-    assert_eq!(
-        held.get(BEGINNING),
-        None,
-        "a topic that archives nothing again has no window, got {held:?}"
-    );
+        let (status, body) = set_topic_attribute(&sns, &topic, "ArchivePolicy", stop).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: stopping the archiving expected 200, got {status} / {body}"
+        );
+        let held = attributes(&sns, &topic).await;
+        assert_eq!(
+            held.get("ArchivePolicy"),
+            None,
+            "case {case:?}: a topic that archives nothing reports no archive policy, got \
+             {held:?}"
+        );
+        assert_eq!(
+            held.get(BEGINNING),
+            None,
+            "case {case:?}: a topic that archives nothing has no window, got {held:?}"
+        );
+    }
 }
 
 /// A `ReplayPolicy` names a window of the TOPIC's message archive, so it is accepted on a
@@ -524,8 +552,8 @@ async fn an_archive_policy_outside_the_retention_range_is_refused_and_changes_no
     // A document stating NO retention period is not a policy that cannot exist: it is the
     // policy a caller writes to stop archiving ("ArchivePolicy – The policy that sets the
     // retention period for messages stored in the message archive", the
-    // `SetTopicAttributesInput$AttributeName` doc), so it is accepted and the topic's
-    // archive is no longer active — there is no window to report.
+    // `SetTopicAttributesInput$AttributeName` doc), so it is accepted and the topic archives
+    // nothing again — it holds no archive policy, and there is no window to report.
     let (status, body) = set_topic_attribute(&sns, &topic, "ArchivePolicy", "{}").await;
     assert_eq!(
         status, 200,
@@ -533,9 +561,9 @@ async fn an_archive_policy_outside_the_retention_range_is_refused_and_changes_no
     );
     let reported = attributes(&sns, &topic).await;
     assert_eq!(
-        reported.get("ArchivePolicy").map(String::as_str),
-        Some("{}"),
-        "the policy the write landed must be the one reported, got {reported:?}"
+        reported.get("ArchivePolicy"),
+        None,
+        "a topic that archives nothing reports no archive policy, got {reported:?}"
     );
     assert_eq!(
         reported.get(BEGINNING),

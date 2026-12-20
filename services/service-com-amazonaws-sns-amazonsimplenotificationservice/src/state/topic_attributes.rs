@@ -360,17 +360,18 @@ pub fn stored_topic_attribute_value(name: &str, value: &str) -> String {
 /// tracing config value: Sampled` through `SetTopicAttributes`; a `MaximumMessageSize` outside
 /// its range and a `DisplayName` past its bound are framed the same way through `CreateTopic`.
 ///
-/// Two refusals take no frame from here, and neither is about the value: an attribute name this
-/// topic's KIND defines nothing for ([`kind_refusal`]) names the member that carried the NAME,
-/// and a value SNS reports as a role it could not use states the attribute and the value it was
-/// given ([`feedback_role_refusal`], shared with the platform-application write path).
+/// Two refusals take their wording from the member rather than from the value: an attribute
+/// name this topic's KIND defines nothing for ([`kind_refusal`]) is worded as a name the
+/// member carried that is no attribute of this topic, and a value SNS reports as a role it
+/// could not use states the attribute and the value it was given
+/// ([`feedback_role_refusal`], shared with the platform-application write path).
 pub fn topic_attribute_refusal(
     name: &str,
     value: &str,
     subject: TopicSubject<'_>,
     member: AttributeMember,
 ) -> Option<TopicAttributeRefusal> {
-    if let Some(message) = kind_refusal(name, subject.is_fifo) {
+    if let Some(message) = kind_refusal(name, subject.is_fifo, member) {
         return Some(TopicAttributeRefusal::InvalidParameter(message));
     }
     if name.ends_with(FEEDBACK_ROLE_ARN_SUFFIX) {
@@ -544,19 +545,27 @@ fn value_refusal(
 /// the topic is of the other kind, or `None` when the attribute applies to this topic.
 ///
 /// An attribute the topic's kind gives no meaning to is not an attribute of THAT topic at
-/// all, so SNS refuses it the way it refuses a name it defines for nothing: with the bare
-/// refusal of the member the name arrived in. Recorded evidence: `FifoThroughputScope` on
-/// a standard topic answers `400 InvalidParameter` with exactly
-/// [`super::INVALID_ATTRIBUTE_NAME_REFUSAL`].
-fn kind_refusal(name: &str, is_fifo: bool) -> Option<String> {
+/// all, so SNS refuses it the way it refuses a name it defines for nothing — which is
+/// worded by the MEMBER the name arrived in, the one thing a caller has to go back to: a
+/// write given the attribute BY NAME is refused with the bare sentence naming that member
+/// ([`super::INVALID_ATTRIBUTE_NAME_REFUSAL`]), while one carrying an attribute MAP is told
+/// the member and WHICH key of it was not an attribute of this topic
+/// ([`super::unknown_attribute_refusal`]) — the map holding every attribute the request
+/// sent. Recorded evidence: `FifoThroughputScope` through `SetTopicAttributes` on a standard
+/// topic answers `400 InvalidParameter` with exactly
+/// [`super::INVALID_ATTRIBUTE_NAME_REFUSAL`], where an `ArchivePolicy` in a standard
+/// `CreateTopic`'s `Attributes` map answers `Invalid parameter: Attributes Reason: Unknown
+/// attribute ArchivePolicy`.
+fn kind_refusal(name: &str, is_fifo: bool, member: AttributeMember) -> Option<String> {
     let scoped = if is_fifo {
         STANDARD_ONLY_ATTRIBUTES
     } else {
         FIFO_ONLY_ATTRIBUTES
     };
-    scoped
-        .contains(&name)
-        .then(|| super::INVALID_ATTRIBUTE_NAME_REFUSAL.to_string())
+    scoped.contains(&name).then(|| match member {
+        AttributeMember::Map => super::unknown_attribute_refusal(super::ATTRIBUTES_MEMBER, name),
+        AttributeMember::Named => super::INVALID_ATTRIBUTE_NAME_REFUSAL.to_string(),
+    })
 }
 
 /// The message a `MaximumMessageSize` is refused with, or `None` when the topic may take

@@ -356,19 +356,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // Exactly one destination: "If you don't specify a value for the TopicArn
         // parameter, you must specify a value for the PhoneNumber or TargetArn
-        // parameters" (`PublishInput$TopicArn` doc).
+        // parameters" (`PublishInput$TopicArn` doc). The members are read in the order
+        // the input shape declares them, which is the order a refusal names the two a
+        // request carried in — and only the first two are needed, so the walk keeps those
+        // and allocates nothing.
         let destinations = [
-            input.topic_arn.as_deref(),
-            input.target_arn.as_deref(),
-            input.phone_number.as_deref(),
+            ("TopicArn", input.topic_arn.is_some()),
+            ("TargetArn", input.target_arn.is_some()),
+            ("PhoneNumber", input.phone_number.is_some()),
         ];
-        match destinations.iter().flatten().count() {
-            1 => {}
-            0 => return Err(invalid_parameter(state::NO_DESTINATION_REFUSAL.to_string())),
-            _ => {
-                return Err(invalid_parameter(
-                    state::DESTINATIONS_NOT_EXCLUSIVE_REFUSAL.to_string(),
-                ))
+        let mut named = destinations
+            .iter()
+            .filter(|(_, carried)| *carried)
+            .map(|(member, _)| *member);
+        match (named.next(), named.next()) {
+            (Some(_), None) => {}
+            (None, _) => return Err(invalid_parameter(state::NO_DESTINATION_REFUSAL.to_string())),
+            (Some(first), Some(second)) => {
+                return Err(invalid_parameter(state::destinations_not_exclusive_refusal(
+                    first, second,
+                )))
             }
         }
 

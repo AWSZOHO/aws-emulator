@@ -7,17 +7,20 @@
 //! The RULE asserted here: a delivery policy is schema-validated when it is written, so
 //! every member of its retry policy is held to the domain SNS publishes for that member —
 //! a numeric member to its published bounds, and the backoff function to the published
-//! set of curve names — and a value outside that domain is refused `InvalidParameter`
+//! set of curve names, matched without regard to case — and a value outside that domain is
+//! refused `InvalidParameter`
 //! (HTTP 400) with a sentence naming the attribute, the member by the path the document
-//! writes it at, and the domain it left, while the value the record already held is still
+//! writes it at, and either the bound the value crossed or the value that names no
+//! published curve, while the value the record already held is still
 //! the one it reports. A value INSIDE the domain (at either published bound, or any
-//! published curve name) is accepted and reads back.
+//! published curve name, in its own case or another) is accepted, and a curve is reported in
+//! the published spelling of the curve it names.
 //!
 //! The rows differ along what the rule generalises over: which retry member carries the
 //! value, whether its domain is a numeric range or a closed set of names, which direction
 //! of its bound the value crosses (each published bound, and one past it) or how a name
-//! misses the vocabulary (an unpublished curve, a published one in another case, an empty
-//! name, a truncated one), which DOCUMENT carries the retry policy — a subscription's own
+//! misses the vocabulary (an unpublished curve, a truncation of a published one, an empty
+//! name), which DOCUMENT carries the retry policy — a subscription's own
 //! `healthyRetryPolicy` and a topic's `http.defaultHealthyRetryPolicy` — and which
 //! operation carried the write (`Subscribe`, `SetSubscriptionAttributes`, `CreateTopic`,
 //! `SetTopicAttributes`).
@@ -508,11 +511,26 @@ async fn a_member_with_no_published_bound_is_accepted() {
 /// the one curve a recorded call used.
 const BACKOFF_FUNCTIONS: &[&str] = &["arithmetic", "exponential", "geometric", "linear"];
 
+/// Published curve names written in another CASE, which the service takes as the curves they
+/// name: the vocabulary is matched without regard to case, and a document reports the curve in
+/// the published spelling rather than the one the caller wrote.
+const PUBLISHED_IN_ANOTHER_CASE: &[&str] = &["Exponential", "EXPONENTIAL", "LiNeAr"];
+
+/// The spelling the service reports the curve `function` names by: the entry of
+/// [`BACKOFF_FUNCTIONS`] it names, read out of the published table rather than derived from
+/// the value, so a change of the published spelling is caught here instead of mirrored.
+fn published_spelling(function: &str) -> String {
+    BACKOFF_FUNCTIONS
+        .iter()
+        .find(|curve| curve.eq_ignore_ascii_case(function))
+        .unwrap_or_else(|| panic!("{function:?} is not one of the published curves"))
+        .to_string()
+}
+
 /// Names that are NOT in that vocabulary, each missing it a different way: a curve SNS
-/// publishes no name for, a published name in another case, a truncation of one, and no
+/// publishes no name for, another of the same, a truncation of a published one, and no
 /// name at all.
-const UNPUBLISHED_BACKOFF_FUNCTIONS: &[&str] =
-    &["quadratic", "cubic", "Exponential", "EXPONENTIAL", "expo", ""];
+const UNPUBLISHED_BACKOFF_FUNCTIONS: &[&str] = &["quadratic", "cubic", "expo", ""];
 
 /// The curve the control document every refusal below is measured against names.
 const CONTROL_BACKOFF_FUNCTION: &str = "exponential";
@@ -543,12 +561,12 @@ fn subscription_backoff_document(function: &str) -> String {
 }
 
 /// The clause a curve outside the published vocabulary is refused with: the member by the
-/// path the document writes it at, and the whole vocabulary, so the caller is told which
-/// value to change and what it may change it to.
-fn vocabulary_refusal(path: &str) -> String {
+/// path the document writes it at, and the value the request carried, each in brackets, so
+/// the caller is told which member the service read and what it read there.
+fn vocabulary_refusal(path: &str, function: &str) -> String {
     format!(
-        "{path}.backoffFunction must be one of {}",
-        BACKOFF_FUNCTIONS.join(", ")
+        "Invalid JSON member value [{path}.backoffFunction]: the value [{function}] is not \
+         a valid backoff function"
     )
 }
 
@@ -592,9 +610,8 @@ fn assert_vocabulary_refusal(
 async fn a_topics_backoff_function_must_be_one_of_the_published_curves() {
     let sns = Sns::new();
     let topic = sns.topic("topic-backoff-vocabulary").await;
-    let clause = vocabulary_refusal(TOPIC_PATH);
 
-    for function in BACKOFF_FUNCTIONS {
+    for function in BACKOFF_FUNCTIONS.iter().chain(PUBLISHED_IN_ANOTHER_CASE) {
         let case = format!("the published curve {function:?} on a topic");
         let document = topic_backoff_document(function);
         let (status, code, message) = set_topic(&sns, &topic, ATTRIBUTE, &document).await;
@@ -613,9 +630,9 @@ async fn a_topics_backoff_function_must_be_one_of_the_published_curves() {
             .and_then(|policy| string_at(policy, EFFECTIVE_BACKOFF_POINTER));
         assert_eq!(
             reported.as_deref(),
-            Some(*function),
-            "case {case:?}: the accepted curve must reach the effective policy, got \
-             {reported:?}"
+            Some(published_spelling(function).as_str()),
+            "case {case:?}: the accepted curve must reach the effective policy in the \
+             service's own spelling, got {reported:?}"
         );
     }
 
@@ -630,6 +647,7 @@ async fn a_topics_backoff_function_must_be_one_of_the_published_curves() {
     for (index, function) in UNPUBLISHED_BACKOFF_FUNCTIONS.iter().enumerate() {
         let case = format!("the unpublished curve {function:?} on a topic");
         let document = topic_backoff_document(function);
+        let clause = vocabulary_refusal(TOPIC_PATH, function);
         assert_vocabulary_refusal(
             &case,
             set_topic(&sns, &topic, ATTRIBUTE, &document).await,
@@ -696,10 +714,9 @@ async fn a_subscriptions_backoff_function_must_be_one_of_the_published_curves() 
     let topic = sns.topic("subscription-backoff-vocabulary").await;
     let endpoint = "arn:aws:sqs:us-east-1:000000000000:subscription-backoff-vocabulary";
     let arn = subscribe(&sns, "a backoff curve", &topic, endpoint).await;
-    let clause = vocabulary_refusal(SUBSCRIPTION_PATH);
     let stored_pointer = format!("/{SUBSCRIPTION_PATH}/backoffFunction");
 
-    for function in BACKOFF_FUNCTIONS {
+    for function in BACKOFF_FUNCTIONS.iter().chain(PUBLISHED_IN_ANOTHER_CASE) {
         let case = format!("the published curve {function:?} on a subscription");
         let document = subscription_backoff_document(function);
         let (status, code, message) = set_subscription(&sns, &arn, ATTRIBUTE, &document).await;
@@ -715,8 +732,9 @@ async fn a_subscriptions_backoff_function_must_be_one_of_the_published_curves() 
         let reported = string_at(&stored, &stored_pointer);
         assert_eq!(
             reported.as_deref(),
-            Some(*function),
-            "case {case:?}: the accepted curve must read back, got {stored}"
+            Some(published_spelling(function).as_str()),
+            "case {case:?}: the accepted curve must read back in the service's own spelling, \
+             got {stored}"
         );
     }
 
@@ -730,6 +748,7 @@ async fn a_subscriptions_backoff_function_must_be_one_of_the_published_curves() 
     for (index, function) in UNPUBLISHED_BACKOFF_FUNCTIONS.iter().enumerate() {
         let case = format!("the unpublished curve {function:?} on a subscription");
         let document = subscription_backoff_document(function);
+        let clause = vocabulary_refusal(SUBSCRIPTION_PATH, function);
         assert_vocabulary_refusal(
             &case,
             set_subscription(&sns, &arn, ATTRIBUTE, &document).await,

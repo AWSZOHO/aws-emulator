@@ -491,16 +491,18 @@ async fn a_key_the_call_carries_no_value_for_is_decided_as_absent() {
 }
 
 #[tokio::test]
-async fn an_explicit_deny_of_every_principal_refuses_the_accounts_own_credential() {
+async fn an_explicit_deny_binds_the_accounts_own_credential() {
     let emulator = emulator();
     let account = engine::emulator_account_id().to_string();
     let account_root = json!({"AWS": format!("arn:aws:iam::{account}:root")});
+    let other_account = json!({"AWS": format!("arn:aws:iam::{ANOTHER_ACCOUNT}:root")});
     let everyone = json!("*");
 
     // The account's own published credential holds no identity-based policy and needs no
-    // grant, so the only statement that refuses it is an explicit `Deny` naming EVERY
-    // principal — a statement about every caller there is, which an identity of this account
-    // is not. Each row is that statement, the call it is weighed against, and the answer.
+    // grant, but it is a principal of this account like any other: an explicit `Deny` binds
+    // it wherever the statement NAMES it — every principal, or the account whose principals
+    // it is one of — while a `Deny` about another account's principals is not about it. Each
+    // row is that statement, the call it is weighed against, and the answer.
     //
     // (case, the deny's principal, its condition, the operation, its parameters, the answer)
     type Call<'a> = (&'a str, Vec<(&'a str, &'a str)>);
@@ -524,6 +526,13 @@ async fn an_explicit_deny_of_every_principal_refuses_the_accounts_own_credential
         (
             "a deny naming the account's own identities",
             account_root.clone(),
+            None,
+            &publish,
+            Expected::Refused,
+        ),
+        (
+            "a deny naming another account's identities",
+            other_account.clone(),
             None,
             &publish,
             Expected::Served,

@@ -36,19 +36,29 @@ pub const TAG_QUOTA_EXCEEDED_REFUSAL: &str =
 ///    name (a platform endpoint's `endpoint/GCM/app/…`, a subscription's
 ///    `<topic>:<uuid>`), names nothing a tag operation could ever act on.
 ///
-/// Neither clause reproduces the value the caller sent: both name the member and the
-/// constraint it failed, as every other refusal of this service does.
+/// The second clause states the WHOLE sentence SNS words for that condition
+/// ([`ARN_NOT_TAGGABLE_REFUSAL`]): it is about the resource the ARN names rather than
+/// about one request member, so it names neither the member nor the value. Neither clause
+/// reproduces the value the caller sent.
 pub fn tagged_topic_arn_refusal(member: &str, value: &str, region: &str) -> Option<String> {
     if let Some(message) = regional_arn_refusal(member, value, region) {
         return Some(message);
     }
-    topic_name_from_arn(value).is_none().then(|| {
-        format!(
-            "Invalid parameter: {member} Reason: An SNS tag is held by a topic, so the \
-             ARN must name an Amazon SNS topic"
-        )
-    })
+    topic_name_from_arn(value)
+        .is_none()
+        .then(|| ARN_NOT_TAGGABLE_REFUSAL.to_string())
 }
+
+/// The sentence SNS refuses a tag operation whose `ResourceArn` names something other than
+/// a topic with.
+///
+/// Fixed text in full: SNS holds tags on topics alone, so the condition is that the ARN
+/// names a resource its tagging operations do not support, and the sentence carries neither
+/// the member the ARN arrived in nor the ARN itself. Shared by every operation that reads or
+/// writes a resource's tags, so the sentence does not depend on which of them carried the
+/// ARN.
+pub const ARN_NOT_TAGGABLE_REFUSAL: &str =
+    "Invalid parameter: The given ARN is not supported by tagging operations";
 
 /// The refusal a topic's tag map is held to: `None` when `tags` is a map the topic may
 /// hold, a message when it is not.

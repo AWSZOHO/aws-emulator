@@ -213,9 +213,9 @@ async fn a_topic_attribute_is_refused_outside_the_domain_its_documentation_state
             "DeliveryPolicy",
             r#"{"http":{"defaultHealthyRetryPolicy":{"backoffFunction":"quadratic"}}}"#,
             Some(
-                "Invalid parameter: DeliveryPolicy: \
-                 http.defaultHealthyRetryPolicy.backoffFunction must be one of \
-                 arithmetic, exponential, geometric, linear",
+                "Invalid parameter: DeliveryPolicy: Invalid JSON member value \
+                 [http.defaultHealthyRetryPolicy.backoffFunction]: the value [quadratic] \
+                 is not a valid backoff function",
             ),
         ),
         (

@@ -1249,13 +1249,30 @@ pub struct ConfiguredRequestPolicy {
 }
 
 impl ConfiguredRetryPolicy {
+    /// Rewrite the backoff curve this policy names into the published spelling of that curve
+    /// ([`published_backoff_function`]), leaving a policy that names none — and one whose
+    /// name is no published curve, which the write path refuses — as it stands.
+    ///
+    /// Applied wherever a caller's retry policy becomes a document the service REPORTS, so
+    /// both documents a retry policy appears in carry the service's own spelling.
+    pub fn normalize_backoff_function(&mut self) {
+        if let Some(published) = self
+            .backoff_function
+            .as_deref()
+            .and_then(published_backoff_function)
+        {
+            self.backoff_function = Some(published.to_string());
+        }
+    }
+
     /// Overlay the retry members the caller set onto `held`, member by member: a member
     /// the caller left out keeps the value `held` already carries.
     ///
     /// ONE overlay for every document a retry policy appears in — a topic's
     /// `http.defaultHealthyRetryPolicy` and a subscription's own `healthyRetryPolicy` —
     /// so the two cannot drift.
-    pub fn overlay(self, held: &mut HealthyRetryPolicy) {
+    pub fn overlay(mut self, held: &mut HealthyRetryPolicy) {
+        self.normalize_backoff_function();
         if let Some(value) = self.min_delay_target {
             held.min_delay_target = value;
         }
@@ -1316,18 +1333,35 @@ pub const MAX_DELAY_SECONDS: i64 = 3_600;
 pub const MAX_RETRIES: i64 = 100;
 pub const BACKOFF_FUNCTIONS: &[&str] = &["arithmetic", "exponential", "geometric", "linear"];
 
+/// The published curve `function` names, spelled as the SERVICE spells it, or `None` for a
+/// value that names no published curve.
+///
+/// The vocabulary is matched without regard to CASE, and a record then carries the published
+/// spelling rather than the caller's. Recorded evidence: a subscription written a
+/// `healthyRetryPolicy` whose `backoffFunction` is `Exponential` is ACCEPTED and reads the
+/// attribute back carrying `exponential`, the lower case the delivery-policy table publishes
+/// the curve in. ONE reading of the vocabulary, so the write that REFUSES a name outside it
+/// ([`retry_policy_bounds`]) and the document that REPORTS one inside it cannot disagree about
+/// which names are curves.
+#[must_use]
+pub fn published_backoff_function(function: &str) -> Option<&'static str> {
+    BACKOFF_FUNCTIONS
+        .iter()
+        .copied()
+        .find(|curve| curve.eq_ignore_ascii_case(function))
+}
+
 impl ConfiguredRetryPolicy {
     /// Why the retry policy's members constrain EACH OTHER in a way this one breaks, or
     /// `None` when they hold together.
     ///
     /// A member's own documented bounds are judged in
     /// [`retry_policy_bounds`] — one catalog of bounds for both documents a retry policy
-    /// is written in — and what is left here is what no single member decides: a minimum
-    /// delay longer than the maximum names no delay at all, the three retry phases are
-    /// PART of the retry count so together they cannot come to more than it, and the
-    /// backoff curve is one of the published functions. `path` is the document's own path
-    /// to the retry policy, which the reason names so a caller can find the member to
-    /// fix.
+    /// is written in, the backoff curve's own vocabulary included — and what is left here
+    /// is what no single member decides: a minimum delay longer than the maximum names no
+    /// delay at all, and the three retry phases are PART of the retry count so together
+    /// they cannot come to more than it. `path` is the document's own path to the retry
+    /// policy, which the reason names so a caller can find the member to fix.
     pub fn bounds_reason(&self, path: &str) -> Option<String> {
         if let (Some(min), Some(max)) = (self.min_delay_target, self.max_delay_target) {
             if min > max {
@@ -1355,15 +1389,7 @@ impl ConfiguredRetryPolicy {
                 ));
             }
         }
-        self.backoff_function
-            .as_deref()
-            .filter(|function| !BACKOFF_FUNCTIONS.contains(function))
-            .map(|_| {
-                format!(
-                    "{path}backoffFunction must be one of {}",
-                    BACKOFF_FUNCTIONS.join(", ")
-                )
-            })
+        None
     }
 }
 
@@ -2175,12 +2201,43 @@ pub fn names_a_resource(name: &str) -> bool {
 /// ([`missing_required_value_refusal`]) rather than read as an instruction to remove the
 /// policy — two different intents a caller would otherwise have no way to tell apart.
 ///
+/// An [`ARCHIVE_POLICY_ATTRIBUTE`] that states no retention period removes it as well
+/// ([`archive_policy_stops_archiving`]), which is why the archive arm is weighed BESIDE the
+/// empty-value arm rather than after it: a document stating members this service gives the
+/// archive no meaning for still states no retention period, so it stops the archiving, and
+/// the required-member guard is read for it exactly as for every other policy attribute.
+///
 /// Shared by every operation that writes an attribute of either record kind, so a value
 /// is removed the same way whichever call carried the write.
 pub fn clears_attribute(name: &str, value: &str) -> bool {
-    value.is_empty()
+    let asks_for_no_policy = value.is_empty()
+        || (name == ARCHIVE_POLICY_ATTRIBUTE && archive_policy_stops_archiving(value));
+    asks_for_no_policy
         && (POLICY_DOCUMENT_ATTRIBUTES.contains(&name) || names_a_resource(name))
         && !POLICY_ATTRIBUTES_WITH_A_REQUIRED_MEMBER.contains(&name)
+}
+
+/// Whether the archive policy `value` turns a topic's message archive OFF rather than
+/// configuring one.
+///
+/// "ArchivePolicy – The policy that sets the retention period for messages stored in the
+/// message archive of an Amazon SNS FIFO topic"
+/// (`GetTopicAttributesResponse$Attributes` doc): the retention period IS the policy, so a
+/// document that STATES none — the empty document a caller writes to stop archiving, and the
+/// empty value every other policy-valued attribute is removed by — asks for a topic that
+/// keeps no message. Such a topic archives nothing, so it holds no archive policy and
+/// reports neither it nor the replayable window computed from it.
+///
+/// A document that STATES the retention period is not this condition whatever the period is:
+/// one SNS can use configures the archive, and one it cannot is refused
+/// ([`topic_attributes::topic_attribute_refusal`]) with the topic keeping what it held — so
+/// the member's presence is what this reads, never its value.
+pub fn archive_policy_stops_archiving(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    json_object(value)
+        .is_some_and(|members| !members.contains_key(MESSAGE_RETENTION_PERIOD_MEMBER))
 }
 
 /// The policy-valued attributes whose document AWS requires a member of, so that a value
@@ -2861,9 +2918,19 @@ pub const NO_DESTINATION_REFUSAL: &str =
 
 /// The sentence SNS refuses a publish that names MORE than one destination with: a
 /// message goes to one destination, so the destination members cannot be combined.
-pub const DESTINATIONS_NOT_EXCLUSIVE_REFUSAL: &str =
-    "Invalid parameter: TopicArn Reason: Both TopicArn and TargetArn specified. Use \
-     only one or the other.";
+///
+/// The two members the sentence names are the ones the REQUEST carried: the refusal points
+/// the caller at the parameters it actually sent, so a publish carrying `TopicArn` beside a
+/// `PhoneNumber` names that phone number and not the target it never sent. `first` and
+/// `second` are the conflicting members in the order `PublishInput` declares its three
+/// alternative destinations (`TopicArn`, `TargetArn`, `PhoneNumber`), which is the order a
+/// reader of the refusal can predict.
+pub fn destinations_not_exclusive_refusal(first: &str, second: &str) -> String {
+    format!(
+        "Invalid parameter: {first} Reason: Both {first} and {second} specified. Use \
+         only one or the other."
+    )
+}
 
 /// The sentence SNS refuses a publish with no message body with.
 ///

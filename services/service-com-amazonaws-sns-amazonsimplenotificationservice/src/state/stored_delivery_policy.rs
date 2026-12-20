@@ -53,9 +53,17 @@ pub struct StoredSubscriptionDeliveryPolicy {
 impl StoredSubscriptionDeliveryPolicy {
     /// The document `configured` is stored as: each section the caller wrote, and `None`
     /// — the JSON `null` — for each one it left out.
+    ///
+    /// The retry section's backoff curve is carried in the SERVICE's spelling of the curve the
+    /// caller named ([`super::ConfiguredRetryPolicy::normalize_backoff_function`]), which is
+    /// what a read of the attribute reports.
     fn of(configured: ConfiguredSubscriptionDeliveryPolicy) -> Self {
+        let mut healthy_retry_policy = configured.healthy_retry_policy;
+        if let Some(retry) = healthy_retry_policy.as_mut() {
+            retry.normalize_backoff_function();
+        }
         Self {
-            healthy_retry_policy: configured.healthy_retry_policy,
+            healthy_retry_policy,
             sickly_retry_policy: configured.sickly_retry_policy,
             throttle_policy: configured.throttle_policy,
             request_policy: configured.request_policy,
@@ -132,6 +140,15 @@ mod tests {
                    "throttlePolicy":null,
                    "requestPolicy":{"headerContentType":"application/json"},
                    "guaranteed":true}"#,
+            ),
+            (
+                "a published curve written in another case",
+                r#"{"healthyRetryPolicy":{"numRetries":4,"backoffFunction":"Exponential"}}"#,
+                r#"{"healthyRetryPolicy":{"minDelayTarget":null,"maxDelayTarget":null,
+                   "numRetries":4,"numMaxDelayRetries":null,"numNoDelayRetries":null,
+                   "numMinDelayRetries":null,"backoffFunction":"exponential"},
+                   "sicklyRetryPolicy":null,"throttlePolicy":null,"requestPolicy":null,
+                   "guaranteed":false}"#,
             ),
             (
                 "a member this service gives no meaning to",
