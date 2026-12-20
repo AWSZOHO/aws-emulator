@@ -63,7 +63,7 @@ pub(crate) const ACCOUNT_ID: &str = "000000000000";
 pub(crate) const ID_SUFFIX_LEN: usize = 12;
 
 /// A minted-SHAPE experiment-template id: the `EXT` prefix plus [`ID_SUFFIX_LEN`]
-/// characters of the upper-case base-36 alphabet `format_id` writes.
+/// characters of the alphanumeric alphabet, in either case, that a drawn id is written in.
 pub(crate) fn template_id_shaped(suffix: &str) -> String {
     format!("EXT{suffix}")
 }
@@ -433,7 +433,7 @@ async fn applied_tags_are_merged_onto_the_resource_its_reader_reports() {
 ///
 /// The last rows are about the resource ID: a tag call accepts only an ARN this service
 /// could have ISSUED, so an id outside the form it mints (the type's `EXT`/`EXP` prefix
-/// plus [`ID_SUFFIX_LEN`] upper-case base-36 characters) names nothing here, exactly as a
+/// plus [`ID_SUFFIX_LEN`] alphanumeric characters) names nothing here, exactly as a
 /// resource type it holds no tags for does.
 pub(crate) fn unaddressable_arns() -> Vec<(&'static str, String)> {
     let digits = "0".repeat(ID_SUFFIX_LEN);
@@ -505,13 +505,6 @@ pub(crate) fn unaddressable_arns() -> Vec<(&'static str, String)> {
             ),
         ),
         (
-            "an id whose suffix is lower case, which the minted alphabet is not",
-            format!(
-                "arn:aws:fis:{FALLBACK_REGION}:{ACCOUNT_ID}:experiment-template/{}",
-                template_id_shaped(&"z".repeat(ID_SUFFIX_LEN))
-            ),
-        ),
-        (
             "an id whose suffix carries a character outside the minted alphabet",
             format!(
                 "arn:aws:fis:{FALLBACK_REGION}:{ACCOUNT_ID}:experiment-template/{}",
@@ -522,7 +515,8 @@ pub(crate) fn unaddressable_arns() -> Vec<(&'static str, String)> {
 }
 
 /// An ARN this service CAN address whose record the store does not hold: an id of the form
-/// it mints that no call ever minted, for each kind of taggable resource.
+/// it mints that no call ever minted, for each kind of taggable resource and in each case
+/// of the alphabet a drawn id is written in.
 pub(crate) fn unminted_arns() -> Vec<(&'static str, String)> {
     vec![
         (
@@ -530,6 +524,15 @@ pub(crate) fn unminted_arns() -> Vec<(&'static str, String)> {
             format!(
                 "arn:aws:fis:{FALLBACK_REGION}:{ACCOUNT_ID}:experiment-template/{}",
                 template_id_shaped(&"Z".repeat(ID_SUFFIX_LEN))
+            ),
+        ),
+        (
+            // Lower case is part of the alphabet a drawn id is written in, so this is a
+            // value this service could have issued rather than one it never could.
+            "a lower-case experiment-template id no call minted",
+            format!(
+                "arn:aws:fis:{FALLBACK_REGION}:{ACCOUNT_ID}:experiment-template/{}",
+                template_id_shaped(&"z".repeat(ID_SUFFIX_LEN))
             ),
         ),
         (

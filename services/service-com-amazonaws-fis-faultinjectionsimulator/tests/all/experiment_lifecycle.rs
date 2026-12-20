@@ -295,18 +295,16 @@ fn assert_subset(case: &str, path: &str, expected: &Value, actual: &Value) {
 }
 
 /// `ExperimentTemplateId` / `ExperimentId` as FIS writes them: the resource's prefix
-/// followed by a short alphanumeric suffix, within the modelled `@length(0..64)` and
-/// `^[\S]+$`. Checked here rather than through the crate's own predicate so a wrong
-/// predicate cannot make this suite pass.
+/// followed by a short run of alphanumeric characters IN EITHER CASE, within the modelled
+/// `@length(0..64)` and `^[\S]+$`. Checked here rather than through the crate's own
+/// predicate so a wrong predicate cannot make this suite pass.
 fn is_fis_id(value: &str, prefix: &str) -> bool {
     let Some(suffix) = value.strip_prefix(prefix) else {
         return false;
     };
     !suffix.is_empty()
         && value.len() <= 64
-        && suffix
-            .chars()
-            .all(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+        && suffix.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 /// The `id` of a created template, with the identity rules asserted.

@@ -26,6 +26,10 @@ tracing = { workspace = true }
 # `iso8601_span`: the one reading of the ISO 8601 duration an `aws:fis:wait` action's
 # `duration` parameter carries.
 service-common = { path = "../common" }
+# `rand`: the generator every identifier this service ASSIGNS is drawn from — the run of
+# alphanumeric characters after an experiment template's `EXT` prefix and an experiment's
+# `EXP` prefix (`state::resource_identifiers`), so an id is opaque rather than counted.
+rand = "0.9"
 # The IAM store StartExperiment resolves an experiment template's `roleArn` against, to
 # check the role's trust policy grants fis.amazonaws.com before an experiment is created.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }

@@ -182,6 +182,9 @@ pub mod reported_time;
 /// What an identifier carried in the request PATH is held to, and what is left to the
 /// lookup that resolves it ([`resource_id_labels`]).
 pub mod resource_id_labels;
+/// How this service DRAWS the identifiers it assigns, and which values it recognises as
+/// ones it could have issued ([`resource_identifiers`]).
+pub mod resource_identifiers;
 pub mod stop_conditions;
 mod catalog;
 mod experiment_reports;
@@ -197,6 +200,7 @@ pub use template_validation::*;
 pub use experiment_reports::*;
 pub use reported_time::*;
 pub use resource_id_labels::*;
+pub use resource_identifiers::*;
 pub use catalog::*;
 
 /// The IAM store this service resolves an execution role against.
@@ -254,9 +258,9 @@ pub const ACTION_RESOURCE: &str = "action";
 /// How many characters follow the prefix in a minted id.
 ///
 /// `ExperimentTemplateId` and `ExperimentId` are modelled `length(0..64)`,
-/// `pattern ^[\S]+$`, which admits any short token; FIS itself writes a short
-/// alphanumeric suffix, and twelve base-36 characters is far more than this emulator can
-/// exhaust.
+/// `pattern ^[\S]+$`, which admits any short token; FIS itself writes a short run of
+/// alphanumeric characters after the prefix, and twelve of them drawn from the alphabet
+/// [`drawn_id`] uses is far more than this emulator can exhaust.
 pub const ID_SUFFIX_LEN: usize = 12;
 
 /// The largest page a paginated FIS list serves, and the page size used when a request
@@ -2509,7 +2513,7 @@ pub enum IdempotentResource {
 /// `accountId`) pair, so the two halves are joined here and split apart by
 /// [`ComAmazonawsFisFaultinjectionsimulatorState::target_account_configuration`]. The
 /// template id comes first because the store only ever holds configurations under ids
-/// this service minted ([`format_id`], which emits no `/`), so the FIRST separator always
+/// this service minted ([`drawn_id`], which emits no `/`), so the FIRST separator always
 /// ends the template id whatever an `accountId` happens to contain.
 pub fn target_account_configuration_name(experiment_template_id: &str, account_id: &str) -> String {
     format!("{experiment_template_id}/{account_id}")
@@ -2547,7 +2551,9 @@ pub enum TokenReplay {
 pub struct ComAmazonawsFisFaultinjectionsimulatorState {
     /// Every experiment template, keyed by its id. A `BTreeMap` is what gives
     /// `ListExperimentTemplates` the stable total order its pagination token indexes
-    /// into; ids are minted fixed-width, so that order is creation order.
+    /// into: an id is DRAWN rather than counted ([`drawn_id`]), so that order is the ids'
+    /// own and carries no creation order, which is all the shared page walk needs — it
+    /// resumes at the first key at or after the token whatever that order happens to be.
     pub experiment_templates: BTreeMap<String, ExperimentTemplateRecord>,
     /// Every experiment, keyed by its id — ordered for the same reason.
     pub experiments: BTreeMap<String, ExperimentRecord>,
@@ -2562,23 +2568,24 @@ pub struct ComAmazonawsFisFaultinjectionsimulatorState {
     /// lever, so there is exactly one to hold and no request can add another — see
     /// [`SafetyLeverRecord`].
     pub safety_lever: SafetyLeverRecord,
-    /// The counter template ids are minted from, so two calls never share an id.
-    pub template_seq: u64,
-    /// The counter experiment ids are minted from.
-    pub experiment_seq: u64,
 }
 
 impl ComAmazonawsFisFaultinjectionsimulatorState {
-    /// A fresh experiment-template id, which no earlier call has used.
+    /// A fresh experiment-template id, which no record this store holds carries.
+    ///
+    /// Drawn ([`drawn_id`]) rather than counted, so the id tells its caller nothing about
+    /// how many templates the account holds or what the next create will answer; the
+    /// collection it is about to key is what keeps two of them apart.
     pub fn mint_template_id(&mut self) -> String {
-        self.template_seq += 1;
-        format_id(TEMPLATE_ID_PREFIX, self.template_seq)
+        drawn_unique_id(TEMPLATE_ID_PREFIX, |id| {
+            self.experiment_templates.contains_key(id)
+        })
     }
 
-    /// A fresh experiment id, which no earlier call has used.
+    /// A fresh experiment id, which no record this store holds carries — drawn exactly as
+    /// [`Self::mint_template_id`] draws a template's, against the experiments.
     pub fn mint_experiment_id(&mut self) -> String {
-        self.experiment_seq += 1;
-        format_id(EXPERIMENT_ID_PREFIX, self.experiment_seq)
+        drawn_unique_id(EXPERIMENT_ID_PREFIX, |id| self.experiments.contains_key(id))
     }
 
     /// The tag map of the resource `resource` names, for a call that REPORTS it
@@ -2883,48 +2890,6 @@ impl ComAmazonawsFisFaultinjectionsimulatorState {
             record.request_stop_for(now, STOPPED_BY_SAFETY_LEVER);
         }
     }
-}
-
-/// `prefix` followed by [`ID_SUFFIX_LEN`] base-36 characters holding `seq`.
-///
-/// Fixed width and upper-case base 36 mean the lexicographic order of two minted ids is
-/// their minting order, which is the order a paginated list walks and resumes in.
-fn format_id(prefix: &str, seq: u64) -> String {
-    const DIGITS: &[u8; 36] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    // The invariant the pagination tokens rest on: a sequence number that needs more
-    // than ID_SUFFIX_LEN digits would wrap, and the lexicographic order of two ids would
-    // stop being their minting order. Unreachable while the store is bounded by
-    // MAX_EXPERIMENT_TEMPLATES / MAX_EXPERIMENTS, so this states the invariant rather
-    // than correcting anything.
-    debug_assert!(
-        seq < 36u64.pow(ID_SUFFIX_LEN as u32),
-        "sequence number {seq} does not fit in {ID_SUFFIX_LEN} base-36 digits"
-    );
-    let mut suffix = [b'0'; ID_SUFFIX_LEN];
-    let mut rest = seq;
-    for slot in suffix.iter_mut().rev() {
-        *slot = DIGITS[usize::try_from(rest % 36).unwrap_or(0)];
-        rest /= 36;
-    }
-    // Every byte came from DIGITS, so the suffix is ASCII.
-    format!("{prefix}{}", String::from_utf8_lossy(&suffix))
-}
-
-/// True when `value` has the shape [`format_id`] mints with `prefix`.
-///
-/// The boundary validator refuses a modelled id member that is empty or carries
-/// whitespace, so this is for a value the model does not constrain beyond that — a
-/// `nextToken`, which a paginated list carries a resource id in, and the resource segment
-/// of a caller-supplied ARN ([`tagged_resource`]), which has to be an id this service
-/// could have issued before there is any record to look for.
-pub fn is_minted_id(value: &str, prefix: &str) -> bool {
-    let Some(suffix) = value.strip_prefix(prefix) else {
-        return false;
-    };
-    suffix.len() == ID_SUFFIX_LEN
-        && suffix
-            .bytes()
-            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
 }
 
 /// The `nextToken` a page of `ListTargetAccountConfigurations` hands back when

@@ -226,13 +226,11 @@ async fn execution_role(router: &MultiServiceRouter, name: &str) -> String {
 }
 
 /// Whether `value` is an experiment-template id of the form FIS mints: `EXT` followed by
-/// [`TEMPLATE_ID_SUFFIX_LEN`] uppercase base-36 characters.
+/// [`TEMPLATE_ID_SUFFIX_LEN`] alphanumeric characters, in either case.
 fn is_experiment_template_id(value: &str) -> bool {
     value.strip_prefix("EXT").is_some_and(|suffix| {
         suffix.len() == TEMPLATE_ID_SUFFIX_LEN
-            && suffix
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
+            && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
     })
 }
 
