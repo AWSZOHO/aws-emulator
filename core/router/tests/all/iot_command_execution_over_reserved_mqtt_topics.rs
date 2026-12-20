@@ -136,6 +136,24 @@ const ROWS: &[Row] = &[
         result: None,
     },
     Row {
+        case: "a device rejecting the command it was handed, with a reason for it",
+        command_id: "mqtt-halt",
+        thing_name: "mqtt-cmd-laser-5",
+        client_id: "mqtt-cmd-device-5",
+        payload: br#"{"action":"halt"}"#,
+        content_type: Some("application/json"),
+        format: "json",
+        subscribes_before_start: true,
+        reports_progress: false,
+        terminal_status: "REJECTED",
+        // A rejection states WHY the device would not take the work up, so the
+        // reason travels with the terminal status rather than only with a
+        // failure — and the acknowledgement of that report is the device's only
+        // sign that the cloud took it.
+        reason: Some(("DEVICE_BUSY", Some("another command is running"))),
+        result: None,
+    },
+    Row {
         case: "a payload created with no content type, succeeding with a result alone",
         command_id: "mqtt-blink",
         thing_name: "mqtt-cmd-laser-4",

@@ -1018,6 +1018,11 @@ impl PlatformBranch {
 /// Short names for the life-cycle states the catalog table below holds, from
 /// [`PLATFORM_BRANCH_LIFECYCLE_STATES`].
 pub(super) const SUPPORTED: &str = BRANCH_LIFECYCLE_SUPPORTED;
+/// See [`SUPPORTED`]: the window between support and retirement — a branch whose
+/// support has ended and whose retirement is announced, which an account can
+/// still launch until that retirement falls due, so it goes on publishing a
+/// solution stack and a platform version.
+pub(super) const DEPRECATED: &str = BRANCH_LIFECYCLE_DEPRECATED;
 /// See [`SUPPORTED`].
 pub(super) const RETIRED: &str = BRANCH_LIFECYCLE_RETIRED;
 
@@ -1059,6 +1064,20 @@ pub(super) const RETIRED: &str = BRANCH_LIFECYCLE_RETIRED;
 /// its second architecture, and its legacy container type (the `Legacy - `
 /// branches), belong to that generation's own band and continue its ordinals.
 ///
+/// A branch runs through the life-cycle states in one direction — released for
+/// preview, supported, deprecated, retired — so the state a branch is published
+/// in says WHERE in that run it stands, and a branch does not reach retirement
+/// without passing through the deprecation window first. That window is what
+/// [`DEPRECATED`] marks: support for the branch has ended and its retirement is
+/// announced, but an account can still launch it, so it goes on publishing a
+/// solution stack ([`SOLUTION_STACKS`]) and a platform version, which is exactly
+/// what a [`RETIRED`] branch no longer does. The catalog therefore publishes the
+/// OLDEST runtime generation each platform still offers a version of —  the one
+/// whose retirement has been announced — as deprecated rather than as supported,
+/// and the generations behind it, which no environment can be launched on any
+/// more, as retired. A platform that offers a single runtime generation has no
+/// branch in that window.
+///
 /// The life-cycle state is held in the documented lower-case spelling, which is
 /// the value set a `LifecycleState` filter draws from; it reaches the wire
 /// capitalized through [`reported_branch_lifecycle_state`]. The tier lists cover
@@ -1090,10 +1109,13 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
         11200,
         BOTH_TIERS,
     ),
+    // The oldest .NET release this platform still publishes a version of: its
+    // support has ended and its retirement is announced, so it is in the
+    // deprecation window and still launchable.
     (
         ".NET Core on Linux",
         ".NET 8 running on 64bit Amazon Linux 2023",
-        SUPPORTED,
+        DEPRECATED,
         11100,
         BOTH_TIERS,
     ),
@@ -1143,17 +1165,19 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
         10100,
         WEB_SERVER_ONLY,
     ),
+    // The oldest Windows Server generation this platform still publishes a
+    // version of — both editions of it — is in the deprecation window.
     (
         ".NET on Windows Server",
         "IIS 10.0 running on 64bit Windows Server 2019",
-        SUPPORTED,
+        DEPRECATED,
         10000,
         WEB_SERVER_ONLY,
     ),
     (
         ".NET on Windows Server",
         "IIS 10.0 running on 64bit Windows Server Core 2019",
-        SUPPORTED,
+        DEPRECATED,
         9900,
         WEB_SERVER_ONLY,
     ),
@@ -1366,10 +1390,12 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
         11100,
         BOTH_TIERS,
     ),
+    // The oldest Corretto distribution this platform still publishes a version
+    // of is in the deprecation window.
     (
         "Java",
         "Corretto 8 running on 64bit Amazon Linux 2023",
-        SUPPORTED,
+        DEPRECATED,
         11000,
         BOTH_TIERS,
     ),
@@ -1445,10 +1471,12 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
         12300,
         BOTH_TIERS,
     ),
+    // The oldest Node.js release this platform still publishes a version of is
+    // in the deprecation window.
     (
         "Node.js",
         "Node.js 22 running on 64bit Amazon Linux 2023",
-        SUPPORTED,
+        DEPRECATED,
         12200,
         BOTH_TIERS,
     ),
@@ -1561,10 +1589,12 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
         12200,
         BOTH_TIERS,
     ),
+    // The oldest PHP release this platform still publishes a version of is in
+    // the deprecation window.
     (
         "PHP",
         "PHP 8.2 running on 64bit Amazon Linux 2023",
-        SUPPORTED,
+        DEPRECATED,
         12100,
         BOTH_TIERS,
     ),
@@ -1774,10 +1804,12 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
         13300,
         BOTH_TIERS,
     ),
+    // The oldest Python release this platform still publishes a version of is
+    // in the deprecation window.
     (
         "Python",
         "Python 3.11 running on 64bit Amazon Linux 2023",
-        SUPPORTED,
+        DEPRECATED,
         13200,
         BOTH_TIERS,
     ),
@@ -1891,10 +1923,12 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
         12300,
         BOTH_TIERS,
     ),
+    // The oldest Ruby release this platform still publishes a version of is in
+    // the deprecation window.
     (
         "Ruby",
         "Ruby 3.3 running on 64bit Amazon Linux 2023",
-        SUPPORTED,
+        DEPRECATED,
         12200,
         BOTH_TIERS,
     ),
@@ -2141,10 +2175,12 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
         12100,
         BOTH_TIERS,
     ),
+    // The oldest servlet-container and JDK pairing this platform still
+    // publishes a version of is in the deprecation window.
     (
         "Tomcat",
         "Tomcat 9 with Corretto 8 running on 64bit Amazon Linux 2023",
-        SUPPORTED,
+        DEPRECATED,
         12000,
         BOTH_TIERS,
     ),
