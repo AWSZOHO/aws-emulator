@@ -12,8 +12,10 @@
 //! lists beside this service's own, and the QUEUE's resource policy, which decides the send
 //! EventBridge makes as its own service principal and is evaluated with the INVOKING RULE as
 //! the request's `aws:SourceArn` and that rule's account as its `aws:SourceAccount`. So a
-//! grant scoped to the rule making the delivery admits that rule's events and a grant scoped
-//! to any other rule or account admits none of them.**
+//! grant whose condition COVERS the rule making the delivery admits that rule's events —
+//! wherever the wildcards of an ARN pattern sit, its partition included, since each of an
+//! ARN's six components is matched on its own — and a grant scoped to any other rule or
+//! account admits none of them.**
 //!
 //! Source for the rule: CodeCommit's EventBridge events are documented behaviour that no
 //! Smithy model expresses, and the two condition keys are the ones a cross-service invocation
@@ -356,6 +358,25 @@ fn account_of(arn: &str) -> String {
     arn.split(':').nth(4).unwrap_or_default().to_string()
 }
 
+/// The segment of `arn` at `position`, counted as an ARN's six colon-delimited components are.
+fn segment_of(arn: &str, position: usize) -> String {
+    arn.split(':').nth(position).unwrap_or_default().to_string()
+}
+
+/// `arn:*:<service>:<region>:<account>:rule/*` — EVERY rule of `account` in the Region the rule
+/// `rule_arn` names, in every partition.
+///
+/// The shape a consumer writing AWS's confused-deputy guidance by hand carries: its wildcards sit
+/// in the PARTITION and in the resource rather than in the resource alone, which an ARN condition
+/// admits wherever they sit — "each of the six colon-delimited components of the ARN is checked
+/// separately and each can include a multi-character match wildcard (*)". Everything but the
+/// wildcards is read off the rule's own ARN, so no spelling here is written by hand.
+fn every_rule_of(rule_arn: &str, account: &str) -> String {
+    let service = segment_of(rule_arn, 2);
+    let region = segment_of(rule_arn, 3);
+    format!("arn:*:{service}:{region}:{account}:rule/*")
+}
+
 /// One row: the grant shape the queue's policy carries, and whether it admits the delivery.
 struct Case {
     /// What the row is called in every assertion of it.
@@ -373,7 +394,8 @@ struct Case {
 async fn a_scoped_queue_policy_admits_the_deliveries_of_the_rule_it_names() {
     // The rows differ along the SHAPE of the grant's condition: none at all, each of the two
     // keys a target invocation publishes under the operator a client writes it with, both keys
-    // at once, and the same keys naming a rule and an account that are not the ones delivering.
+    // at once, the pattern whose wildcards cover the PARTITION as well as the rule name, and
+    // the same keys naming a rule and an account that are not the ones delivering.
     let cases = [
         Case {
             name: "an unscoped grant",
@@ -411,6 +433,22 @@ async fn a_scoped_queue_policy_admits_the_deliveries_of_the_rule_it_names() {
                 }))
             },
             admitted: true,
+        },
+        Case {
+            name: "ArnLike on a partition wildcard over every rule of the invoking account",
+            condition: |rule_arn, account| {
+                Some(json!({ "ArnLike": { "aws:SourceArn": every_rule_of(rule_arn, account) } }))
+            },
+            admitted: true,
+        },
+        Case {
+            name: "ArnLike on a partition wildcard over every rule of another account",
+            condition: |rule_arn, _| {
+                Some(json!({
+                    "ArnLike": { "aws:SourceArn": every_rule_of(rule_arn, ANOTHER_ACCOUNT) },
+                }))
+            },
+            admitted: false,
         },
         Case {
             name: "ArnEquals on another rule",

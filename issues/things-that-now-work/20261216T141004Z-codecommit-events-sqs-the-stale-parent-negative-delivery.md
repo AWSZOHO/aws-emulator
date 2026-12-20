@@ -53,3 +53,41 @@ Note for the fixer: 20261212T025642Z-codecommit-events-sqs-the-stale-parent-comm
    Expected: one 'CodeCommit Repository State Change' event within about a second, detail {event:'referenceCreated', referenceName:'main', referenceFullName:'refs/heads/main', commitId:<returned commitId>}. Record the actual elapsed time — the check derives its later hold window as 3x this latency, so a slow-but-present delivery fails the run just as a missing one does.
 5. PutFile again with parentCommitId=<the first commitId> (now stale): expect HTTP 400, error code ParentCommitIdOutdatedException and AWS's fixed message text; confirm GetBranch still reports the previous tip; confirm GetFile on the refused filePath answers FileDoesNotExistException with 'Could not find path <filePath>'; drain the queue for the hold window and confirm nothing arrives and ApproximateNumberOfMessages* sum to 0.
 6. Retry the identical PutFile with parentCommitId set to the current tip: expect it to commit and to emit exactly one event with detail.event 'referenceUpdated', and GetFile to return the written bytes.
+
+## Resolution
+
+Cause 1 is DECLINED: the delivery leg the issue asked to have established is prompt, and every
+observable the scenario names is served by this checkout. The step-3-to-6 sequence above was
+driven by hand against the binary a client STARTS, with the recorded wiring — the rule pattern on
+`source`/`detail-type`/the repository ARN, and the queue grant for `events.amazonaws.com`
+conditioned `ArnLike` on `arn:*:events:<region>:<account>:rule/*`:
+
+- the branch-creating write's envelope was on the queue 21 ms after `PutFile` answered
+  (14-21 ms over the writes of three runs), carrying `referenceCreated`, the bare `referenceName`
+  and the full `referenceFullName` as distinct members, the repository ARN as the single
+  `resources` entry and the commit id the write's own answer reported;
+- the fast-forward write's envelope arrived the same way with `referenceUpdated`;
+- the write naming the parent the branch had moved past answered HTTP 400
+  `ParentCommitIdOutdatedException` with AWS's fixed sentence group verbatim, `GetBranch` still
+  reported the previous tip, and `GetFile` on the path only that commit would have added answered
+  `FileDoesNotExistException` with `Could not find path <filePath>`;
+- a 15-second quiet hold over the queue handed over nothing, and
+  `ApproximateNumberOfMessages`/`NotVisible`/`Delayed` all read `0`;
+- the identical write against the current tip committed and published exactly one further
+  `referenceUpdated` envelope.
+
+The whole sequence took 25.6 s of wall clock, 25.0 s of which was spent inside the scenario's own
+`ReceiveMessage` waits: a quiet hold of 15 s is three 5-second long polls, and a 6-second drain
+built from 5-second long polls is two of them (10 s). Honouring `WaitTimeSeconds` is the modelled
+behaviour ("the duration (in seconds) for which the call waits for a message to arrive in the queue
+before returning. If a message is available, the call returns sooner than WaitTimeSeconds"), so the
+only emulator-side lever on the remaining cutoff — returning from those waits early — is a fidelity
+regression rather than a fix. The 60 s cutoff is the replay harness's cap, not an answer this
+emulator gave.
+
+What this change adds is the one face of the recorded consumer wiring nothing pinned: the grant
+whose ARN pattern wildcards the PARTITION as well as the rule name.
+`core/router/tests/all/codecommit_event_delivery_under_a_scoped_queue_policy.rs` now carries it as
+two further rows of its grant-shape table — `arn:*:<service>:<region>:<account>:rule/*` built from
+the invoking rule's own ARN, which must deliver, and the same pattern naming another account, which
+must deliver nothing.
