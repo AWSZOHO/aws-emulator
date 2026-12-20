@@ -87,6 +87,57 @@ pub fn appliance_not_found(appliance_arn: &str) -> ResourceNotFoundException {
 /// `ApplianceArn` carries (`appliance`), capitalised as the word a message opens with.
 pub const APPLIANCE_RESOURCE_LABEL: &str = "Appliance";
 
+/// The `ResourceNotFoundException` an operation addressed by a `TaggableResourceArn` answers
+/// when this emulator holds no such resource in the Region the request was signed for.
+///
+/// Worded by [`resource_not_found`], like every other unresolvable resource of this service:
+/// the resource the ARN names, the words `not found` and the bare IDENTIFIER the ARN ends
+/// with, never the whole ARN. An `ApplianceArn` is refused by exactly the text
+/// [`appliance_not_found`] gives it, so one resource has one refusal however it was
+/// addressed.
+#[must_use]
+pub fn taggable_resource_not_found(resource_arn: &str) -> ResourceNotFoundException {
+    let resource_type = ::service_common::arn::resource_type(resource_arn);
+    let label = resource_type
+        .and_then(taggable_resource_label)
+        .unwrap_or(UNNAMED_RESOURCE_LABEL);
+    let identifier = resource_type
+        .and_then(|named| ::service_common::arn::resource_id_of_type(resource_arn, named))
+        .unwrap_or(resource_arn);
+    resource_not_found(label, identifier)
+}
+
+/// How this service's refusals NAME each resource a `TaggableResourceArn` may address: the
+/// resource type the ARN carries, as each taggable ARN shape's own pattern publishes it
+/// (`appliance`, `appliance-node`, `resource-provider`, `resource-target`), paired with the
+/// words the model documents that resource by (`GetNodeInput$NodeArn`: "the appliance node";
+/// `GetResourceProviderInput$Arn`: "the resource provider"; `GetResourceTargetInput$Arn`:
+/// "the resource target"), capitalised as the word a message opens with.
+const TAGGABLE_RESOURCE_LABELS: &[(&str, &str)] = &[
+    (
+        crate::state::APPLIANCE_RESOURCE_TYPE,
+        APPLIANCE_RESOURCE_LABEL,
+    ),
+    ("appliance-node", "Appliance node"),
+    ("resource-provider", "Resource provider"),
+    ("resource-target", "Resource target"),
+];
+
+/// How a refusal names a resource whose ARN carries a type none of this service's resources
+/// is addressed by — the taggable ARN pattern admits any type token — so the message still
+/// says what was not found without claiming the value named one of them.
+const UNNAMED_RESOURCE_LABEL: &str = "Resource";
+
+/// The words [`TAGGABLE_RESOURCE_LABELS`] pairs with `resource_type`, and `None` for a type
+/// it does not name.
+#[must_use]
+fn taggable_resource_label(resource_type: &str) -> Option<&'static str> {
+    TAGGABLE_RESOURCE_LABELS
+        .iter()
+        .find(|(named, _)| *named == resource_type)
+        .map(|(_, label)| *label)
+}
+
 /// The `ConflictException` an operation answers when the appliance it names cannot serve
 /// the request in the management status it stands in.
 ///

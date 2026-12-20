@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTags
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTags`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTags::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the tags held on the resource the request's `ResourceArn` names, read out of the
+//! stored record (`ComAmazonawsBackupexternalBackupexternalState::resource_tags`), so what
+//! this answers cannot disagree with the tags the resource's own read reports. An ARN this
+//! emulator holds no resource for is REFUSED (404 `ResourceNotFoundException`), never
+//! answered with an empty set of tags.
 //!
 //! ## Shape of an operation
 //!
@@ -75,9 +72,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupexternal-backupex
 // here — hence the `ListTagsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.backupexternal#ListTags")]
+// `ResourceNotFoundException` and `InternalServerException` are widened in through
+// `extra_errors`: this MODEL declares the service's common errors on the SERVICE shape
+// rather than on each operation, so an operation reaches the ones it answers that way (the
+// shapes live in `types/shared_types.rs`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.backupexternal#ListTags",
+    extra_errors = ["ResourceNotFoundException", "InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum ListTagsErrorModeled {
+    ResourceNotFoundException(ResourceNotFoundException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -131,18 +137,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTags` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTagsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTags"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListTagsError::from(ListTagsErrorModeled::InternalServerException(
+                store_unavailable(),
+            ))
+        })?;
+        // The resource belongs to the Region its own ARN names, which is the Region a
+        // request has to be signed for to reach it.
+        let region = crate::state::request_region(ctx.parts());
+
+        let store = state.lock();
+        // A pure READ: a resource's tags are what its create and the tagging operations
+        // last set, and nothing the clock owes a resource changes them, so this operation
+        // writes nothing at all.
+        let Some(tags) = store.resource_tags(&region, &input.resource_arn) else {
+            return Err(ListTagsErrorModeled::ResourceNotFoundException(
+                taggable_resource_not_found(&input.resource_arn),
+            )
+            .into());
+        };
+        Ok(ListTagsOutput {
+            tags: tags
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        })
     }
 }

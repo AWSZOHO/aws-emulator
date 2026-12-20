@@ -720,6 +720,20 @@ impl ComAmazonawsBackupexternalBackupexternalState {
         self.appliances.get(arn)
     }
 
+    /// The tags held on the taggable resource `arn` names in `region`, or `None` when this
+    /// emulator holds no such resource there.
+    ///
+    /// The one read behind every operation addressed by a `TaggableResourceArn`, so a
+    /// listing of a resource's tags cannot disagree with the tags the resource's own read
+    /// reports. The APPLIANCE is the only resource this emulator holds — the operations that
+    /// mint a node, a resource provider or a resource target are not implemented yet — so an
+    /// ARN of any other taggable resource resolves to nothing rather than to an empty set of
+    /// tags.
+    #[must_use]
+    pub fn resource_tags(&self, region: &str, arn: &str) -> Option<&BTreeMap<String, String>> {
+        Some(&self.appliance(region, arn)?.tags)
+    }
+
     /// The appliance `arn` names in `region`, with every transition the clock owes it
     /// already materialised, or `None` when this emulator holds no such appliance there.
     pub fn appliance_mut(&mut self, region: &str, arn: &str) -> Option<&mut Appliance> {
