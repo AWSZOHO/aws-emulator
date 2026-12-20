@@ -1488,9 +1488,11 @@ async fn a_checkpoint_of_an_execution_nothing_started_is_refused() {
         "expected {INVALID_PARAMETER_VALUE}, got {}",
         refused.error_code()
     );
-    assert!(
-        message(&refused).contains(&unheld),
-        "expected the refusal to name the execution asked about, got {:?}",
+    assert_eq!(
+        message(&refused),
+        "Durable Execution does not exist",
+        "expected the durable surface's own sentence for an absent execution, which carries \
+         nothing of the request, got {:?}",
         message(&refused)
     );
 }

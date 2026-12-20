@@ -191,14 +191,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // several asks for a selection this filter does not express, and it is refused
         // before anything is looked up rather than answered with a listing no filter of it
         // produced. The member's own `@length` admits ten elements, so no walk ahead of this
-        // handler judges the cap the service holds the filter to: the clause is worded here,
-        // through the tree's own renderings, so it reads exactly like the clause that walk
-        // would have stated ([`MAX_STATUS_FILTERS`]).
+        // handler judges the cap the service holds the filter to ([`MAX_STATUS_FILTERS`]): the
+        // refusal is the SERVICE's own parameter violation, worded as AWS words it
+        // ([`TOO_MANY_STATUSES_MESSAGE`]).
         if let Some(statuses) = input.statuses.as_deref() {
             if statuses.len() > MAX_STATUS_FILTERS {
-                return Err(crate::scaffolded::Scaffolded::validation(
-                    too_many_statuses(statuses),
-                ));
+                return Err(invalid_parameter(TOO_MANY_STATUSES_MESSAGE.to_string()));
             }
         }
 
@@ -385,37 +383,21 @@ const MAX_PAGE_SIZE: usize = 1_000;
 ///
 /// So this is the bound the SERVICE holds the filter to, which is the one a caller is refused
 /// against — not a second reading of the member's own `@length`, which the walk ahead of this
-/// handler already applies at ten. The clause below therefore states THIS bound, because it is
-/// the one that refused the request; the recorded answer discloses the status and the class but
-/// not its sentence, so the wording is the framework's own for the bound that was broken.
+/// handler already applies at ten.
 const MAX_STATUS_FILTERS: usize = 1;
 
-/// The whole refusal a `Statuses` filter naming more statuses than it selects on earns: the
-/// boundary's own counted envelope over the clause for that bound, stated at the member the
-/// filter is submitted under and quoting the list the request carried.
+/// The WHOLE sentence a `Statuses` filter naming more statuses than it selects on is refused
+/// with: fixed text stating what the filter can express, carrying nothing of the request —
+/// neither the statuses the caller named nor the member they were submitted under.
 ///
-/// Every piece of the sentence is the tree's own — the requirement the framework words for a
-/// `@length` maximum, the clause a collection member's violation is stated in and the
-/// envelope that counts it — so the refusal reads exactly like the one the walk ahead of this
-/// handler states for a bound the model declares.
-fn too_many_statuses(statuses: &[String]) -> String {
-    let quoted = ::service_common::validation::rendered_list(
-        &statuses.iter().map(String::as_str).collect::<Vec<&str>>(),
-    );
-    let clause = ::service_common::validation_message::collection_clause(
-        STATUSES_MEMBER_PATH,
-        Some(&quoted),
-        &::service_common::validation_message::requirement(
-            ::smithy_server_runtime::ViolationKind::MaxLength(MAX_STATUS_FILTERS as i64),
-        ),
-    );
-    ::service_common::validation_message::envelope_over(::std::slice::from_ref(&clause))
-        .unwrap_or(clause)
-}
-
-/// The member path a clause about the `Statuses` filter is stated at, as a violation path
-/// spells a member of the request: its own name in lowerCamel.
-const STATUSES_MEMBER_PATH: &str = "statuses";
+/// It is the SERVICE's own parameter refusal rather than the boundary's counted constraint
+/// envelope: the filter's bound is not one the model declares, so no walk ahead of this handler
+/// could have stated it, and the error class a caller catches is the one this operation models
+/// for a parameter it cannot satisfy.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.list-durable-executions-multiple-statuses-rejected`.
+const TOO_MANY_STATUSES_MESSAGE: &str = "Cannot filter by more than one status";
 
 /// The modelled 400 this operation refuses a request it cannot satisfy with.
 fn invalid_parameter(message: String) -> ListDurableExecutionsByFunctionError {

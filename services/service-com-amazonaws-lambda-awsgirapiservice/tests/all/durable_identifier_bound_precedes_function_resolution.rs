@@ -7,8 +7,9 @@
 //! The rule asserted here, over a table spanning the class: **the gate on a
 //! `DurableExecutionArn`'s form runs ahead of every function and execution lookup, so an
 //! identifier one of whose parts is wider than the model declares the thing that part names to
-//! be is answered `400 InvalidParameterValueException` with `Invalid durable execution arn:
-//! '<the value the request sent>'` — the SAME status, code and sentence whether or not the
+//! be is answered `400 InvalidParameterValueException` with `Invalid Durable Execution ARN` —
+//! the whole sentence, which carries nothing of the request — the SAME status, code and
+//! sentence whether or not the
 //! function it names exists — while an identifier whose parts are all within their own bounds
 //! is looked up however wide the whole value is, and a value past the MEMBER's own `@length`
 //! maximum is the framework's constraint refusal (`400 ValidationException`) naming that
@@ -59,9 +60,13 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// The WHOLE sentence the durable-execution API date answers for a function it cannot resolve.
 const FUNCTION_NOT_FOUND: &str = "Function not found";
 
-/// The whole sentence `StopDurableExecution` answers for an execution this account does not
-/// hold.
+/// The whole sentence every operation of this surface answers for an execution this account
+/// does not hold.
 const EXECUTION_DOES_NOT_EXIST: &str = "Durable Execution does not exist";
+
+/// The whole sentence a value that is no durable-execution ARN of this endpoint is refused
+/// with: fixed text that carries nothing of the request.
+const INVALID_DURABLE_EXECUTION_ARN: &str = "Invalid Durable Execution ARN";
 
 /// The `@length` maximum the model gives `DurableExecutionArn` itself
 /// (`smithy_query(query="shape",shape="DurableExecutionArn")` — 1..1024).
@@ -322,33 +327,25 @@ fn rows(base: &Handle) -> Vec<Row> {
     ]
 }
 
-/// What `operation` owes `row`, given whether the fixture's function is one this account holds:
-/// a refusal on the identifier's form is the same answer either way, while a row that is LOOKED
-/// UP reports the resource that is really missing — the function, when the fixture names one
-/// nobody created.
-fn expected(operation: &str, row: &Row, function_is_held: bool) -> (u16, &'static str, String) {
-    let arn = row.handle.arn();
+/// What `row` owes, given whether the fixture's function is one this account holds: a refusal
+/// on the identifier's form is the same answer either way, while a row that is LOOKED UP reports
+/// the resource that is really missing — the function, when the fixture names one nobody
+/// created. It is the same answer whichever OPERATION of the surface was asked, because each of
+/// the three sentences belongs to the condition rather than to the operation.
+fn expected(row: &Row, function_is_held: bool) -> (u16, &'static str, String) {
     match row.unresolvable {
         Unresolvable::Identifier => (
             400,
             INVALID_PARAMETER,
-            format!("Invalid durable execution arn: '{arn}'"),
+            INVALID_DURABLE_EXECUTION_ARN.to_string(),
         ),
         Unresolvable::Function => (404, RESOURCE_NOT_FOUND, FUNCTION_NOT_FOUND.to_string()),
         Unresolvable::Execution if !function_is_held => {
             (404, RESOURCE_NOT_FOUND, FUNCTION_NOT_FOUND.to_string())
         }
-        // Which sentence an operation words a missing execution with is recorded per operation:
-        // the stop states AWS's own sentence for an execution that does not exist, carrying
-        // nothing of the request, while the reads name the handle the caller sent.
-        Unresolvable::Execution => (
-            404,
-            RESOURCE_NOT_FOUND,
-            match operation {
-                "StopDurableExecution" => EXECUTION_DOES_NOT_EXIST.to_string(),
-                _ => format!("Durable execution not found: {arn}"),
-            },
-        ),
+        // Every operation of this surface words a missing execution with the one sentence AWS
+        // words it with, carrying nothing of the request.
+        Unresolvable::Execution => (404, RESOURCE_NOT_FOUND, EXECUTION_DOES_NOT_EXIST.to_string()),
     }
 }
 
@@ -363,7 +360,7 @@ async fn assert_table(router: &MultiServiceRouter, base: &Handle, function_is_he
         let arn = row.handle.arn();
         for operation in OPERATIONS {
             let case = format!("{operation} on {} naming {held}", row.case);
-            let (status, code, sentence) = expected(operation, &row, function_is_held);
+            let (status, code, sentence) = expected(&row, function_is_held);
             let answer = drive(router, operation, &arn).await;
             assert_eq!(
                 answer.status,

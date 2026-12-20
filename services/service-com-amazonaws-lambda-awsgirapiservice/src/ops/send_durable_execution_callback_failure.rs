@@ -173,10 +173,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 SendDurableExecutionCallbackFailureErrorModeled::InvalidParameterValueException(
                     InvalidParameterValueException {
                         r#type: None,
-                        message: Some(crate::service::request_quota::too_large_message(
-                            <Self as smithy_server_runtime::Operation>::NAME,
-                            MAX_ERROR_OBJECT_BYTES,
-                        )),
+                        message: Some(error_object_too_large_message()),
                     },
                 )
                 .into(),
@@ -220,6 +217,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// failure whose error object passes that ceiling is refused `400
 /// InvalidParameterValueException` rather than accepted.
 const MAX_ERROR_OBJECT_BYTES: usize = 1_048_576;
+
+/// The WHOLE sentence an `Error` object past that bound is refused with.
+///
+/// The refusal is about the MEMBER the call carries, not about the size of the request that
+/// carried it: a caller reads from it which value to shrink, so it names the error object and
+/// the bound that object is held to and nothing of the request. The sentence is fixed text
+/// around that one bound ([`MAX_ERROR_OBJECT_BYTES`], the modelled ceiling a callback's payload
+/// is held to whichever way the callback is closed), so nothing of the value the caller sent is
+/// quoted into it.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.durable-callback-failure-error-object-over-one-mib-rejected`.
+fn error_object_too_large_message() -> String {
+    format!("Error object size must be less than or equal to {MAX_ERROR_OBJECT_BYTES} bytes.")
+}
 
 /// How many bytes the error object `error` carries: the text of every member it holds, the
 /// stack-trace entries included.

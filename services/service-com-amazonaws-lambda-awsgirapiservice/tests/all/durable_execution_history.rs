@@ -65,6 +65,11 @@ const VERSION_LATEST: &str = "$LATEST";
 /// nothing of the request (`crate::state::DURABLE_FUNCTION_NOT_FOUND_MESSAGE`).
 const FUNCTION_NOT_FOUND: &str = "Function not found";
 
+/// The WHOLE sentence the durable-execution surface answers for an execution this endpoint
+/// holds none of: it names the resource that is missing and nothing of the request
+/// (`crate::state::DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE`).
+const EXECUTION_DOES_NOT_EXIST: &str = "Durable Execution does not exist";
+
 /// The bounds the model puts on `DurableConfig$ExecutionTimeout` (`@range(min: 1, max:
 /// 31622400)`), from `smithy_query(query="shape", shape="DurableConfig")`.
 const EXECUTION_TIMEOUT_MIN: i64 = 1;
@@ -480,8 +485,9 @@ async fn the_history_reports_every_event_the_execution_recorded() {
             );
             // The execution ended on the SERVICE's own timeout, so what it ended with is the
             // sentence that timeout is reported with, naming the span the function's
-            // `DurableConfig` bounded it to — on the execution itself and inside the event
-            // that closed its history alike.
+            // `DurableConfig` bounded it to. The event that CLOSED its history carries the
+            // details shape's one OPTIONAL member empty: the reason is reported by the read of
+            // the execution, and `ExecutionTimedOutDetails` is the empty object.
             let expected = json!({
                 "ErrorMessage": format!(
                     "Execution timed out after {} seconds.",
@@ -492,13 +498,12 @@ async fn the_history_reports_every_event_the_execution_recorded() {
             assert_eq!(
                 (
                     read_back.json()["Error"].clone(),
-                    closing["ExecutionTimedOutDetails"]["Error"]["Payload"].clone(),
-                    closing["ExecutionTimedOutDetails"]["Error"]["Truncated"].clone(),
+                    closing["ExecutionTimedOutDetails"].clone(),
                     closing["Name"].clone(),
                 ),
-                (expected.clone(), expected, json!(false), json!(name)),
-                "case {:?}: expected the timeout's own error on the execution and in its \
-                 closing event, got {} and {closing}",
+                (expected, json!({}), json!(name)),
+                "case {:?}: expected the timeout's own error on the execution and an empty \
+                 details object in its closing event, got {} and {closing}",
                 case.case,
                 String::from_utf8_lossy(&read_back.body)
             );
@@ -967,7 +972,6 @@ async fn the_history_leaves_out_execution_data_when_asked() {
                 json!(SEEDED_TIMEOUT),
             ),
             ("StepSucceededDetails.RetryDetails.CurrentAttempt", json!(1)),
-            ("CallbackFailedDetails.Error.Truncated", json!(false)),
             ("Id", json!("charge")),
         ] {
             let found = reported
@@ -979,6 +983,26 @@ async fn the_history_leaves_out_execution_data_when_asked() {
                 found.contains(&expected),
                 "case {case:?}: expected {path} to report {expected} whatever the request \
                  asks of the data, got {found:?}"
+            );
+        }
+        // A payload LEFT OUT is reported as left out: `Truncated` says whether the payload the
+        // envelope would have carried is in it, so a reader can tell an operation that carried
+        // no payload from one whose payload this request asked not to be given.
+        for path in [
+            "ExecutionStartedDetails.Input.Truncated",
+            "StepSucceededDetails.Result.Truncated",
+            "CallbackFailedDetails.Error.Truncated",
+        ] {
+            let found = reported
+                .iter()
+                .filter_map(|event| at(event, path))
+                .cloned()
+                .collect::<Vec<Value>>();
+            assert_eq!(
+                found,
+                vec![json!(!data)],
+                "case {case:?}: expected {path} to report the payload as {} , got {found:?}",
+                if data { "carried" } else { "withheld" }
             );
         }
         for event in &reported {
@@ -1017,10 +1041,7 @@ async fn the_history_refuses_an_execution_it_does_not_hold() {
         (
             "an execution name the function never started",
             held.replace("/held/", "/never-started/"),
-            format!(
-                "Durable execution not found: {}",
-                held.replace("/held/", "/never-started/")
-            ),
+            EXECUTION_DOES_NOT_EXIST.to_string(),
         ),
         (
             "an execution id this emulator never minted",
@@ -1028,11 +1049,7 @@ async fn the_history_refuses_an_execution_it_does_not_hold() {
                 "arn:aws:lambda:{REGION}:{ACCOUNT}:function:{function}:{VERSION_LATEST}\
                  /durable-execution/held/0123456789abcdef0123456789abcdef"
             ),
-            format!(
-                "Durable execution not found: arn:aws:lambda:{REGION}:{ACCOUNT}:function:\
-                 {function}:{VERSION_LATEST}/durable-execution/held/\
-                 0123456789abcdef0123456789abcdef"
-            ),
+            EXECUTION_DOES_NOT_EXIST.to_string(),
         ),
     ];
 

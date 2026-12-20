@@ -188,20 +188,15 @@ const BODY_QUOTAS: &[BodyQuota] = &[
     // and the payload quota of its invocation type — and each of those is stated in its own
     // sentence.
     //
-    // Neither is `SendDurableExecutionCallbackFailure`, whose own one-MiB payload bound is
-    // answered through the operation's own modelled refusal rather than through this 413
-    // channel (`crate::ops::send_durable_execution_callback_failure`): the sentence below is
-    // the one it states, which is why [`too_large_message`] is reachable from the handler.
+    // Neither is `SendDurableExecutionCallbackFailure`, whose own one-MiB bound is on the
+    // `Error` OBJECT the call carries rather than on the request that carried it: it is
+    // answered through the operation's own modelled parameter refusal, naming that member's
+    // bound (`crate::ops::send_durable_execution_callback_failure`), so the sentence below is
+    // not the one it states.
 ];
 
 /// The sentence a request past `max_bytes` for `operation` is refused with.
-///
-/// `pub(crate)` because one operation states this same sentence through its OWN modelled
-/// refusal rather than through this 413 channel: the callback failure's payload bound is
-/// answered as the parameter violation AWS answers it as
-/// (`crate::ops::send_durable_execution_callback_failure`), and the sentence a request too
-/// large for one operation is refused with is spelled once, here.
-pub(crate) fn too_large_message(operation: &str, max_bytes: usize) -> String {
+fn too_large_message(operation: &str, max_bytes: usize) -> String {
     format!("Request must be smaller than {max_bytes} bytes for the {operation} operation")
 }
 

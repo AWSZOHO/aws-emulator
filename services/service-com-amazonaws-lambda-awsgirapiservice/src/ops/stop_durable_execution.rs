@@ -240,16 +240,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             }
-            // The EXECUTION is the resource this operation could not find, and the stop words
-            // that with the sentence AWS words it with — which carries nothing of the request
-            // (`crate::state::DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE`).
-            crate::state::DurableExecutionFailure::ExecutionAbsent(_) => {
+            // The EXECUTION is the resource this operation could not find, and the sentence it
+            // is worded with is the durable-execution surface's own, carrying nothing of the
+            // request (`crate::state::DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE`).
+            crate::state::DurableExecutionFailure::ExecutionAbsent(message) => {
                 StopDurableExecutionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         r#type: None,
-                        message: Some(
-                            crate::state::DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE.to_string(),
-                        ),
+                        message: Some(message),
                     },
                 )
             }

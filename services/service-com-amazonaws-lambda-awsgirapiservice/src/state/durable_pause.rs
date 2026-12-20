@@ -470,20 +470,19 @@ impl DurableExecutionRecord {
         // What the execution ENDED with: the timeout is the service's own, so the error it
         // ends with is the service's own too — the sentence the durable execution's timeout
         // is reported with, naming the span the function's `DurableConfig` bounded the
-        // execution to ([`execution_timed_out_error`]). It is the error every report of the
-        // execution carries, so it is stored on the record and recorded in the event alike.
-        let error = execution_timed_out_error(self.execution_timeout_seconds());
-        self.error = Some(error.clone());
+        // execution to ([`execution_timed_out_error`]). It is what the READ of the execution
+        // reports as its `Error`.
+        self.error = Some(execution_timed_out_error(self.execution_timeout_seconds()));
         // The history records what happened, so the transition the clock owed is appended as
         // the event it is, timed at the instant it fell due rather than at the call that
-        // noticed it.
+        // noticed it. `ExecutionTimedOutDetails$Error` is the ONE member of that details shape
+        // and is OPTIONAL — unlike the required `Error` of the stopped and chained-invoke
+        // details — and the reason an execution timed out is what the READ of the execution
+        // reports (its own `Error`, set above): the event closes the history with the details
+        // as the empty object they are, so a consumer does not read a second, distinct error
+        // off every timed-out execution.
         let mut event = self.execution_event(EVENT_TYPE_EXECUTION_TIMED_OUT, due);
-        event.execution_timed_out_details = Some(ExecutionTimedOutDetails {
-            error: Some(EventError {
-                payload: Some(error),
-                truncated: Some(false),
-            }),
-        });
+        event.execution_timed_out_details = Some(ExecutionTimedOutDetails { error: None });
         self.history.push(event);
     }
 
@@ -497,7 +496,7 @@ impl DurableExecutionRecord {
     /// is the one the execution really ran under rather than whatever the function's
     /// configuration says now.
     #[must_use]
-    fn execution_timeout_seconds(&self) -> i32 {
+    pub(super) fn execution_timeout_seconds(&self) -> i32 {
         self.history
             .iter()
             .find_map(|event| event.execution_started_details.as_ref())

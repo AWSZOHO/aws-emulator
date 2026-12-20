@@ -297,8 +297,7 @@ async fn every_modelled_qualifier_form_resolves_to_the_absent_function() {
         );
         let reported = message(&answer);
         assert_eq!(
-            reported,
-            format!("Invalid durable execution arn: '{unmintable}'"),
+            reported, "Invalid Durable Execution ARN",
             "case {case:?}: expected the identifier's own refusal, got {reported:?}"
         );
     }
@@ -377,11 +376,12 @@ async fn a_qualified_identifier_of_a_held_function_resolves_to_its_execution() {
         );
 
         // The same function at the same qualifier, under an execution name nothing started:
-        // the function resolves, so what is missing is the EXECUTION and the refusal names it.
+        // the function resolves, so what is missing is the EXECUTION and the refusal names that
+        // resource and nothing of the request.
         let absent = durable_arn(REGION, function, &qualifier, "no-such-run", "0f1e2d3c");
         let answer = drive(&router, "GetDurableExecution", &absent).await;
         let reported = message(&answer);
-        let expected = format!("Durable execution not found: {absent}");
+        let expected = String::from("Durable Execution does not exist");
         assert_eq!(
             (answer.status, reported.as_str()),
             (404, expected.as_str()),
@@ -448,7 +448,7 @@ async fn an_identifier_of_another_region_is_the_parameter_violation_whatever_it_
                 "case {case:?}: expected {INVALID_PARAMETER}, got {:?}",
                 answer.error_code()
             );
-            let expected = format!("Invalid durable execution arn: '{arn}'");
+            let expected = String::from("Invalid Durable Execution ARN");
             let reported = message(&answer);
             assert_eq!(
                 reported, expected,

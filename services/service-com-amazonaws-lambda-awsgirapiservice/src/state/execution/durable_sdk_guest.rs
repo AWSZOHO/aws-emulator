@@ -577,6 +577,19 @@ _INVOKE_SERVICE = "lambda"
 _INVOKE_OPERATION = "Invoke"
 _INVOKE_TYPE = "RequestResponse"
 
+# The member `Invoke` answers the handle of the durable execution an invocation started in
+# (`InvocationResponse$DurableExecutionArn`), and the member the host answers that execution's
+# own status under.
+_DURABLE_EXECUTION_ARN = "DurableExecutionArn"
+_STATUS = "status"
+
+# The `ExecutionStatus` values a chained invocation reads its own outcome off
+# (`smithy_query(query="shape", shape="ExecutionStatus")`): the three terminal ones in which
+# the invoked execution did not answer, each of which fails the chained invocation in the
+# caller.
+_CHILD_DID_NOT_ANSWER = ("FAILED", "TIMED_OUT", "STOPPED")
+_STOPPED = "STOPPED"
+
 # The `OperationType` of a chained invocation and the `OperationAction`s taken on it, as the
 # model names them (`OperationUpdate$Type`, `OperationUpdate$Action`).
 _CHAINED_INVOKE = "CHAINED_INVOKE"
@@ -633,6 +646,22 @@ def _invoke_call(target, input_text, tenant_id):
         answered = _json.loads(answered)
     except ValueError:
         return {"refused": "not_made", "detail": "the chained invocation was not answered"}
+    return answered if isinstance(answered, dict) else {}
+
+
+def _durable_invoked(execution_arn):
+    """What the durable execution `execution_arn` has COME TO, as the SERVICE reports it.
+
+    A chained invocation of a durable function IS that execution, so its outcome is the
+    service's own: the host answers the status the store holds for it and the error it ended
+    with, which is neither something this run observed nor something it has to be allowed to
+    read for itself. A handle the service holds no execution under is answered with no status
+    at all, and the invocation is then read off the answer it already carried.
+    """
+    try:
+        answered = _json.loads(_host.durable_invoked(str(execution_arn)))
+    except ValueError:
+        return {}
     return answered if isinstance(answered, dict) else {}
 
 
@@ -712,69 +741,8 @@ def _invoked_result(text):
 
 
 # The member an invocation of a DURABLE function answers its execution's handle in
-# (`Invoke$DurableExecutionArn`), and the read that reports what that execution came to
-# (`GetDurableExecution$Status`).
-_DURABLE_EXECUTION_ARN = "DurableExecutionArn"
-_GET_EXECUTION_OPERATION = "GetDurableExecution"
-_EXECUTION_STATUS = "Status"
-_EXECUTION_ERROR = "Error"
-
-# The `OperationAction` the run names a chained invocation's own outcome by, for the two
-# outcomes that are the CHILD EXECUTION's rather than a failure of the invoked function
-# ([`super::super::durable_steps`] maps each to the model's own `EventType` for it): an
-# execution its `ExecutionTimeout` ended, and one a caller stopped.
-_CHAIN_OUTCOMES = {
-    "TIMED_OUT": "TIMED_OUT",
-    "STOPPED": "STOPPED",
-}
-
-
-def _chain_outcome(child_arn):
-    """How a chained invocation ENDED, read off the CHILD EXECUTION itself, as the action the
-    operation is checkpointed with and the error that execution carries — and `None` where the
-    invocation's own answer is what the operation records.
-
-    An invocation of a durable function is an execution of its own, and what that execution came
-    to is the child's to report: an execution its own `ExecutionTimeout` ended TIMED OUT, and one
-    a caller stopped is STOPPED — outcomes of the execution rather than failures of the function,
-    which the operation records as the events the model has for them, carrying the error the
-    child itself holds. It is READ, through the same seam every other call of a run is made by,
-    so nothing here guesses the outcome from the error the child's run reported.
-
-    `None` for an invocation that started no durable execution at all, for a child this run
-    cannot read, and for one that came to any other status — a child that SUCCEEDED answered, and
-    a child that FAILED is the failure the invocation itself reports.
-    """
-    if not isinstance(child_arn, str) or not child_arn:
-        return None
-    answered = _host.aws(
-        _INVOKE_SERVICE,
-        _GET_EXECUTION_OPERATION,
-        "",
-        _json.dumps({_DURABLE_EXECUTION_ARN: child_arn}),
-    )
-    try:
-        answered = _json.loads(answered)
-    except ValueError:
-        return None
-    if not isinstance(answered, dict):
-        return None
-    status = answered.get("status") or 0
-    if not 200 <= status < 300:
-        return None
-    document = _answered_document(answered)
-    action = _CHAIN_OUTCOMES.get(document.get(_EXECUTION_STATUS))
-    if action is None:
-        return None
-    held = document.get(_EXECUTION_ERROR)
-    error = held if isinstance(held, dict) else {}
-    return (
-        action,
-        {
-            "errorType": error.get("ErrorType"),
-            "errorMessage": error.get("ErrorMessage"),
-        },
-    )
+# (`Invoke$DurableExecutionArn`); what that execution came to is read through the host seam
+# beside it ([`_durable_invoked`]).
 
 
 # How long this model waits between two readings of a callback it is waiting on, in seconds, when
@@ -1301,21 +1269,18 @@ class DurableContext:
                 _refused_class(answered, document),
             )
         carried = _answered_text(answered, document, "Payload")
-        # WHICH outcome a chained invocation of a DURABLE function came to is the CHILD
-        # EXECUTION's own to report: one its own `ExecutionTimeout` ended, and one a caller
-        # stopped, did not answer this operation at all, whatever the invocation itself reported
-        # ([`_chain_outcome`]).
-        outcome = _chain_outcome(document.get(_DURABLE_EXECUTION_ARN))
-        if outcome is not None:
-            action, error = outcome
-            raise self._chain_failed(
-                identifier,
-                name,
-                target,
-                error.get("errorMessage") or "",
-                error.get("errorType"),
-                outcome=action,
-            )
+        # A DURABLE target answers the handle of the execution the invocation started
+        # (`InvocationResponse$DurableExecutionArn`), and what that EXECUTION came to is this
+        # operation's own outcome: an execution that did not answer -- it failed, its own
+        # `ExecutionTimeout` ended it, or a caller stopped it -- fails the chained invocation
+        # here, recorded as the event that status names. An execution that is not terminal yet
+        # settled nothing, so the answer the invocation already carried is what it is read off.
+        child = document.get(_DURABLE_EXECUTION_ARN)
+        ended = {}
+        if isinstance(child, str) and child:
+            ended = _durable_invoked(child)
+        if ended.get(_STATUS) in _CHILD_DID_NOT_ANSWER:
+            raise self._chain_ended(identifier, name, target, child, ended)
         if document.get("FunctionError"):
             # The function RAN and failed. What such an invocation answers is that run's own
             # error document, which is the error this operation failed with.
@@ -1339,18 +1304,18 @@ class DurableContext:
         )
         return _invoked_result(carried)
 
-    def _chain_failed(self, identifier, name, target, message, code, outcome=None):
-        """Checkpoint the chained invocation `identifier` as the outcome it came to, and answer
-        the error to raise for it.
+    def _chain_failed(self, identifier, name, target, message, code):
+        """Checkpoint the chained invocation `identifier` as FAILED, and answer the error to
+        raise for it.
 
         The CHECKPOINT carries the error class the service or the invoked function named, which
         is what the operation's own history event reports; what the handler is RAISED is the
-        model's own error for an operation whose work did not answer. `outcome` is what the
-        invocation came to where that is the CHILD EXECUTION's own outcome rather than a failure
-        of the invoked function ([`_chain_outcome`]), and a plain failure otherwise.
+        model's own error for an operation whose work did not answer. An invocation of a DURABLE
+        function that did not answer is checkpointed by [`DurableContext._chain_ended`] instead,
+        on what the execution it started came to.
         """
         self._checkpoint(
-            "FAIL" if outcome is None else outcome,
+            "FAIL",
             identifier,
             name,
             1,
@@ -1362,6 +1327,35 @@ class DurableContext:
             },
         )
         return CallableRuntimeError(message)
+
+    def _chain_ended(self, identifier, name, target, execution_arn, ended):
+        """Checkpoint the chained invocation `identifier` on the TERMINAL STATUS of the durable
+        execution it started, and answer the error to raise for it.
+
+        The checkpoint names that execution, so the event the history takes for it is the one
+        its stored status names -- the invocation that failed, the one its execution's timeout
+        ended, and the one a caller stopped are three different events -- and it carries the
+        error object that execution ENDED with, which is an empty object for one that ended
+        carrying none. What the handler is RAISED is the model's own error for an operation
+        whose work did not answer.
+        """
+        error = ended.get("error")
+        if not isinstance(error, dict):
+            error = {}
+        self._checkpoint(
+            # `CANCEL` is the action the model has for an operation something CUT OFF, which is
+            # what a stop of the invoked execution did to this one; every other terminal status
+            # is the operation having failed.
+            "CANCEL" if ended.get(_STATUS) == _STOPPED else "FAIL",
+            identifier,
+            name,
+            1,
+            operation=_CHAINED_INVOKE,
+            function_name=target,
+            durable_execution_arn=execution_arn,
+            error=error,
+        )
+        return CallableRuntimeError(error.get("errorMessage") or "")
 
     def step(self, work, *args, **kwargs):
         """Run one STEP of this execution and answer what its work returned.
@@ -1468,6 +1462,7 @@ class DurableContext:
         wait_seconds=None,
         function_name=None,
         tenant_id=None,
+        durable_execution_arn=None,
     ):
         """Record one thing that happened to an operation of the execution this run belongs
         to."""
@@ -1492,6 +1487,10 @@ class DurableContext:
             record["functionName"] = str(function_name)
         if tenant_id is not None:
             record["tenantId"] = str(tenant_id)
+        if durable_execution_arn is not None:
+            # The durable EXECUTION a chained invocation started, whose own terminal status is
+            # what that invocation came to (`ChainedInvokeStartedDetails$DurableExecutionArn`).
+            record["durableExecutionArn"] = str(durable_execution_arn)
         if name is not None:
             record["name"] = str(name)
         if payload is not None:

@@ -13,7 +13,7 @@
 //!
 //! * a `DurableExecutionArn` is ONE composite identifier of this endpoint, so an ARN naming a
 //!   partition or a Region this endpoint does not serve is refused
-//!   `400 InvalidParameterValueException` / `Invalid durable execution arn: '<value>'` before
+//!   `400 InvalidParameterValueException` / `Invalid Durable Execution ARN` before
 //!   any lookup, and so is one whose function NAME, execution NAME or execution ID is wider
 //!   than the model declares the thing that part names to be; a well-formed one whose
 //!   FUNCTION this account does not hold at the version it names reports the missing function
@@ -95,9 +95,13 @@ const FUNCTION_NOT_FOUND: &str = "Function not found";
 /// with, which discloses neither the token nor the form a usable one has.
 const INVALID_CHECKPOINT_TOKEN: &str = "Invalid checkpoint token";
 
-/// The whole sentence `StopDurableExecution` answers for an execution this account does not
-/// hold: it names the resource that is missing and nothing of the request.
+/// The whole sentence every operation of the durable surface answers for an execution this
+/// account does not hold: it names the resource that is missing and nothing of the request.
 const EXECUTION_DOES_NOT_EXIST: &str = "Durable Execution does not exist";
+
+/// The whole sentence a value that is no durable-execution ARN of this endpoint is refused
+/// with: fixed text, which carries neither the value nor the form a usable one has.
+const INVALID_DURABLE_EXECUTION_ARN: &str = "Invalid Durable Execution ARN";
 
 /// AWS's restriction on deleting an alias through `DeleteFunction`.
 const ALIAS_DELETION_UNSUPPORTED: &str = "Deletion of aliases is not currently supported.";
@@ -467,7 +471,7 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
                 Unresolvable::Identifier => (
                     400,
                     INVALID_PARAMETER,
-                    format!("Invalid durable execution arn: '{}'", row.arn),
+                    INVALID_DURABLE_EXECUTION_ARN.to_string(),
                 ),
                 Unresolvable::Function if *models_not_found => {
                     (404, RESOURCE_NOT_FOUND, FUNCTION_NOT_FOUND.to_string())
@@ -482,14 +486,9 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
                     } else {
                         INVALID_PARAMETER
                     },
-                    // WHICH sentence an operation words a missing resource with is recorded
-                    // per operation: the stop states AWS's own sentence for an execution that
-                    // does not exist, which carries nothing of the request, while the others
-                    // name the handle the caller sent.
-                    match *operation {
-                        "StopDurableExecution" => EXECUTION_DOES_NOT_EXIST.to_string(),
-                        _ => format!("Durable execution not found: {}", row.arn),
-                    },
+                    // Every operation of this surface words a missing execution with the one
+                    // sentence AWS words it with, which carries nothing of the request.
+                    EXECUTION_DOES_NOT_EXIST.to_string(),
                 ),
             };
             assert_eq!(
@@ -508,6 +507,14 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
             assert_eq!(
                 reported, expected_message,
                 "case {case:?}: expected {expected_message:?}, got {reported:?}"
+            );
+            // ... and the refusal carries NOTHING of the request: each of the three sentences
+            // is fixed text naming the parameter or the resource, so the handle the caller
+            // sent is not echoed back in it.
+            assert!(
+                !body_of(&answer).contains(&row.arn),
+                "case {case:?}: the refusal must not echo the handle the request sent, got {}",
+                body_of(&answer)
             );
         }
     }
@@ -644,7 +651,7 @@ async fn a_checkpoint_token_outside_the_minted_form_is_refused_before_the_execut
         body_of(&served)
     );
     let refused = drive_durable(&router, "GetDurableExecutionState", &unheld, &minted).await;
-    let expected = format!("Durable execution not found: {unheld}");
+    let expected = EXECUTION_DOES_NOT_EXIST.to_string();
     assert_eq!(
         (refused.status, message(&refused)),
         (400, expected.clone()),

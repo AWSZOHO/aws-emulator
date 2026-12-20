@@ -265,9 +265,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(PauseDurableExecutionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     r#type: None,
-                    message: Some(crate::state::durable_execution_not_found_message(
-                        &input.durable_execution_arn,
-                    )),
+                    message: Some(
+                        crate::state::DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE.to_string(),
+                    ),
                 },
             )
             .into());

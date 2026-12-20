@@ -105,11 +105,10 @@ const PAUSE_BACKDATE: Duration = Duration::from_secs(600);
 /// timeout is an exact span rather than one that depends on how fast the host runs.
 const PAUSED_FOR: Duration = Duration::from_secs(120);
 
-/// The refusal sentence a `DurableExecutionArn` naming no execution OF A FUNCTION THIS
-/// EMULATOR HOLDS gets, as this service words every resource-shaped refusal.
-fn not_found_sentence(arn: &str) -> String {
-    format!("Durable execution not found: {arn}")
-}
+/// The WHOLE sentence a `DurableExecutionArn` naming no execution OF A FUNCTION THIS EMULATOR
+/// HOLDS gets: it names the resource that is missing and nothing of the request
+/// (`crate::state::DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE`).
+const EXECUTION_DOES_NOT_EXIST: &str = "Durable Execution does not exist";
 
 /// The WHOLE sentence the durable-execution API date answers when the FUNCTION the
 /// identifier names is not one this account holds at the version it names: the identifier is
@@ -958,7 +957,7 @@ async fn a_delete_removes_the_execution_once_its_removal_is_due() {
                 gone.error_code().contains("ResourceNotFoundException"),
                 gone.string("message").or_else(|| gone.string("Message")),
             ),
-            (404, true, Some(not_found_sentence(&arn))),
+            (404, true, Some(EXECUTION_DOES_NOT_EXIST.to_string())),
             "case {:?}: a deleted execution must be not found, got {} {}",
             case.case,
             gone.status,
@@ -1104,7 +1103,7 @@ async fn a_move_of_an_execution_nothing_started_is_refused() {
         (
             "an execution name nothing started",
             handle.replace("/live-execution/", "/no-such-execution/"),
-            not_found_sentence(&handle.replace("/live-execution/", "/no-such-execution/")),
+            EXECUTION_DOES_NOT_EXIST.to_string(),
         ),
         (
             "the right execution under another id",
@@ -1112,10 +1111,7 @@ async fn a_move_of_an_execution_nothing_started_is_refused() {
                 "{}/0123456789abcdef0123456789abcdef",
                 handle.rsplit_once('/').map_or("", |(head, _)| head)
             ),
-            not_found_sentence(&format!(
-                "{}/0123456789abcdef0123456789abcdef",
-                handle.rsplit_once('/').map_or("", |(head, _)| head)
-            )),
+            EXECUTION_DOES_NOT_EXIST.to_string(),
         ),
     ];
 

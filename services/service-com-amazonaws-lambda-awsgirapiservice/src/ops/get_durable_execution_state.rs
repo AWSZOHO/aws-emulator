@@ -278,7 +278,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let record = &*record;
         let Some(execution) = record.durable_executions.get(&name) else {
             return Err(invalid_parameter(
-                crate::state::durable_execution_not_found_message(&input.durable_execution_arn),
+                crate::state::DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE.to_string(),
             ));
         };
 

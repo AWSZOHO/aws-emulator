@@ -922,17 +922,21 @@ async fn the_listing_refuses_what_it_cannot_answer() {
 }
 
 /// RULE: the `Statuses` filter selects ONE status of the model's `ExecutionStatus` set, so a
-/// request naming SEVERAL asks for a selection the filter does not express and is refused
-/// `400 ValidationException` — the boundary's own counted envelope, stating the member the
-/// filter is submitted under, quoting the list the request carried and naming the bound — and
-/// a value OUTSIDE that set is refused with the enum's own value set in the order this service
-/// reports it in.
+/// request naming SEVERAL asks for a selection the filter does not express and is refused by
+/// the SERVICE as the parameter violation it is — `400 InvalidParameterValueException` with
+/// the fixed sentence stating what the filter can express, carrying nothing of the request —
+/// while a value OUTSIDE that set is a constraint the MODEL declares and is refused with the
+/// enum's own value set in the order this service reports it in.
 ///
 /// The rows differ along what the rule generalises over: how many statuses are named, which
 /// ones, whether the same one is repeated, and whether the value is a status at all. The
 /// control is the single status the suite's own filter table already drives.
 #[tokio::test]
 async fn the_status_filter_selects_one_status_of_the_models_own_set() {
+    /// The WHOLE sentence a filter naming more than one status is refused with: fixed text,
+    /// with no request value interpolated.
+    const TOO_MANY_STATUSES: &str = "Cannot filter by more than one status";
+
     let (_engine, router, _base, _arns) = fixture("durable").await;
 
     // (case, the statuses named, the list the clause quotes)
@@ -961,19 +965,17 @@ async fn the_status_filter_selects_one_status_of_the_models_own_set() {
             .collect::<Vec<String>>()
             .join("&");
         let answer = list(&router, "durable", &format!("?{query}")).await;
-        let quoted = format!("[{}]", statuses.join(", "));
-        let expected = format!(
-            "1 validation error detected: Value '{quoted}' at 'statuses' failed to satisfy \
-             constraint: Member must have length less than or equal to 1"
-        );
         assert_eq!(
             (
                 answer.status,
-                answer.error_code().contains("ValidationException"),
+                answer
+                    .error_code()
+                    .contains("InvalidParameterValueException"),
                 answer.message(),
             ),
-            (400, true, Some(expected.clone())),
-            "case {case}: expected 400 ValidationException {expected:?}, got {} {}",
+            (400, true, Some(TOO_MANY_STATUSES.to_string())),
+            "case {case}: expected 400 InvalidParameterValueException \
+             {TOO_MANY_STATUSES:?}, got {} {}",
             answer.status,
             answer.text()
         );

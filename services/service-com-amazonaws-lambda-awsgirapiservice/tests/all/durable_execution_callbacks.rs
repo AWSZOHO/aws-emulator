@@ -721,7 +721,7 @@ async fn a_callback_failure_carries_at_most_a_mebibyte_of_error() {
             ("one byte past it", MAX_ERROR_BYTES - FIXED + 1, true),
         ] {
             let execution = format!("oversize-{index}-{}", usize::from(refused));
-            let _arn = crate::durable_execution_checkpoints::start_execution(
+            let arn = crate::durable_execution_checkpoints::start_execution(
                 &engine,
                 function,
                 &execution,
@@ -748,7 +748,8 @@ async fn a_callback_failure_carries_at_most_a_mebibyte_of_error() {
                 "case {case} {bound}: minting a callback must answer its id, got {minted}"
             );
 
-            let answer = send_failure(&router, &callback_id, &build("e".repeat(bytes))).await;
+            let carried = build("e".repeat(bytes));
+            let answer = send_failure(&router, &callback_id, &carried).await;
             if refused {
                 assert_eq!(
                     (
@@ -760,8 +761,8 @@ async fn a_callback_failure_carries_at_most_a_mebibyte_of_error() {
                         400,
                         true,
                         Some(format!(
-                            "Request must be smaller than {MAX_ERROR_BYTES} bytes for the \
-                             SendDurableExecutionCallbackFailure operation"
+                            "Error object size must be less than or equal to {MAX_ERROR_BYTES} \
+                             bytes."
                         )),
                     ),
                     "case {case} {bound}: expected the modelled refusal of an oversize error \
@@ -776,6 +777,25 @@ async fn a_callback_failure_carries_at_most_a_mebibyte_of_error() {
                     "case {case} {bound}: an error object at the bound is accepted, got {} {}",
                     answer.status,
                     String::from_utf8_lossy(&answer.body)
+                );
+                // An accepted error object reaches the history WHOLE: the bound an operation's
+                // error is held to is the error's own ("the combined size of all error fields
+                // is limited to 1 MB", `OperationUpdate$Error`) rather than the ceiling on a
+                // successful operation's payload, so nothing inside the bound is cut and the
+                // event reports it as untruncated.
+                let recorded = event_of(&router, &arn, CALLBACK_FAILED, case)
+                    .await
+                    .unwrap_or_else(|| {
+                        panic!("case {case} {bound}: the failure must reach the history")
+                    });
+                assert_eq!(
+                    (
+                        recorded["CallbackFailedDetails"]["Error"]["Payload"].clone(),
+                        recorded["CallbackFailedDetails"]["Error"]["Truncated"].clone(),
+                    ),
+                    (carried.clone(), json!(false)),
+                    "case {case} {bound}: expected the whole error object the call sent, \
+                     untruncated"
                 );
             }
 

@@ -1228,6 +1228,7 @@ fn no_guest_code_can_begin_its_own_invoke_phase() {
         "db_auth_token",
         "durable",
         "durable_callback",
+        "durable_invoked",
         "ephemeral",
         "error_shapes",
         "files",

@@ -3254,6 +3254,34 @@ fn host_module(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<PyRef<Py
             Ok(vm.ctx.none())
         },
     );
+    // WHAT THE DURABLE EXECUTION A CHAINED INVOCATION OF THIS RUN STARTED HAS COME TO: the
+    // status the service holds for it and the error the operation failed with
+    // ([`DurableStepJournal::invoked`]). A chained invocation of a durable function IS that
+    // execution, so its outcome is the SERVICE's to report rather than something the run has to
+    // be allowed to read for itself. Nothing is dispatched and no service answers, so this
+    // spends neither the call count nor the deadline.
+    //
+    // What a run may ASK about is any durable execution of this account's own store, which is
+    // the same surface its own `GetDurableExecution` call reads and reports nothing a read of
+    // that execution would not: the handle the runtime's SDK passes is the one `Invoke` answered
+    // it with, and a handle this endpoint holds no execution under is answered with no status at
+    // all. The bound on the value is the one a checkpoint carries, held where no guest code can
+    // reach it.
+    let invoking = Arc::clone(session);
+    set_function(
+        vm,
+        &module,
+        "durable_invoked",
+        move |args: FuncArgs, vm: &VirtualMachine| {
+            let execution_arn: String = args.bind(vm)?;
+            let Some(journal) = invoking.durable() else {
+                // An invocation that is no durable execution's run took no chained invocation
+                // of one either, so it has nothing to ask about.
+                return Ok(vm.ctx.new_str(String::from("{}")).into());
+            };
+            Ok(vm.ctx.new_str(journal.invoked(&execution_arn)).into())
+        },
+    );
     // ONE CALLBACK of that same durable execution: the wait the handler takes for something
     // OUTSIDE the execution to finish ([`super::super::durable_callbacks`]). The run MINTS the
     // callback through here — which is what appends the `CallbackStarted` event the id travels
@@ -3582,6 +3610,7 @@ const HOST_MODULE_FUNCTIONS: &[&str] = &[
     "zone",
     "durable",
     "durable_callback",
+    "durable_invoked",
     "ephemeral",
     "files",
     "library_source",

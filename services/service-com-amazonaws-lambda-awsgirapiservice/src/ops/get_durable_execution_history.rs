@@ -281,9 +281,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let record = &*record;
         let Some(execution) = record.durable_executions.get(&name) else {
-            return Err(not_found(crate::state::durable_execution_not_found_message(
-                &input.durable_execution_arn,
-            )));
+            return Err(not_found(
+                crate::state::DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE.to_string(),
+            ));
         };
 
         // "An array of execution history events, ordered chronologically unless
@@ -406,6 +406,13 @@ fn event_marker(event: &Event) -> String {
 /// its type. Everything else an event reports (its type, id, timestamp, the operation it
 /// belongs to, the timeouts and attempt counts around it) is metadata and stays, because
 /// excluding the data makes the response "more compact" rather than empty.
+///
+/// A payload left out is REPORTED as left out: each of the three envelopes an event carries a
+/// payload in (`EventInput`, `EventResult`, `EventError`) declares `Truncated` — "indicates if
+/// the … payload was truncated due to size limits" — so the envelope of a withheld payload
+/// carries that flag set and no `Payload` member at all. Without it a reader cannot tell an
+/// operation that genuinely carried no payload from one whose payload this request asked not to
+/// be given.
 fn without_execution_data(event: &Event) -> Event {
     let mut event = event.clone();
     if let Some(details) = event.execution_started_details.as_mut() {
@@ -484,20 +491,30 @@ fn without_execution_data(event: &Event) -> Event {
     event
 }
 
-/// Drop the payload an input carries; see [`without_execution_data`].
+/// Drop the payload an input carries, and report it as withheld; see
+/// [`without_execution_data`].
 fn strip_input(input: &mut EventInput) {
     input.payload = None;
+    input.truncated = Some(WITHHELD);
 }
 
-/// Drop the payload a result carries; see [`without_execution_data`].
+/// Drop the payload a result carries, and report it as withheld; see
+/// [`without_execution_data`].
 fn strip_result(result: &mut EventResult) {
     result.payload = None;
+    result.truncated = Some(WITHHELD);
 }
 
-/// Drop the payload an error carries; see [`without_execution_data`].
+/// Drop the payload an error carries, and report it as withheld; see
+/// [`without_execution_data`].
 fn strip_error(error: &mut EventError) {
     error.payload = None;
+    error.truncated = Some(WITHHELD);
 }
+
+/// What `Truncated` reports for a payload this read withheld: the flag that says the payload
+/// the envelope would have carried is not in it ([`without_execution_data`]).
+const WITHHELD: bool = true;
 
 /// The modelled 400 this operation refuses a request it cannot satisfy with.
 fn invalid_parameter(message: String) -> GetDurableExecutionHistoryError {

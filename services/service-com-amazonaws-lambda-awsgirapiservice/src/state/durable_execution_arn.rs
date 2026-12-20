@@ -15,14 +15,17 @@
 //!   function ARN inside it names a partition or a Region this endpoint does not serve, or one
 //!   of the two parts the infix leads is wider than the model declares the thing it names to
 //!   be — so no execution of this endpoint is addressed at all: a parameter violation
-//!   ([`invalid_durable_execution_arn_message`]), stated before anything is looked up;
+//!   ([`INVALID_DURABLE_EXECUTION_ARN_MESSAGE`]), stated before anything is looked up;
 //! * the FUNCTION the identifier names is not one this account holds at the version it names —
 //!   or is not a DURABLE function at that version, which holds no durable execution either:
 //!   the missing resource is the function, named with the whole sentence this API date gives
 //!   it ([`DURABLE_FUNCTION_NOT_FOUND_MESSAGE`], the same one
 //!   `ListDurableExecutionsByFunction` answers for a `FunctionName` that resolves to nothing);
 //! * the function is held and holds no such execution: the missing resource is the execution
-//!   ([`durable_execution_not_found_message`]).
+//!   ([`DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE`]).
+//!
+//! Each of the three sentences is FIXED text that names the parameter or the resource and
+//! nothing of the request: none of them echoes the handle the caller sent.
 //!
 //! Which modelled error each operation answers them with is the operation's own: the reads
 //! and the lifecycle moves carry `ResourceNotFoundException` for the two absent resources,
@@ -88,18 +91,16 @@ impl DurableExecutionFailure {
     }
 }
 
-/// The refusal a value that is no durable-execution ARN of this endpoint gets: the fixed
-/// text with the value the REQUEST carried quoted after it, which is the only variable part.
+/// The WHOLE refusal a value that is no durable-execution ARN of this endpoint gets: the
+/// sentence names the parameter that is wrong and carries nothing of the request — not the
+/// value the caller sent, which the refusal deliberately does not echo.
 ///
-/// Recorded behaviour: corpus `simparity-wire-aws-v1`, fixture
-/// `lambda-get-durable-execution-well-formed-arn-refusals`, step `task#3`, where
-/// `GetDurableExecution` on an ARN whose Region field this endpoint does not serve is
-/// answered `400 InvalidParameterValueException` with `message` exactly this — rather than
-/// with the not-found of an execution, which such a value never addressed.
-#[must_use]
-pub fn invalid_durable_execution_arn_message(value: &str) -> String {
-    format!("Invalid durable execution arn: '{value}'")
-}
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.get-durable-execution-arn-in-a-foreign-partition-rejected`, where a read of an
+/// execution handle whose partition is not this endpoint's is answered `400
+/// InvalidParameterValueException` with `message` exactly this — rather than with the
+/// not-found of an execution, which such a value never addressed.
+pub const INVALID_DURABLE_EXECUTION_ARN_MESSAGE: &str = "Invalid Durable Execution ARN";
 
 /// The WHOLE sentence the durable-execution API date answers for a function it cannot
 /// resolve: it names the resource that is missing and nothing of the request — not the
@@ -114,29 +115,19 @@ pub fn invalid_durable_execution_arn_message(value: &str) -> String {
 /// step `task#1`).
 pub const DURABLE_FUNCTION_NOT_FOUND_MESSAGE: &str = "Function not found";
 
-/// The refusal a `DurableExecutionArn` that names no execution OF A FUNCTION THIS EMULATOR
-/// HOLDS gets: the canonical sentence every Lambda resource-shaped refusal follows, naming
-/// the resource the request asked about so the caller recovers the ARN it sent by stripping
-/// the fixed prefix (compare the `Function not found: <arn>` [`super::resolve_function`]
-/// builds).
-#[must_use]
-pub fn durable_execution_not_found_message(arn: &str) -> String {
-    format!("Durable execution not found: {arn}")
-}
-
-/// What `StopDurableExecution` answers for a well-formed handle this account holds no
-/// execution under: the whole sentence, naming the resource that is missing and nothing of the
-/// request — not the handle the caller sent and not the ARN this service read it as.
+/// The WHOLE sentence a well-formed handle this account holds no execution under is refused
+/// with: it names the resource that is missing and nothing of the request — not the handle the
+/// caller sent and not the ARN this service read it as.
 ///
-/// Which sentence an operation words an absent resource with is RECORDED per operation rather
-/// than derived, exactly as the sentence a listing words an unissued `Marker` with is
-/// ([`super::INVALID_DURABLE_MARKER_MESSAGE`]): the stop states this one.
+/// It is the durable-execution surface's ONE sentence for that condition, so every operation
+/// that addresses an execution by its handle answers it — the reads, the lifecycle moves and
+/// the stop alike — rather than wording a second one per operation.
 ///
 /// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, traces
-/// `lambda.stop-durable-execution-unknown-execution-rejected` and
-/// `lambda.stop-durable-execution-name-past-64-chars-rejected`, where a stop naming an
-/// execution the function never ran is answered `404 ResourceNotFoundException` with `Message`
-/// exactly this.
+/// `lambda.stop-durable-execution-unknown-execution-rejected` (where both the stop and the
+/// read of an execution the function never ran are answered `404 ResourceNotFoundException`
+/// with `Message` exactly this) and
+/// `lambda.stop-durable-execution-name-past-64-chars-rejected`.
 pub const DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE: &str = "Durable Execution does not exist";
 
 /// The widest the EXECUTION ID part of a `DurableExecutionArn` may be written: the `@length`
@@ -209,7 +200,7 @@ pub fn resolve_durable_execution<'a>(
     now: SystemTime,
 ) -> Result<(&'a mut FunctionRecord, String), DurableExecutionFailure> {
     let invalid = || {
-        DurableExecutionFailure::InvalidArn(invalid_durable_execution_arn_message(execution_arn))
+        DurableExecutionFailure::InvalidArn(INVALID_DURABLE_EXECUTION_ARN_MESSAGE.to_string())
     };
     let infix = format!("/{DURABLE_EXECUTION_ARN_INFIX}/");
     let Some((function_reference, execution)) = execution_arn.split_once(infix.as_str()) else {
@@ -294,7 +285,7 @@ pub fn resolve_durable_execution<'a>(
     match held {
         Some(_) => Ok((record, name.to_string())),
         None => Err(DurableExecutionFailure::ExecutionAbsent(
-            durable_execution_not_found_message(execution_arn),
+            DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE.to_string(),
         )),
     }
 }

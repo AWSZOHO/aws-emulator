@@ -6,7 +6,9 @@
 //! function is one durable execution of its own, so what the operation came to is that CHILD
 //! EXECUTION's own outcome** — a child its `ExecutionTimeout` ended did not answer the
 //! operation, whatever the invocation itself reported, and the parent records
-//! `ChainedInvokeTimedOut` carrying the error the child holds; a child that returned is
+//! `ChainedInvokeTimedOut` carrying the error the OPERATION failed with, which for a timeout is
+//! the chained invocation's own (the operation type and the span the child was bounded to); a
+//! child that returned is
 //! `ChainedInvokeSucceeded` and one whose handler raised is `ChainedInvokeFailed`, carrying that
 //! run's own error. The outcome is READ back from the child, so nothing is classified from the
 //! shape of the error text its run produced.
@@ -199,10 +201,15 @@ fn child_outcome_cases() -> Vec<ChildOutcomeCase> {
             child_timeout: CHILD_EXECUTION_TIMEOUT,
             wait_seconds: i64::try_from(CHILD_EXECUTION_TIMEOUT).unwrap_or(1) + 2,
             recorded: "ChainedInvokeTimedOut",
+            // What the OPERATION failed with: a child its own timeout ended failed no work of
+            // its own, so the chained invocation failed on its own timeout, named for the
+            // operation type and the span the child was bounded to
+            // (`crate::state::durable_steps`'s `chained_invoke_timed_out_error`). The sentence
+            // the child itself ended with is what a READ of that child reports.
             answered: || {
                 json!({
                     "raised": format!(
-                        "Execution timed out after {CHILD_EXECUTION_TIMEOUT} seconds."
+                        "CHAINED_INVOKE timed out after {CHILD_EXECUTION_TIMEOUT} seconds."
                     ),
                 })
             },

@@ -91,6 +91,10 @@ const CALLBACK_HEARTBEAT_MEMBER: &str = "heartbeatTimeoutSeconds";
 const FUNCTION_NAME_MEMBER: &str = "functionName";
 /// See [`TYPE_MEMBER`]: the `ChainedInvokeOptions$TenantId` that invocation carried.
 const TENANT_ID_MEMBER: &str = "tenantId";
+/// See [`TYPE_MEMBER`]: the durable EXECUTION a chained invocation started, which
+/// `ChainedInvokeStartedDetails$DurableExecutionArn` reports — the run reports it on the
+/// checkpoint that ends the invocation, because the handle is what `Invoke` answered it with.
+const DURABLE_EXECUTION_ARN_MEMBER: &str = "durableExecutionArn";
 
 /// The `OperationType` of the unit of work a durable handler runs through `context.step(…)`
 /// (`smithy_query(query="shape", shape="OperationType")`: `EXECUTION`, `CONTEXT`, `STEP`,
@@ -123,22 +127,6 @@ pub const SUCCEED_ACTION: &str = "SUCCEED";
 pub const FAIL_ACTION: &str = "FAIL";
 /// See [`START_ACTION`].
 pub const CANCEL_ACTION: &str = "CANCEL";
-
-/// What the RUN names the outcome of a chained invocation whose child execution ended at its
-/// own `ExecutionTimeout`, and the one a caller STOPPED.
-///
-/// The model has an `EventType` for each of them ([`EVENT_TYPE_CHAINED_INVOKE_TIMED_OUT`] and
-/// [`EVENT_TYPE_CHAINED_INVOKE_STOPPED`]) and no `OperationAction` that names either
-/// (`smithy_query(query="shape", shape="OperationAction")`: `START`, `SUCCEED`, `FAIL`, `RETRY`,
-/// `CANCEL`), because the invocation is Lambda's to perform and so the outcome is Lambda's to
-/// classify: what the child execution came to is the CHILD's own to report
-/// ([`super::execution::durable_sdk_guest`] reads it back from the child), and the run names the
-/// event that outcome is. No `CheckpointDurableExecution` request can carry either value — the
-/// walk ahead of that handler admits only the enum's own members — so these name the run's own
-/// checkpoints alone.
-pub const TIMED_OUT_ACTION: &str = "TIMED_OUT";
-/// See [`TIMED_OUT_ACTION`].
-pub const STOPPED_ACTION: &str = "STOPPED";
 
 /// The model's `EventType` for a step that was scheduled (`smithy_query(query="shape",
 /// shape="EventType")`).
@@ -186,6 +174,11 @@ pub const EVENT_TYPE_CHAINED_INVOKE_FAILED: &str = "ChainedInvokeFailed";
 
 /// The model's `EventType` for a CHAINED INVOCATION whose child execution ended at its own
 /// `ExecutionTimeout`; see [`EVENT_TYPE_STEP_STARTED`].
+///
+/// It is a DISTINCT shape from the failed one (`ChainedInvokeTimedOutDetails` beside
+/// `ChainedInvokeFailedDetails`), so a reader of the history tells a child that timed out from
+/// a child that errored — which is why the event is chosen from the invoked execution's own
+/// terminal status ([`Checkpoint::event_type`]).
 pub const EVENT_TYPE_CHAINED_INVOKE_TIMED_OUT: &str = "ChainedInvokeTimedOut";
 
 /// The model's `EventType` for a CHAINED INVOCATION something cut off before it answered,
@@ -198,6 +191,10 @@ const ERROR_TYPE_MEMBER: &str = "errorType";
 const ERROR_MESSAGE_MEMBER: &str = "errorMessage";
 /// See [`ERROR_TYPE_MEMBER`].
 const STACK_TRACE_MEMBER: &str = "stackTrace";
+/// See [`ERROR_TYPE_MEMBER`]: `ErrorObject$ErrorData`, the member an error of the durable
+/// surface itself carries beside its message (a checkpoint of a chained invocation carries the
+/// error object the execution it invoked ENDED with, whichever members that object holds).
+const ERROR_DATA_MEMBER: &str = "errorData";
 
 /// How many checkpoints ONE execution's history may be grown by.
 ///
@@ -229,14 +226,25 @@ pub const MAX_CHECKPOINT_UPDATES: usize = MAX_STEP_EVENTS;
 /// truncated due to size limits" — reports a value this ceiling cut.
 pub const MAX_STEP_PAYLOAD_BYTES: usize = 256 * 1024;
 
+/// The most one checkpoint may carry of the ERROR a failed or cancelled operation carried, in
+/// bytes — the error's fields TOGETHER.
+///
+/// AWS publishes it on the member itself: `OperationUpdate$Error` is "the error information for
+/// failed operations. The combined size of all error fields is limited to 1 MB"
+/// (`smithy_query(query="shape", shape="OperationUpdate")`), which is a bound of its own and
+/// not the payload ceiling above — a failed operation's error may therefore carry more than one
+/// successful operation's result. `Truncated` reports an error this ceiling cut
+/// ([`clipped_error`]).
+pub const MAX_ERROR_BYTES: usize = 1024 * 1024;
+
 /// The most one checkpoint DOCUMENT may carry at the host seam the guest reports it through
-/// ([`super::execution::python`]), in bytes: the payload ceiling above, with room for the
-/// members named beside it (the operation's id, its name, and a failed attempt's error).
+/// ([`super::execution::python`]), in bytes: the ceilings above, with room for the
+/// members named beside them (the operation's id, its name, and a failed attempt's error).
 ///
 /// The seam is bounded for the reason every other guest-to-host seam of this crate is: a
 /// handler decides what it checkpoints, so a document past this is refused rather than stored,
 /// and one invocation cannot turn a step into an unbounded write.
-pub const MAX_CHECKPOINT_BYTES: usize = 2 * MAX_STEP_PAYLOAD_BYTES;
+pub const MAX_CHECKPOINT_BYTES: usize = MAX_STEP_PAYLOAD_BYTES + MAX_ERROR_BYTES;
 
 /// The longest an operation's NAME is kept, in bytes: the model's own `OperationName` length
 /// (`smithy_query(query="shape", shape="Operation")`: `@length(min: 1, max: 256)`), which is
@@ -311,6 +319,17 @@ pub struct Checkpoint {
     /// The `ChainedInvokeOptions$TenantId` that invocation carried, which
     /// `ChainedInvokeStartedDetails$TenantId` reports.
     pub tenant_id: Option<String>,
+    /// The durable EXECUTION a chained invocation started, as `Invoke` answered its handle.
+    pub durable_execution_arn: Option<String>,
+    /// The `ExecutionStatus` that execution is in, read off the STORED execution the handle
+    /// above names rather than off anything the run reported
+    /// ([`DurableStepJournal::record`]), and `None` where the checkpoint names no execution or
+    /// this endpoint holds none under that handle.
+    ///
+    /// A chained invocation of a durable function IS that execution, so its terminal status is
+    /// the outcome of the invocation and decides which event the history takes for it
+    /// ([`Checkpoint::event_type`]).
+    pub durable_execution_status: Option<String>,
 }
 
 impl Checkpoint {
@@ -336,14 +355,14 @@ impl Checkpoint {
             // before it answered, which is the operation being CANCELLED.
             (CHAINED_INVOKE_TYPE, START_ACTION) => Some(EVENT_TYPE_CHAINED_INVOKE_STARTED),
             (CHAINED_INVOKE_TYPE, SUCCEED_ACTION) => Some(EVENT_TYPE_CHAINED_INVOKE_SUCCEEDED),
-            (CHAINED_INVOKE_TYPE, FAIL_ACTION) => Some(EVENT_TYPE_CHAINED_INVOKE_FAILED),
-            (CHAINED_INVOKE_TYPE, CANCEL_ACTION | STOPPED_ACTION) => {
-                Some(EVENT_TYPE_CHAINED_INVOKE_STOPPED)
+            // An invocation that did not answer: WHICH of the three events the history takes
+            // for it follows from the terminal status of the durable execution it invoked,
+            // where it invoked one ([`Self::chained_invoke_outcome`]).
+            (CHAINED_INVOKE_TYPE, FAIL_ACTION) => {
+                Some(self.chained_invoke_outcome(EVENT_TYPE_CHAINED_INVOKE_FAILED))
             }
-            // …and the one whose child execution ran past its own `ExecutionTimeout`, which the
-            // run names itself ([`TIMED_OUT_ACTION`]).
-            (CHAINED_INVOKE_TYPE, TIMED_OUT_ACTION) => {
-                Some(EVENT_TYPE_CHAINED_INVOKE_TIMED_OUT)
+            (CHAINED_INVOKE_TYPE, CANCEL_ACTION) => {
+                Some(self.chained_invoke_outcome(EVENT_TYPE_CHAINED_INVOKE_STOPPED))
             }
             // A CALLBACK: the one the handler minted and is waiting on, the one a client
             // completed or failed, and the one whose window the clock closed — which is the
@@ -354,6 +373,27 @@ impl Checkpoint {
             (CALLBACK_TYPE, FAIL_ACTION) => Some(EVENT_TYPE_CALLBACK_FAILED),
             (CALLBACK_TYPE, CANCEL_ACTION) => Some(EVENT_TYPE_CALLBACK_TIMED_OUT),
             _ => None,
+        }
+    }
+
+    /// Which event a chained invocation that did not answer is recorded as: the one the
+    /// terminal status of the durable execution it invoked names, and `otherwise` for an
+    /// invocation of a function that started no durable execution of its own — or one whose
+    /// execution is not in a terminal status, which settled nothing.
+    ///
+    /// A chained invocation of a DURABLE function IS that execution, so what the execution came
+    /// to is what the invocation came to: an execution its own `ExecutionTimeout` ended is
+    /// `ChainedInvokeTimedOut` and one a caller stopped is `ChainedInvokeStopped`, each a
+    /// distinct event (and a distinct details shape) from the `ChainedInvokeFailed` of an
+    /// invocation that failed — which is what lets a reader of the history tell a child that
+    /// timed out or was stopped from a child that errored.
+    #[must_use]
+    fn chained_invoke_outcome(&self, otherwise: &'static str) -> &'static str {
+        match self.durable_execution_status.as_deref() {
+            Some(EXECUTION_STATUS_TIMED_OUT) => EVENT_TYPE_CHAINED_INVOKE_TIMED_OUT,
+            Some(EXECUTION_STATUS_STOPPED) => EVENT_TYPE_CHAINED_INVOKE_STOPPED,
+            Some(EXECUTION_STATUS_FAILED) => EVENT_TYPE_CHAINED_INVOKE_FAILED,
+            _ => otherwise,
         }
     }
 
@@ -395,6 +435,10 @@ impl Checkpoint {
                 .filter(|seconds| *seconds >= 0),
             function_name: text(FUNCTION_NAME_MEMBER),
             tenant_id: text(TENANT_ID_MEMBER),
+            durable_execution_arn: text(DURABLE_EXECUTION_ARN_MEMBER),
+            // Never read off the document: the status of the execution a chained invocation
+            // started is the STORE's ([`DurableStepJournal::record`]).
+            durable_execution_status: None,
         })
     }
 }
@@ -556,13 +600,13 @@ pub fn append_checkpoint(
             event.chained_invoke_failed_details =
                 Some(ChainedInvokeFailedDetails { error: failure() });
         }
-        EVENT_TYPE_CHAINED_INVOKE_STOPPED => {
-            event.chained_invoke_stopped_details =
-                Some(ChainedInvokeStoppedDetails { error: failure() });
-        }
         EVENT_TYPE_CHAINED_INVOKE_TIMED_OUT => {
             event.chained_invoke_timed_out_details =
                 Some(ChainedInvokeTimedOutDetails { error: failure() });
+        }
+        EVENT_TYPE_CHAINED_INVOKE_STOPPED => {
+            event.chained_invoke_stopped_details =
+                Some(ChainedInvokeStoppedDetails { error: failure() });
         }
         // The CALLBACK events, each carrying the one details member of its own type: the id the
         // handler's durable context minted and the timeouts it was configured with, the result
@@ -690,6 +734,52 @@ impl DurableStepJournal {
         )
     }
 
+    /// Answer ONE call the run made about the durable execution a CHAINED INVOCATION of it
+    /// started: the status that execution is in and the error it ended with.
+    ///
+    /// A chained invocation of a durable function IS that execution, so what the invocation
+    /// came to is what the execution came to — and that is the SERVICE's to say: it is read
+    /// off the store here rather than asked of the API by the run, so the outcome of a
+    /// chained invocation does not depend on what the invoking function is itself allowed to
+    /// read. Resolving the handle also applies whatever the clock already made due, so an
+    /// execution whose own `ExecutionTimeout` fell due is already `TIMED_OUT` when it is
+    /// reported here.
+    ///
+    /// `execution_arn` is the handle `Invoke` answered the invocation with, and a handle this
+    /// endpoint holds no execution under is answered with no status at all — never with one
+    /// the store does not hold. The one bound that is this seam's is the same one a checkpoint
+    /// carries ([`MAX_CHECKPOINT_BYTES`]).
+    #[must_use]
+    pub fn invoked(&self, execution_arn: &str) -> String {
+        if execution_arn.len() > MAX_CHECKPOINT_BYTES {
+            return EMPTY_DOCUMENT.to_string();
+        }
+        let now = execution_instant(SystemTime::now());
+        let mut store = self.state.lock();
+        let Some(invoked) = durable_execution_outcome(&mut store, execution_arn, now) else {
+            return EMPTY_DOCUMENT.to_string();
+        };
+        let mut answered = ::serde_json::Map::new();
+        answered.insert(STATUS_ANSWER.to_string(), invoked.status.as_str().into());
+        // The error the OPERATION failed with: an invoked execution its own `ExecutionTimeout`
+        // ended did not fail with an error of its own — what failed is the chained invocation
+        // waiting on it, which is reported as the operation's own timeout
+        // ([`chained_invoke_timed_out_error`]) — while an execution that failed or was stopped
+        // failed with the error it ended with. It is spelled the way the error document of a
+        // checkpoint spells one, so what the run reports back for the operation is the error
+        // this service handed it.
+        let failed_with = match invoked.status.as_str() {
+            EXECUTION_STATUS_TIMED_OUT => {
+                Some(chained_invoke_timed_out_error(invoked.timeout_seconds))
+            }
+            _ => invoked.error,
+        };
+        if let Some(error) = failed_with {
+            answered.insert(ERROR_MEMBER.to_string(), error_document(&error));
+        }
+        ::serde_json::Value::Object(answered).to_string()
+    }
+
     /// Record the checkpoint `document` reports, as the history event it is.
     ///
     /// `document` is the JSON one `OperationUpdate` is reported as by the runtime's own
@@ -700,11 +790,19 @@ impl DurableStepJournal {
         if document.len() > MAX_CHECKPOINT_BYTES {
             return;
         }
-        let Some(checkpoint) = Checkpoint::from_document(document) else {
+        let Some(mut checkpoint) = Checkpoint::from_document(document) else {
             return;
         };
         let now = execution_instant(SystemTime::now());
         let mut store = self.state.lock();
+        // A chained invocation of a DURABLE function is the execution it started, so what that
+        // execution came to is read off the STORE — never off what the run reported — and is
+        // what decides the event this checkpoint becomes
+        // ([`Checkpoint::chained_invoke_outcome`]).
+        if let Some(invoked) = checkpoint.durable_execution_arn.clone() {
+            checkpoint.durable_execution_status =
+                durable_execution_status(&mut store, &invoked, now);
+        }
         let Some(execution) = store
             .functions
             .get_mut(&self.function)
@@ -721,6 +819,107 @@ impl DurableStepJournal {
     }
 }
 
+/// The `ExecutionStatus` the store holds for the durable execution `execution_arn` names, and
+/// `None` for a handle this endpoint holds no execution under.
+///
+/// Resolving the handle is also what brings that execution up to whatever the clock already
+/// made due, so an execution whose own `ExecutionTimeout` fell due is already `TIMED_OUT` when
+/// its status is read here. The Region is the handle's own, because a durable execution is a
+/// resource of the Region its ARN names.
+fn durable_execution_status(
+    store: &mut ComAmazonawsLambdaAwsgirapiserviceState,
+    execution_arn: &str,
+    now: SystemTime,
+) -> Option<String> {
+    durable_execution_outcome(store, execution_arn, now).map(|invoked| invoked.status)
+}
+
+/// What the durable execution a chained invocation started has come to; see
+/// [`durable_execution_status`].
+struct InvokedExecution {
+    /// The `ExecutionStatus` it is in.
+    status: String,
+    /// The error it ENDED with, where it ended with one.
+    error: Option<ErrorObject>,
+    /// The `ExecutionTimeout` it ran under, in whole seconds — the span a timeout of it is
+    /// reported after.
+    timeout_seconds: i32,
+}
+
+/// What the durable execution `execution_arn` names has come to, and `None` for a handle this
+/// endpoint holds no execution under. See [`durable_execution_status`].
+fn durable_execution_outcome(
+    store: &mut ComAmazonawsLambdaAwsgirapiserviceState,
+    execution_arn: &str,
+    now: SystemTime,
+) -> Option<InvokedExecution> {
+    let region = ::service_common::arn::parse(execution_arn)?.region;
+    let (record, name) = resolve_durable_execution(store, execution_arn, region, now).ok()?;
+    record
+        .durable_executions
+        .get(&name)
+        .map(|execution| InvokedExecution {
+            status: execution.status.clone(),
+            error: execution.error.clone(),
+            timeout_seconds: execution.execution_timeout_seconds(),
+        })
+}
+
+/// The `ErrorObject` a chained invocation whose invoked execution ran past its
+/// `ExecutionTimeout` failed with: the error of the OPERATION that timed out, naming the
+/// operation's own type and the span it waited out.
+///
+/// The invoked execution ended on ITS timeout carrying its own sentence
+/// (`super::durable_pause`'s), which is what a read of that execution reports; what the
+/// INVOKING execution records for the operation is this one, because the operation that timed
+/// out is the chained invocation.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.durable-chained-invoke-of-a-timed-out-durable-target-reports-timed-out`, where the
+/// `ChainedInvokeTimedOut` event's error carries exactly this type and this sentence — fixed
+/// text around the operation type the model names ([`CHAINED_INVOKE_TYPE`]) and the span the
+/// invoked execution was bounded to.
+fn chained_invoke_timed_out_error(seconds: i32) -> ErrorObject {
+    ErrorObject {
+        error_type: Some(CHAINED_INVOKE_TIMEOUT_ERROR_TYPE.to_string()),
+        error_message: Some(format!(
+            "{CHAINED_INVOKE_TYPE} timed out after {seconds} seconds."
+        )),
+        error_data: None,
+        stack_trace: None,
+    }
+}
+
+/// The `ErrorObject$ErrorType` of [`chained_invoke_timed_out_error`].
+const CHAINED_INVOKE_TIMEOUT_ERROR_TYPE: &str = "ChainedInvoke.Timeout";
+
+/// The member the answer of [`DurableStepJournal::invoked`] carries the invoked execution's
+/// `ExecutionStatus` under, and the document that answer is for a handle this endpoint holds
+/// no execution under: one carrying no status at all.
+const STATUS_ANSWER: &str = "status";
+/// See [`STATUS_ANSWER`].
+const EMPTY_DOCUMENT: &str = "{}";
+
+/// `error` as the error DOCUMENT a checkpoint carries one as — the spelling
+/// [`checkpoint_error`] reads, so an error the run reports back for an operation is the one it
+/// was handed. A member the error does not carry is left out rather than stated empty.
+fn error_document(error: &ErrorObject) -> ::serde_json::Value {
+    let mut document = ::serde_json::Map::new();
+    for (name, held) in [
+        (ERROR_TYPE_MEMBER, error.error_type.as_deref()),
+        (ERROR_MESSAGE_MEMBER, error.error_message.as_deref()),
+        (ERROR_DATA_MEMBER, error.error_data.as_deref()),
+    ] {
+        if let Some(held) = held {
+            document.insert(name.to_string(), held.into());
+        }
+    }
+    if let Some(frames) = error.stack_trace.as_ref() {
+        document.insert(STACK_TRACE_MEMBER.to_string(), frames.as_slice().into());
+    }
+    ::serde_json::Value::Object(document)
+}
+
 /// The `ErrorObject` a FAILED or CANCELLED operation's checkpoint carried, read out of the
 /// error document the runtime reports an exception as: its type, its message and the
 /// handler's own stack.
@@ -735,7 +934,7 @@ fn checkpoint_error(error: Option<&::serde_json::Value>) -> Option<ErrorObject> 
     Some(ErrorObject {
         error_message: member(ERROR_MESSAGE_MEMBER),
         error_type: member(ERROR_TYPE_MEMBER),
-        error_data: None,
+        error_data: member(ERROR_DATA_MEMBER),
         stack_trace: error
             .get(STACK_TRACE_MEMBER)
             .and_then(::serde_json::Value::as_array)
@@ -749,16 +948,22 @@ fn checkpoint_error(error: Option<&::serde_json::Value>) -> Option<ErrorObject> 
     })
 }
 
-/// `error` with every text it carries held to what one checkpoint may carry
-/// ([`MAX_STEP_PAYLOAD_BYTES`]), and whether that ceiling cut any of them — which is what
-/// the event reports as `Truncated`.
+/// `error` with the text it carries held to what one operation's ERROR may carry
+/// ([`MAX_ERROR_BYTES`]), and whether that ceiling cut any of it — which is what the event
+/// reports as `Truncated`.
+///
+/// The ceiling is on the error's fields TOGETHER, as the member's own documentation states it,
+/// so the budget is spent across the members in turn and a member the budget no longer covers
+/// is cut rather than kept whole.
 fn clipped_error(error: Option<ErrorObject>) -> (Option<ErrorObject>, bool) {
     let Some(error) = error else {
         return (None, false);
     };
     let mut truncated = false;
+    let mut left = MAX_ERROR_BYTES;
     let mut hold = |held: Option<String>| {
-        let (kept, cut) = clipped(held?, MAX_STEP_PAYLOAD_BYTES);
+        let (kept, cut) = clipped(held?, left);
+        left -= kept.len();
         truncated |= cut;
         Some(kept)
     };
@@ -769,7 +974,8 @@ fn clipped_error(error: Option<ErrorObject>) -> (Option<ErrorObject>, bool) {
         frames
             .into_iter()
             .map(|frame| {
-                let (kept, cut) = clipped(frame, MAX_STEP_PAYLOAD_BYTES);
+                let (kept, cut) = clipped(frame, left);
+                left -= kept.len();
                 truncated |= cut;
                 kept
             })
