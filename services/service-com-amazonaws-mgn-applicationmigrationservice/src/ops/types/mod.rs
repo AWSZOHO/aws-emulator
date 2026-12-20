@@ -82,9 +82,17 @@ pub mod list_tags_for_resource_types;
 pub mod list_template_actions_types;
 pub mod list_waves_types;
 pub mod mark_as_archived_types;
-/// The `NetworkMigrationMappingJobDetails` structure and the PROGRESS it reports: declared
-/// here, with its schema and codec written out, because its wire carries a member the model
-/// does not declare. See that module's docs.
+/// The `NetworkMigrationCodeGenerationJobDetails` structure: declared here, with its schema
+/// and codec written out, because its wire carries the PROGRESS member the model does not
+/// declare. See that module's docs.
+pub mod network_migration_code_generation_job_details_types;
+/// The PROGRESS a network-migration job reports, which the model declares no shape for, and
+/// the schema helpers the details shapes that carry it are written with. See that module's
+/// docs.
+pub mod network_migration_job_progress_types;
+/// The `NetworkMigrationMappingJobDetails` structure: declared here, with its schema and
+/// codec written out, because its wire carries the PROGRESS member the model does not
+/// declare. See that module's docs.
 pub mod network_migration_mapping_job_details_types;
 pub mod pause_replication_types;
 pub mod put_source_server_action_types;
@@ -262,6 +270,10 @@ pub use list_template_actions_types::*;
 pub use list_waves_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use mark_as_archived_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use network_migration_code_generation_job_details_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use network_migration_job_progress_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use network_migration_mapping_job_details_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

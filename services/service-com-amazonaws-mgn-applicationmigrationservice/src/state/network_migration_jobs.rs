@@ -147,29 +147,6 @@ const fn network_migration_job_status(wanted: &str) -> &str {
     panic!("the model declares no such NetworkMigrationJobStatus")
 }
 
-/// The steps a mapping job's run is made of, in the order it runs them, as the service
-/// names them in the progress a mapping listing reports.
-///
-/// The names and their order are the SERVICE's, read off the mapping progress its own wire
-/// carries: the model declares no shape for this member at all (see
-/// `crate::ops::types::network_migration_mapping_job_details_types`), so there is nothing
-/// to derive them from — a run's steps are what the service does, not a function of the
-/// request. What this crate derives rather than states is everything about a particular
-/// run: which step it has reached, each step's status and the segment counts, all read
-/// from the job's own stored instants and record ([`NetworkMigrationMappingJob::progress`]).
-pub const MAPPING_JOB_STEPS: [&str; 5] = [
-    "Preparing",
-    "Translating",
-    "Linking Segments",
-    "Validating",
-    "Saving",
-];
-
-/// Which of [`MAPPING_JOB_STEPS`] translates the source network into segments: the step
-/// the segment counts belong to, the other four being steps of the run rather than of the
-/// segments.
-const MAPPING_JOB_TRANSLATING_STEP: usize = 1;
-
 /// The `statusDetails` a job reports when its run had nothing to report: the empty list of
 /// detail entries, which is what that member carries them as — a job that ran to its due
 /// instant without incident has none.
@@ -195,10 +172,10 @@ pub struct NetworkMigrationMappingJob {
     pub security_group_mapping_strategy: Option<String>,
     /// The segments this run translates, recorded with the run itself: one grouping per
     /// source configuration the definition named when the run was started (see
-    /// `super::network_migration_mapper_segments`), which is also the work the translating
-    /// step reports the counts of. Stored rather than computed per read, so two reads
-    /// answer the same segments, and reported only once the run's completion is owed —
-    /// until then it has translated nothing.
+    /// `super::network_migration_mapper_segments`), which is also the work the steps that
+    /// work on segments report the counts of. Stored rather than computed per read, so two
+    /// reads answer the same segments, and reported only once the run's completion is owed
+    /// — until then it has translated nothing.
     pub segments: Vec<NetworkMigrationMapperSegmentRecord>,
     pub created_at: SystemTime,
     /// The instant this job's work is due to have finished: until then the job is
@@ -276,70 +253,18 @@ impl NetworkMigrationMappingJob {
         }
     }
 
-    /// Where this run has got to at `now`: every step of [`MAPPING_JOB_STEPS`], each with
-    /// the status its share of the run's span gives it, and the segment counts on the step
-    /// that translates them.
-    ///
-    /// Read from the stored instants exactly as [`Self::status`] is — the run's span is
-    /// divided evenly over its steps — so no read has to move a step on and two reads at
-    /// the same instant report the same progress.
-    pub fn progress(&self, now: SystemTime) -> NetworkMigrationMappingJobProgress {
-        let steps = MAPPING_JOB_STEPS
-            .iter()
-            .enumerate()
-            .map(|(index, name)| {
-                let status = self.step_status(index, now);
-                let translating = index == MAPPING_JOB_TRANSLATING_STEP;
-                let count = i32::try_from(self.segments.len()).unwrap_or(i32::MAX);
-                NetworkMigrationMappingJobProgressStep {
-                    name: Some((*name).to_string()),
-                    status: Some(status.to_string()),
-                    // The counts belong to the translating step alone; the other steps of
-                    // the run report their status and nothing about segments.
-                    total_segment_count: translating.then_some(count),
-                    // A segment is running while the step that translates it is, and has
-                    // succeeded once that step has: the run translates them together.
-                    running_segment_count: translating.then_some(
-                        if status == NETWORK_MIGRATION_JOB_STATUS_STARTED {
-                            count
-                        } else {
-                            0
-                        },
-                    ),
-                    succeeded_segment_count: translating.then_some(
-                        if status == NETWORK_MIGRATION_JOB_STATUS_SUCCEEDED {
-                            count
-                        } else {
-                            0
-                        },
-                    ),
-                    // Nothing in a run the emulator carries to its due instant fails.
-                    failed_segment_count: translating.then_some(0),
-                }
-            })
-            .collect();
-        NetworkMigrationMappingJobProgress {
-            total_step_count: i32::try_from(MAPPING_JOB_STEPS.len()).ok(),
-            steps: Some(steps),
-        }
-    }
-
-    /// The status the step at `index` carries at `now`: the run's span is divided evenly
-    /// over [`MAPPING_JOB_STEPS`], so a step whose share has passed has `SUCCEEDED`, the
-    /// one whose share `now` falls in is `STARTED`, and a later one is `PENDING`.
-    fn step_status(&self, index: usize, now: SystemTime) -> &'static str {
-        if !self.is_running(now) {
-            return NETWORK_MIGRATION_JOB_STATUS_SUCCEEDED;
-        }
-        let share = MAPPING_JOB_DURATION / MAPPING_JOB_STEPS.len() as u32;
-        let index = u32::try_from(index).unwrap_or(u32::MAX);
-        if now >= self.created_at + share * index.saturating_add(1) {
-            NETWORK_MIGRATION_JOB_STATUS_SUCCEEDED
-        } else if now >= self.created_at + share * index {
-            NETWORK_MIGRATION_JOB_STATUS_STARTED
-        } else {
-            NETWORK_MIGRATION_JOB_STATUS_PENDING
-        }
+    /// Where this run has got to at `now`: the steps of the MAPPING stage's own pipeline
+    /// ([`MAPPING_JOB_STEPS`]), each with the status its share of the run's span gives it,
+    /// derived from this job's stored instants and segments by the one component every
+    /// stage's progress is built by ([`network_migration_job_progress`]).
+    pub fn progress(&self, now: SystemTime) -> NetworkMigrationJobProgress {
+        network_migration_job_progress(
+            &MAPPING_JOB_STEPS,
+            self.created_at,
+            self.completes_at,
+            self.segments.len(),
+            now,
+        )
     }
 }
 

@@ -133,6 +133,7 @@ impl NetworkMigrationCodeGenerationJob {
     /// `codeGenerationOutputFormatStatusDetailsMap` reports one entry per output format the
     /// run generates code in: each one has succeeded once the run has, and is absent from
     /// the map while the run is still going, since nothing has been generated for it yet.
+    /// `progress` is where the run has got to ([`Self::progress`]).
     pub fn to_shape(&self, now: SystemTime) -> NetworkMigrationCodeGenerationJobDetails {
         let generated = !self.is_running(now);
         let formats: std::collections::HashMap<String, CodeGenerationOutputFormatStatusDetails> =
@@ -168,7 +169,26 @@ impl NetworkMigrationCodeGenerationJob {
             } else {
                 Some(formats)
             },
+            progress: Some(self.progress(now)),
         }
+    }
+
+    /// Where this run has got to at `now`: the steps of the CODE-GENERATION stage's own
+    /// pipeline for the output formats it generates
+    /// ([`code_generation_job_steps`]), each with the status its share of the run's span
+    /// gives it, derived from this job's stored instants and record by the one component
+    /// every stage's progress is built by ([`network_migration_job_progress`]).
+    ///
+    /// The segments the counters count are the components this run generates code for, the
+    /// ones recorded with the run itself ([`Self::segments`]).
+    pub fn progress(&self, now: SystemTime) -> NetworkMigrationJobProgress {
+        network_migration_job_progress(
+            &code_generation_job_steps(&self.output_format_types),
+            self.created_at,
+            self.completes_at,
+            self.segments.len(),
+            now,
+        )
     }
 }
 

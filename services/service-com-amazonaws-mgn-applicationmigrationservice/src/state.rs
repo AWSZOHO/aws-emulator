@@ -21,6 +21,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 mod network_migration_jobs;
 pub use network_migration_jobs::*;
 
+/// The network-migration JOB PROGRESS concern: the steps each stage of the pipeline runs,
+/// and where one run of a stage has got to. Re-exported like every other part of this
+/// state.
+mod network_migration_job_progress;
+pub use network_migration_job_progress::*;
+
 /// The MIGRATION JOB concern: the jobs `StartTest`, `StartCutover` and
 /// `TerminateTargetInstances` record against an account's source servers, which
 /// `DescribeJobs` reports. Re-exported like every other part of this state.
@@ -154,8 +160,8 @@ use crate::ops::types::{
     ErrorDetails, InsightMessage, InternalServerException, Job as JobShape, LaunchedInstance,
     LifeCycle, LifeCycleLastCutoverInitiated, LifeCycleLastTestInitiated, ParticipatingServer,
     NetworkMigrationExecution as NetworkMigrationExecutionShape,
-    NetworkMigrationInsight as NetworkMigrationInsightShape, NetworkMigrationMappingJobDetails,
-    NetworkMigrationMappingJobProgress, NetworkMigrationMappingJobProgressStep,
+    NetworkMigrationInsight as NetworkMigrationInsightShape, NetworkMigrationJobProgress,
+    NetworkMigrationJobProgressStep, NetworkMigrationMappingJobDetails,
     NetworkMigrationMappingUpdateJobDetails, OperationUnion, SegmentOperation,
     StartNetworkMigrationMappingUpdateConstruct, StartNetworkMigrationMappingUpdateSegment,
     CodeGenerationOutputFormatStatusDetails, NetworkMigrationCodeGenerationJobDetails,

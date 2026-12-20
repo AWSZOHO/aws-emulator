@@ -81,17 +81,133 @@ const STAGE_CODE_GENERATION: &str = "CODE_GENERATION";
 /// `smithy_query(query="shape",shape="NetworkMigrationJobStatus")` → `values`.
 const JOB_STATUSES: [&str; 4] = ["PENDING", "STARTED", "SUCCEEDED", "FAILED"];
 
-/// The steps a mapping run reports, in the order it runs them, and the one the segment
-/// counts belong to. Source: the progress this service answers a mapping listing with
-/// (`crate::state::MAPPING_JOB_STEPS`), stated here from the wire side.
-const MAPPING_STEPS: [&str; 5] = [
-    "Preparing",
-    "Translating",
-    "Linking Segments",
-    "Validating",
-    "Saving",
+/// The steps a MAPPING run reports, in the order it runs them, and whether the segment
+/// counters belong to each. Source: the progress this service answers a mapping listing
+/// with (`crate::state::MAPPING_JOB_STEPS`), stated here from the wire side.
+const MAPPING_STEPS: [(&str, bool); 2] = [("Preparing", false), ("Saving", false)];
+
+/// The steps a CODE-GENERATION run reports before the ones named after an output format,
+/// likewise (`crate::state::code_generation_job_steps`).
+const CODE_GENERATION_LEADING_STEPS: [(&str, bool); 3] = [
+    ("Preparing", false),
+    ("Loading Segments", true),
+    ("Splitting Segments", false),
 ];
-const TRANSLATING_STEP: usize = 1;
+
+/// The three steps a code-generation run reports for the output format labelled `label`,
+/// which is the modelled `CodeGenerationOutputFormatType` value with its underscores as
+/// spaces (`CDK_L1` → `CDK L1`).
+fn code_generation_format_steps(label: &str) -> Vec<(String, bool)> {
+    vec![
+        (format!("Generating {label}"), true),
+        (format!("Synthesizing {label}"), true),
+        (format!("Saving {label}"), false),
+    ]
+}
+
+/// The whole step list a code-generation run of `labels` reports, in order.
+fn code_generation_steps(labels: &[&str]) -> Vec<(String, bool)> {
+    let mut steps: Vec<(String, bool)> = CODE_GENERATION_LEADING_STEPS
+        .iter()
+        .map(|(name, counted)| ((*name).to_string(), *counted))
+        .collect();
+    for label in labels {
+        steps.extend(code_generation_format_steps(label));
+    }
+    steps
+}
+
+/// The step list a mapping run reports, in the same form.
+fn mapping_steps() -> Vec<(String, bool)> {
+    MAPPING_STEPS
+        .iter()
+        .map(|(name, counted)| ((*name).to_string(), *counted))
+        .collect()
+}
+
+/// Assert that `item`'s `progress` is the one a run of `expected` steps working on
+/// `segments` segments reports: as many steps as it says it has, the stage's own names in
+/// order, and the segment counters on the steps that work on segments and on no others.
+/// `finished` says whether the clock has reached the instant the run's work is due to have
+/// finished, which every step of the run has succeeded by.
+fn assert_progress(case: &str, item: &Value, expected: &[(String, bool)], segments: u64, finished: bool) {
+    let progress = &item["progress"];
+    assert_eq!(
+        progress["totalStepCount"].as_u64(),
+        Some(expected.len() as u64),
+        "case {case:?}: totalStepCount must be the number of steps the run has, got {progress:?}"
+    );
+    let steps = progress["steps"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: no steps array in {progress:?}"));
+    assert_eq!(
+        steps
+            .iter()
+            .map(|step| step["name"].as_str().unwrap_or_default().to_string())
+            .collect::<Vec<_>>(),
+        expected
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>(),
+        "case {case:?}: the steps must be the stage's own, in order, got {steps:?}"
+    );
+    for (step, (name, counted)) in steps.iter().zip(expected.iter()) {
+        let status = step["status"].as_str().unwrap_or_default();
+        assert!(
+            JOB_STATUSES.contains(&status),
+            "case {case:?}: step {name:?} must carry a modelled status, got {step:?}"
+        );
+        if finished {
+            assert_eq!(
+                status, SUCCEEDED,
+                "case {case:?}: step {name:?} must have succeeded with the run, got {step:?}"
+            );
+        }
+        assert_eq!(
+            step["totalSegmentCount"].is_null(),
+            !counted,
+            "case {case:?}: the segment counters belong to the segment steps alone, and \
+             {name:?} is {}one of them, got {step:?}",
+            if *counted { "" } else { "not " }
+        );
+        if !counted {
+            assert!(
+                step["runningSegmentCount"].is_null()
+                    && step["succeededSegmentCount"].is_null()
+                    && step["failedSegmentCount"].is_null(),
+                "case {case:?}: step {name:?} works on no segments, so it reports no counter \
+                 at all, got {step:?}"
+            );
+            continue;
+        }
+        assert_eq!(
+            (
+                step["totalSegmentCount"].as_u64(),
+                step["failedSegmentCount"].as_u64()
+            ),
+            (Some(segments), Some(0)),
+            "case {case:?}: step {name:?} must count the run's segments, none of them failed, \
+             got {step:?}"
+        );
+        let running = step["runningSegmentCount"].as_u64().unwrap_or_default();
+        let succeeded = step["succeededSegmentCount"].as_u64().unwrap_or_default();
+        if finished {
+            assert_eq!(
+                (running, succeeded),
+                (0, segments),
+                "case {case:?}: a finished run reports every segment of {name:?} as succeeded, \
+                 got {step:?}"
+            );
+        } else {
+            assert!(
+                running + succeeded <= segments,
+                "case {case:?}: no more segments may be running or done than step {name:?} \
+                 works on, got {step:?}"
+            );
+        }
+    }
+}
 
 /// The `statusDetails` a run that had nothing to report carries: the empty list of detail
 /// entries.
@@ -202,6 +318,22 @@ async fn code_generations(
         .as_array()
         .unwrap_or_else(|| panic!("case {case:?}: no items array in {listed:?}"))
         .clone()
+}
+
+/// Every job of ONE stage of the pipeline, as that stage's own listing reports it: the
+/// code-generation jobs when `code_generation`, the mapping jobs otherwise.
+async fn stage_jobs(
+    mgn: &Mgn,
+    case: &str,
+    definition_id: &str,
+    execution_id: &str,
+    code_generation: bool,
+) -> Vec<Value> {
+    if code_generation {
+        code_generations(mgn, case, definition_id, execution_id).await
+    } else {
+        mappings(mgn, case, definition_id, execution_id).await
+    }
 }
 
 /// Move the clock past the instant a mapping job's work is due to have finished, and past
@@ -451,17 +583,43 @@ async fn a_target_deployment_is_echoed_by_the_create_and_maintained_on_the_recor
     }
 }
 
-/// RULE 3: a mapping summary reports the run's `statusDetails` and the progress of its
-/// steps, with the segment counts on the translating step counted from the definition's
-/// source configurations.
+/// RULE 3: a job summary reports the run's `statusDetails` and the progress of the steps of
+/// ITS OWN stage — the stage's step names in order, `totalStepCount` the number of steps
+/// reported, and the segment counters on the steps that work on the run's segments and on
+/// no others.
+///
+/// The rows span the stages a job of this pipeline belongs to, and what each stage's step
+/// list follows: the number of source configurations the definition names, which the
+/// segments are counted from, and the output formats a code-generation run was asked for,
+/// which it names three of its steps after.
 #[tokio::test]
-async fn a_mapping_summary_reports_the_runs_status_details_and_step_progress() {
-    // The rows span what the counts are read from: the number of source configurations the
-    // definition names, within the modelled `SourceConfigurationList` bound.
-    for (case, sources) in [
-        ("a definition naming no source configuration", 0usize),
-        ("a definition naming one source configuration", 1),
-        ("a definition naming two source configurations", 2),
+async fn a_job_summary_reports_the_step_progress_of_its_own_stage() {
+    for (case, sources, formats) in [
+        (
+            "a mapping run of a definition naming no source configuration",
+            0usize,
+            None,
+        ),
+        (
+            "a mapping run of a definition naming two source configurations",
+            2,
+            None,
+        ),
+        (
+            "a code-generation run of one output format",
+            1,
+            Some(vec!["CDK_L1"]),
+        ),
+        (
+            "a code-generation run of two output formats",
+            2,
+            Some(vec!["CDK_L2", "TERRAFORM"]),
+        ),
+        (
+            "a code-generation run of no output format",
+            1,
+            Some(Vec::new()),
+        ),
     ] {
         let mgn = Mgn::new();
         let created =
@@ -472,13 +630,16 @@ async fn a_mapping_summary_reports_the_runs_status_details_and_step_progress() {
             &staged_execution(&mgn, case, &definition_id).await,
         );
 
-        // A definition nothing has run reports no mapping job at all: the progress below
-        // is the run's, not something a read invents.
+        // A definition nothing has run reports no job at all: the progress below is the
+        // run's, not something a read invents.
         assert!(
             mappings(&mgn, case, &definition_id, &execution_id)
                 .await
-                .is_empty(),
-            "case {case:?}: an execution nothing ran for must be listed no mapping job"
+                .is_empty()
+                && code_generations(&mgn, case, &definition_id, &execution_id)
+                    .await
+                    .is_empty(),
+            "case {case:?}: an execution nothing ran for must be listed no job"
         );
 
         let (status, started) = start_mapping(&mgn, &definition_id, &execution_id, None).await;
@@ -487,15 +648,66 @@ async fn a_mapping_summary_reports_the_runs_status_details_and_step_progress() {
             "case {case:?}: StartNetworkMigrationMapping expected {START_MAPPING_SUCCESS}, got \
              {status} with {started:?}"
         );
-        let job_id = job_id_of(case, &started);
+        let mapping_job = job_id_of(case, &started);
         assert!(
-            is_uuid_shaped(&job_id),
-            "case {case:?}: jobID must be in the modelled shape, got {job_id:?}"
+            is_uuid_shaped(&mapping_job),
+            "case {case:?}: jobID must be in the modelled shape, got {mapping_job:?}"
         );
+
+        // Which stage's job this row reads, the steps it must report, and how the run is
+        // carried to its due instant.
+        let code_generation = formats.is_some();
+        let expected = match formats.as_ref() {
+            None => mapping_steps(),
+            Some(formats) => {
+                // The code-generation stage runs on a mapped execution, so the mapping run
+                // is carried to its due instant first.
+                finish_mapping_job(&mgn, &mapping_job, &execution_id);
+                let (status, generated) = mgn
+                    .call(
+                        START_CODE_GENERATION,
+                        &json!({
+                            "networkMigrationDefinitionID": definition_id,
+                            "networkMigrationExecutionID": execution_id,
+                            "codeGenerationOutputFormatTypes": formats,
+                        }),
+                    )
+                    .await;
+                assert_eq!(
+                    status, START_CODE_GENERATION_SUCCESS,
+                    "case {case:?}: StartNetworkMigrationCodeGeneration expected \
+                     {START_CODE_GENERATION_SUCCESS}, got {status} with {generated:?}"
+                );
+                // The run records the formats it generates in one order, which is the
+                // order it names the steps of each after.
+                let mut recorded: Vec<&str> = formats.clone();
+                recorded.sort_unstable();
+                let labels: Vec<String> = recorded
+                    .iter()
+                    .map(|format| format.replace('_', " "))
+                    .collect();
+                code_generation_steps(&labels.iter().map(String::as_str).collect::<Vec<_>>())
+            }
+        };
+        // One segment per source configuration the definition names, whatever a run
+        // generates code in.
+        let segments = sources as u64;
+        let job_id = if code_generation {
+            job_id_of(
+                case,
+                &stage_jobs(&mgn, case, &definition_id, &execution_id, code_generation)
+                    .await
+                    .first()
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            )
+        } else {
+            mapping_job.clone()
+        };
 
         // While the run is in flight the steps carry the statuses their shares of the span
         // give them, each one a value the model declares.
-        let item = mappings(&mgn, case, &definition_id, &execution_id)
+        let item = stage_jobs(&mgn, case, &definition_id, &execution_id, code_generation)
             .await
             .first()
             .cloned()
@@ -506,64 +718,16 @@ async fn a_mapping_summary_reports_the_runs_status_details_and_step_progress() {
             "case {case:?}: statusDetails must report the run's detail entries, got {:?}",
             item["statusDetails"]
         );
-        let progress = &item["progress"];
-        assert_eq!(
-            progress["totalStepCount"].as_u64(),
-            Some(MAPPING_STEPS.len() as u64),
-            "case {case:?}: totalStepCount must be the number of steps the run has, got \
-             {progress:?}"
-        );
-        let steps = progress["steps"]
-            .as_array()
-            .cloned()
-            .unwrap_or_else(|| panic!("case {case:?}: no steps array in {progress:?}"));
-        assert_eq!(
-            steps
-                .iter()
-                .map(|step| step["name"].as_str().unwrap_or_default())
-                .collect::<Vec<_>>(),
-            MAPPING_STEPS.to_vec(),
-            "case {case:?}: the steps must be the run's, in order, got {steps:?}"
-        );
-        for (index, step) in steps.iter().enumerate() {
-            let status = step["status"].as_str().unwrap_or_default();
-            assert!(
-                JOB_STATUSES.contains(&status),
-                "case {case:?}: step {index} must carry a modelled status, got {step:?}"
-            );
-            let counted = index == TRANSLATING_STEP;
-            assert_eq!(
-                step["totalSegmentCount"].is_null(),
-                !counted,
-                "case {case:?}: the segment counts belong to the translating step alone, got \
-                 {step:?}"
-            );
-            if counted {
-                assert_eq!(
-                    step["totalSegmentCount"].as_u64(),
-                    Some(sources as u64),
-                    "case {case:?}: totalSegmentCount must count the definition's source \
-                     configurations, got {step:?}"
-                );
-                assert_eq!(
-                    step["failedSegmentCount"].as_u64(),
-                    Some(0),
-                    "case {case:?}: nothing in the run failed, got {step:?}"
-                );
-                let running = step["runningSegmentCount"].as_u64().unwrap_or_default();
-                let succeeded = step["succeededSegmentCount"].as_u64().unwrap_or_default();
-                assert!(
-                    running + succeeded <= sources as u64,
-                    "case {case:?}: no more segments may be running or done than the run \
-                     translates, got {step:?}"
-                );
-            }
-        }
+        assert_progress(case, &item, &expected, segments, false);
 
         // Once the clock reaches the instant the run's work is due to have finished, every
-        // step has succeeded and the translated segments are reported as succeeded.
-        finish_mapping_job(&mgn, &job_id, &execution_id);
-        let item = mappings(&mgn, case, &definition_id, &execution_id)
+        // step has succeeded and every segment it worked on is reported as succeeded.
+        if code_generation {
+            finish_code_generation_job(&mgn, &job_id, &execution_id);
+        } else {
+            finish_mapping_job(&mgn, &job_id, &execution_id);
+        }
+        let item = stage_jobs(&mgn, case, &definition_id, &execution_id, code_generation)
             .await
             .first()
             .cloned()
@@ -574,37 +738,10 @@ async fn a_mapping_summary_reports_the_runs_status_details_and_step_progress() {
             "case {case:?}: a run the clock carried to its due instant has succeeded, got \
              {item:?}"
         );
-        let steps = item["progress"]["steps"]
-            .as_array()
-            .cloned()
-            .unwrap_or_else(|| panic!("case {case:?}: no steps array in {item:?}"));
-        for (index, step) in steps.iter().enumerate() {
-            assert_eq!(
-                step["status"].as_str(),
-                Some(SUCCEEDED),
-                "case {case:?}: step {index} must have succeeded with the run, got {step:?}"
-            );
-        }
-        let translating = &steps[TRANSLATING_STEP];
-        assert_eq!(
-            (
-                translating["totalSegmentCount"].as_u64(),
-                translating["runningSegmentCount"].as_u64(),
-                translating["succeededSegmentCount"].as_u64(),
-                translating["failedSegmentCount"].as_u64(),
-            ),
-            (
-                Some(sources as u64),
-                Some(0),
-                Some(sources as u64),
-                Some(0)
-            ),
-            "case {case:?}: a finished run reports every translated segment as succeeded, got \
-             {translating:?}"
-        );
+        assert_progress(case, &item, &expected, segments, true);
 
         // Reading changes nothing a later caller sees.
-        let again = mappings(&mgn, case, &definition_id, &execution_id).await;
+        let again = stage_jobs(&mgn, case, &definition_id, &execution_id, code_generation).await;
         assert_eq!(
             again.first().cloned().unwrap_or(Value::Null),
             item,

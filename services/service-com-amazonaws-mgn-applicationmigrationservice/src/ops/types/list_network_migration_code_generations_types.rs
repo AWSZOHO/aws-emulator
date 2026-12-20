@@ -34,23 +34,15 @@ pub struct ListNetworkMigrationCodeGenerationsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.mgn#NetworkMigrationCodeGenerationJobDetails")]
-#[derive(Debug, Clone, Default)]
-pub struct NetworkMigrationCodeGenerationJobDetails {
-    pub job_id: Option<String>,
-    pub network_migration_execution_id: Option<String>,
-    pub network_migration_definition_id: Option<String>,
-    pub created_at: Option<::aws_smithy_types::DateTime>,
-    pub ended_at: Option<::aws_smithy_types::DateTime>,
-    pub status: Option<String>,
-    pub status_details: Option<String>,
-    pub code_generation_output_format_status_details_map: Option<std::collections::HashMap<String, CodeGenerationOutputFormatStatusDetails>>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.mgn#CodeGenerationOutputFormatStatusDetails")]
 #[derive(Debug, Clone, Default)]
 pub struct CodeGenerationOutputFormatStatusDetails {
     pub status: Option<String>,
     pub status_detail_list: Option<String>,
 }
+
+// `NetworkMigrationCodeGenerationJobDetails`, the element shape of the list above, is
+// declared in `network_migration_code_generation_job_details_types` rather than here: its
+// wire carries a member the model does not declare, so its schema and codec are written out
+// there. See that module's docs.
 
