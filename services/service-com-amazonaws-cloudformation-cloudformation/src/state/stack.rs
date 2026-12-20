@@ -194,6 +194,15 @@ pub struct StoredStack {
     /// [`provisioning::advance_stabilisations`] is what reads the owning service's answer
     /// and releases one.
     pub stabilisations: Vec<stabilising::StabilisationBarrier>,
+    /// The answers custom resource providers have PUT to a request's `ResponseURL` while this
+    /// stack carried no wait for that request yet ([`provider_responses::HeldResponse`]).
+    ///
+    /// A provider may answer the moment it has the request, which is while the deployment walk
+    /// that sent it is still going: such an answer reaches the store before
+    /// [`Self::record_stabilisations`] writes the walk's waits down, and is taken by the
+    /// barrier for its request as that barrier is opened. Empty for every stack whose
+    /// providers have all answered a wait that was already there.
+    pub(super) held_provider_responses: Vec<provider_responses::HeldResponse>,
     /// The resources the TEARDOWN in flight has already been REFUSED by the services that own
     /// them, while the failure those refusals owe is still HELD
     /// ([`Self::hold_teardown_failure`]).
@@ -459,6 +468,7 @@ impl StoredStack {
             resource_timeline: None,
             wait_conditions: Vec::new(),
             stabilisations: Vec::new(),
+            held_provider_responses: Vec::new(),
             teardown_refusals: BTreeSet::new(),
             rollback_plan: None,
             held_failure: None,
@@ -3211,7 +3221,7 @@ impl StoredStack {
         // it read earlier ([`stabilising::StabilisationBarrier::putting_back`]).
         let putting_back = provisioning::putting_a_configuration_back(self);
         for stabilising in pending {
-            let barrier =
+            let mut barrier =
                 stabilising::StabilisationBarrier::open(stabilising, opened_at, asked_at, putting_back);
             // ONE barrier per wait: the same wait recorded twice would hold the operation
             // until BOTH were released, and the second release can never come — the answer
@@ -3226,6 +3236,17 @@ impl StoredStack {
                 .any(|held| held.is_the_same_wait(&barrier) && !held.released())
             {
                 continue;
+            }
+            // The provider of a CUSTOM RESOURCE may already have answered the request this
+            // wait is for: the request was sent while this walk was still going, and the
+            // answer to it is held until the wait it releases is written down
+            // ([`provider_responses`]). Taken only for a wait that is going to be held — a
+            // wait the stack is already holding keeps whatever answer it has. A wait opened
+            // with its answer already in hand is released by the next pass, exactly as one
+            // whose answer lands a moment later is.
+            if let Some(request) = barrier.provider_request.clone() {
+                barrier.provider_response =
+                    self.take_held_provider_response(&barrier.logical_id, &request);
             }
             self.stabilisations.push(barrier);
         }

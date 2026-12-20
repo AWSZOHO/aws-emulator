@@ -38,6 +38,12 @@
 //! or concluded operation no longer waits for is not told its own answer failed — and an
 //! answer no request awaits is simply recorded against nothing.
 //!
+//! An answer may also arrive while the deployment that sent its request has not written down
+//! the wait it releases: the store HOLDS such an answer for the wait being opened for that
+//! request, and the signature the write presented is handed over with it, because the URL this
+//! service published for that request is not in the store to compare against yet
+//! ([`crate::state::provider_responses`]).
+//!
 //! Every other method on this path space is refused: the published URL describes the one
 //! write a provider makes, and answering a read on it would serve a document the URL grants
 //! no read of.
@@ -160,7 +166,12 @@ pub fn serve<Eng: Send + Sync + 'static>(
             Err(member) => return (malformed(member), false),
         }
     };
-    let outcome = state.lock().record_provider_response(region, target, answered);
+    let outcome = state.lock().record_provider_response(
+        region,
+        target,
+        answered,
+        custom_resource::presented_signature(query),
+    );
     // The published URL is a WRITE TARGET the provider was handed: the write is accepted
     // whether or not CloudFormation is still waiting for it, exactly as a pre-signed `PUT`
     // is, so a provider answering a request a cancelled or concluded operation no longer
