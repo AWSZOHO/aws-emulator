@@ -35,6 +35,22 @@ pub fn conflict(detail: &str) -> String {
     format!("{CONFLICT_OPENING}{detail}")
 }
 
+/// How AppFlow opens the message of a failure the CONNECTOR answered, rather than one the
+/// request itself is at fault for.
+///
+/// Shared by every [`crate::ops::types::ConnectorServerException`] this service raises — "an
+/// error occurred when retrieving data from the connector endpoint" — so the connection test a
+/// profile's definition runs ([`super::connector_test_failed`]) and the read of an entity's data
+/// model ([`super::connector_retrieval_failed`]) cannot open the one class of failure
+/// differently.
+const CONNECTOR_COMMUNICATION_OPENING: &str = "Error while communicating to connector: ";
+
+/// One connector-communication message: [`CONNECTOR_COMMUNICATION_OPENING`] followed by what
+/// the connector answered.
+pub fn connector_communication_failure(detail: &str) -> String {
+    format!("{CONNECTOR_COMMUNICATION_OPENING}{detail}")
+}
+
 /// The message of the `ResourceNotFoundException` every operation that ADDRESSES a flow by
 /// name answers when the account holds no such flow.
 ///

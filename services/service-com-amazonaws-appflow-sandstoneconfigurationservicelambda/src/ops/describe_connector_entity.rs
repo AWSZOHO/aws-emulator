@@ -1,22 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeConnectorEntity
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeConnectorEntity`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeConnectorEntity::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
-//!
-//! ## Shape of an operation
-//!
-//! Each operation is a struct that owns the shared engine and implements
-//! [`smithy_server_runtime::Operation`]. The framework constructs one per service via
-//! `DescribeConnectorEntity::new(engine)` and drives it through the centralized request walk:
-//! deserialize → validate → `handle` → serialize. You write ONLY the `handle` body.
 //!
 //! ## Reaching this service's state
 //!
@@ -158,20 +142,96 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeConnectorEntity` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeConnectorEntityErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeConnectorEntity"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeConnectorEntityErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the AppFlow emulator holds no state on this engine".to_string()),
+            })
+        })?;
+
+        // WHICH connector the entity is queried at: the type the request names, or — for a
+        // request that names only a profile — the type the profile this account holds is an
+        // instance of. A profile the account does not hold is the absence the modelled
+        // `ResourceNotFoundException` is for ("the resource specified in the request (such as
+        // the source or destination connector profile) is not found").
+        let profiled_connector_type = match &input.connector_profile_name {
+            Some(connector_profile_name) => Some(
+                state
+                    .lock()
+                    .connector_profiles
+                    .get(connector_profile_name)
+                    .map(|profile| profile.connector_type.clone())
+                    .ok_or_else(|| {
+                        DescribeConnectorEntityErrorModeled::ResourceNotFoundException(
+                            ResourceNotFoundException {
+                                message: Some(
+                                    crate::state::no_such_connector_profile_addressed(
+                                        connector_profile_name,
+                                    ),
+                                ),
+                            },
+                        )
+                    })?,
+            ),
+            None => None,
+        };
+        let connector_type = input
+            .connector_type
+            .clone()
+            .or(profiled_connector_type)
+            .ok_or_else(|| {
+                DescribeConnectorEntityErrorModeled::ValidationException(ValidationException {
+                    message: Some(
+                        "connectorType must be specified when no connectorProfileName is \
+                         specified"
+                            .to_string(),
+                    ),
+                })
+            })?;
+
+        // The entities this emulator describes are the ones whose data lives in this process.
+        // Every other connector is an application endpoint no outbound connection is made to,
+        // so the data model of its entity is reported as not retrieved rather than invented.
+        if connector_type != crate::state::CONNECTOR_TYPE_S3 {
+            return Err(
+                DescribeConnectorEntityErrorModeled::ConnectorServerException(
+                    ConnectorServerException {
+                        message: Some(crate::state::connector_communication_failure(
+                            crate::state::CONNECTOR_ENDPOINT_NOT_REACHED,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        match crate::state::s3_entity_fields(&*self.engine, &input.connector_entity_name) {
+            Ok(connector_entity_fields) => Ok(DescribeConnectorEntityOutput {
+                connector_entity_fields,
+            }),
+            // What the connector answered, reported as the connector-endpoint failure it is.
+            Err(crate::state::EntityNotRetrieved::Refused(refusal)) => Err(
+                DescribeConnectorEntityErrorModeled::ConnectorServerException(
+                    ConnectorServerException {
+                        message: Some(crate::state::connector_retrieval_failed(
+                            &connector_type,
+                            refusal,
+                        )),
+                    },
+                )
+                .into(),
+            ),
+            // There is no object store in this process to ask at all, which is this emulator's
+            // own fault rather than anything about the request or the connector.
+            Err(crate::state::EntityNotRetrieved::StoreUnreachable) => Err(
+                DescribeConnectorEntityErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(crate::state::OBJECT_STORE_NOT_REACHED.to_string()),
+                    },
+                )
+                .into(),
+            ),
+        }
     }
 }

@@ -728,7 +728,7 @@ fn read_source<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         &SOURCE_ACTIONS,
         &plan.source.bucket_name,
         plan.source.bucket_prefix.as_deref().unwrap_or_default(),
-        &plan.flow_arn,
+        Some(&plan.flow_arn),
     ) {
         return Err(SOURCE_ACCESS_DENIED);
     }
@@ -739,7 +739,7 @@ fn read_source<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             &DESTINATION_ACTIONS,
             &destination.bucket,
             &destination.key,
-            &plan.flow_arn,
+            Some(&plan.flow_arn),
         ) {
             return Err(DESTINATION_ACCESS_DENIED);
         }
@@ -989,7 +989,7 @@ pub fn unusable_s3_location<Eng: ::std::marker::Send + ::std::marker::Sync + 'st
                 "Amazon S3 bucket {bucket} does not exist. Create the bucket and try again."
             ));
         };
-        let missing = missing_actions(policy.as_deref(), actions, bucket, &key, flow_arn);
+        let missing = missing_actions(policy.as_deref(), actions, bucket, &key, Some(flow_arn));
         if !missing.is_empty() {
             // What the caller has to repair, named as AppFlow names it: the bucket, the
             // actions its policy still does not grant, the principal they have to be
@@ -1039,9 +1039,25 @@ fn admits(
     actions: &[(&str, Addressed)],
     bucket: &str,
     key: &str,
-    flow_arn: &str,
+    source_arn: Option<&str>,
 ) -> bool {
-    missing_actions(policy, actions, bucket, key, flow_arn).is_empty()
+    missing_actions(policy, actions, bucket, key, source_arn).is_empty()
+}
+
+/// Whether the bucket policy `policy` grants the AppFlow service principal what READING an
+/// object-store location takes — the listing and the object read of [`SOURCE_ACTIONS`].
+///
+/// The one reading of a bucket policy this service makes, offered to the reads that are not a
+/// flow's: a call AppFlow makes for no resource of this account names no `aws:SourceArn`, so
+/// `source_arn` is `None` for one. What is granted is decided the same way either way
+/// ([`missing_actions`]).
+pub(super) fn read_is_admitted(
+    policy: Option<&str>,
+    bucket: &str,
+    key: &str,
+    source_arn: Option<&str>,
+) -> bool {
+    admits(policy, &SOURCE_ACTIONS, bucket, key, source_arn)
 }
 
 /// Which of `actions` the bucket policy `policy` does NOT grant the AppFlow service
@@ -1063,7 +1079,7 @@ fn missing_actions(
     actions: &[(&str, Addressed)],
     bucket: &str,
     key: &str,
-    flow_arn: &str,
+    source_arn: Option<&str>,
 ) -> Vec<String> {
     let Some(document) = policy else {
         return actions
@@ -1072,13 +1088,16 @@ fn missing_actions(
             .collect();
     };
     let principals = [APPFLOW_SERVICE_PRINCIPAL.to_string()];
-    let context = [
-        (
-            "aws:SourceAccount".to_string(),
-            ::engine::EMULATOR_ACCOUNT_ID.to_string(),
-        ),
-        ("aws:SourceArn".to_string(), flow_arn.to_string()),
-    ];
+    let mut context = vec![(
+        "aws:SourceAccount".to_string(),
+        ::engine::EMULATOR_ACCOUNT_ID.to_string(),
+    )];
+    // A call made FOR a resource of this account answers that resource's ARN; one made for no
+    // resource of it — a read that describes a connector entity rather than running a flow —
+    // answers the key at all, so a policy confining its grant to a flow does not grant it.
+    if let Some(source_arn) = source_arn {
+        context.push(("aws:SourceArn".to_string(), source_arn.to_string()));
+    }
     actions
         .iter()
         .filter(|(action, addressed)| {
@@ -1746,8 +1765,11 @@ fn excluded_source_fields(task: &Task) -> Vec<String> {
 /// source come out of it, which the first files under the prefix already carry. A source
 /// holding more than this is read as far as the bound and the definition is stored either
 /// way: a discovery is not a refusal path.
-const MAX_SCHEMA_SOURCE_OBJECTS: usize = 16;
-const MAX_SCHEMA_SOURCE_BYTES: usize = 1024 * 1024;
+///
+/// They bound every schema discovery this service makes, the one a read of a connector entity
+/// makes included ([`super::connector_entities`]).
+pub(super) const MAX_SCHEMA_SOURCE_OBJECTS: usize = 16;
+pub(super) const MAX_SCHEMA_SOURCE_BYTES: usize = 1024 * 1024;
 
 /// The fields the records at a flow's SOURCE location carry — the schema AppFlow discovers
 /// for the source connector a definition names — in the order the source presents them,
@@ -1760,6 +1782,10 @@ const MAX_SCHEMA_SOURCE_BYTES: usize = 1024 * 1024;
 /// other connector is an application endpoint this emulator makes no outbound connection to,
 /// so NO schema is discovered for one and nothing about such a flow is invented: the answer
 /// is empty, exactly as it is for a source that holds nothing yet.
+///
+/// Only the NAMES come out of this: a `Map_all` expansion maps fields by name. The same
+/// reading also settles the KIND of value each field holds, which is what a read that
+/// DESCRIBES a connector entity reports ([`fields_of_objects`]).
 ///
 /// Bounded by [`MAX_SCHEMA_SOURCE_OBJECTS`], [`MAX_SCHEMA_SOURCE_BYTES`] and
 /// [`MAX_FIELDS_PER_RUN`], and the object store's guard is held only to copy the bodies out
@@ -1805,7 +1831,7 @@ pub fn discovered_source_fields<Eng: ::std::marker::Send + ::std::marker::Sync +
     };
 
     let file_type = input_file_type(source);
-    let mut discovered: IndexSet<String> = IndexSet::new();
+    let mut discovered = DiscoveredFields::new();
     let mut names = FieldNames::default();
     let mut budget = Budget::new();
     for body in &bodies {
@@ -1819,7 +1845,83 @@ pub fn discovered_source_fields<Eng: ::std::marker::Send + ::std::marker::Sync +
             break;
         }
     }
-    discovered.into_iter().take(MAX_FIELDS_PER_RUN).collect()
+    discovered.into_keys().take(MAX_FIELDS_PER_RUN).collect()
+}
+
+/// The fields a reading of an object-store location discovered, in the order the files
+/// present them: the name the records carry each field under, and the KIND of value it holds
+/// (`None` where nothing the files hold establishes one — a field whose every value is null,
+/// or a tabular file read for its header row alone).
+pub type DiscoveredFields = ::indexmap::IndexMap<String, Option<&'static str>>;
+
+/// The kinds of value a field discovered at an object-store location holds.
+///
+/// `FieldType` is a free-form string in the model (`smithy_query(query="shape",
+/// shape="FieldType")`), so these are the kinds the records themselves carry: the cells of a
+/// tabular file are text, and a document file's values carry the kind JSON wrote them as.
+const FIELD_TYPE_STRING: &str = "string";
+const FIELD_TYPE_BOOLEAN: &str = "boolean";
+const FIELD_TYPE_INTEGER: &str = "integer";
+const FIELD_TYPE_DOUBLE: &str = "double";
+const FIELD_TYPE_STRUCT: &str = "struct";
+const FIELD_TYPE_LIST: &str = "list";
+
+/// The kind of value `value` is, or `None` for a null — which establishes no kind at all, so a
+/// later record carrying a value for the same field settles it.
+fn field_type_of(value: &::serde_json::Value) -> Option<&'static str> {
+    match value {
+        ::serde_json::Value::Null => None,
+        ::serde_json::Value::Bool(_) => Some(FIELD_TYPE_BOOLEAN),
+        ::serde_json::Value::Number(number) => Some(if number.is_f64() {
+            FIELD_TYPE_DOUBLE
+        } else {
+            FIELD_TYPE_INTEGER
+        }),
+        ::serde_json::Value::String(_) => Some(FIELD_TYPE_STRING),
+        ::serde_json::Value::Array(_) => Some(FIELD_TYPE_LIST),
+        ::serde_json::Value::Object(_) => Some(FIELD_TYPE_STRUCT),
+    }
+}
+
+/// The `s3InputFileType` an object at `key` is read as when nothing declares one: the type its
+/// own name says it holds.
+///
+/// A location a flow reads declares the type in its `s3InputFormatConfig`
+/// ([`input_file_type`]); an object addressed on its own carries no such declaration, so the
+/// key's suffix is what names its type — and a file that is not of that type at all is still
+/// read as the OTHER type the enumeration names ([`source_fields_in`]).
+fn file_type_of_key(key: &str) -> &'static str {
+    if key.to_ascii_lowercase().ends_with(".csv") {
+        FILE_TYPE_CSV
+    } else {
+        DEFAULT_FILE_TYPE
+    }
+}
+
+/// The fields the objects `objects` carry, in the order the files present them, each once.
+///
+/// Each entry pairs an object's KEY with its bytes: the key is what names the file type the
+/// object is read as ([`file_type_of_key`]), since an object addressed on its own carries no
+/// declaration of one. The same reading a schema discovery over a flow's source makes
+/// ([`discovered_source_fields`]), so the fields a flow maps and the fields a read reports for
+/// the same location come out of one reading of it.
+///
+/// Bounded by [`MAX_FIELDS_PER_RUN`] and by the per-read allowances of [`Budget`].
+pub(super) fn fields_of_objects(objects: &[(String, Vec<u8>)]) -> DiscoveredFields {
+    let mut discovered = DiscoveredFields::new();
+    let mut names = FieldNames::default();
+    let mut budget = Budget::new();
+    for (key, body) in objects {
+        let file_type = file_type_of_key(key);
+        if source_fields_in(body, file_type, &mut discovered, &mut names, &mut budget).is_err() {
+            break;
+        }
+        if discovered.len() >= MAX_FIELDS_PER_RUN {
+            break;
+        }
+    }
+    discovered.truncate(MAX_FIELDS_PER_RUN);
+    discovered
 }
 
 /// Add the fields ONE source file names to `discovered`, in the order that file presents
@@ -1834,7 +1936,7 @@ pub fn discovered_source_fields<Eng: ::std::marker::Send + ::std::marker::Sync +
 fn source_fields_in(
     body: &[u8],
     file_type: &str,
-    discovered: &mut IndexSet<String>,
+    discovered: &mut DiscoveredFields,
     names: &mut FieldNames,
     budget: &mut Budget,
 ) -> Result<(), &'static str> {
@@ -1850,29 +1952,37 @@ fn source_fields_in(
     }
 }
 
-/// The fields one source file names when it is read as `file_type`.
+/// The fields one source file names when it is read as `file_type`, each with the kind of
+/// value it holds.
 ///
 /// A tabular file names its fields in its HEADER ROW, so only that row is read for one —
-/// which is what lets a schema be discovered from a file that holds no records yet. A
-/// document file names its fields on its records, so its records are read, through the same
-/// parse a run reads them with. Nothing is added for a file this reader cannot read.
+/// which is what lets a schema be discovered from a file that holds no records yet, and what
+/// makes its cells text wherever one carries a value. A document file names its fields on its
+/// records, so its records are read, through the same parse a run reads them with, and each
+/// field takes the kind of the FIRST value a record carries for it — a field nothing but nulls
+/// stands under establishes no kind. Nothing is added for a file this reader cannot read.
 fn fields_read_as(
     body: &[u8],
     file_type: &str,
-    discovered: &mut IndexSet<String>,
+    discovered: &mut DiscoveredFields,
     names: &mut FieldNames,
     budget: &mut Budget,
 ) -> Result<(), &'static str> {
     if file_type == FILE_TYPE_CSV {
         let mut reader = ::csv::Reader::from_reader(body);
         for field in reader.headers().map_err(|_| UNREADABLE_SOURCE)?.iter() {
-            discovered.insert(field.to_string());
+            discovered
+                .entry(field.to_string())
+                .or_insert(Some(FIELD_TYPE_STRING));
         }
         return Ok(());
     }
     for record in parse_records(body, file_type, names, budget)? {
-        for field in record.keys() {
-            discovered.insert(field.to_string());
+        for (field, value) in &record {
+            let kind = discovered.entry(field.to_string()).or_insert(None);
+            if kind.is_none() {
+                *kind = field_type_of(value);
+            }
         }
     }
     Ok(())

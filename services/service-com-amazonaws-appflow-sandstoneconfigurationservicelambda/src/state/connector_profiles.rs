@@ -267,8 +267,8 @@ pub async fn unusable_connector_profile_role(
 /// per-call id of the connector client's own call ([`super::new_execution_id`]), which identifies
 /// that call and nothing about the profile.
 pub fn connector_test_failed(connector: &str, role_arn: &str) -> String {
-    format!(
-        "Error while communicating to connector: The test connection request failed due to: \
+    super::connector_communication_failure(&format!(
+        "The test connection request failed due to: \
          {CONNECTOR_SERVER_EXCEPTION_CLASS}: Failed to validate Connection while attempting \
          \"{REDSHIFT_TEST_CONNECTION_QUERY}\" with connector failure The request for \
          the{CONNECTOR_NAME_GAP}{connector} failed with the status code {ASSUME_DENIED_STATUS}: \
@@ -277,7 +277,7 @@ pub fn connector_test_failed(connector: &str, role_arn: &str) -> String {
          {CONNECTOR_FAILURE_STATUS}; Error Code: {CONNECTOR_CLIENT_ERROR_CODE}; Request ID: \
          {request_id}; Proxy: {CONNECTOR_CLIENT_UNNAMED})",
         request_id = super::new_execution_id(),
-    )
+    ))
 }
 
 /// The message of the `ConflictException` a `CreateConnectorProfile` is refused with when the

@@ -56,6 +56,8 @@ mod managed_flow;
 mod managed_kms_key;
 /// The sentences this service refuses a request with.
 mod refusals;
+/// The ENTITY a connector exposes, and the data model of the fields it carries.
+mod connector_entities;
 
 pub use caller_identity::*;
 pub use connector_profiles::*;
@@ -68,6 +70,7 @@ pub use profiles_destination::*;
 pub use managed_flow::*;
 pub use managed_kms_key::*;
 pub use refusals::*;
+pub use connector_entities::*;
 
 /// The region an ARN carries when the request is not SigV4-signed (an anonymous
 /// request names no region). Generated emulators default to `us-east-1`; see
