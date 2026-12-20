@@ -16,18 +16,24 @@
 //! falls due is stored on the record and materialised by the next call that reads it, never
 //! slept on.
 //!
-//! The members this emulator leaves absent on every projection are the RESULTS of the
-//! analysis: the system overview and the error information. Nothing analyses the configured
-//! inputs here, so reporting either of them would be reporting an outcome no work produced.
+//! The members this emulator leaves absent, or reports as EMPTY, on every projection are the
+//! RESULTS of the analysis: the system overview, and the steps, the execution context and the
+//! document locations of the execution. Nothing analyses the configured inputs here, so
+//! reporting an entry of any of them would be reporting an outcome no work produced — the
+//! three collections are still PRESENT on the wire, as empty arrays, because that is how a
+//! job that holds no entry of one reports it. The error information is a result too, but one
+//! this emulator does produce: a job the caller STOPPED ended for a reason the store knows.
 
 use std::time::SystemTime;
 
 use crate::ops::types::{
-    DocumentInfo, IntegratedRepository, ReportDestination, SourceCodeRepository, ThreatModelJob,
+    CloudWatchLog, DocumentInfo, ErrorInformation, IntegratedRepository, ReportDestination,
+    SourceCodeRepository, ThreatModelJob,
 };
 
 use super::{
-    timestamp, ThreatModelRecord, JOB_SETTLE_AFTER, JOB_STATUS_COMPLETED, JOB_STATUS_IN_PROGRESS,
+    resolved_documents, stopped_by_user, timestamp, ThreatModelRecord, JOB_SETTLE_AFTER,
+    JOB_STATUS_COMPLETED, JOB_STATUS_IN_PROGRESS, JOB_STATUS_STOPPED, JOB_STATUS_STOPPING,
 };
 
 /// The prefix every `threatModelJobId` this service hands out carries.
@@ -49,6 +55,15 @@ pub const THREAT_MODEL_JOB_ID_PREFIX: &str = "tj-";
 /// the configuration snapshot it runs under, and a job is never removed by the start path,
 /// so this bounds what repeated starts can accumulate.
 pub const MAX_THREAT_MODEL_JOBS_PER_THREAT_MODEL: usize = 100;
+
+/// The sentence a refusal of a threat model job the named agent space does not hold states.
+///
+/// CHOSEN, not recorded: the corpus carries no such refusal for a threat model job, so the
+/// sentence takes the form the threat model class's own recorded one takes
+/// ([`super::THREAT_MODEL_NOT_FOUND`]) — it names the resource class and carries nothing the
+/// caller sent. Stated here once, so every operation that fails to resolve a threat model job
+/// answers the same sentence.
+pub const THREAT_MODEL_JOB_NOT_FOUND: &str = "Threat model job not found";
 
 /// One stored threat model job: an execution instance of a threat model, carrying the
 /// configuration SNAPSHOT it runs under.
@@ -75,6 +90,16 @@ pub struct ThreatModelJobRecord {
     pub integrated_repositories: Option<Vec<IntegratedRepository>>,
     pub documents: Option<Vec<DocumentInfo>>,
     pub scope_docs: Option<Vec<DocumentInfo>>,
+    /// The IAM role this job assumes to reach the customer's resources: the one the threat
+    /// model it runs was configured with, snapshotted at the start like the rest of the
+    /// configuration.
+    pub service_role: Option<String>,
+    /// Where this job's logs go: the threat model's own CloudWatch Logs configuration.
+    pub log_config: Option<CloudWatchLog>,
+    /// Why this job ended, once it has ended for a reason there is information about: a job
+    /// the caller stopped. `None` while the job is running and on a job that ran to the end
+    /// of its own work.
+    pub error_information: Option<ErrorInformation>,
     pub report_destination: Option<ReportDestination>,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
@@ -90,6 +115,10 @@ pub struct ThreatModelJobRecord {
     pub settles_at: Option<SystemTime>,
     /// See [`Self::settles_at`].
     pub settled_status: Option<String>,
+    /// The error information the status change this record is waiting on brings with it, or
+    /// `None` when the outcome it settles to needs none. Settled with the status, so the
+    /// reason a job ended appears exactly when the status that ended it does.
+    pub settled_error_information: Option<ErrorInformation>,
 }
 
 impl ThreatModelJobRecord {
@@ -115,6 +144,10 @@ impl ThreatModelJobRecord {
             integrated_repositories: assets.integrated_repositories,
             documents: assets.documents,
             scope_docs: threat_model.scope_docs.clone(),
+            service_role: threat_model.service_role.clone(),
+            log_config: threat_model.log_config.clone(),
+            // Nothing has ended this job, so there is nothing to report about why.
+            error_information: None,
             report_destination: threat_model.report_destination.clone(),
             created_at: at,
             // Nothing has changed the job since it was started.
@@ -127,7 +160,31 @@ impl ThreatModelJobRecord {
             // reach a terminal status without anything else being asked for.
             settles_at: Some(at + JOB_SETTLE_AFTER),
             settled_status: Some(JOB_STATUS_COMPLETED.to_string()),
+            // A job that ran to the end of its own work ended for no reason to report.
+            settled_error_information: None,
         }
+    }
+
+    /// Whether this job is RUNNING, i.e. whether a stop may be asked for: "Stops a running
+    /// threat model job" (source: the `StopThreatModelJob` operation doc). A job that is
+    /// already stopping has a stop in flight, and `STOPPED`, `COMPLETED` and `FAILED` are
+    /// terminal, so for those a stop conflicts with the job's current state.
+    pub fn is_stoppable(&self) -> bool {
+        self.status == JOB_STATUS_IN_PROGRESS
+    }
+
+    /// Ask for this job to stop at `at`: it moves to the transient status now and is owed
+    /// `STOPPED` — with the reason it ended — [`JOB_SETTLE_AFTER`] later.
+    ///
+    /// The transition does not settle within this call, so the caller sees the transient
+    /// status the real service shows while the run is torn down, and the stop REPLACES the
+    /// terminal status the start owed this job: a job the caller stopped never completes.
+    pub fn request_stop(&mut self, at: SystemTime) {
+        self.status = JOB_STATUS_STOPPING.to_string();
+        self.settles_at = Some(at + JOB_SETTLE_AFTER);
+        self.settled_status = Some(JOB_STATUS_STOPPED.to_string());
+        self.settled_error_information = Some(stopped_by_user());
+        self.updated_at = at;
     }
 
     /// Materialise the status change this record is waiting on once the clock has made it
@@ -146,6 +203,9 @@ impl ThreatModelJobRecord {
         }
         if let Some(status) = self.settled_status.take() {
             self.status = status;
+        }
+        if let Some(error_information) = self.settled_error_information.take() {
+            self.error_information = Some(error_information);
         }
         self.settles_at = None;
         self.updated_at = due;
@@ -170,14 +230,38 @@ impl ThreatModelJobRecord {
             updated_at: Some(timestamp(self.updated_at)),
             execution_start_time: Some(timestamp(self.execution_start_time)),
             execution_end_time: self.execution_end_time.map(timestamp),
-            source_code: self.source_code.clone(),
-            integrated_repositories: self.integrated_repositories.clone(),
-            documents: self.documents.clone(),
-            scope_docs: self.scope_docs.clone(),
-            // The results of the analysis, which nothing ran: see the module's own note.
-            error_information: None,
+            // Every collection of a job is reported PRESENT: one the record holds nothing
+            // in is an empty array rather than an absent member, so a client iterates it
+            // instead of telling "not returned" from "returned empty". The document lists
+            // are reported RESOLVED, each entry carrying where that document lives (see
+            // `super::resolved_document`).
+            source_code: Some(self.source_code.clone().unwrap_or_default()),
+            integrated_repositories: Some(self.integrated_repositories.clone().unwrap_or_default()),
+            documents: Some(resolved_documents(self.documents.as_ref())),
+            scope_docs: Some(resolved_documents(self.scope_docs.as_ref())),
+            // Why the job ended, when something ended it: the store's own record of the
+            // stop, never a result of an analysis.
+            error_information: self.error_information.clone(),
+            // A result of the analysis, which nothing ran: see the module's own note.
             system_overview: None,
             report_destination: self.report_destination.clone(),
+            // The account every resource of this emulator belongs to, as every other record
+            // of this service reports its owner (compare `super::AgentSpaceRecord::modelled`).
+            owner_id: ::engine::emulator_account_id().to_string(),
+            // The agent INSTANCE backing the job's agent space is that space: the service's
+            // own name for an agent space is an agent instance — its ARN's resource type is
+            // `agent-instance/<agentSpaceId>` (see `super::agent_space_arn`) and
+            // `BatchGetAgentSpaces` answers the same records under `agentInstances` with
+            // `id` equal to `agentSpaceId` — so the instance's id is the space's id.
+            agent_instance_id: self.agent_space_id.clone(),
+            service_role: self.service_role.clone(),
+            log: self.log_config.clone(),
+            // The collections of the execution itself. Nothing analysed the configured
+            // inputs, so each is EMPTY rather than carrying an entry no work produced; see
+            // the module's own note.
+            steps: Vec::new(),
+            execution_context: Vec::new(),
+            document_locations: Vec::new(),
         }
     }
 }

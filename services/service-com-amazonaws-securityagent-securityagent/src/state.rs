@@ -2727,6 +2727,20 @@ impl ComAmazonawsSecurityagentSecurityagentState {
             .filter(|model| model.agent_space_id == agent_space_id)
     }
 
+    /// The same record, mutably: the one record a write addressed to that space and threat
+    /// model id changes, so an update and a read can never disagree about which threat model
+    /// an id names, and an id that names a threat model of ANOTHER agent space changes
+    /// nothing here.
+    pub fn threat_model_in_mut(
+        &mut self,
+        agent_space_id: &str,
+        threat_model_id: &str,
+    ) -> Option<&mut ThreatModelRecord> {
+        self.threat_models
+            .get_mut(threat_model_id)
+            .filter(|model| model.agent_space_id == agent_space_id)
+    }
+
     /// Every threat model the agent space `agent_space_id` holds, in `threatModelId`
     /// order, starting at the one `resume_from` names rather than at the space's first
     /// when a page resumes.
@@ -2799,6 +2813,18 @@ impl ComAmazonawsSecurityagentSecurityagentState {
     ) -> Option<&ThreatModelJobRecord> {
         self.threat_model_jobs
             .get(threat_model_job_id)
+            .filter(|job| job.agent_space_id == agent_space_id)
+    }
+
+    /// The same record, mutably: the one record a write addressed to that space and job id
+    /// changes, so a stop and a read can never disagree about which job an id names.
+    pub fn threat_model_job_in_mut(
+        &mut self,
+        agent_space_id: &str,
+        threat_model_job_id: &str,
+    ) -> Option<&mut ThreatModelJobRecord> {
+        self.threat_model_jobs
+            .get_mut(threat_model_job_id)
             .filter(|job| job.agent_space_id == agent_space_id)
     }
 

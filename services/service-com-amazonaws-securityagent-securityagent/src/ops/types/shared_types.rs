@@ -200,12 +200,129 @@ pub struct Authentication {
     pub value: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#DocumentInfo")]
+/// `DocumentInfo`, with its schema and its codec written out instead of derived, because
+/// the wire carries two members this model copy does not declare: see the note on
+/// [`DocumentLocation`]. The machinery lives in `super::wire_shape`; the
+/// `DeserializableStruct` half is written out here rather than left off, because this shape
+/// is reached from operation INPUTS (`CreateThreatModelInput$scopeDocs` and `Assets$documents`
+/// among them), so what a caller supplies under either member has to be read off the request
+/// before a response can report it back.
 #[derive(Debug, Clone, Default)]
 pub struct DocumentInfo {
     pub s3_location: Option<String>,
     pub artifact_id: Option<String>,
     pub integrated_document: Option<IntegratedDocument>,
+    /// Recorded, not modelled: what the document is there for — see [`DocumentLocation`].
+    pub purpose: Option<String>,
+    /// Recorded, not modelled: where the document lives.
+    pub location: Option<DocumentLocation>,
+}
+
+sa_schema_and_codec!(
+    DocumentInfo,
+    DOCUMENT_INFO_SCHEMA,
+    "com.amazonaws.securityagent#DocumentInfo",
+    "com.amazonaws.securityagent",
+    "DocumentInfo",
+    modelled: [
+        (M_S3_LOCATION, s3_location, "s3Location", 0, opt, string),
+        (M_ARTIFACT_ID, artifact_id, "artifactId", 1, opt, string),
+        (
+            M_INTEGRATED_DOCUMENT,
+            integrated_document,
+            "integratedDocument",
+            2,
+            opt,
+            struct_of(IntegratedDocument)
+        ),
+    ],
+    recorded: [
+        (M_PURPOSE, purpose, "purpose", 3, opt, string),
+        (M_LOCATION, location, "location", 4, opt, struct_of(DocumentLocation)),
+    ],
+);
+
+impl ::aws_smithy_schema_server::DeserializableStruct for DocumentInfo {
+    fn deserialize(
+        d: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut read = Self::default();
+        d.read_struct(&Self::SCHEMA, &mut |member, d| {
+            match member.member_index() {
+                Some(0) => read.s3_location = Some(d.read_string(&Self::M_S3_LOCATION)?),
+                Some(1) => read.artifact_id = Some(d.read_string(&Self::M_ARTIFACT_ID)?),
+                Some(2) => {
+                    read.integrated_document = Some(
+                        <IntegratedDocument as ::aws_smithy_schema_server::DeserializableStruct>
+                            ::deserialize(d)?,
+                    );
+                }
+                Some(3) => read.purpose = Some(d.read_string(&Self::M_PURPOSE)?),
+                Some(4) => {
+                    read.location = Some(
+                        <DocumentLocation as ::aws_smithy_schema_server::DeserializableStruct>
+                            ::deserialize(d)?,
+                    );
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(read)
+    }
+}
+
+/// Where a document a request points the agent at LIVES: the bucket that holds it and the
+/// key inside that bucket.
+///
+/// RECORDED, not modelled: this model copy declares neither the shape nor the
+/// `DocumentInfo$purpose`/`DocumentInfo$location` members that carry it
+/// (`smithy_query(query="shape",shape="DocumentInfo",
+/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`
+/// lists `s3Location`, `artifactId` and `integratedDocument` alone), but the recorded wire
+/// carries both on every scoped document a threat model was created with and on every
+/// scoped document the jobs of that model report. Its shape id is therefore in the
+/// `com.amazonaws.securityagent.recorded` namespace rather than the service's own, exactly
+/// as the unmodelled MEMBERS are (see `super::wire_shape`), so it can neither claim to be
+/// modelled nor collide with a shape a later model refresh may declare.
+///
+/// Both members are what the request supplied: a document the service stores is reported
+/// back under the same descriptor it arrived under, never one reconstructed from another
+/// member.
+#[derive(Debug, Clone, Default)]
+pub struct DocumentLocation {
+    pub bucket: Option<String>,
+    pub key: Option<String>,
+}
+
+sa_schema_and_codec!(
+    DocumentLocation,
+    DOCUMENT_LOCATION_SCHEMA,
+    "com.amazonaws.securityagent.recorded#DocumentLocation",
+    "com.amazonaws.securityagent.recorded",
+    "DocumentLocation",
+    modelled: [
+        (M_BUCKET, bucket, "bucket", 0, opt, string),
+        (M_KEY, key, "key", 1, opt, string),
+    ],
+    recorded: [],
+);
+
+impl ::aws_smithy_schema_server::DeserializableStruct for DocumentLocation {
+    fn deserialize(
+        d: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut read = Self::default();
+        d.read_struct(&Self::SCHEMA, &mut |member, d| {
+            match member.member_index() {
+                Some(0) => read.bucket = Some(d.read_string(&Self::M_BUCKET)?),
+                Some(1) => read.key = Some(d.read_string(&Self::M_KEY)?),
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(read)
+    }
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.securityagent#IntegratedDocument")]

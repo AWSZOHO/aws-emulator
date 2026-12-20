@@ -41,7 +41,10 @@ use service_com_amazonaws_securityagent_securityagent::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::support::{array, assert_uuid_body, call, emulator, emulator_on, member, ok, strings};
+use crate::support::{
+    array, assert_uuid_body, call, documents_with_locations, emulator, emulator_on, member, ok,
+    strings,
+};
 
 /// How long a poll for a status the clock owes keeps looking before it gives up.
 ///
@@ -59,10 +62,15 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const LISTED_ROLE: &str = "arn:aws:iam::000000000000:role/SecurityAgentThreatModel";
 
 /// The members of `ThreatModelJob` that report the RESULTS of the analysis: nothing in this
-/// emulator analyses the configured inputs, so a job never reports either of them
+/// emulator analyses the configured inputs, so a job nothing stopped reports neither of them
 /// (`smithy_query(query="shape",shape="ThreatModelJob",
 /// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`).
 const RESULT_MEMBERS: [&str; 2] = ["systemOverview", "errorInformation"];
+
+/// An empty JSON array, the value a collection of a job that holds no entry carries.
+fn empty_list() -> Value {
+    Value::Array(Vec::new())
+}
 
 /// The asset lists of a threat model that `ThreatModelJob` carries flattened onto the job
 /// (compare `smithy_query(query="shape",shape="ThreatModelJob,Assets")`).
@@ -356,26 +364,39 @@ async fn a_started_job_runs_the_threat_models_configuration() {
         );
 
         // The threat model's assets, each under the member of `ThreatModelJob` that carries
-        // it, plus the scoped documents and the report destination.
+        // it, plus the scoped documents and the report destination. An asset list the threat
+        // model does not configure is reported as an EMPTY array rather than left absent, so
+        // a client iterates every one of them unconditionally, and a document list is
+        // reported RESOLVED: each entry carries the location of the S3 object it names.
         let assets = model
             .get("assets")
             .unwrap_or_else(|| panic!("case {case:?}: the threat model carries assets"));
         for member_name in SNAPSHOT_ASSET_MEMBERS {
+            let configured = assets.get(member_name).cloned().unwrap_or_else(empty_list);
+            let configured = match member_name {
+                "documents" => documents_with_locations(&configured),
+                _ => configured,
+            };
             assert_eq!(
                 job.get(member_name),
-                assets.get(member_name),
+                Some(&configured),
                 "case {case:?}: expected the job to carry the threat model's {member_name}, \
                  got {job}"
             );
         }
-        for member_name in ["scopeDocs", "reportDestination"] {
-            assert_eq!(
-                job.get(member_name),
-                model.get(member_name),
-                "case {case:?}: expected the job to carry the threat model's {member_name}, \
-                 got {job}"
-            );
-        }
+        assert_eq!(
+            job.get("reportDestination"),
+            model.get("reportDestination"),
+            "case {case:?}: expected the job to carry the threat model's reportDestination, \
+             got {job}"
+        );
+        let scope_docs =
+            documents_with_locations(&model.get("scopeDocs").cloned().unwrap_or_else(empty_list));
+        assert_eq!(
+            job.get("scopeDocs"),
+            Some(&scope_docs),
+            "case {case:?}: expected the job to carry the threat model's scopeDocs, got {job}"
+        );
         // Nothing analysed the configured inputs, so no result of that analysis is
         // reported.
         for member_name in RESULT_MEMBERS {

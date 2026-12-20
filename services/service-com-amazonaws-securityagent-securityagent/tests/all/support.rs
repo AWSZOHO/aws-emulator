@@ -210,6 +210,46 @@ pub fn strings(payload: &Value, name: &str, case: &str) -> Vec<String> {
         .collect()
 }
 
+/// A document list a request SUPPLIED, as a response of this service reports it back: every
+/// member the request carried, plus the `location` of the object an entry's `s3Location`
+/// names — the `{bucket, key}` of that `s3://<bucket>/<key>` URI.
+///
+/// Stated here once because every suite that compares a document list it supplied against the
+/// list a response reports expects that one resolution, and spelled out from the URI rather
+/// than read off the service's own reader, so the expectation is the suite's and not the
+/// implementation's. It states the URI's SHAPE only: the service additionally reports no
+/// location for a URI whose authority is no name Amazon S3 holds a bucket under, so a case
+/// about such a URI states its expectation itself rather than through this helper.
+pub fn documents_with_locations(documents: &Value) -> Value {
+    let entries = documents
+        .as_array()
+        .unwrap_or_else(|| panic!("expected a document list, got {documents}"));
+    Value::Array(
+        entries
+            .iter()
+            .map(|entry| {
+                let mut resolved = entry.clone();
+                let Some((bucket, key)) = entry
+                    .get("s3Location")
+                    .and_then(Value::as_str)
+                    .and_then(|uri| uri.strip_prefix("s3://"))
+                    .and_then(|address| address.split_once('/'))
+                    .filter(|(bucket, key)| !bucket.is_empty() && !key.is_empty())
+                else {
+                    return resolved;
+                };
+                if let Some(object) = resolved.as_object_mut() {
+                    object.insert(
+                        "location".to_string(),
+                        serde_json::json!({"bucket": bucket, "key": key}),
+                    );
+                }
+                resolved
+            })
+            .collect(),
+    )
+}
+
 /// The `(id, reason)` pairs the `failed` list of a batch operation reports, in order, reading
 /// each entry's id from the member `id_member` the operation's failure shape names.
 pub fn failures(payload: &Value, id_member: &str, case: &str) -> Vec<(String, String)> {

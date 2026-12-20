@@ -25,7 +25,10 @@ pub struct UpdateThreatModelInput {
     pub report_destination: Option<ReportDestination>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#UpdateThreatModelOutput")]
+/// `UpdateThreatModelOutput`, with its schema and serializer written out instead of
+/// derived, for the reason [`CreateThreatModelOutput`](super::CreateThreatModelOutput)
+/// carries: `createdAt`/`updatedAt` are `@timestampFormat("date-time")` members the derive
+/// would render as epoch numbers. The machinery lives in `super::wire_shape`.
 #[derive(Debug, Clone, Default)]
 pub struct UpdateThreatModelOutput {
     pub threat_model_id: String,
@@ -40,4 +43,33 @@ pub struct UpdateThreatModelOutput {
     pub updated_at: Option<::aws_smithy_types::DateTime>,
     pub report_destination: Option<ReportDestination>,
 }
+
+sa_schema_and_codec!(
+    UpdateThreatModelOutput,
+    UPDATE_THREAT_MODEL_OUTPUT_SCHEMA,
+    "com.amazonaws.securityagent#UpdateThreatModelOutput",
+    "com.amazonaws.securityagent",
+    "UpdateThreatModelOutput",
+    modelled: [
+        (M_THREAT_MODEL_ID, threat_model_id, "threatModelId", 0, req, string),
+        (M_TITLE, title, "title", 1, opt, string),
+        (M_AGENT_SPACE_ID, agent_space_id, "agentSpaceId", 2, opt, string),
+        (M_DESCRIPTION, description, "description", 3, opt, string),
+        (M_ASSETS, assets, "assets", 4, opt, struct_of(Assets)),
+        (M_SCOPE_DOCS, scope_docs, "scopeDocs", 5, opt, list_of_struct(DocumentInfo)),
+        (M_SERVICE_ROLE, service_role, "serviceRole", 6, opt, string),
+        (M_LOG_CONFIG, log_config, "logConfig", 7, opt, struct_of(CloudWatchLog)),
+        (M_CREATED_AT, created_at, "createdAt", 8, opt, date_time),
+        (M_UPDATED_AT, updated_at, "updatedAt", 9, opt, date_time),
+        (
+            M_REPORT_DESTINATION,
+            report_destination,
+            "reportDestination",
+            10,
+            opt,
+            struct_of(ReportDestination)
+        ),
+    ],
+    recorded: [],
+);
 

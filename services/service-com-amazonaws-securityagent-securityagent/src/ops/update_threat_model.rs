@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateThreatModel
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateThreatModel`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateThreatModel::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Updates an existing threat model configuration: every member the request carries is
+//! written onto the ONE stored record `CreateThreatModel` left, so the update is what every
+//! later read of that threat model — and every job started from it afterwards — reports.
 //!
 //! ## Shape of an operation
 //!
@@ -99,12 +93,26 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityagent-securitya
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `UpdateThreatModelError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.securityagent#UpdateThreatModel")]
+// here — hence the `UpdateThreatModelError` alias below.
+//
+// `UpdateThreatModel` lists no errors of its own, so the three service-wide shapes this
+// handler needs are widened in with `extra_errors`: `ValidationException` (HTTP 400,
+// carrying the `fieldList` a real client reads), `ResourceNotFoundException` (HTTP 404) for
+// an `agentSpaceId` or a `threatModelId` that resolves to nothing — the same shapes the
+// create of a threat model answers — and `InternalServerException` (HTTP 500).
+#[smithy_macros::operation_error(
+    "com.amazonaws.securityagent#UpdateThreatModel",
+    extra_errors = [
+        "InternalServerException",
+        "ResourceNotFoundException",
+        "ValidationException"
+    ]
+)]
 #[derive(Debug)]
 pub enum UpdateThreatModelErrorModeled {
+    InternalServerException(InternalServerException),
+    ResourceNotFoundException(ResourceNotFoundException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -158,18 +166,182 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateThreatModel` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateThreatModelErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateThreatModel"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateThreatModelErrorModeled::InternalServerException(InternalServerException {
+                message: "the threat model store is unavailable".to_string(),
+            })
+        })?;
+
+        // Both ids are `@required` but carry no `@length` in the model, so an empty one
+        // reaches the handler. It names no resource and never could, so it is a bad request
+        // rather than a missing resource — the same split every operation of this service
+        // that looks an id up applies.
+        if input.agent_space_id.is_empty() {
+            return Err(refused("agentSpaceId", "member must not be empty"));
+        }
+        if input.threat_model_id.is_empty() {
+            return Err(refused("threatModelId", "member must not be empty"));
+        }
+        // A member a request rewrites is refused by the rule the CREATE of a threat model
+        // applies to it, so an update cannot leave a threat model in a state a create would
+        // not have accepted: the title follows the service's title rule
+        // (`crate::state::threat_model_title_violation`), the role the analysis runs as
+        // cannot be blank, and neither the asset lists nor the scoped documents may carry
+        // more entries than the store holds.
+        if let Some(violation) = input
+            .title
+            .as_deref()
+            .and_then(crate::state::threat_model_title_violation)
+        {
+            return Err(invalid(violation));
+        }
+        if input
+            .service_role
+            .as_ref()
+            .is_some_and(|role| role.trim().is_empty())
+        {
+            return Err(refused("serviceRole", "member must not be blank"));
+        }
+        if let Some((path, violation)) = input
+            .assets
+            .as_ref()
+            .and_then(crate::state::threat_model_assets_violation)
+        {
+            return Err(refused(&path, &violation));
+        }
+        if let Some(violation) = input
+            .scope_docs
+            .as_deref()
+            .and_then(crate::state::scope_docs_violation)
+        {
+            return Err(refused("scopeDocs", &violation));
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut state = state.lock();
+
+        // A threat model is updated IN an agent space, so a space the account does not hold
+        // has no threat model to update: the service's `ResourceNotFoundException`
+        // (HTTP 404) with the sentence the agent space API states, and nothing written to
+        // the store.
+        let Some(space) = state.agent_spaces.get(&input.agent_space_id) else {
+            return Err(UpdateThreatModelErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::AGENT_SPACE_NOT_FOUND.to_string(),
+                },
+            )
+            .into());
+        };
+        // The roles the service may assume for work in a space are the ones that space
+        // associates with itself, so an update pointing the analysis at a role the space
+        // does not list is refused naming the member, exactly as the create is.
+        if let Some(service_role) = input.service_role.as_ref() {
+            if !crate::state::agent_space_lists_role(space, service_role) {
+                return Err(invalid(&crate::state::service_role_not_listed(service_role)));
+            }
+        }
+        let Some(stored) = state.threat_model_in(&input.agent_space_id, &input.threat_model_id)
+        else {
+            return Err(UpdateThreatModelErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::THREAT_MODEL_NOT_FOUND.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // What the record holds once the update has been applied: a member the request
+        // carries REPLACES the stored one, and a member it does not carry leaves the stored
+        // one alone — an update writes the members it names and nothing else.
+        let assets = input.assets.clone().unwrap_or_else(|| stored.assets.clone());
+        let scope_docs = input
+            .scope_docs
+            .clone()
+            .or_else(|| stored.scope_docs.clone())
+            .unwrap_or_default();
+        // A threat model still has to name something to analyse once the update is applied,
+        // by the one rule the create enforces: an update that would leave it pointed at
+        // nothing is refused rather than stored.
+        if let Some(violation) = crate::state::threat_model_inputs_violation(&assets, &scope_docs) {
+            return Err(invalid(violation));
+        }
+
+        // The write goes to the record the reads are answered from, so there is no second
+        // copy of a threat model for an update to drift from.
+        let record = state
+            .threat_model_in_mut(&input.agent_space_id, &input.threat_model_id)
+            .ok_or_else(|| {
+                UpdateThreatModelErrorModeled::InternalServerException(InternalServerException {
+                    message: "the threat model store is unavailable".to_string(),
+                })
+            })?;
+        if let Some(title) = input.title {
+            record.title = title;
+        }
+        if let Some(description) = input.description {
+            record.description = Some(description);
+        }
+        record.assets = assets;
+        record.scope_docs = Some(scope_docs);
+        if let Some(service_role) = input.service_role {
+            record.service_role = Some(service_role);
+        }
+        if let Some(log_config) = input.log_config {
+            record.log_config = Some(log_config);
+        }
+        if let Some(report_destination) = input.report_destination {
+            record.report_destination = Some(report_destination);
+        }
+        // The record changed with THIS call, so that is when it was last written; the
+        // instant it was created is not the update's to move.
+        record.updated_at = now;
+
+        // The response is projected from the record that was just persisted, through the
+        // SAME projection `CreateThreatModel` and `BatchGetThreatModels` answer from — so
+        // what the caller is told is exactly what a later read of the store reports, member
+        // for member, and a job started afterwards runs this configuration.
+        let projected = record.modelled();
+        Ok(UpdateThreatModelOutput {
+            threat_model_id: projected.threat_model_id,
+            title: Some(projected.title),
+            agent_space_id: Some(projected.agent_space_id),
+            description: projected.description,
+            assets: Some(projected.assets),
+            scope_docs: projected.scope_docs,
+            service_role: projected.service_role,
+            log_config: projected.log_config,
+            created_at: projected.created_at,
+            updated_at: projected.updated_at,
+            report_destination: projected.report_destination,
+        })
     }
+}
+
+/// The operation's `ValidationException` (HTTP 400) for a request the service's own rules
+/// refuse rather than one a modelled constraint does: the sentence states the rule, so it
+/// names no member path and carries no `fieldList`.
+fn invalid(message: &str) -> UpdateThreatModelError {
+    UpdateThreatModelErrorModeled::ValidationException(ValidationException {
+        message: message.to_string(),
+        field_list: None,
+    })
+    .into()
+}
+
+/// The operation's `ValidationException` (HTTP 400) for a member whose value the service
+/// cannot accept, naming the member and the constraint it failed — the form every
+/// client-input refusal of this service takes.
+fn refused(path: &str, violation: &str) -> UpdateThreatModelError {
+    UpdateThreatModelErrorModeled::ValidationException(ValidationException {
+        message: format!(
+            "1 validation error detected: value for '{path}' failed to satisfy \
+             constraint: {violation}"
+        ),
+        field_list: Some(vec![ValidationExceptionField {
+            path: path.to_string(),
+            message: violation.to_string(),
+        }]),
+    })
+    .into()
 }

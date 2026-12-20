@@ -23,7 +23,10 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_securityagent_securityagent::state::THREAT_MODEL_NOT_FOUND;
 
-use crate::support::{emulator, failures, member, ok, resolved_ids, strings, threat_model_title};
+use crate::support::{
+    documents_with_locations, emulator, failures, member, ok, resolved_ids, strings,
+    threat_model_title,
+};
 
 /// The IAM role the agent space of this suite associates with itself
 /// (`AWSResources$iamRoles`), and so the role a threat model created in it may run as.
@@ -135,10 +138,13 @@ async fn a_model_configured_through_any_accepted_input_is_stored_read_and_delete
                 "case {case:?}: expected the stored assets.{path} to be {expected}, got {stored}"
             );
         }
-        if let Some(expected) = configuration.get("scopeDocs") {
+        if let Some(supplied) = configuration.get("scopeDocs") {
+            // Reported RESOLVED: each entry carries the location of the S3 object it names
+            // beside what the request supplied.
+            let expected = documents_with_locations(supplied);
             assert_eq!(
                 stored.get("scopeDocs"),
-                Some(expected),
+                Some(&expected),
                 "case {case:?}: expected the stored scopeDocs to be {expected}, got {stored}"
             );
         }

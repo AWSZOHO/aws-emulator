@@ -23,6 +23,13 @@ pub struct StartThreatModelJobInput {
 /// [`StartPentestJobOutput`](super::StartPentestJobOutput) carries:
 /// `createdAt`/`updatedAt` are `@timestampFormat("date-time")` members the derive would
 /// render as epoch numbers. The machinery lives in `super::wire_shape`.
+///
+/// Beside the modelled members the recorded start carries `agentInstanceId`, which this
+/// model copy does not declare (`smithy_query(query="operation",
+/// operation="StartThreatModelJob")` lists the seven members above it): the agent instance
+/// the job runs on, the same value every other response naming that agent space reports for
+/// it, so a caller that starts a job can address the instance executing it without reading
+/// the threat model again.
 #[derive(Debug, Clone, Default)]
 pub struct StartThreatModelJobOutput {
     pub title: Option<String>,
@@ -32,6 +39,8 @@ pub struct StartThreatModelJobOutput {
     pub threat_model_id: Option<String>,
     pub threat_model_job_id: String,
     pub agent_space_id: Option<String>,
+    /// Recorded, not modelled: the agent instance backing the job's agent space.
+    pub agent_instance_id: String,
 }
 
 sa_schema_and_codec!(
@@ -49,6 +58,8 @@ sa_schema_and_codec!(
         (M_THREAT_MODEL_JOB_ID, threat_model_job_id, "threatModelJobId", 5, req, string),
         (M_AGENT_SPACE_ID, agent_space_id, "agentSpaceId", 6, opt, string),
     ],
-    recorded: [],
+    recorded: [
+        (M_AGENT_INSTANCE_ID, agent_instance_id, "agentInstanceId", 7, req, string),
+    ],
 );
 

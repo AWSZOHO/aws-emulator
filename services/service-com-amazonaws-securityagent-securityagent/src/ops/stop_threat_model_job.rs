@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StopThreatModelJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StopThreatModelJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StopThreatModelJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Stops a running threat model job: the stop is written onto the ONE stored job record the
+//! start left, so the status it moves through and the reason it ended are what every later
+//! read of that job reports.
 //!
 //! ## Shape of an operation
 //!
@@ -68,12 +62,29 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityagent-securitya
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `StopThreatModelJobError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.securityagent#StopThreatModelJob")]
+// here — hence the `StopThreatModelJobError` alias below.
+//
+// `StopThreatModelJob` lists no errors of its own, so the four service-wide shapes this
+// handler needs are widened in with `extra_errors`: `ValidationException` (HTTP 400) for a
+// member whose value names no resource, `ResourceNotFoundException` (HTTP 404) for an
+// `agentSpaceId` or a `threatModelJobId` that resolves to nothing, `ConflictException`
+// (HTTP 409) for a job whose current status leaves nothing to stop, and
+// `InternalServerException` (HTTP 500).
+#[smithy_macros::operation_error(
+    "com.amazonaws.securityagent#StopThreatModelJob",
+    extra_errors = [
+        "ConflictException",
+        "InternalServerException",
+        "ResourceNotFoundException",
+        "ValidationException"
+    ]
+)]
 #[derive(Debug)]
 pub enum StopThreatModelJobErrorModeled {
+    ConflictException(ConflictException),
+    InternalServerException(InternalServerException),
+    ResourceNotFoundException(ResourceNotFoundException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -127,18 +138,96 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StopThreatModelJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StopThreatModelJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StopThreatModelJob"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StopThreatModelJobErrorModeled::InternalServerException(InternalServerException {
+                message: "the threat model store is unavailable".to_string(),
+            })
+        })?;
+
+        // Both ids are `@required` but carry no `@length` in the model, so an empty one
+        // reaches the handler. It names no resource and never could, so it is a bad
+        // request rather than a missing resource — the same split every operation of this
+        // service that looks an id up applies.
+        if input.agent_space_id.is_empty() {
+            return Err(refused("agentSpaceId", "member must not be empty"));
+        }
+        if input.threat_model_job_id.is_empty() {
+            return Err(refused("threatModelJobId", "member must not be empty"));
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut state = state.lock();
+        // An outcome the clock already owes is seen by THIS call rather than by the next
+        // one, so a job whose own work has already finished is judged on the status it
+        // settled in rather than on the one it was last written with.
+        state.settle_threat_model_jobs(now);
+
+        // A job is stopped through the agent space whose threat model it runs, so a space
+        // the account does not hold has no job to stop: the service's
+        // `ResourceNotFoundException` (HTTP 404) with the sentence the agent space API
+        // states, and nothing written to the store.
+        if !state.agent_spaces.contains_key(&input.agent_space_id) {
+            return Err(StopThreatModelJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::AGENT_SPACE_NOT_FOUND.to_string(),
+                },
+            )
+            .into());
+        }
+        let Some(job) =
+            state.threat_model_job_in_mut(&input.agent_space_id, &input.threat_model_job_id)
+        else {
+            return Err(StopThreatModelJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::THREAT_MODEL_JOB_NOT_FOUND.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // A stop is for a job that is RUNNING (see
+        // `crate::state::ThreatModelJobRecord::is_stoppable`). A job that is already
+        // stopping has a stop in flight and a terminal one has nothing left to stop, so
+        // either conflicts with the job's current state: the service's `ConflictException`
+        // (HTTP 409), and the record left exactly as it was.
+        if !job.is_stoppable() {
+            return Err(StopThreatModelJobErrorModeled::ConflictException(
+                ConflictException {
+                    message: format!(
+                        "The threat model job {} cannot be stopped because its status is {}.",
+                        job.threat_model_job_id, job.status
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // The transition does not settle within this call, so the caller sees the transient
+        // status the job runs in, exactly as it would while the real service tears the run
+        // down; the stop also replaces the terminal status the start owed the job.
+        job.request_stop(now);
+
+        // The operation's output shape has no members at all
+        // (`smithy_query(query="operation",operation="StopThreatModelJob")`), so what the
+        // call did is read back through `BatchGetThreatModelJobs`.
+        Ok(StopThreatModelJobOutput {})
     }
+}
+
+/// The operation's `ValidationException` (HTTP 400) for a member whose value the service
+/// cannot accept, naming the member and the constraint it failed — the form every
+/// client-input refusal of this service takes.
+fn refused(path: &str, violation: &str) -> StopThreatModelJobError {
+    StopThreatModelJobErrorModeled::ValidationException(ValidationException {
+        message: format!(
+            "1 validation error detected: value for '{path}' failed to satisfy \
+             constraint: {violation}"
+        ),
+        field_list: Some(vec![ValidationExceptionField {
+            path: path.to_string(),
+            message: violation.to_string(),
+        }]),
+    })
+    .into()
 }

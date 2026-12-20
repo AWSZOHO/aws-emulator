@@ -56,11 +56,25 @@ sa_schema_and_codec!(
     recorded: [],
 );
 
-/// `ThreatModelJob`, with its schema and serializer written out instead of derived, for the
-/// reason [`PentestJob`](super::PentestJob) carries: its instants are
-/// `@timestampFormat("date-time")` members the derive would render as epoch numbers
-/// (`smithy_query(query="shape",shape="ThreatModelJob",
-/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`).
+/// `ThreatModelJob`, with its schema and serializer written out instead of derived, for two
+/// reasons — the machinery lives in `super::wire_shape`:
+///
+/// 1. THE WIRE FORM OF ITS INSTANTS, the reason [`PentestJob`](super::PentestJob) carries:
+///    they are `@timestampFormat("date-time")` members the derive would render as epoch
+///    numbers (`smithy_query(query="shape",shape="ThreatModelJob",
+///    model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`).
+/// 2. THE RECORDED MEMBERS. Beside the modelled ones the recorded job record carries the
+///    account that owns the job, the agent instance running it, the IAM role it assumes,
+///    where its logs go, and the three collections of the execution itself — the steps, the
+///    execution context and the document locations. The model copy declares none of them, so
+///    a derived struct cannot carry them at all; they are declared through
+///    [`sa_recorded_member_schema`](super::wire_shape) in the
+///    `com.amazonaws.securityagent.recorded` namespace instead of the service's own.
+///
+/// Every collection of a job — modelled or recorded — is reported PRESENT: a job that holds
+/// no entry of one carries it as an empty array, so a client iterates it instead of
+/// distinguishing an absent member from an empty one. The recorded ones are plain `Vec`s
+/// because there is no state of the record in which they are absent.
 #[derive(Debug, Clone, Default)]
 pub struct ThreatModelJob {
     pub threat_model_job_id: Option<String>,
@@ -79,6 +93,20 @@ pub struct ThreatModelJob {
     pub error_information: Option<ErrorInformation>,
     pub system_overview: Option<String>,
     pub report_destination: Option<ReportDestination>,
+    /// Recorded, not modelled: the account the job belongs to.
+    pub owner_id: String,
+    /// Recorded, not modelled: the agent instance backing the job's agent space.
+    pub agent_instance_id: String,
+    /// Recorded, not modelled: the IAM role the job runs as.
+    pub service_role: Option<String>,
+    /// Recorded, not modelled: the CloudWatch Logs configuration the job logs under.
+    pub log: Option<CloudWatchLog>,
+    /// Recorded, not modelled: the steps of this execution.
+    pub steps: Vec<Step>,
+    /// Recorded, not modelled: the execution context messages of this execution.
+    pub execution_context: Vec<ExecutionContext>,
+    /// Recorded, not modelled: the document locations this execution resolved.
+    pub document_locations: Vec<DocumentLocation>,
 }
 
 sa_schema_and_codec!(
@@ -147,6 +175,28 @@ sa_schema_and_codec!(
             struct_of(ReportDestination)
         ),
     ],
-    recorded: [],
+    recorded: [
+        (M_OWNER_ID, owner_id, "ownerId", 16, req, string),
+        (M_AGENT_INSTANCE_ID, agent_instance_id, "agentInstanceId", 17, req, string),
+        (M_SERVICE_ROLE, service_role, "serviceRole", 18, opt, string),
+        (M_LOG, log, "log", 19, opt, struct_of(CloudWatchLog)),
+        (M_STEPS, steps, "steps", 20, req, list_of_struct(Step)),
+        (
+            M_EXECUTION_CONTEXT,
+            execution_context,
+            "executionContext",
+            21,
+            req,
+            list_of_struct(ExecutionContext)
+        ),
+        (
+            M_DOCUMENT_LOCATIONS,
+            document_locations,
+            "documentLocations",
+            22,
+            req,
+            list_of_struct(DocumentLocation)
+        ),
+    ],
 );
 

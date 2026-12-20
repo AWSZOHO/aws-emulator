@@ -230,14 +230,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The response reports the record that was just persisted — the same fields
         // `BatchGetThreatModelJobs` projects — so what the caller is told is what a later
         // read of the store reports.
+        let projected = record.modelled();
         let output = StartThreatModelJobOutput {
-            title: Some(record.title.clone()),
-            status: Some(record.status.clone()),
-            created_at: Some(crate::state::timestamp(record.created_at)),
-            updated_at: Some(crate::state::timestamp(record.updated_at)),
-            threat_model_id: Some(record.threat_model_id.clone()),
+            title: projected.title,
+            status: projected.status,
+            created_at: projected.created_at,
+            updated_at: projected.updated_at,
+            threat_model_id: projected.threat_model_id,
             threat_model_job_id: record.threat_model_job_id.clone(),
-            agent_space_id: Some(record.agent_space_id.clone()),
+            agent_space_id: projected.agent_space_id,
+            // Recorded, not modelled: the agent instance the job runs on, read off the same
+            // projection the batch read is answered from, so the start and every later read
+            // name ONE instance for the job's agent space.
+            agent_instance_id: projected.agent_instance_id,
         };
         state
             .threat_model_jobs

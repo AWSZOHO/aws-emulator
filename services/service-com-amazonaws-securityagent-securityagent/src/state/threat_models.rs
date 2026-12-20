@@ -18,7 +18,8 @@
 use std::time::SystemTime;
 
 use crate::ops::types::{
-    Assets, CloudWatchLog, DocumentInfo, ReportDestination, ThreatModel, ThreatModelSummary,
+    Assets, CloudWatchLog, DocumentInfo, DocumentLocation, ReportDestination, ThreatModel,
+    ThreatModelSummary,
 };
 
 use super::{assets_entry_violation, timestamp, AgentSpaceRecord};
@@ -227,6 +228,46 @@ pub fn default_log_config(agent_space_name: &str, threat_model_id: &str) -> Clou
 /// service's own log groups under (`/aws/<service>/<resource>`).
 pub const THREAT_MODEL_LOG_GROUP_PREFIX: &str = "/aws/securityagent/";
 
+/// One document as a RESPONSE reports it: the descriptor the request supplied, plus where
+/// the document LIVES when it names an S3 object — the bucket and the key that location's
+/// URI names.
+///
+/// RECORDED, not modelled: `DocumentInfo` declares neither `purpose` nor `location` in this
+/// model copy (`smithy_query(query="shape",shape="DocumentInfo")` lists `s3Location`,
+/// `artifactId` and `integratedDocument` alone), and the recorded read of a threat model and
+/// of its jobs carries a `location` of a bucket and a key beside the members the request
+/// supplied, both of them the values the supplied URI names — so the member is the stored
+/// location RESOLVED rather than a second value the caller sent. A document that names no S3
+/// object (an artifact of the agent space, a document of an integrated provider) lives
+/// nowhere this service can name a bucket and a key for, so it carries no location at all.
+///
+/// The URI is read through the tree's ONE `s3://` reader
+/// ([`::service_common::s3_uri::object_address`]), so no second interpretation of an S3
+/// address is written here.
+pub fn resolved_document(document: &DocumentInfo) -> DocumentInfo {
+    let mut resolved = document.clone();
+    if resolved.location.is_none() {
+        resolved.location = document
+            .s3_location
+            .as_deref()
+            .and_then(::service_common::s3_uri::object_address)
+            .map(|(bucket, key)| DocumentLocation {
+                bucket: Some(bucket),
+                key: Some(key),
+            });
+    }
+    resolved
+}
+
+/// Every document of a stored list, each as [`resolved_document`] reports it; a list the
+/// record does not hold is an empty one, because a read reports the collections of a record
+/// present rather than absent.
+pub fn resolved_documents(documents: Option<&Vec<DocumentInfo>>) -> Vec<DocumentInfo> {
+    documents
+        .map(|documents| documents.iter().map(resolved_document).collect())
+        .unwrap_or_default()
+}
+
 /// One stored threat model: the configuration `CreateThreatModel` wrote, carrying the
 /// members the caller supplied plus the identity and the timestamps the service mints.
 ///
@@ -267,7 +308,9 @@ impl ThreatModelRecord {
             title: self.title.clone(),
             description: self.description.clone(),
             assets: self.assets.clone(),
-            scope_docs: self.scope_docs.clone(),
+            // The scoped documents as a response reports them: each one resolved to where it
+            // lives (see [`resolved_document`]).
+            scope_docs: Some(resolved_documents(self.scope_docs.as_ref())),
             service_role: self.service_role.clone(),
             log_config: self.log_config.clone(),
             report_destination: self.report_destination.clone(),

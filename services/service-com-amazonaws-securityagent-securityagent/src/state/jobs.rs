@@ -10,6 +10,8 @@
 
 use std::time::Duration;
 
+use crate::ops::types::ErrorInformation;
+
 /// The `JobStatus` a job that is running carries — the status a start leaves, and the one
 /// a resume returns the job to.
 pub const JOB_STATUS_IN_PROGRESS: &str = "IN_PROGRESS";
@@ -44,3 +46,28 @@ pub const JOB_STATUS_COMPLETED: &str = "COMPLETED";
 /// job straight after the call that started the transition still sees the transient
 /// status the real service shows it.
 pub const JOB_SETTLE_AFTER: Duration = Duration::from_secs(3);
+
+/// The `ErrorCode` the error information of a job the CALLER stopped carries: "job was
+/// stopped by the user" (source: `smithy_query(query="shape",shape="ErrorCode")`, which
+/// lists `CLIENT_ERROR`, `INTERNAL_ERROR`, `STOPPED_BY_USER` and `PAUSED_BY_USER`).
+pub const ERROR_CODE_STOPPED_BY_USER: &str = "STOPPED_BY_USER";
+
+/// The sentence the error information of a job the caller stopped states.
+///
+/// RECORDED, not modelled: `ErrorInformation$message` is "A message describing the error"
+/// and the model fixes no text, and the recorded read of a stopped job states this
+/// sentence — wholly fixed text for the class, naming neither the job nor anything else the
+/// caller sent, so one stop reads back the same way as any other.
+pub const JOB_STOPPED_BY_USER_MESSAGE: &str = "The job has been stopped";
+
+/// Why a job the caller STOPPED ended, as the `ErrorInformation` every job response carries
+/// it.
+///
+/// Stated here once, so no two job classes of this service can disagree about the code or
+/// the sentence a user stop reports.
+pub fn stopped_by_user() -> ErrorInformation {
+    ErrorInformation {
+        code: Some(ERROR_CODE_STOPPED_BY_USER.to_string()),
+        message: Some(JOB_STOPPED_BY_USER_MESSAGE.to_string()),
+    }
+}
