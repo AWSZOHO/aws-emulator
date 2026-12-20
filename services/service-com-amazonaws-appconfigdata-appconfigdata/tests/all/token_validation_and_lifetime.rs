@@ -57,6 +57,13 @@
 //! ([`a_replayed_token_is_served_the_configuration_of_the_session_it_names`]): a token names
 //! the session it was minted for, so a replay is answered from that session's own resolution
 //! however many other sessions are alive and whatever order the replays come in.
+//!
+//! Where a token's lifetime STARTS belongs to the same rule
+//! ([`a_mint_parked_between_its_stores_records_the_instant_it_writes_at`]): the mint reads
+//! other services' stores and takes them one at a time too, so the instant it records the
+//! session with — the instant the lifetime the model documents is measured from, and the
+//! instant its own housekeeping sweep is decided at — is the clock as it stands under the
+//! guard the mint is WRITTEN under, never one read before a guard it has since released.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -1415,7 +1422,7 @@ async fn token_presented(emulator: &Emulator, case: Presented, hierarchy: &Hiera
 ///
 /// The thread waits between looks rather than spinning, because what it is waiting for is
 /// another thread's progress; it never waits for a fixed time and never measures one.
-fn wait_until(case: Presented, what: &str, mut condition: impl FnMut() -> bool) {
+fn wait_until(case: impl std::fmt::Debug, what: &str, mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + PATIENCE;
     while !condition() {
         assert!(
@@ -2240,5 +2247,195 @@ async fn walk_the_chain(
         token = served.next_token();
     }
     token
+}
+
+/// How the request the parked mint carries spells the three identifiers.
+///
+/// The rows differ along what the rule generalises over: each identifier is "the ID or the
+/// name" of its level, and a NAME is what this service resolves through its own bindings and
+/// records one for — so the spelling decides whether the write the mint makes under its
+/// final guard records a name binding beside the session or the session alone. The instant
+/// both are recorded with is the same question either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spelled {
+    /// Every identifier as the id the control plane minted: no name is looked up, so nothing
+    /// is bound.
+    Ids,
+    /// Every identifier as the name its record carries: each name is resolved through this
+    /// service's bindings, and the ones it learns are bound under the guard the session is
+    /// stored under.
+    Names,
+    /// The application and the configuration profile by id, the environment by name — a
+    /// request may spell each level either way independently.
+    Mixed,
+}
+
+const SPELLINGS: &[Spelled] = &[Spelled::Ids, Spelled::Names, Spelled::Mixed];
+
+/// The three identifiers `case` spells `hierarchy` with.
+fn identifiers(case: Spelled, hierarchy: &Hierarchy) -> (String, String, String) {
+    match case {
+        Spelled::Ids => (
+            hierarchy.application_id.clone(),
+            hierarchy.environment_id.clone(),
+            hierarchy.profile_id.clone(),
+        ),
+        Spelled::Names => (
+            hierarchy.application_name.clone(),
+            hierarchy.environment_name.clone(),
+            hierarchy.profile_name.clone(),
+        ),
+        Spelled::Mixed => (
+            hierarchy.application_id.clone(),
+            hierarchy.environment_name.clone(),
+            hierarchy.profile_id.clone(),
+        ),
+    }
+}
+
+/// THE RULE for the other end of a token's lifetime: a mint reads this service's store, the
+/// AppConfig control plane and — for a profile whose bytes live elsewhere — that source's
+/// store, taking them one at a time, so every instant it records is the clock as it stands
+/// under the guard that record is WRITTEN under. The token is minted inside that last guard,
+/// after those reads, so its `minted_at` and the `expires_at` the documented lifetime runs
+/// to are dated from there — not from before the reads, which would spend part of the
+/// lifetime before the response was even written — and the housekeeping sweep the same write
+/// performs is decided at that instant too, so an entry whose own lifetime ran out while the
+/// mint was reading those stores is reclaimed rather than surviving a sweep asked about a
+/// moment the clock has moved past.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mint_parked_between_its_stores_records_the_instant_it_writes_at() {
+    let emulator = Arc::new(Emulator::new());
+    let hierarchy = emulator
+        .create_hierarchy("MintApp", "Prod", "MintProfile")
+        .await;
+    emulator
+        .deploy(
+            &hierarchy,
+            &hierarchy.profile_id,
+            br#"{"feature":"on"}"#,
+            "application/json",
+            Some("v-one"),
+        )
+        .await;
+
+    for case in SPELLINGS.iter().copied() {
+        // An entry of this store whose own lifetime is made to run out INSIDE the window the
+        // mint is parked in: whether the mint's sweep gives it up is how the instant that
+        // sweep is decided at shows up in the store.
+        let doomed = start_session(&emulator, &hierarchy, None).await;
+
+        // Park the mint exactly where it reads the AppConfig control plane, which takes THAT
+        // store's lock. The guard is taken before the request is dispatched, so the mint
+        // gets as far as that read — past the guard it takes to read its own bindings, which
+        // it releases — and no further until this test lets go of it.
+        let control_plane = emulator.control_plane();
+        let parked = control_plane.lock();
+
+        // The mint runs on its own thread, on a runtime of its own: this thread holds a
+        // store guard while the mint is in flight, and a guard cannot be held across an
+        // await.
+        let (application, environment, profile) = identifiers(case, &hierarchy);
+        let dispatched = Arc::new(AtomicBool::new(false));
+        let minting = std::thread::spawn({
+            let emulator = Arc::clone(&emulator);
+            let dispatched = Arc::clone(&dispatched);
+            move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("the in-flight mint's own runtime is built");
+                runtime.block_on(async move {
+                    dispatched.store(true, Ordering::SeqCst);
+                    emulator
+                        .post_json(
+                            "/configurationsessions",
+                            &format!(
+                                r#"{{"ApplicationIdentifier":"{application}",
+                                      "EnvironmentIdentifier":"{environment}",
+                                      "ConfigurationProfileIdentifier":"{profile}"}}"#
+                            ),
+                        )
+                        .await
+                })
+            }
+        });
+        wait_until(case, "the mint was dispatched", || {
+            dispatched.load(Ordering::SeqCst)
+        });
+        // Give the mint its turn on its own thread, looking again rather than waiting a
+        // fixed time: it cannot finish while this test holds the control-plane store, so
+        // this loop ends at its deadline and the mint is then parked on that read.
+        let settled = Instant::now() + SETTLING;
+        while !minting.is_finished() && Instant::now() < settled {
+            std::thread::sleep(LOOK_AGAIN);
+        }
+        assert!(
+            !minting.is_finished(),
+            "case {case:?}: the mint must still be in flight, parked on the control-plane read \
+             whose store this test is holding"
+        );
+
+        // The window itself: the planted entry's lifetime runs out while the mint is parked,
+        // which is strictly after any instant the mint can have read before it got here.
+        set_expiry(&emulator, &doomed, SystemTime::now());
+        // Read while the mint is STILL parked, so everything the mint goes on to record is
+        // recorded after it. Nothing is measured: the assertions below are about the ORDER
+        // of the instants, which is what the rule is about.
+        let still_parked_at = SystemTime::now();
+        drop(parked);
+
+        let started = minting.join().expect("the in-flight mint ran to completion");
+        assert_eq!(
+            started.status,
+            201,
+            "case {case:?}: the parked mint expected 201, got {} body {}",
+            started.status,
+            started.text()
+        );
+        let token = started.string("InitialConfigurationToken");
+        assert!(
+            is_modelled_token(&token),
+            "case {case:?}: expected a token the model admits, got {token:?}"
+        );
+
+        let state = emulator.state();
+        let store = state.lock();
+        let session = store
+            .session(&token)
+            .unwrap_or_else(|| panic!("case {case:?}: no session is stored under the minted token"));
+        assert!(
+            session.minted_at >= still_parked_at,
+            "case {case:?}: expected the token to be dated from the write that minted it, at or \
+             after {still_parked_at:?}, got {:?}",
+            session.minted_at
+        );
+        assert_eq!(
+            session.created_at, session.minted_at,
+            "case {case:?}: a session's first token is minted when the session is started, \
+             expected {:?}, got {:?}",
+            session.minted_at, session.created_at
+        );
+        assert_eq!(
+            session.expires_at,
+            session.minted_at + TOKEN_LIFETIME,
+            "case {case:?}: expected the whole documented lifetime to run from the mint, to {:?}, \
+             got {:?}",
+            session.minted_at + TOKEN_LIFETIME,
+            session.expires_at
+        );
+        assert!(
+            store.session(&doomed).is_none(),
+            "case {case:?}: the mint's own sweep must give up an entry whose lifetime ran out \
+             while the mint was reading another store, got it still held"
+        );
+        // And what the swept entry leaves behind is what its token is worth: the verdict a
+        // refused token earns is a property of the token, not of the housekeeping.
+        assert!(
+            store.reclaimed_token_has_expired(&doomed, SystemTime::now()),
+            "case {case:?}: the swept entry's token must still be answered as the expired token \
+             it is"
+        );
+    }
 }
 

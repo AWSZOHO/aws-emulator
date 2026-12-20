@@ -456,13 +456,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The resolution and the write it is committed by are one attempt: each attempt
         // reads the bindings and mints the position for ITSELF, so a resolution that is
         // made again is made wholly again rather than partly from the superseded copy.
+        //
+        // A pass takes several decisions against the clock, and it takes them one at a time:
+        // it takes this store's guard for the bindings, RELEASES it, reads the control plane
+        // (and, for a profile whose bytes live at an external source, that source's store)
+        // with no guard of this store held, and takes this store's guard again to record the
+        // mint. So there is no single instant "the mint" happens at, and this handler reads
+        // none: EVERY instant below is read where the decision it decides is TAKEN — under
+        // the guard it is taken under, where it is taken under one — and never carried in
+        // from before a guard this handler has since released, exactly as the sibling poll
+        // reads its own (`crate::ops::get_latest_configuration`,
+        // `crate::state::ComAmazonawsAppconfigdataAppconfigdataState::lookup_token`). The
+        // clock does not stop while another store is being read, so an instant read before
+        // that read describes a moment the token minted after it did not exist at — its
+        // documented lifetime would be spent by the length of the read before the response
+        // was even written — and the store's own sweep would be decided for a moment the
+        // clock has moved past, leaving an entry whose lifetime ran out inside the window
+        // standing while the cap gives up a live one instead.
         let mut attempts_left = RESOLUTION_ATTEMPTS;
         let token = loop {
-            let now = std::time::SystemTime::now();
             let (bindings, rollout_bucket) = {
                 let store = state.lock();
-                (store.name_bindings(), store.mint_rollout_bucket(now))
+                // The position this pass mints is derived from this store's own counter, so
+                // the instant that goes into it is read under the guard it is read under.
+                let position_minted_at = std::time::SystemTime::now();
+                (
+                    store.name_bindings(),
+                    store.mint_rollout_bucket(position_minted_at),
+                )
             };
+            // The instant this pass's reading of the control plane is taken at: what is
+            // deployed, and what a rollout has reached, are what that store holds at the
+            // instant it is ASKED. This handler holds no guard of it — the call below takes
+            // and releases it itself — so the nearest point to that read this instant can be
+            // read at is the statement before it, with no guard taken or released in between.
+            let resolved_at = std::time::SystemTime::now();
             let Some(resolution) = crate::state::resolve_deployed_triple(
                 &*self.engine,
                 &bindings,
@@ -473,7 +501,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.environment_identifier,
                 &input.configuration_profile_identifier,
                 rollout_bucket,
-                now,
+                resolved_at,
             ) else {
                 return Err(StartConfigurationSessionErrorModeled::InternalServerException(
                     InternalServerException {
@@ -529,6 +557,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // answers that name with and write over the binding the overlapping call
             // recorded.
             let mut store = state.lock();
+            // The instant this mint is RECORDED at, read under the guard it is recorded
+            // under: the token is minted HERE, strictly after the control plane (and any
+            // external source) was read with no guard of this store held, so this is when it
+            // was minted, when its documented lifetime starts running
+            // (`crate::state::Session::minted_at`, `crate::state::Session::expires_at`) and
+            // the instant the store's own sweep of the entries that can no longer serve a
+            // poll is decided at (`crate::state::MAX_SESSIONS`). Reading the clock under the
+            // guard is what makes the two inseparable: nothing can store, sweep or expire
+            // between the reading and the write it is recorded with.
+            let recorded_at = std::time::SystemTime::now();
             attempts_left -= 1;
             match commitment(
                 store.bindings_still_answer(&binding.consulted_names),
@@ -557,7 +595,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(make_the_request_again());
                 }
             }
-            store.bind_names(binding.learned_names, now);
+            store.bind_names(binding.learned_names, recorded_at);
             break store.start_session(
                 &input.application_identifier,
                 &input.environment_identifier,
@@ -566,7 +604,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.required_minimum_poll_interval_in_seconds,
                 binding.configuration,
                 rollout_bucket,
-                now,
+                recorded_at,
             );
         };
 
