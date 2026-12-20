@@ -303,6 +303,46 @@ pub fn remote_source_action_quota_exceeded(account_id: &str) -> ServiceQuotaExce
     }
 }
 
+/// The name prefix every Parameter Store parameter a source action may point at carries.
+///
+/// A source action runs the script held under its `ssmParameterName`, and the service only
+/// reads the parameters it manages itself: the model's `^([A-Za-z0-9_\.-])+$` pattern
+/// cannot express that, so a write naming a parameter outside the prefix is refused here
+/// with [`unmanaged_ssm_parameter_name`].
+pub const MANAGED_SSM_PARAMETER_PREFIX: &str = "ManagedByAWSApplicationMigrationService-";
+
+/// The member such a refusal is about, as the model spells it on every write that carries
+/// a parameter name.
+const SSM_PARAMETER_NAME_MEMBER: &str = "ssmParameterName";
+
+/// Whether `parameter_name` names a Parameter Store parameter the service manages, and so
+/// one a source action may be pointed at.
+pub fn is_managed_ssm_parameter_name(parameter_name: &str) -> bool {
+    parameter_name.starts_with(MANAGED_SSM_PARAMETER_PREFIX)
+}
+
+/// The modelled refusal for an `ssmParameterName` outside
+/// [`MANAGED_SSM_PARAMETER_PREFIX`]: a field validation, naming the member it is about in
+/// `fieldList` and echoing the submitted name in the sentence, so a caller reads back
+/// which value was refused and why.
+pub fn unmanaged_ssm_parameter_name(parameter_name: &str) -> ValidationException {
+    ValidationException {
+        message: Some(format!(
+            "Invalid SSM parameter name '{parameter_name}'. The SSM parameter of a remote \
+             source action must have a name that starts with \
+             '{MANAGED_SSM_PARAMETER_PREFIX}'"
+        )),
+        code: None,
+        reason: Some(VALIDATION_FIELD_FAILED.to_string()),
+        field_list: Some(vec![ValidationExceptionField {
+            name: Some(SSM_PARAMETER_NAME_MEMBER.to_string()),
+            message: Some(format!(
+                "must start with '{MANAGED_SSM_PARAMETER_PREFIX}'"
+            )),
+        }]),
+    }
+}
+
 /// The modelled server fault for a source action the store would not take, though the
 /// bound was read and the id minted unheld under the same lock: the write is reported as
 /// the fault it is rather than as a success for a record the store does not hold.

@@ -179,6 +179,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let account = crate::state::account_key(input.account_id.as_deref());
         let action_id = input.remote_source_action_id.clone();
+
+        // The same judgement the create makes on the parameter a source action points at:
+        // an update that re-points one at a parameter outside the managed prefix names a
+        // parameter the service does not read, and is refused on the field before
+        // anything is looked up or written.
+        if let Some(parameter_name) = input
+            .ssm_parameter_name
+            .as_deref()
+            .filter(|name| !crate::state::is_managed_ssm_parameter_name(name))
+        {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &action_id,
+                "refused: ValidationException",
+            );
+            return Err(UpdateRemoteSourceActionErrorModeled::ValidationException(
+                crate::state::unmanaged_ssm_parameter_name(parameter_name),
+            )
+            .into());
+        }
+
         let mut store = state.lock();
 
         // The account gate is evaluated ahead of every per-resource check, exactly as it

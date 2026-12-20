@@ -27,6 +27,7 @@
 use serde_json::{json, Value};
 
 use crate::application_lifecycle::{error_code, Mgn, EMULATOR_ACCOUNT, REGION};
+use crate::remote_source_action_parameter_prefix::MANAGED_PREFIX;
 
 /// `^rsa-[0-9a-zA-Z]{17}$` — the model's `RemoteSourceActionID` pattern (length 21..21).
 fn is_remote_source_action_id(value: &str) -> bool {
@@ -59,9 +60,12 @@ fn reported_operating_system(request: &Value) -> Option<Value> {
 /// The class a `CreateRemoteSourceAction` request spans: the name's length and shape, the
 /// description (absent, empty, long), both published ends of the `timeoutSeconds` range
 /// (60..5400) and a value between them, every `RemoteSourceActionOperatingSystem` value
-/// including the one the output cannot spell, the `ssmParameterName` at both modelled
-/// lengths, the tag count (none, one, several), and a request naming the caller's own
-/// account explicitly.
+/// including the one the output cannot spell, the `ssmParameterName` at the shortest and
+/// the longest form the service manages, the tag count (none, one, several), and a request
+/// naming the caller's own account explicitly.
+///
+/// Every `ssmParameterName` here is under the prefix the service manages
+/// (`remote_source_action_parameter_prefix.rs` has the rule and its refusals).
 ///
 /// The value lists and bounds are the model's
 /// (`smithy_query(query="operation",operation="CreateRemoteSourceAction")`:
@@ -73,14 +77,17 @@ fn creation_cases() -> Vec<(&'static str, Value)> {
     vec![
         (
             "only the required members",
-            json!({"name": "collect-inventory", "ssmParameterName": "mgn-inventory"}),
+            json!({
+                "name": "collect-inventory",
+                "ssmParameterName": format!("{MANAGED_PREFIX}mgn-inventory"),
+            }),
         ),
         (
             "linux, the lower end of the timeout range, one tag, empty description",
             json!({
                 "name": "a",
                 "description": "",
-                "ssmParameterName": "a",
+                "ssmParameterName": MANAGED_PREFIX,
                 "timeoutSeconds": 60,
                 "operatingSystem": "linux",
                 "tags": {"env": "dev"},
@@ -92,7 +99,10 @@ fn creation_cases() -> Vec<(&'static str, Value)> {
             json!({
                 "name": "n".repeat(256),
                 "description": "d".repeat(600),
-                "ssmParameterName": "p".repeat(1011),
+                "ssmParameterName": format!(
+                    "{MANAGED_PREFIX}{}",
+                    "p".repeat(1011 - MANAGED_PREFIX.len()),
+                ),
                 "timeoutSeconds": 5400,
                 "operatingSystem": "windows",
                 "tags": {"env": "prod", "team": "migration", "cost-center": "4711"},
@@ -103,7 +113,7 @@ fn creation_cases() -> Vec<(&'static str, Value)> {
             json!({
                 "name": "patch level  check (all)",
                 "description": "runs on linux and windows",
-                "ssmParameterName": "mgn.patch-level_check",
+                "ssmParameterName": format!("{MANAGED_PREFIX}mgn.patch-level_check"),
                 "timeoutSeconds": 900,
                 "operatingSystem": "all",
             }),
@@ -112,7 +122,7 @@ fn creation_cases() -> Vec<(&'static str, Value)> {
             "explicit accountID — the caller's own account",
             json!({
                 "name": "explicit-account-action",
-                "ssmParameterName": "mgn-explicit",
+                "ssmParameterName": format!("{MANAGED_PREFIX}mgn-explicit"),
                 "accountID": EMULATOR_ACCOUNT,
             }),
         ),
@@ -241,7 +251,7 @@ fn update_cases() -> Vec<(&'static str, Value)> {
         ("the description alone", json!({"description": "edited"})),
         (
             "the parameter name alone",
-            json!({"ssmParameterName": "mgn-second-script"}),
+            json!({"ssmParameterName": format!("{MANAGED_PREFIX}mgn-second-script")}),
         ),
         (
             "the timeout alone, at the lower end of the range",
@@ -260,7 +270,7 @@ fn update_cases() -> Vec<(&'static str, Value)> {
             json!({
                 "name": "fully-updated",
                 "description": "d".repeat(600),
-                "ssmParameterName": "mgn.third_script-4",
+                "ssmParameterName": format!("{MANAGED_PREFIX}mgn.third_script-4"),
                 "timeoutSeconds": 5400,
                 "operatingSystem": "linux",
             }),
@@ -276,7 +286,7 @@ async fn an_update_replaces_named_members_and_preserves_the_rest() {
     let created_request = json!({
         "name": "collect-inventory",
         "description": "the original description",
-        "ssmParameterName": "mgn-inventory",
+        "ssmParameterName": format!("{MANAGED_PREFIX}mgn-inventory"),
         "timeoutSeconds": 900,
         "operatingSystem": "linux",
         "tags": {"env": "prod"},
@@ -357,13 +367,19 @@ async fn a_rename_onto_a_taken_name_conflicts() {
     let (_, first) = mgn
         .call(
             "CreateRemoteSourceAction",
-            &json!({"name": "first-action", "ssmParameterName": "first"}),
+            &json!({
+                "name": "first-action",
+                "ssmParameterName": format!("{MANAGED_PREFIX}first"),
+            }),
         )
         .await;
     let (_, second) = mgn
         .call(
             "CreateRemoteSourceAction",
-            &json!({"name": "second-action", "ssmParameterName": "second"}),
+            &json!({
+                "name": "second-action",
+                "ssmParameterName": format!("{MANAGED_PREFIX}second"),
+            }),
         )
         .await;
     let (first_id, second_id) = (action_id(&first), action_id(&second));
@@ -423,7 +439,7 @@ async fn the_listing_pages_in_creation_order() {
                 "CreateRemoteSourceAction",
                 &json!({
                     "name": format!("action-{index}"),
-                    "ssmParameterName": format!("script-{index}"),
+                    "ssmParameterName": format!("{MANAGED_PREFIX}script-{index}"),
                 }),
             )
             .await;
@@ -493,7 +509,7 @@ async fn a_remote_source_action_is_deleted_from_state() {
                 "CreateRemoteSourceAction",
                 &json!({
                     "name": format!("action-{index}"),
-                    "ssmParameterName": format!("script-{index}"),
+                    "ssmParameterName": format!("{MANAGED_PREFIX}script-{index}"),
                 }),
             )
             .await;
@@ -591,7 +607,10 @@ async fn an_uninitialized_account_is_refused() {
     let rows: Vec<(&str, Value)> = vec![
         (
             "CreateRemoteSourceAction",
-            json!({"name": "collect-inventory", "ssmParameterName": "mgn-inventory"}),
+            json!({
+                "name": "collect-inventory",
+                "ssmParameterName": format!("{MANAGED_PREFIX}mgn-inventory"),
+            }),
         ),
         (
             "UpdateRemoteSourceAction",

@@ -41,6 +41,7 @@ use service_com_amazonaws_mgn_applicationmigrationservice::state::{
 };
 
 use crate::application_lifecycle::{error_code, Mgn, EMULATOR_ACCOUNT, REGION};
+use crate::remote_source_action_parameter_prefix::MANAGED_PREFIX;
 
 /// How long this test waits for a transition the clock owes before giving up: generous,
 /// so the outcome depends on the condition rather than on how fast the host runs.
@@ -115,7 +116,10 @@ async fn prepared(servers: usize) -> (Mgn, String, String, Vec<String>) {
     let (status, action) = mgn
         .call(
             "CreateRemoteSourceAction",
-            &json!({"name": "collect-inventory", "ssmParameterName": "mgn-inventory"}),
+            &json!({
+                "name": "collect-inventory",
+                "ssmParameterName": format!("{MANAGED_PREFIX}mgn-inventory"),
+            }),
         )
         .await;
     assert_eq!(
@@ -424,7 +428,10 @@ async fn a_job_completes_from_the_clock_alone() {
     let (_, action) = mgn
         .call(
             "CreateRemoteSourceAction",
-            &json!({"name": "second-action", "ssmParameterName": "second"}),
+            &json!({
+                "name": "second-action",
+                "ssmParameterName": format!("{MANAGED_PREFIX}second"),
+            }),
         )
         .await;
     let _ = action;
@@ -665,7 +672,10 @@ async fn the_results_report_the_latest_run_of_each_action() {
     let (_, second_action) = mgn
         .call(
             "CreateRemoteSourceAction",
-            &json!({"name": "check-patch-level", "ssmParameterName": "mgn-patch"}),
+            &json!({
+                "name": "check-patch-level",
+                "ssmParameterName": format!("{MANAGED_PREFIX}mgn-patch"),
+            }),
         )
         .await;
     let second_action_arn = second_action["arn"]

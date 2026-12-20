@@ -23,6 +23,7 @@
 use serde_json::{json, Value};
 
 use crate::application_lifecycle::{error_code, Mgn, EMULATOR_ACCOUNT, OTHER_ACCOUNT};
+use crate::remote_source_action_parameter_prefix::MANAGED_PREFIX;
 
 /// How this service spells the source-action kind wherever a refusal names it.
 const ACTION_KIND: &str = "Remote source action";
@@ -38,7 +39,7 @@ async fn create_action(mgn: &Mgn, case: &str, name: &str, account: &str) -> Stri
             "CreateRemoteSourceAction",
             &json!({
                 "name": name,
-                "ssmParameterName": "mgn-inventory",
+                "ssmParameterName": format!("{MANAGED_PREFIX}mgn-inventory"),
                 "accountID": account,
             }),
         )

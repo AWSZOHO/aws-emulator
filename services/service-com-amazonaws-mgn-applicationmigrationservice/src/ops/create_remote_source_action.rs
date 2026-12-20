@@ -182,6 +182,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // was signed for when it named none.
         let account = crate::state::account_key(input.account_id.as_deref());
         let region = crate::state::request_region(ctx.parts());
+
+        // A source action runs the script held under the parameter it names, and the
+        // service reads only the parameters it manages itself, so a name outside the
+        // managed prefix is not a parameter this action could ever run. The model's
+        // character pattern cannot express that, so it is refused here — ahead of every
+        // check that reads state, since it is a judgement on the request's own field and
+        // not on the account or on anything the account holds.
+        if !crate::state::is_managed_ssm_parameter_name(&input.ssm_parameter_name) {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &input.name,
+                "refused: ValidationException",
+            );
+            return Err(CreateRemoteSourceActionErrorModeled::ValidationException(
+                crate::state::unmanaged_ssm_parameter_name(&input.ssm_parameter_name),
+            )
+            .into());
+        }
+
         let mut store = state.lock();
 
         // The account gate is evaluated ahead of every per-resource check: the modelled

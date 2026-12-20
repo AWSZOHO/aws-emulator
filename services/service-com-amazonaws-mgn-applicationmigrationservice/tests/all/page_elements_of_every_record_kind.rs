@@ -41,6 +41,7 @@
 use serde_json::{json, Map, Value};
 
 use crate::application_lifecycle::{Mgn, EMULATOR_ACCOUNT};
+use crate::remote_source_action_parameter_prefix::MANAGED_PREFIX;
 use crate::materialised_members_on_every_answer::{
     answer, arn_of, assert_aggregated_health, assert_ssm_command_config, assert_tag_container,
     defaulted_ssm_command_config, element_by_arn, every_page, page,
@@ -92,7 +93,7 @@ fn connector_request(index: usize) -> Value {
 fn remote_source_action_request(index: usize) -> Value {
     json!({
         "name": format!("paged-action-{index}"),
-        "ssmParameterName": format!("mgn-paged-{index}"),
+        "ssmParameterName": format!("{MANAGED_PREFIX}mgn-paged-{index}"),
     })
 }
 
