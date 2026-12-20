@@ -68,9 +68,27 @@
 //! [`crate::state::region_opt_in`]; what is held to it is a CLIENT's request, so the call one
 //! emulated service makes into this one in-process is not (see
 //! [`addresses_a_region_the_account_cannot_use`]).
+//!
+//! ## The serialization a request is answered in
+//!
+//! The AWS Query protocol's own serialization is XML, and that is what a caller which asks for
+//! nothing in particular — an SDK's request, which sends no `Accept` or `*/*` — is answered
+//! with. A caller that ASKS for `application/json` is answered the SAME document serialized as
+//! JSON: code that signs this api's requests by hand, and an API Gateway `AWS` integration
+//! placing a topic call for a client, read the answer with a JSON parser and no XML one. What
+//! that negotiation is — which requests ask for it, what the JSON document of each of the
+//! protocol's two documents is, and that nothing but the body and the media type is touched —
+//! is the tree's ONE statement of it
+//! ([`::service_common::negotiated_json_document`]), shared with the other front doors of an
+//! AWS Query api that owe it. It is applied to EVERY layer that can answer a request of this
+//! service, so one caller cannot be answered XML by one layer and JSON by another:
+//! [`answered_as_asked`] for everything served through [`WithRequestId`] and for the routing
+//! failure, and the definition wrapper on `entry` for the responses the router renders outside
+//! the dispatch path.
 
 use smithy_server_runtime::{
-    http, BoxFuture, ErasedOperation, OperationContext, Refusal, Refused, Service,
+    http, BoxFuture, ErasedOperation, ErasedServiceDefinition, OperationContext, Refusal, Refused,
+    Service,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -83,6 +101,15 @@ use aws_smithy_types::body::SdkBody;
 /// The two halves of a constraint refusal's clause that only the REQUEST can state, and
 /// the operations served through them.
 mod constraint_refusals;
+
+/// WHERE this service reads the `Action`/`Version` pair a call states, and the version a call
+/// that states none is looked up at — the parts of the unresolved-action refusal only this
+/// service knows.
+mod unresolved_action;
+
+/// Which actions this api PUBLISHES, for a caller inside this emulator that has to know
+/// before it places a call.
+pub mod published_actions;
 
 /// The closing tag of the awsQuery error document, and the only marker that tells
 /// an error response apart from a success envelope (whose own request id already
@@ -281,6 +308,34 @@ fn with_request_id(mut resp: RtResponse) -> RtResponse {
     resp
 }
 
+/// `resp` as this endpoint answers it: the `<RequestId>` the awsQuery error document carries
+/// ([`with_request_id`]), and then the whole finished document in the serialization `req`
+/// ASKED for — this protocol's own XML unless the caller asked for `application/json`, in
+/// which case the same document is serialized as JSON (see the [module docs](self)).
+///
+/// `result` is the schema of the RESULT the call `req` names, for an answer of a modelled
+/// operation: a document serialized as JSON then names every member that result declares,
+/// including one this protocol's XML leaves out for having no value — which is what lets a
+/// client read a paginated listing's continuation token off its last page. `None` for an
+/// answer that is not a modelled call's (a routing failure, a refusal taken ahead of one),
+/// which has no result to name the members of.
+///
+/// Total and idempotent, because the negotiation is: a response whose body is no XML document
+/// and one whose caller asked for no serialization in particular are handed back as they were,
+/// so every layer can pass its answer through without knowing which kind it is. The
+/// re-serialization is LAST, so what it reads is the finished document, request id included.
+fn answered_as_asked(
+    req: &RtRequest,
+    resp: RtResponse,
+    result: Option<&aws_smithy_schema::Schema>,
+) -> RtResponse {
+    ::service_common::negotiated_json_document::as_negotiated_result(
+        req,
+        with_request_id(resp),
+        result,
+    )
+}
+
 /// Every modelled operation of this service, answered through
 /// [`with_request_id`].
 ///
@@ -304,9 +359,11 @@ struct WithRequestId<Eng: Send + Sync + 'static> {
     /// The clause halves only the request can state, held because this is the layer that
     /// HAS the request ([`constraint_refusals`]): a request breaking a modelled constraint
     /// is refused here, in the same envelope and under the same wording the walk behind it
-    /// would have used. Shared with the link-visit mounting, so a call a client posts and
-    /// the same call written as a link are refused identically.
-    clauses: Arc<constraint_refusals::StatedClauses>,
+    /// would have used. The same table names the members of each operation's RESULT, which is
+    /// what a document serialized as JSON states every one of. Shared with the link-visit
+    /// mounting, so a call a client posts and the same call written as a link are refused
+    /// identically.
+    modelled: Arc<constraint_refusals::ModelledOperations>,
 }
 
 /// The answer this endpoint gives a request addressing an account it does not serve: the
@@ -423,7 +480,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for WithRequestId<Eng> {
             // because a request the endpoint does not serve at all performs nothing and
             // consumes nothing ([`crate::state::region_opt_in`]).
             if addresses_a_region_the_account_cannot_use(&*self.engine, ctx) {
-                return with_request_id(region_not_enabled_response());
+                return answered_as_asked(req, region_not_enabled_response(), None);
             }
             // The request RATE is decided next: a published quota is a property of
             // the endpoint the request reached rather than of any operation's own work, so a
@@ -433,7 +490,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for WithRequestId<Eng> {
             if let Ok(operation) = svc.definition().protocol().routing_key(req) {
                 let region = crate::state::request_region(ctx.parts());
                 if crate::state::request_quota::is_throttled(&*self.engine, operation, &region) {
-                    return with_request_id(throttled_response());
+                    return answered_as_asked(req, throttled_response(), None);
                 }
             }
             // The account the request addresses is resolved BEFORE the operation reads
@@ -442,27 +499,30 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for WithRequestId<Eng> {
             // serve holds. It is applied here, once, because it is the layer in front of
             // every operation rather than a rule of any one of them.
             if addresses_another_account(req, ctx) {
-                return with_request_id(no_account_response());
+                return answered_as_asked(req, no_account_response(), None);
             }
             let definition = svc.definition();
             // A request that breaks a modelled constraint is refused BEFORE the operation
             // reads it, as the framework's own walk would refuse it — here, because the two
             // halves of a constraint clause that are facts about the REQUEST can only be
             // read where the request still is ([`constraint_refusals`]).
-            if let Some(response) = self.clauses.refusal(definition, req) {
-                return with_request_id(response);
+            if let Some(response) = self.modelled.refusal(definition, req) {
+                return answered_as_asked(req, response, None);
             }
             let modeled = definition
                 .protocol()
                 .routing_key(req)
                 .ok()
                 .and_then(|key| definition.routing_table().get(key));
+            // The members the answer of this call declares, for the serialization that names
+            // every one of them ([`answered_as_asked`]).
+            let result = self.modelled.result_schema(definition, req);
             match modeled {
-                Some(op) => with_request_id(op.run(svc, req, ctx).await),
+                Some(op) => answered_as_asked(req, op.run(svc, req, ctx).await, result),
                 // Unreachable through `override_operation`, which hands this
                 // wrapper back only for a request the routing table answers:
                 // state the protocol's own routing failure rather than panic.
-                None => with_request_id(definition.routing_error_response(req)),
+                None => answered_as_asked(req, definition.routing_error_response(req), None),
             }
         })
     }
@@ -615,7 +675,14 @@ impl ErasedOperation for SigningCertificate {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, wrapped so that each of the responses the router renders OUTSIDE
+    /// the dispatch path — a request naming no modelled operation, a transport-level failure,
+    /// and a refusal taken before any operation ran — is answered in the serialization the
+    /// request asked for (see the [module docs](self)). Identity, the protocol and the routing
+    /// table are the generated entry's untouched.
+    entry: ::service_common::negotiated_json_document::NegotiatedJsonDefinition<
+        crate::ServiceDefinition<Eng>,
+    >,
     /// Held, not built per request: `override_operation` returns a reference to it.
     with_request_id: WithRequestId<Eng>,
     /// Held for the same reason: a visit to one of this service's links, presenting no
@@ -635,24 +702,30 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // The key the notifications of this service are signed with is the SERVICE's own, so
         // it is generated here rather than on the publish that first needs it.
         crate::state::notification_signature::prepare_signing_key();
-        // ONE table of the clause halves a constraint refusal reads back from the request,
-        // built once and shared by every mounting that serves a modelled call.
-        let clauses = Arc::new(constraint_refusals::stated_clauses::<Eng>());
+        // ONE table of this service's modelled operations — the clause halves a constraint
+        // refusal reads back from the request, and the members each result declares — built
+        // once and shared by every mounting that serves a modelled call.
+        let clauses = Arc::new(constraint_refusals::modelled_operations::<Eng>());
         Self {
-            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            entry: ::service_common::negotiated_json_document::NegotiatedJsonDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+            ),
             with_request_id: WithRequestId {
                 engine: Arc::clone(&engine),
-                clauses: Arc::clone(&clauses),
+                modelled: Arc::clone(&clauses),
             },
             visited_link: VisitedLink {
                 serving: WithRequestId {
                     engine: Arc::clone(&engine),
-                    clauses: Arc::clone(&clauses),
+                    modelled: Arc::clone(&clauses),
                 },
                 anonymous: true,
             },
             signed_visited_link: VisitedLink {
-                serving: WithRequestId { engine, clauses },
+                serving: WithRequestId {
+                    engine,
+                    modelled: clauses,
+                },
                 anonymous: false,
             },
             signing_certificate: SigningCertificate,
@@ -779,11 +852,21 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<aws_smithy_runtime_api::http::Response> {
-        // The protocol-correct default (query -> 400 InvalidAction text/xml), plus
-        // the `<RequestId>` element every awsQuery error document carries: a request
-        // that named no modelled action is answered with the same document shape as
-        // one that named a modelled action and failed.
-        Some(with_request_id(self.entry.routing_error_response(req)))
+        // A request whose `Action`/`Version` pair names no operation of this API is refused
+        // as AWS words that refusal — `400` `InvalidAction`, naming the action it could not
+        // find and the version it looked for it in ([`unresolved_action`]) — rather than with
+        // the framework's own diagnostic, which reports the routing key instead of the pair.
+        // A request that names no action ANYWHERE has no pair to report, so it keeps the
+        // protocol-correct default (query -> 400 InvalidAction text/xml).
+        //
+        // Either way the answer carries the `<RequestId>` element every awsQuery error
+        // document of this service carries and is stated in the serialization the request
+        // asked for ([`answered_as_asked`]): a request that named no modelled action is
+        // answered with the same document shape as one that named a modelled action and
+        // failed.
+        let refusal = unresolved_action::unresolved_action_response(req)
+            .unwrap_or_else(|| self.entry.routing_error_response(req));
+        Some(answered_as_asked(req, refusal, None))
     }
 
     fn override_framework_error(

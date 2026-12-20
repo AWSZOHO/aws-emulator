@@ -35,7 +35,20 @@
 //! topic's attributes), the message BODY (plain text, text carrying every character that is
 //! significant in a form body, text outside ASCII, a long body), the message ATTRIBUTES the
 //! integration sets, and WHICH role the integration names (one that may publish, one whose
-//! grant allows no publish, one this service cannot assume, and no role at all).
+//! grant allows no publish, one this service cannot assume, and no role at all) — plus an
+//! action this api publishes NO operation for, which no role authorizes because there is no
+//! operation for a policy to be about: that api resolves the action before it authorizes
+//! anything, so the answer is its own unresolved-action refusal rather than an authorization
+//! denial this plane worded.
+//!
+//! WHICH SERIALIZATION the answer is carried in is the ask the CALL itself states: every
+//! method here declares an `application/json` payload and maps no `Accept` of its own, so every
+//! call below asks the api for `application/json` and is answered the query envelope as a JSON
+//! document — `{"{Action}Response":{"{Action}Result":{…},"ResponseMetadata":{"RequestId":…}}}`
+//! for a call it served and `{"Error":{"Type":…,"Code":…,"Message":…},"RequestId":…}` for one
+//! it refused — which the stage, declaring no response template, forwards with the api's own
+//! media type. (That the serialization is the one the call asked for, rather than one this
+//! plane chooses, is `sns_serialization_is_asked_for`'s own table.)
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -67,6 +80,10 @@ const QUEUE: &str = "stage-integration-subscriber";
 /// request template is stored under.
 const JSON: &str = "application/json";
 
+/// An action no operation of Amazon SNS is named by, which that api resolves to no call at
+/// all.
+const UNPUBLISHED_ACTION: &str = "PublishEverywhere";
+
 /// The integration responses every method here declares: the default (no pattern) for a
 /// success, and one per class of refusal, so what a client sees is the status the service
 /// answered rather than one status for every outcome.
@@ -77,9 +94,11 @@ const MAPPED_STATUSES: &[(&str, Option<&str>)] = &[
     ("500", Some(r"5\d{2}")),
 ];
 
-/// One answered invoke of a deployed stage: its status and its body verbatim.
+/// One answered invoke of a deployed stage: its status, the media type it announced and its
+/// body verbatim.
 struct Invoked {
     status: u16,
+    content_type: Option<String>,
     body: String,
 }
 
@@ -92,6 +111,22 @@ impl Invoked {
             .get("message")?
             .as_str()
             .map(str::to_owned)
+    }
+
+    /// The DOCUMENT the api answered, read as the serialization every call of this suite asks
+    /// it for (see the module docs), with the media type it was announced under asserted
+    /// first: a body the stage forwarded under another media type is not that document.
+    fn document(&self, case: &str) -> Value {
+        assert_eq!(
+            self.content_type.as_deref(),
+            Some(JSON),
+            "case {case:?}: expected the stage to forward the serialization the call asked \
+             for, got {:?} with {:?}",
+            self.content_type,
+            self.body
+        );
+        serde_json::from_str(&self.body)
+            .unwrap_or_else(|error| panic!("case {case:?}: {error}: {:?}", self.body))
     }
 }
 
@@ -108,8 +143,17 @@ async fn invoke(gateway: &Gateway, api: &str, verb: &str, path: &str, body: &str
         .expect("the invoke request is well formed");
     let response = gateway.send(request).await;
     let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .map(ToString::to_string);
     let body = String::from_utf8_lossy(&response.into_body()).into_owned();
-    Invoked { status, body }
+    Invoked {
+        status,
+        content_type,
+        body,
+    }
 }
 
 /// One Amazon SNS `awsQuery` call on the same router that has to succeed, answering its body.
@@ -117,7 +161,10 @@ async fn invoke(gateway: &Gateway, api: &str, verb: &str, path: &str, body: &str
 /// `fields` is the form body past the action and the version. Every value this suite names
 /// there is an ARN or a name, which carry none of the characters a form body treats
 /// specially, so nothing is encoded here.
-async fn sns_ok(gateway: &Gateway, case: &str, action: &str, fields: &str) -> String {
+///
+/// `pub(crate)` for the sibling `sns_serialization_is_asked_for` suite, which stands its topic
+/// up through the same call rather than holding a second copy of this wire form.
+pub(crate) async fn sns_ok(gateway: &Gateway, case: &str, action: &str, fields: &str) -> String {
     let host = format!("sns.{REGION}.amazonaws.com");
     let request = http::Request::builder()
         .method("POST")
@@ -662,17 +709,13 @@ async fn a_deployed_method_integrating_a_publish_makes_that_call() {
             "case {:?}: expected the topic's own 200, got {} with {:?}",
             row.case, answered.status, answered.body
         );
+        let document = answered.document(row.case);
+        let minted = document["PublishResponse"]["PublishResult"]["MessageId"].as_str();
         assert!(
-            answered.body.contains("<PublishResponse"),
-            "case {:?}: expected the document this api answers a publish with, got {:?}",
-            row.case,
-            answered.body
-        );
-        assert!(
-            xml_element(&answered.body, "MessageId").is_some_and(|id| !id.is_empty()),
-            "case {:?}: expected a MessageId the topic minted, got {:?}",
-            row.case,
-            answered.body
+            minted.is_some_and(|id| !id.is_empty()),
+            "case {:?}: expected the document this api answers a publish with, carrying a \
+             MessageId the topic minted, got {document}",
+            row.case
         );
         let delivered = drained(&gateway, row.case, &queue_url).await;
         assert_eq!(
@@ -707,18 +750,23 @@ async fn a_deployed_method_integrating_a_publish_makes_that_call() {
         }
     }
 
-    // The ATTRIBUTE read through the stage, whose answer is the topic's own records.
+    // The ATTRIBUTE read through the stage, whose answer is the topic's own records — and
+    // whose result carries a MAP, which the JSON document keys by each attribute's name rather
+    // than carrying this protocol's own `<entry><key/><value/>` framing.
     let read = invoke(&gateway, &api, "GET", &format!("/{STAGE}/attributes"), "").await;
     assert_eq!(
         read.status, 200,
         "case {:?}: expected the topic's own 200, got {} with {:?}",
         "the attribute read", read.status, read.body
     );
-    assert!(
-        read.body.contains("<GetTopicAttributesResponse") && read.body.contains(&topic_arn),
-        "case {:?}: expected the topic's own attributes, got {:?}",
-        "the attribute read",
-        read.body
+    let document = read.document("the attribute read");
+    assert_eq!(
+        document["GetTopicAttributesResponse"]["GetTopicAttributesResult"]["Attributes"]
+            ["TopicArn"]
+            .as_str(),
+        Some(topic_arn.as_str()),
+        "case {:?}: expected the topic's own attributes, got {document}",
+        "the attribute read"
     );
 }
 
@@ -805,11 +853,22 @@ async fn the_integration_role_decides_whether_the_publish_is_made() {
     let root_form = format!("arn:aws:apigateway:{REGION}:sns:path//");
     let template =
         format!("Action=Publish&TopicArn={topic_arn}&Message=$util.urlEncode($input.body)");
-    for (part, credentials) in [
-        ("allowed", Some(allowed.as_str())),
-        ("withheld", Some(without_publish.as_str())),
-        ("unassumable", Some(untrusted.as_str())),
-        ("open", None),
+    // The action no operation of this api is named by, placed under the role whose grant
+    // allows no action of that name either: an action the api publishes nothing for names no
+    // call, so there is nothing for a policy to be about and the api refuses it itself.
+    let unpublished = format!(
+        "Action={UNPUBLISHED_ACTION}&TopicArn={topic_arn}&Message=$util.urlEncode($input.body)"
+    );
+    for (part, credentials, rendered) in [
+        ("allowed", Some(allowed.as_str()), &template),
+        ("withheld", Some(without_publish.as_str()), &template),
+        ("unassumable", Some(untrusted.as_str()), &template),
+        ("open", None, &template),
+        (
+            "unpublished",
+            Some(without_publish.as_str()),
+            &unpublished,
+        ),
     ] {
         let resource = string_member(
             &create_resource(&gateway, &api, &root, part).await,
@@ -823,7 +882,7 @@ async fn the_integration_role_decides_whether_the_publish_is_made() {
             "POST",
             &root_form,
             credentials,
-            Some(&template),
+            Some(rendered),
             &[],
         )
         .await;
@@ -837,6 +896,13 @@ async fn the_integration_role_decides_whether_the_publish_is_made() {
         ("a role whose grant allows no publish", "withheld", 403, false),
         ("a role this api cannot assume", "unassumable", 500, false),
         ("no role at all", "open", 200, true),
+        (
+            "an action this api publishes nothing for, under a role whose grant allows it \
+             nothing either",
+            "unpublished",
+            400,
+            false,
+        ),
     ];
     for (case, part, expected, delivered) in rows {
         let answered = invoke(
@@ -853,25 +919,24 @@ async fn the_integration_role_decides_whether_the_publish_is_made() {
             answered.status, answered.body
         );
         match *expected {
-            200 => assert!(
-                xml_element(&answered.body, "MessageId").is_some_and(|id| !id.is_empty()),
-                "case {case:?}: expected the topic's own MessageId, got {:?}",
-                answered.body
-            ),
+            200 => {
+                let document = answered.document(case);
+                let minted = document["PublishResponse"]["PublishResult"]["MessageId"].as_str();
+                assert!(
+                    minted.is_some_and(|id| !id.is_empty()),
+                    "case {case:?}: expected the topic's own MessageId, got {document}"
+                );
+            }
             403 => {
+                let document = answered.document(case);
+                let refusal = &document["Error"];
                 assert_eq!(
-                    xml_element(&answered.body, "Code").as_deref(),
-                    Some("AuthorizationError"),
-                    "case {case:?}: expected this api's own authorization error, got {:?}",
-                    answered.body
+                    (refusal["Code"].as_str(), refusal["Type"].as_str()),
+                    (Some("AuthorizationError"), Some("Sender")),
+                    "case {case:?}: expected this api's own authorization error, whose fault is \
+                     the caller's, got {document}"
                 );
-                assert_eq!(
-                    xml_element(&answered.body, "Type").as_deref(),
-                    Some("Sender"),
-                    "case {case:?}: expected the fault to be the caller's, got {:?}",
-                    answered.body
-                );
-                let sentence = xml_element(&answered.body, "Message").unwrap_or_default();
+                let sentence = refusal["Message"].as_str().unwrap_or_default();
                 // The call is made as a SESSION of the role, never as the role itself, so
                 // that session is the identity the refusal names.
                 let session = format!(
@@ -887,6 +952,33 @@ async fn the_integration_role_decides_whether_the_publish_is_made() {
                         .contains("because no identity-based policy allows the SNS:Publish action"),
                     "case {case:?}: expected the sentence naming the role's session, the action \
                      and the topic, got {sentence:?}"
+                );
+            }
+            // An action this api publishes nothing for: the api's OWN refusal of the
+            // `Action`/`Version` pair it could not resolve, not an authorization denial this
+            // plane worded — the api resolves the action before it authorizes anything, and
+            // an action it resolves to nothing has no operation for a policy to be about.
+            400 => {
+                let document = answered.document(case);
+                assert_eq!(
+                    (
+                        document["Error"]["Code"].as_str(),
+                        document["Error"]["Type"].as_str(),
+                        document["Error"]["Message"].as_str(),
+                    ),
+                    (
+                        Some("InvalidAction"),
+                        Some("Sender"),
+                        Some(
+                            ::service_common::query_unresolved_action::unresolved_pair_message(
+                                UNPUBLISHED_ACTION,
+                                SNS_VERSION,
+                            )
+                            .as_str()
+                        ),
+                    ),
+                    "case {case:?}: expected the api's own unresolved-action refusal, got \
+                     {document}"
                 );
             }
             _ => assert_eq!(

@@ -276,6 +276,14 @@ service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = t
 # seam the WAFv2 decision and the CloudWatch series above are read and written over, because
 # no request could take a grant for a service principal through that operation.
 service-com-amazonaws-kms-trentservice = { workspace = true }
+# WHICH ACTIONS Amazon SNS publishes, read from that service's own model: an `AWS` integration
+# naming a topic action is performed by this emulator rather than by a signed request, so this
+# plane decides whether the integration's execution role may make the call — and an action that
+# api publishes no operation for is authorized by nothing, because there is no operation for a
+# policy to be about. The question is asked through that service's own accessor
+# (`service::published_actions`, `service::invoke::aws_integration::sns`) rather than from a
+# list kept here, so nothing restates its surface.
+service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -301,8 +309,7 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # A deployed method whose `AWS` integration names an SNS topic action is served by making that
 # call, and what the topic then delivers to a subscribed queue is read back through those two
 # services' own APIs (`tests/all/sns_service_integration.rs`), so both are mounted on that
-# suite's engine beside this one.
-service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
+# suite's engine beside this one. (Amazon SNS itself is a dependency of this crate.)
 service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 # A deployed method whose `AWS` integration names an EventBridge action is served by making that
 # call, and what the bus then delivers to a rule's queue target is read back through that

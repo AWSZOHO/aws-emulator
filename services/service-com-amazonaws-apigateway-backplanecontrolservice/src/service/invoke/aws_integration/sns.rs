@@ -44,13 +44,24 @@
 //! Which ACTIONS are performed is therefore not a list this module keeps: an action the `uri`
 //! or the integration request names is the call that is made, and an action that api does not
 //! publish is refused BY IT, in its own words, rather than by a second reading of its
-//! surface here.
+//! surface here. WHETHER it publishes one is that api's own to say too, asked through its own
+//! accessor ([`TopicCall::names_an_operation`]) — which the parent module needs before it
+//! withholds a call, because an action resolving to no operation has none for a policy to be
+//! about.
 //!
 //! Who the call is made as — the role `Integration$credentials` names — and what a role that
 //! may not make it earns is the one rule the parent module states for every `AWS`
 //! integration, and this module only names the action it is authorized as
-//! ([`TopicCall::iam_action`]), the resource it is authorized on ([`TopicCall::topic_arn`])
-//! and the refusal ([`access_denied`]).
+//! ([`TopicCall::iam_action`]), the resource it is authorized on ([`TopicCall::topic_arn`]),
+//! whether there is an operation to authorize at all ([`TopicCall::names_an_operation`]) and
+//! the refusal ([`access_denied`]).
+//!
+//! WHICH SERIALIZATION the answer comes back in is the one the call asked for
+//! ([`super::query_form::asked_serialization`]): that api answers its documents as its own XML
+//! or, for a call that asks for `application/json`, as the same envelope in JSON — so a
+//! refusal this module words itself is stated in the serialization the call asked for too
+//! ([`access_denied`]), and a refusal the api words and one this plane words are the same
+//! document.
 
 use std::collections::BTreeMap;
 
@@ -61,8 +72,9 @@ use crate::ops::types::GetIntegrationOutput;
 use super::super::{MethodRequest, UnservedIntegration};
 use super::query_form;
 use super::{
-    named_service, query_error_answer, substituted, unanswered, Answered, ACCESS_DENIED_STATUS,
-    ACTION_FORM_PREFIX, APIGATEWAY_VENDOR, PATH_FORM_PREFIX, QUERY_XML_CONTENT_TYPE, SENDER_FAULT,
+    named_service, query_error_answer, query_json_error_answer, substituted, unanswered, Answered,
+    ACCESS_DENIED_STATUS, ACTION_FORM_PREFIX, APIGATEWAY_VENDOR, PATH_FORM_PREFIX,
+    QUERY_JSON_CONTENT_TYPE, QUERY_XML_CONTENT_TYPE, SENDER_FAULT,
 };
 
 /// The subdomain field that names Amazon SNS, from the form `Integration$uri` documents.
@@ -190,6 +202,36 @@ impl TopicCall {
         }
         headers
     }
+
+    /// Whether the integration asked the api for the JSON serialization of its envelope,
+    /// which is the one reading of that ask ([`::service_common::negotiated_json_document`],
+    /// the tree's one statement of this negotiation, which the api itself answers through). A
+    /// call that asks for another media type asked for no serialization in particular, and is
+    /// answered that form's own.
+    fn asked_for_json(&self) -> bool {
+        self.accept
+            .as_deref()
+            .is_some_and(::service_common::negotiated_json_document::value_asks_for_json)
+    }
+
+    /// The media type an answer of this call is reported under when the api declared none:
+    /// the serialization it answers such a request in.
+    fn answered_serialization(&self) -> &'static str {
+        match self.asked_for_json() {
+            true => QUERY_JSON_CONTENT_TYPE,
+            false => QUERY_XML_CONTENT_TYPE,
+        }
+    }
+
+    /// Whether Amazon SNS publishes an OPERATION for the action this call names, which is that
+    /// api's own to say: it is read from that service's own model
+    /// ([`::service_com_amazonaws_sns_amazonsimplenotificationservice::service::published_actions`])
+    /// rather than from a list kept here, so this plane restates none of its surface.
+    pub(super) fn names_an_operation(&self) -> bool {
+        ::service_com_amazonaws_sns_amazonsimplenotificationservice::service::published_actions::publishes_action(
+            &self.action,
+        )
+    }
 }
 
 /// What Amazon SNS answers a call the integration's role may not make: HTTP 403 with the
@@ -209,9 +251,15 @@ pub(super) fn access_denied(call: &TopicCall, principal: &str) -> Answered {
         &call.topic_arn(),
         &::service_common::iam_authorization::no_identity_policy_allows(&action),
     );
-    // The envelope itself is this plane's one writer for that protocol
-    // ([`super::query_error_answer`]); what is this module's own is the namespace this api
-    // answers its documents under, the class and the sentence.
+    // The envelope itself is this plane's one writer PER SERIALIZATION of that protocol
+    // ([`super::query_error_answer`], [`super::query_json_error_answer`]); what is this
+    // module's own is the namespace this api answers its XML documents under, the class and
+    // the sentence. WHICH of the two it is stated in is what the call asked for, so a refusal
+    // this plane words in that api's voice and one the api words for itself are carried in
+    // the same serialization.
+    if call.asked_for_json() {
+        return query_json_error_answer(ACCESS_DENIED_STATUS, AUTHORIZATION_ERROR_CODE, &message);
+    }
     query_error_answer(
         ACCESS_DENIED_STATUS,
         Some(SNS_XML_NAMESPACE),
@@ -364,7 +412,7 @@ pub(super) async fn answered(
         SNS_SUBDOMAIN,
         &topic.region,
         SNS_SERVICE_NAME,
-        Some(QUERY_XML_CONTENT_TYPE),
+        Some(topic.answered_serialization()),
     )
     .await
 }

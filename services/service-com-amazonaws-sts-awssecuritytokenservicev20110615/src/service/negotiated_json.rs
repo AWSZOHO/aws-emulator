@@ -36,70 +36,10 @@
 //!   modelled error it raised, and a refusal raised while an operation was being served, by
 //!   passing its response through [`as_negotiated`].
 
-use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
-use smithy_server_runtime::{
-    ErasedServiceDefinition, OperationRoutingTable, ServerHttpProtocol, ServiceIdentity,
-};
-
-/// The negotiation itself, which this tree states once for the two front doors that owe it.
-pub(crate) use ::service_common::negotiated_json_document::as_negotiated;
-
-/// A service's model-derived half with the three responses the router renders OUTSIDE the
-/// dispatch path answered in the serialization the request asked for (see the module docs).
-///
-/// Identity, the routing table and the protocol come from the wrapped definition untouched —
-/// nothing model-derived is restated here. Generic over that definition rather than over an
-/// engine, so this wrapper names no engine type.
-pub struct NegotiatedJsonDefinition<D> {
-    inner: D,
-}
-
-impl<D: ErasedServiceDefinition> NegotiatedJsonDefinition<D> {
-    /// Wrap a definition, so what it renders is answered in the serialization the request
-    /// asked for.
-    pub fn new(inner: D) -> Self {
-        Self { inner }
-    }
-}
-
-impl<D: ErasedServiceDefinition> ErasedServiceDefinition for NegotiatedJsonDefinition<D> {
-    fn identity(&self) -> &ServiceIdentity {
-        self.inner.identity()
-    }
-
-    fn protocol(&self) -> &dyn ServerHttpProtocol {
-        self.inner.protocol()
-    }
-
-    fn routing_table(&self) -> &OperationRoutingTable {
-        self.inner.routing_table()
-    }
-
-    fn routing_error_response(&self, req: &RtRequest) -> RtResponse {
-        as_negotiated(req, self.inner.routing_error_response(req))
-    }
-
-    fn framework_error_response(
-        &self,
-        error: aws_smithy_schema_server::ProtocolError,
-        req: &RtRequest,
-    ) -> RtResponse {
-        as_negotiated(req, self.inner.framework_error_response(error, req))
-    }
-
-    fn refusal_response(
-        &self,
-        error: aws_smithy_schema_server::ProtocolError,
-        chosen: Option<smithy_server_runtime::Refused>,
-        req: &RtRequest,
-    ) -> RtResponse {
-        as_negotiated(req, self.inner.refusal_response(error, chosen, req))
-    }
-
-    fn wire_protocol(&self, req: &RtRequest) -> smithy_server_runtime::WireProtocol<'_> {
-        self.inner.wire_protocol(req)
-    }
-}
+/// The negotiation itself, and the definition wrapper that applies it to what the router
+/// renders outside the dispatch path: this tree states both once, for every front door that
+/// owes them.
+pub(crate) use ::service_common::negotiated_json_document::{as_negotiated, NegotiatedJsonDefinition};
 
 #[cfg(test)]
 mod tests {

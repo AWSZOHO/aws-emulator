@@ -43,17 +43,28 @@
 //!
 //! # Which operations are served through it
 //!
-//! EVERY operation the model binds ([`stated_clauses`]). The rule reaches a value wherever a
+//! EVERY operation the model binds ([`modelled_operations`]). The rule reaches a value wherever a
 //! request can carry one past the framework's echo ceiling or a list whose elements are
 //! constrained, and this model's constrained members — `AmazonResourceName` (1..1011),
 //! `TagKey` (1..128), `TagValue` (0..256), `TagKeyList`'s elements, `attributeValue`,
 //! `phoneNumber` and the rest — are spread across the whole surface. An operation whose
 //! request carries no such value pays nothing for its row: the walk finds no violation and
 //! the request travels on.
+//!
+//! # The table
+//!
+//! That enumeration of this service's whole surface is also what the layer in front of every
+//! operation needs for the OTHER model-derived fact it reads per operation: the schema of that
+//! operation's RESULT, which names the members an answer serialized as JSON states — a member
+//! the query protocol's XML left out included ([`super::answered_as_asked`]). Both are facts of
+//! the same modelled operation, so they are filed on ONE table ([`ModelledOperations`]) rather
+//! than over two enumerations of the same surface, which would be a second thing to keep from
+//! drifting from the model.
 
 use std::collections::HashMap;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::ProtocolError;
 use smithy_server_runtime::{
     ErasedServiceDefinition, Operation, Refusal, Refused, ServerHttpProtocol, Violation,
@@ -87,17 +98,20 @@ fn collect<O: Operation>(
 }
 
 /// Every modelled operation of this service, each able to word a constraint refusal of its
-/// own request.
+/// own request and each naming the members of its own result (see the [module docs](self)).
 ///
 /// Keyed by the operation's own [`Operation::NAME`] — the model-derived routing key the
 /// protocol resolves from a request — so a row cannot land under a key no request resolves
 /// to.
 #[derive(Default)]
-pub(super) struct StatedClauses {
+pub(super) struct ModelledOperations {
     collecting: HashMap<&'static str, Collect>,
+    /// The schema of each operation's OUTPUT shape, which names the members its result
+    /// declares.
+    results: HashMap<&'static str, &'static Schema>,
 }
 
-impl StatedClauses {
+impl ModelledOperations {
     /// How this service refuses `req` with the clause halves read back from it, or `None`
     /// when `req` breaks no modelled constraint — which leaves it to the operation behind
     /// this layer.
@@ -112,6 +126,18 @@ impl StatedClauses {
         let (violations, chosen) = collect(protocol, req)?;
         Some(definition.refusal_response(ProtocolError::Invalid(violations), chosen, req))
     }
+
+    /// The schema of the result the operation `req` names declares, or `None` for a request
+    /// that names no modelled operation of this service — which has no result to name the
+    /// members of.
+    pub(super) fn result_schema(
+        &self,
+        definition: &dyn ErasedServiceDefinition,
+        req: &RtRequest,
+    ) -> Option<&'static Schema> {
+        let operation = definition.protocol().routing_key(req).ok()?;
+        self.results.get(operation).copied()
+    }
 }
 
 /// File one modelled operation per line, under its own modelled name.
@@ -122,17 +148,21 @@ macro_rules! stating {
                 <crate::ops::$module::$operation<Eng> as Operation>::NAME,
                 collect::<crate::ops::$module::$operation<Eng>> as Collect,
             );
+            $clauses.results.insert(
+                <crate::ops::$module::$operation<Eng> as Operation>::NAME,
+                <crate::ops::$module::$operation<Eng> as Operation>::OUTPUT_SCHEMA,
+            );
         )*
     }};
 }
 
-/// Every operation this service's model binds, each served through [`StatedClauses`].
+/// Every operation this service's model binds, each served through [`ModelledOperations`].
 ///
 /// A COMPLETE table: an operation this list does not name keeps the framework's own clauses
 /// (the walk behind this layer still refuses the request), which the test below is what
 /// keeps from happening silently.
-pub(super) fn stated_clauses<Eng: Send + Sync + 'static>() -> StatedClauses {
-    let mut clauses = StatedClauses::default();
+pub(super) fn modelled_operations<Eng: Send + Sync + 'static>() -> ModelledOperations {
+    let mut clauses = ModelledOperations::default();
     stating!(
         clauses,
         add_permission::AddPermission,
@@ -181,13 +211,27 @@ pub(super) fn stated_clauses<Eng: Send + Sync + 'static>() -> StatedClauses {
     clauses
 }
 
+/// Whether this service's model BINDS an operation `action` names — which is what the api
+/// PUBLISHES, read off the same table rather than from a second enumeration of the surface.
+///
+/// The set is this service's own, so it is built once per process off the table above: the
+/// rows name only the operations' model-derived constants, so the engine type never enters
+/// into it.
+pub(super) fn publishes(action: &str) -> bool {
+    static PUBLISHED: ::std::sync::OnceLock<::std::collections::BTreeSet<&'static str>> =
+        ::std::sync::OnceLock::new();
+    PUBLISHED
+        .get_or_init(|| modelled_operations::<()>().collecting.into_keys().collect())
+        .contains(action)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::stated_clauses;
+    use super::modelled_operations;
 
     /// Every operation the service shape BINDS, read off this service's own Smithy model
     /// rather than written out here, so the enumeration above cannot drift from the model.
-    fn modelled_operations() -> Vec<String> {
+    fn modelled_operations_of_the_model() -> Vec<String> {
         let path = ::std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("smithy-model/com-amazonaws-sns-amazonsimplenotificationservice.json");
         let text = ::std::fs::read_to_string(&path).expect("this service's own Smithy model");
@@ -211,11 +255,12 @@ mod tests {
     }
 
     /// Every operation this service models can word a constraint refusal of its own
-    /// request, filed under the key the protocol resolves, and nothing else is.
+    /// request and names the members of its own result, filed under the key the protocol
+    /// resolves, and nothing else is.
     #[test]
     fn every_modelled_operation_states_its_own_clauses() {
-        let clauses = stated_clauses::<()>();
-        let modelled = modelled_operations();
+        let clauses = modelled_operations::<()>();
+        let modelled = modelled_operations_of_the_model();
         assert!(
             modelled.len() > 30,
             "expected the model to bind this service's whole surface, got {} operation(s)",
@@ -226,12 +271,17 @@ mod tests {
                 clauses.collecting.contains_key(name.as_str()),
                 "case {name:?}: expected the operation to state its own refusal clauses"
             );
+            assert!(
+                clauses.results.contains_key(name.as_str()),
+                "case {name:?}: expected the operation to name the members of its own result"
+            );
         }
         assert_eq!(
+            (clauses.collecting.len(), clauses.results.len()),
+            (modelled.len(), modelled.len()),
+            "expected one row per modelled operation, got {} and {} for {} operation(s)",
             clauses.collecting.len(),
-            modelled.len(),
-            "expected one row per modelled operation, got {} for {} operation(s)",
-            clauses.collecting.len(),
+            clauses.results.len(),
             modelled.len()
         );
     }

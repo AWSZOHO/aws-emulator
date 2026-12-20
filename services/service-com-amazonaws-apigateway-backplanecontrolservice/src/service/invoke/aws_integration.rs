@@ -765,6 +765,26 @@ impl ServiceCall {
         }
     }
 
+    /// Whether the addressed api publishes an OPERATION for the action this call names —
+    /// which is what decides whether there is a call for the integration's role to be
+    /// authorized for at all ([`authorization`]).
+    ///
+    /// `true` for every api whose published surface this plane cannot read, which withholds
+    /// nothing it withheld before: the question is only ever asked to STOP a refusal this
+    /// plane would otherwise word, so an api that cannot answer it keeps being authorized as
+    /// it was. Amazon SNS can answer it, from its own model
+    /// ([`::service_com_amazonaws_sns_amazonsimplenotificationservice::service::published_actions`]).
+    fn names_an_operation(&self) -> bool {
+        match self {
+            Self::Topic(topic) => topic.names_an_operation(),
+            Self::Object(_)
+            | Self::Bucket(_)
+            | Self::Queue(_)
+            | Self::JsonRpc(_)
+            | Self::Function(_) => true,
+        }
+    }
+
     /// The INTEGRATION REQUEST this call carries to the service, which is what the stage's
     /// execution log reports as the integration request after transformations
     /// ([`super::stage_logs`]): the bytes of the call as this module places it, read from the
@@ -1069,6 +1089,15 @@ async fn authorization(
     let Some(role_arn) = role_arn else {
         return Authorization::Admitted;
     };
+    // An action the addressed api publishes no OPERATION for names no call, so there is
+    // nothing for a policy to be about and nothing to authorize: that api resolves the action
+    // before it authorizes anything, and a request naming none of its operations is refused by
+    // its own front door — which is the answer this stage forwards. Such a call performs
+    // nothing by construction, because no handler of that api is reached by it, so placing it
+    // withholds nothing a role was meant to withhold ([`ServiceCall::names_an_operation`]).
+    if !target.names_an_operation() {
+        return Authorization::Admitted;
+    }
     if ::service_common::iam_role::role_is_unassumable(
         ctx,
         target.region(),

@@ -601,11 +601,17 @@ async fn publish_method(
             "statusCode": "403",
             "selectionPattern": "403",
             "responseTemplates": {
+                // The refusal is read off the `Error` and the `RequestId` the envelope
+                // carries, which is what names it in EITHER serialization: `<ErrorResponse>`
+                // is the query protocol's XML framing of a failure rather than a member of
+                // it, so a reference that walks the document from its top names the same
+                // members whether the call asked for that XML or for the JSON document
+                // (`$.Error.Code`).
                 JSON: "{\"published\": false, \
-                       \"surfacedCode\": \"$input.path('$.ErrorResponse.Error.Code')\", \
-                       \"surfacedType\": \"$input.path('$.ErrorResponse.Error.Type')\", \
+                       \"surfacedCode\": \"$input.path('$.Error.Code')\", \
+                       \"surfacedType\": \"$input.path('$.Error.Type')\", \
                        \"surfacedMessage\": \
-                       \"$util.escapeJavaScript($input.path('$.ErrorResponse.Error.Message'))\"}",
+                       \"$util.escapeJavaScript($input.path('$.Error.Message'))\"}",
             },
         }),
     )
