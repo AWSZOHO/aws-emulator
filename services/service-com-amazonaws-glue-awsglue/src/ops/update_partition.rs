@@ -257,39 +257,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
 
-        let mut store = state.lock();
-        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
-            return Err(UpdatePartitionErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::database_not_found(
-                        &input.database_name,
-                    )),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        };
-        let database_name = database.name.clone();
-        let Some(table) = database
-            .tables
-            .get_mut(&crate::state::fold_name(&input.table_name))
-        else {
-            return Err(UpdatePartitionErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::table_not_found(&input.table_name)),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        };
+        // The catalog's guard is held for THIS block alone and released at its end, so the
+        // state-change publication that follows — a call into ANOTHER service — is made with
+        // no lock of this one held. The write's outcome is taken as an OWNED answer, so
+        // nothing of the store outlives the block.
+        let (database_name, table_name, updated) = {
+            let mut store = state.lock();
+            let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name)
+            else {
+                return Err(UpdatePartitionErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::database_not_found(
+                            &input.database_name,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
+            let database_name = database.name.clone();
+            let Some(table) = database
+                .tables
+                .get_mut(&crate::state::fold_name(&input.table_name))
+            else {
+                return Err(UpdatePartitionErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::table_not_found(&input.table_name)),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
 
-        let table_name = table.name.clone();
-        match table.update_partition(
-            &input.partition_value_list,
-            &input.partition_input,
-            encryption,
-        ) {
-            Ok(_) => {
+            let table_name = table.name.clone();
+            let updated = table
+                .update_partition(
+                    &input.partition_value_list,
+                    &input.partition_input,
+                    encryption,
+                )
+                .map(|updated| updated.values.clone());
+            (database_name, table_name, updated)
+        };
+        match updated {
+            Ok(values) => {
                 ::tracing::info!(
                     operation = "UpdatePartition",
                     catalog_id = %catalog_id,
@@ -298,6 +309,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     values = ?input.partition_value_list,
                     "updated a Data Catalog partition"
                 );
+                // The update CHANGED this table's partitions, so the change is published
+                // onto the Region's default event bus, naming the partition it wrote by the
+                // values that address it (`crate::state::catalog_events`).
+                crate::state::catalog_events::publish(
+                    ctx.callback(),
+                    &region,
+                    &crate::state::catalog_events::CatalogStateChange::table(
+                        &region,
+                        &catalog_id,
+                        &database_name,
+                        &table_name,
+                        Self::NAME,
+                        ::std::slice::from_ref(&values),
+                        ::std::time::SystemTime::now(),
+                    ),
+                )
+                .await;
                 // "Updates a partition": the write is the whole answer, and
                 // `UpdatePartitionResponse` carries no member at all, so nothing of the
                 // stored definition is handed back.

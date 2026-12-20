@@ -253,65 +253,105 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
 
-        let mut store = state.lock();
-        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
-            return Err(BatchUpdatePartitionErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::database_not_found(
-                        &input.database_name,
-                    )),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        };
-        let database_name = database.name.clone();
-        let Some(table) = database
-            .tables
-            .get_mut(&crate::state::fold_name(&input.table_name))
-        else {
-            return Err(BatchUpdatePartitionErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::table_not_found(&input.table_name)),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        };
+        // The catalog's guard is held for THIS block alone and released at its end, so the
+        // state-change publication that follows — a call into ANOTHER service — is made with
+        // no lock of this one held.
+        let (database_name, table_name, errors, updated, changed_partitions) = {
+            let mut store = state.lock();
+            let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name)
+            else {
+                return Err(BatchUpdatePartitionErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::database_not_found(
+                            &input.database_name,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
+            let database_name = database.name.clone();
+            let Some(table) = database
+                .tables
+                .get_mut(&crate::state::fold_name(&input.table_name))
+            else {
+                return Err(BatchUpdatePartitionErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::table_not_found(&input.table_name)),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
 
-        // Each submitted entry is applied on its own: `Errors` is "the errors encountered
-        // when trying to update the requested partitions", which is where a partial
-        // failure belongs, rather than failing the whole batch or claiming a clean update.
-        // The entries are walked in the order they were sent, so a batch that addresses
-        // the same partition twice leaves the definition the LAST of them submitted.
-        let mut errors: Vec<BatchUpdatePartitionFailureEntry> = Vec::new();
-        let mut updated = 0usize;
-        for entry in &input.entries {
-            match table.update_partition(
-                &entry.partition_value_list,
-                &entry.partition_input,
-                encryption.clone(),
-            ) {
-                Ok(_) => updated += 1,
-                Err(refusal) => errors.push(BatchUpdatePartitionFailureEntry {
-                    // `BatchUpdatePartitionFailureEntry$PartitionValueList` is "a list of
-                    // values defining the partitions": the ones this entry addressed, so a
-                    // client can tell which of its entries failed. Reported exactly as
-                    // sent.
-                    partition_value_list: Some(entry.partition_value_list.clone()),
-                    error_detail: Some(refusal.to_error_detail(&entry.partition_value_list)),
-                }),
+            // Each submitted entry is applied on its own: `Errors` is "the errors encountered
+            // when trying to update the requested partitions", which is where a partial
+            // failure belongs, rather than failing the whole batch or claiming a clean update.
+            // The entries are walked in the order they were sent, so a batch that addresses
+            // the same partition twice leaves the definition the LAST of them submitted.
+            let mut errors: Vec<BatchUpdatePartitionFailureEntry> = Vec::new();
+            let mut updated = 0usize;
+            // The partitions this batch really wrote, each by the values that address it:
+            // what the one event this call publishes names, so nothing an entry failed at is
+            // reported as changed.
+            let mut changed_partitions: Vec<Vec<String>> = Vec::new();
+            for entry in &input.entries {
+                match table.update_partition(
+                    &entry.partition_value_list,
+                    &entry.partition_input,
+                    encryption.clone(),
+                ) {
+                    Ok(written) => {
+                        changed_partitions.push(written.values.clone());
+                        updated += 1;
+                    }
+                    Err(refusal) => errors.push(BatchUpdatePartitionFailureEntry {
+                        // `BatchUpdatePartitionFailureEntry$PartitionValueList` is "a list of
+                        // values defining the partitions": the ones this entry addressed, so a
+                        // client can tell which of its entries failed. Reported exactly as
+                        // sent.
+                        partition_value_list: Some(entry.partition_value_list.clone()),
+                        error_detail: Some(refusal.to_error_detail(&entry.partition_value_list)),
+                    }),
+                }
             }
-        }
+            let table_name = table.name.clone();
+            (
+                database_name,
+                table_name,
+                errors,
+                updated,
+                changed_partitions,
+            )
+        };
         ::tracing::info!(
             operation = "BatchUpdatePartition",
             catalog_id = %catalog_id,
             database = %database_name,
-            table = %table.name,
+            table = %table_name,
             updated,
             failed = errors.len(),
             "updated Data Catalog partitions in a batch"
         );
+        // ONE event names exactly the partitions this batch wrote; a batch that wrote none
+        // changed nothing and publishes nothing. Published with the store's guard released
+        // (`crate::state::catalog_events`).
+        if !changed_partitions.is_empty() {
+            crate::state::catalog_events::publish(
+                ctx.callback(),
+                &region,
+                &crate::state::catalog_events::CatalogStateChange::table(
+                    &region,
+                    &catalog_id,
+                    &database_name,
+                    &table_name,
+                    Self::NAME,
+                    &changed_partitions,
+                    ::std::time::SystemTime::now(),
+                ),
+            )
+            .await;
+        }
 
         // The list is reported whether or not anything failed, the way the sibling batch
         // write `BatchCreatePartition` reports its own: an empty `Errors` is the positive

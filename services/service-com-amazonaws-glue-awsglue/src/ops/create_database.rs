@@ -22,6 +22,10 @@
 //! [`crate::state::default_create_table_default_permissions`]); an explicitly EMPTY list
 //! is stored as sent, because the two say opposite things about who may create tables.
 //!
+//! A create that stores a database also PUBLISHES the catalog change it made, onto the
+//! default EventBridge bus of the Region it was served in, so a rule on the Glue source
+//! delivers it to that rule's targets (see [`crate::state::catalog_events`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -245,96 +249,105 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
         let folded = crate::state::fold_name(&input.database_input.name);
 
-        let mut store = state.lock();
-        // Read the existing catalog rather than `entry(..).or_default()`: a refused
-        // create must leave nothing behind, and inserting the container first would
-        // store a catalog no successful call created.
-        let existing = store.catalogs.get(&catalog_id);
-        if existing.is_some_and(|catalog| catalog.databases_in(&region).contains_key(&folded)) {
-            return Err(CreateDatabaseErrorModeled::AlreadyExistsException(
-                AlreadyExistsException {
-                    message: Some(crate::state::messages::DATABASE_ALREADY_EXISTS.to_string()),
-                },
-            )
-            .into());
-        }
-        // The store is resident memory and this create is reachable by any caller, so
-        // the number of records one process will hold is bounded. Past the ceiling the
-        // request is refused with the operation's own modelled limit error.
-        if existing.is_some_and(|catalog| !catalog.can_store_database(&region)) {
-            return Err(
-                CreateDatabaseErrorModeled::ResourceNumberLimitExceededException(
-                    ResourceNumberLimitExceededException {
-                        message: Some(format!(
-                            "Catalog {catalog_id} already holds the maximum of {} databases",
-                            crate::state::MAX_DATABASES_PER_CATALOG
-                        )),
+        // The instant this create is served, which the stored database records as its
+        // `CreateTime` and the state-change event this create publishes is stamped with.
+        let created_at = ::std::time::SystemTime::now();
+        // The catalog's guard is held for THIS block alone and released at its end, so the
+        // state-change publication that follows — a call into ANOTHER service — is made with
+        // no lock of this one held.
+        {
+            let mut store = state.lock();
+            // Read the existing catalog rather than `entry(..).or_default()`: a refused
+            // create must leave nothing behind, and inserting the container first would
+            // store a catalog no successful call created.
+            let existing = store.catalogs.get(&catalog_id);
+            if existing.is_some_and(|catalog| catalog.databases_in(&region).contains_key(&folded))
+            {
+                return Err(CreateDatabaseErrorModeled::AlreadyExistsException(
+                    AlreadyExistsException {
+                        message: Some(crate::state::messages::DATABASE_ALREADY_EXISTS.to_string()),
                     },
                 )
-                .into(),
-            );
-        }
+                .into());
+            }
+            // The store is resident memory and this create is reachable by any caller, so
+            // the number of records one process will hold is bounded. Past the ceiling the
+            // request is refused with the operation's own modelled limit error.
+            if existing.is_some_and(|catalog| !catalog.can_store_database(&region)) {
+                return Err(
+                    CreateDatabaseErrorModeled::ResourceNumberLimitExceededException(
+                        ResourceNumberLimitExceededException {
+                            message: Some(format!(
+                                "Catalog {catalog_id} already holds the maximum of {} databases",
+                                crate::state::MAX_DATABASES_PER_CATALOG
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
 
-        // The same bound store-wide: the per-catalog ceiling alone, multiplied by the
-        // number of catalogs, would still let a caller grow the store past what one
-        // process should hold.
-        if !store.can_store_database() {
-            return Err(
-                CreateDatabaseErrorModeled::ResourceNumberLimitExceededException(
-                    ResourceNumberLimitExceededException {
-                        message: Some(format!(
-                            "This account already holds the maximum of {} databases",
-                            crate::state::MAX_STORED_DATABASES
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
+            // The same bound store-wide: the per-catalog ceiling alone, multiplied by the
+            // number of catalogs, would still let a caller grow the store past what one
+            // process should hold.
+            if !store.can_store_database() {
+                return Err(
+                    CreateDatabaseErrorModeled::ResourceNumberLimitExceededException(
+                        ResourceNumberLimitExceededException {
+                            message: Some(format!(
+                                "This account already holds the maximum of {} databases",
+                                crate::state::MAX_STORED_DATABASES
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
 
-        let mut entry = crate::state::DatabaseEntry::from_input(
-            &input.database_input,
-            &catalog_id,
-            input.tags.as_ref(),
-            ::std::time::SystemTime::now(),
-        );
-        // The key material this write was encrypted under, which every later read of the
-        // database has to recover before it can answer the definition.
-        entry.encryption = encryption;
-        // The catalog container is created here if this store does not hold it yet, and
-        // only if there is room for another one: the number of containers is bounded too,
-        // not just what each one holds.
-        let Some(catalog) = store.catalog_mut_for_create(&catalog_id) else {
-            return Err(
-                CreateDatabaseErrorModeled::ResourceNumberLimitExceededException(
-                    ResourceNumberLimitExceededException {
-                        message: Some(format!(
-                            "This account already holds the maximum of {} Data Catalogs",
-                            crate::state::MAX_CATALOGS
-                        )),
-                    },
-                )
-                .into(),
+            let mut entry = crate::state::DatabaseEntry::from_input(
+                &input.database_input,
+                &catalog_id,
+                input.tags.as_ref(),
+                created_at,
             );
-        };
-        // ... and the Region's own databases are materialised here, only if there is room
-        // for another Region: the number of per-Region maps one catalog holds is bounded
-        // like every other count this store keeps ([`MAX_REGIONS_PER_CATALOG`]).
-        let Some(databases) = catalog.databases_in_mut(&region) else {
-            return Err(
-                CreateDatabaseErrorModeled::ResourceNumberLimitExceededException(
-                    ResourceNumberLimitExceededException {
-                        message: Some(format!(
-                            "Catalog {catalog_id} already holds databases in the maximum of \
-                             {} Regions",
-                            crate::state::MAX_REGIONS_PER_CATALOG
-                        )),
-                    },
-                )
-                .into(),
-            );
-        };
-        databases.insert(folded.clone(), entry);
+            // The key material this write was encrypted under, which every later read of the
+            // database has to recover before it can answer the definition.
+            entry.encryption = encryption;
+            // The catalog container is created here if this store does not hold it yet, and
+            // only if there is room for another one: the number of containers is bounded too,
+            // not just what each one holds.
+            let Some(catalog) = store.catalog_mut_for_create(&catalog_id) else {
+                return Err(
+                    CreateDatabaseErrorModeled::ResourceNumberLimitExceededException(
+                        ResourceNumberLimitExceededException {
+                            message: Some(format!(
+                                "This account already holds the maximum of {} Data Catalogs",
+                                crate::state::MAX_CATALOGS
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            };
+            // ... and the Region's own databases are materialised here, only if there is room
+            // for another Region: the number of per-Region maps one catalog holds is bounded
+            // like every other count this store keeps ([`MAX_REGIONS_PER_CATALOG`]).
+            let Some(databases) = catalog.databases_in_mut(&region) else {
+                return Err(
+                    CreateDatabaseErrorModeled::ResourceNumberLimitExceededException(
+                        ResourceNumberLimitExceededException {
+                            message: Some(format!(
+                                "Catalog {catalog_id} already holds databases in the maximum of \
+                                 {} Regions",
+                                crate::state::MAX_REGIONS_PER_CATALOG
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            };
+            databases.insert(folded.clone(), entry);
+        }
         ::tracing::info!(
             operation = "CreateDatabase",
             catalog_id = %catalog_id,
@@ -342,6 +355,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             database = %folded,
             "created a Data Catalog database"
         );
+        // The create CHANGED the catalog, so the change is published onto the Region's
+        // default event bus with the store's guard released — EventBridge delivers it to
+        // the rules that match it, and a target of one may call back into this service
+        // (`crate::state::catalog_events`).
+        crate::state::catalog_events::publish(
+            ctx.callback(),
+            &region,
+            &crate::state::catalog_events::CatalogStateChange::database(
+                &region,
+                &catalog_id,
+                &folded,
+                Self::NAME,
+                &[],
+                created_at,
+            ),
+        )
+        .await;
 
         Ok(CreateDatabaseOutput {})
     }

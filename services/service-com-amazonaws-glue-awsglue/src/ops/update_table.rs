@@ -20,6 +20,11 @@
 //! sentence for that member, stated before any handler runs by [`crate::service`]'s
 //! pre-handler wrapper, because an absent required member never reaches a handler at all.
 //!
+//! An update that writes a definition also PUBLISHES the catalog change it made, onto the
+//! default EventBridge bus of the Region it was served in. What it changed is the table's OWN
+//! definition rather than which tables the database holds, so the event is the one a change
+//! WITHIN a table publishes, naming no partition (see [`crate::state::catalog_events`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -346,103 +351,128 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
 
-        let mut store = state.lock();
-        // The store keeps every definition an update replaces, and this update is
-        // reachable by any caller, so the number of archived definitions one process
-        // will hold is bounded, store-wide as well as per table. The store-wide answer
-        // is read BEFORE the parent database is borrowed, but used AFTER the table is
-        // resolved, so a request naming a database or table that does not exist still
-        // gets the precise `EntityNotFoundException`.
-        let store_can_archive_another_version = store.can_archive_table_version();
-        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
-            return Err(UpdateTableErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::database_not_found(
-                        &input.database_name,
-                    )),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        };
-        let database_name = database.name.clone();
-        let Some(entry) = database.tables.get_mut(&folded_table) else {
-            return Err(UpdateTableErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::table_not_found(&table_input.name)),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        };
-
-        // The optimistic-concurrency check, BEFORE anything is written: an update that
-        // names a version other than the one the table is under wrote nothing, so the live
-        // definition, the version pointer and the archived history are all left exactly as
-        // they were — which is what lets a client retry from a fresh read.
-        if let Some(version_id) = input.version_id.as_deref() {
-            if version_id != entry.version_id {
-                return Err(UpdateTableErrorModeled::ConcurrentModificationException(
-                    ConcurrentModificationException {
-                        message: Some(
-                            crate::state::messages::TABLE_UPDATE_CONCURRENT_MODIFICATION
-                                .to_string(),
-                        ),
+        // The catalog's guard is held for THIS block alone and released at its end, so the
+        // state-change publication that follows — a call into ANOTHER service — is made with
+        // no lock of this one held.
+        let database_name = {
+            let mut store = state.lock();
+            // The store keeps every definition an update replaces, and this update is
+            // reachable by any caller, so the number of archived definitions one process
+            // will hold is bounded, store-wide as well as per table. The store-wide answer
+            // is read BEFORE the parent database is borrowed, but used AFTER the table is
+            // resolved, so a request naming a database or table that does not exist still
+            // gets the precise `EntityNotFoundException`.
+            let store_can_archive_another_version = store.can_archive_table_version();
+            let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name)
+            else {
+                return Err(UpdateTableErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::database_not_found(
+                            &input.database_name,
+                        )),
+                        from_federation_source: None,
                     },
                 )
                 .into());
+            };
+            let database_name = database.name.clone();
+            let Some(entry) = database.tables.get_mut(&folded_table) else {
+                return Err(UpdateTableErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::table_not_found(&table_input.name)),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
+
+            // The optimistic-concurrency check, BEFORE anything is written: an update that
+            // names a version other than the one the table is under wrote nothing, so the live
+            // definition, the version pointer and the archived history are all left exactly as
+            // they were — which is what lets a client retry from a fresh read.
+            if let Some(version_id) = input.version_id.as_deref() {
+                if version_id != entry.version_id {
+                    return Err(UpdateTableErrorModeled::ConcurrentModificationException(
+                        ConcurrentModificationException {
+                            message: Some(
+                                crate::state::messages::TABLE_UPDATE_CONCURRENT_MODIFICATION
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                }
             }
-        }
 
-        // An update that would archive past either ceiling is refused rather than
-        // applied, leaving the stored table and its history exactly as they are.
-        if archive_previous && !store_can_archive_another_version {
-            return Err(
-                UpdateTableErrorModeled::ResourceNumberLimitExceededException(
-                    ResourceNumberLimitExceededException {
-                        message: Some(format!(
-                            "the Data Catalog already holds the maximum of {} archived table \
-                             versions",
-                            crate::state::MAX_STORED_ARCHIVED_TABLE_VERSIONS
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
-        if archive_previous && !entry.can_archive_version() {
-            return Err(
-                UpdateTableErrorModeled::ResourceNumberLimitExceededException(
-                    ResourceNumberLimitExceededException {
-                        message: Some(format!(
-                            "Table {} already holds the maximum of {} archived versions",
-                            table_input.name,
-                            crate::state::MAX_ARCHIVED_TABLE_VERSIONS_PER_TABLE
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
+            // An update that would archive past either ceiling is refused rather than
+            // applied, leaving the stored table and its history exactly as they are.
+            if archive_previous && !store_can_archive_another_version {
+                return Err(
+                    UpdateTableErrorModeled::ResourceNumberLimitExceededException(
+                        ResourceNumberLimitExceededException {
+                            message: Some(format!(
+                                "the Data Catalog already holds the maximum of {} archived table \
+                                 versions",
+                                crate::state::MAX_STORED_ARCHIVED_TABLE_VERSIONS
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            if archive_previous && !entry.can_archive_version() {
+                return Err(
+                    UpdateTableErrorModeled::ResourceNumberLimitExceededException(
+                        ResourceNumberLimitExceededException {
+                            message: Some(format!(
+                                "Table {} already holds the maximum of {} archived versions",
+                                table_input.name,
+                                crate::state::MAX_ARCHIVED_TABLE_VERSIONS_PER_TABLE
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
 
-        // Write the submitted definition into the stored record the read path serves,
-        // so the next `GetTable`/`GetTables` reports what this request sent.
-        entry.apply_input(
-            table_input,
-            ::std::time::SystemTime::now(),
-            archive_previous,
-        );
-        // The definition now stored is the one THIS write encrypted, so the table is read
-        // back through the key this write used.
-        entry.encryption = encryption;
-        ::tracing::info!(
-            operation = "UpdateTable",
-            catalog_id = %catalog_id,
-            database = %database_name,
-            table = %folded_table,
-            version_id = %entry.version_id,
-            "updated a Data Catalog table"
-        );
+            // Write the submitted definition into the stored record the read path serves,
+            // so the next `GetTable`/`GetTables` reports what this request sent.
+            entry.apply_input(
+                table_input,
+                ::std::time::SystemTime::now(),
+                archive_previous,
+            );
+            // The definition now stored is the one THIS write encrypted, so the table is read
+            // back through the key this write used.
+            entry.encryption = encryption;
+            ::tracing::info!(
+                operation = "UpdateTable",
+                catalog_id = %catalog_id,
+                database = %database_name,
+                table = %folded_table,
+                version_id = %entry.version_id,
+                "updated a Data Catalog table"
+            );
+            database_name
+        };
+        // The update CHANGED the table's OWN definition rather than which tables the database
+        // holds, so the change is published onto the Region's default event bus with the
+        // store's guard released, as a change within that table and naming no partition
+        // (`crate::state::catalog_events`).
+        crate::state::catalog_events::publish(
+            ctx.callback(),
+            &region,
+            &crate::state::catalog_events::CatalogStateChange::table(
+                &region,
+                &catalog_id,
+                &database_name,
+                &folded_table,
+                Self::NAME,
+                &[],
+                ::std::time::SystemTime::now(),
+            ),
+        )
+        .await;
 
         Ok(UpdateTableOutput {})
     }

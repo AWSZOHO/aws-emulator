@@ -591,6 +591,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             partition_indexes = registered_indexes,
             "created a Data Catalog table"
         );
+        // The create CHANGED a table of this database, so the change is published onto the
+        // Region's default event bus, naming the table it registered. The store's guard was
+        // released with the block above (`crate::state::catalog_events`).
+        crate::state::catalog_events::publish(
+            ctx.callback(),
+            &region,
+            &crate::state::catalog_events::CatalogStateChange::database(
+                &region,
+                &catalog_id,
+                &database_name,
+                Self::NAME,
+                ::std::slice::from_ref(&folded_table),
+                created_at,
+            ),
+        )
+        .await;
 
         Ok(CreateTableOutput {})
     }

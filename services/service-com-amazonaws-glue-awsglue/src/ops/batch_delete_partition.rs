@@ -232,63 +232,103 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // for it to be encrypted under and nothing of the catalog's encryption settings to
         // read: this operation models no encryption failure at all, unlike the partition
         // create and update that store a definition.
-        let mut store = state.lock();
-        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
-            return Err(BatchDeletePartitionErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::database_not_found(
-                        &input.database_name,
-                    )),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        };
-        let database_name = database.name.clone();
-        let Some(table) = database
-            .tables
-            .get_mut(&crate::state::fold_name(&input.table_name))
-        else {
-            return Err(BatchDeletePartitionErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::table_not_found(&input.table_name)),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        };
+        // The catalog's guard is held for THIS block alone and released at its end, so the
+        // state-change publication that follows — a call into ANOTHER service — is made with
+        // no lock of this one held.
+        let (database_name, table_name, errors, deleted, changed_partitions) = {
+            let mut store = state.lock();
+            let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name)
+            else {
+                return Err(BatchDeletePartitionErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::database_not_found(
+                            &input.database_name,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
+            let database_name = database.name.clone();
+            let Some(table) = database
+                .tables
+                .get_mut(&crate::state::fold_name(&input.table_name))
+            else {
+                return Err(BatchDeletePartitionErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::table_not_found(&input.table_name)),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
 
-        // Each addressed partition is removed on its own from the record every partition
-        // read consults, so a deleted partition is gone for every later reader. A value
-        // list the table holds no partition for fails only that one item: `Errors` is "the
-        // errors encountered when trying to delete the requested partitions", which is
-        // where a partial failure belongs, rather than failing the whole batch or claiming
-        // a clean delete. The items are walked in the order they were sent, so a batch
-        // that addresses the same partition twice deletes it once and reports the second
-        // item as the miss it has become.
-        let mut errors: Vec<PartitionError> = Vec::new();
-        let mut deleted = 0usize;
-        for requested in &input.partitions_to_delete {
-            match table.delete_partition(&requested.values) {
-                Ok(()) => deleted += 1,
-                Err(refusal) => errors.push(PartitionError {
-                    // `PartitionError$PartitionValues` is "the values that define the
-                    // partition": the ones this item addressed, so a client can tell which
-                    // of its items failed. Reported exactly as sent.
-                    partition_values: Some(requested.values.clone()),
-                    error_detail: Some(refusal.to_error_detail()),
-                }),
+            // Each addressed partition is removed on its own from the record every partition
+            // read consults, so a deleted partition is gone for every later reader. A value
+            // list the table holds no partition for fails only that one item: `Errors` is "the
+            // errors encountered when trying to delete the requested partitions", which is
+            // where a partial failure belongs, rather than failing the whole batch or claiming
+            // a clean delete. The items are walked in the order they were sent, so a batch
+            // that addresses the same partition twice deletes it once and reports the second
+            // item as the miss it has become.
+            let mut errors: Vec<PartitionError> = Vec::new();
+            let mut deleted = 0usize;
+            // The partitions this batch really removed, each by the values that addressed it:
+            // what the one event this call publishes names, so nothing an item failed at is
+            // reported as changed.
+            let mut changed_partitions: Vec<Vec<String>> = Vec::new();
+            for requested in &input.partitions_to_delete {
+                match table.delete_partition(&requested.values) {
+                    Ok(()) => {
+                        changed_partitions.push(requested.values.clone());
+                        deleted += 1;
+                    }
+                    Err(refusal) => errors.push(PartitionError {
+                        // `PartitionError$PartitionValues` is "the values that define the
+                        // partition": the ones this item addressed, so a client can tell which
+                        // of its items failed. Reported exactly as sent.
+                        partition_values: Some(requested.values.clone()),
+                        error_detail: Some(refusal.to_error_detail()),
+                    }),
+                }
             }
-        }
+            let table_name = table.name.clone();
+            (
+                database_name,
+                table_name,
+                errors,
+                deleted,
+                changed_partitions,
+            )
+        };
         ::tracing::info!(
             operation = "BatchDeletePartition",
             catalog_id = %catalog_id,
             database = %database_name,
-            table = %table.name,
+            table = %table_name,
             deleted,
             failed = errors.len(),
             "deleted Data Catalog partitions in a batch"
         );
+        // ONE event names exactly the partitions this batch removed; a batch that removed
+        // none changed nothing and publishes nothing. Published with the store's guard
+        // released (`crate::state::catalog_events`).
+        if !changed_partitions.is_empty() {
+            crate::state::catalog_events::publish(
+                ctx.callback(),
+                &region,
+                &crate::state::catalog_events::CatalogStateChange::table(
+                    &region,
+                    &catalog_id,
+                    &database_name,
+                    &table_name,
+                    Self::NAME,
+                    &changed_partitions,
+                    ::std::time::SystemTime::now(),
+                ),
+            )
+            .await;
+        }
 
         // The list is reported whether or not anything failed, the way the sibling batch
         // writes `BatchCreatePartition` and `BatchDeleteTable` report their own: an empty

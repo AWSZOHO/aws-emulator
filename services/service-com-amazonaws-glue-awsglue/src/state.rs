@@ -258,6 +258,10 @@
 // re-exported, so a record, a constant or a helper keeps resolving as `crate::state::<name>`
 // wherever it lives.
 pub mod catalog_encryption;
+/// The EventBridge state-change events a Data Catalog write publishes; reached as
+/// `crate::state::catalog_events` rather than glob re-exported, because what it builds is an
+/// event about a change and not a record this store holds.
+pub mod catalog_events;
 /// Whether the caller holds the Lake Formation permission a catalog metadata read needs;
 /// reached as `crate::state::lake_formation` rather than glob re-exported, because what it
 /// answers is a decision about a request and not a record this store holds.

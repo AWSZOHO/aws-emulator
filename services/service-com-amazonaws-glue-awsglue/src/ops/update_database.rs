@@ -272,37 +272,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let mut store = state.lock();
-        let Some(catalog) = store.catalogs.get_mut(&catalog_id) else {
-            return Err(UpdateDatabaseErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::database_not_found(&input.name)),
-                    from_federation_source: None,
-                },
-            )
-            .into());
+        // The catalog's guard is held for THIS block alone and released at its end, so the
+        // state-change publication that follows — a call into ANOTHER service — is made with
+        // no lock of this one held.
+        let database_name = {
+            let mut store = state.lock();
+            let Some(catalog) = store.catalogs.get_mut(&catalog_id) else {
+                return Err(UpdateDatabaseErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::database_not_found(&input.name)),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
+            let Some(entry) = catalog.database_in_region_mut(&region, &addressed) else {
+                return Err(UpdateDatabaseErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::database_not_found(&input.name)),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
+            // Write the submitted definition into the stored record `GetDatabase` and
+            // `GetDatabases` read, so the next read reports what this request sent.
+            entry.apply_input(&input.database_input);
+            // The definition now stored is the one THIS write encrypted, so the database is
+            // read back through the key this write used.
+            entry.encryption = encryption;
+            entry.name.clone()
         };
-        let Some(entry) = catalog.database_in_region_mut(&region, &addressed) else {
-            return Err(UpdateDatabaseErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::database_not_found(&input.name)),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        };
-        // Write the submitted definition into the stored record `GetDatabase` and
-        // `GetDatabases` read, so the next read reports what this request sent.
-        entry.apply_input(&input.database_input);
-        // The definition now stored is the one THIS write encrypted, so the database is
-        // read back through the key this write used.
-        entry.encryption = encryption;
         ::tracing::info!(
             operation = "UpdateDatabase",
             catalog_id = %catalog_id,
             database = %addressed,
             "updated a Data Catalog database"
         );
+        // The update CHANGED the catalog, so the change is published onto the Region's
+        // default event bus with the store's guard released
+        // (`crate::state::catalog_events`).
+        crate::state::catalog_events::publish(
+            ctx.callback(),
+            &region,
+            &crate::state::catalog_events::CatalogStateChange::database(
+                &region,
+                &catalog_id,
+                &database_name,
+                Self::NAME,
+                &[],
+                ::std::time::SystemTime::now(),
+            ),
+        )
+        .await;
 
         Ok(UpdateDatabaseOutput {})
     }

@@ -256,50 +256,79 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
 
-        let mut store = state.lock();
-        // The store is resident memory and this create is reachable by any caller, so the
-        // number of partition records one process will hold is bounded store-wide as well
-        // as per table. The store-wide answer is read BEFORE the parent database is
-        // borrowed, but used AFTER the table is resolved, so a request naming a database
-        // or table the catalog does not hold still gets the precise
-        // `EntityNotFoundException`.
-        let store_has_room = store.can_store_partition();
-        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
-            return Err(CreatePartitionErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::database_not_found(
-                        &input.database_name,
-                    )),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        };
-        let database_name = database.name.clone();
-        let Some(table) = database
-            .tables
-            .get_mut(&crate::state::fold_name(&input.table_name))
-        else {
-            return Err(CreatePartitionErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::table_not_found(&input.table_name)),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        };
+        // The catalog's guard is held for THIS block alone and released at its end, so the
+        // state-change publication that follows — a call into ANOTHER service — is made with
+        // no lock of this one held. The values the created partition is ADDRESSED by are
+        // taken off the stored record and owned, so nothing of the store outlives the block.
+        let (database_name, table_name, created) = {
+            let mut store = state.lock();
+            // The store is resident memory and this create is reachable by any caller, so the
+            // number of partition records one process will hold is bounded store-wide as well
+            // as per table. The store-wide answer is read BEFORE the parent database is
+            // borrowed, but used AFTER the table is resolved, so a request naming a database
+            // or table the catalog does not hold still gets the precise
+            // `EntityNotFoundException`.
+            let store_has_room = store.can_store_partition();
+            let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name)
+            else {
+                return Err(CreatePartitionErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::database_not_found(
+                            &input.database_name,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
+            let database_name = database.name.clone();
+            let Some(table) = database
+                .tables
+                .get_mut(&crate::state::fold_name(&input.table_name))
+            else {
+                return Err(CreatePartitionErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::table_not_found(&input.table_name)),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
 
-        let table_name = table.name.clone();
-        match table.create_partition(&input.partition_input, now, store_has_room, encryption) {
-            Ok(created) => {
+            let table_name = table.name.clone();
+            let created = table
+                .create_partition(&input.partition_input, now, store_has_room, encryption)
+                .map(|created| created.values.clone());
+            (database_name, table_name, created)
+        };
+        match created {
+            Ok(values) => {
                 ::tracing::info!(
                     operation = "CreatePartition",
                     catalog_id = %catalog_id,
                     database = %database_name,
                     table = %table_name,
-                    values = ?created.values,
+                    values = ?values,
                     "created a Data Catalog partition"
                 );
+                // The create CHANGED this table's partitions, so the change is published
+                // onto the Region's default event bus with the store's guard released,
+                // naming the partition it stored by the values that address it
+                // (`crate::state::catalog_events`).
+                crate::state::catalog_events::publish(
+                    ctx.callback(),
+                    &region,
+                    &crate::state::catalog_events::CatalogStateChange::table(
+                        &region,
+                        &catalog_id,
+                        &database_name,
+                        &table_name,
+                        Self::NAME,
+                        ::std::slice::from_ref(&values),
+                        now,
+                    ),
+                )
+                .await;
                 Ok(CreatePartitionOutput {})
             }
             // The refusal already carries the error code it is reported under and its

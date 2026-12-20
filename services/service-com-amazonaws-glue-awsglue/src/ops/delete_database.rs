@@ -227,42 +227,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let folded = crate::state::fold_name(&input.name);
 
-        let mut store = state.lock();
-        // Removing the `DatabaseEntry` removes the tables it owns with it: they are
-        // stored inside it, which is the cascade the model describes. The Region's
-        // databases are materialised only once this Region is known to hold the one being
-        // deleted, so a delete that removes nothing stores nothing either.
-        let removed = store.catalogs.get_mut(&catalog_id).and_then(|catalog| {
-            if !catalog.databases_in(&region).contains_key(&folded) {
-                return None;
+        // The catalog's guard is held for THIS block alone and released at its end, so the
+        // state-change publication that follows — a call into ANOTHER service — is made with
+        // no lock of this one held. The database is named as it was stored, which is the
+        // name every reader of it answered with.
+        let database_name = {
+            let mut store = state.lock();
+            // Removing the `DatabaseEntry` removes the tables it owns with it: they are
+            // stored inside it, which is the cascade the model describes. The Region's
+            // databases are materialised only once this Region is known to hold the one being
+            // deleted, so a delete that removes nothing stores nothing either.
+            let removed = store.catalogs.get_mut(&catalog_id).and_then(|catalog| {
+                if !catalog.databases_in(&region).contains_key(&folded) {
+                    return None;
+                }
+                catalog.databases_in_mut(&region)?.remove(&folded)
+            });
+            let Some(removed) = removed else {
+                return Err(DeleteDatabaseErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::database_not_found(&input.name)),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
+            // The PARTITION INDEXES of the tables that cascade with the database go with them:
+            // an index is a resource OF its table (`crate::service::partition_indexes`), so a
+            // table the catalog no longer holds leaves no records behind. Written while the
+            // catalog's guard is still held, which is the order every path takes the two stores
+            // in.
+            if let Some(records) =
+                crate::service::partition_indexes::partition_index_store(&*self.engine)
+            {
+                records.lock().forget_tables(removed.tables.values());
             }
-            catalog.databases_in_mut(&region)?.remove(&folded)
-        });
-        let Some(removed) = removed else {
-            return Err(DeleteDatabaseErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::database_not_found(&input.name)),
-                    from_federation_source: None,
-                },
-            )
-            .into());
+            removed.name.clone()
         };
-        // The PARTITION INDEXES of the tables that cascade with the database go with them:
-        // an index is a resource OF its table (`crate::service::partition_indexes`), so a
-        // table the catalog no longer holds leaves no records behind. Written while the
-        // catalog's guard is still held, which is the order every path takes the two stores
-        // in.
-        if let Some(records) =
-            crate::service::partition_indexes::partition_index_store(&*self.engine)
-        {
-            records.lock().forget_tables(removed.tables.values());
-        }
         ::tracing::info!(
             operation = "DeleteDatabase",
             catalog_id = %catalog_id,
             database = %folded,
             "deleted a Data Catalog database and the tables it contained"
         );
+        // The delete CHANGED the catalog, so the change is published onto the Region's
+        // default event bus with the store's guard released
+        // (`crate::state::catalog_events`).
+        crate::state::catalog_events::publish(
+            ctx.callback(),
+            &region,
+            &crate::state::catalog_events::CatalogStateChange::database(
+                &region,
+                &catalog_id,
+                &database_name,
+                Self::NAME,
+                &[],
+                ::std::time::SystemTime::now(),
+            ),
+        )
+        .await;
 
         Ok(DeleteDatabaseOutput {})
     }

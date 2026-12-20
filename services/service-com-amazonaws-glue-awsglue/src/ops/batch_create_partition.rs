@@ -261,107 +261,145 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
 
-        let mut store = state.lock();
-        // The store is resident memory and this create is reachable by any caller, so the
-        // number of partition records one process will hold is bounded store-wide as well
-        // as per table. The store-wide count is read ONCE, before the parent table is
-        // borrowed, and then advanced by what this batch inserts: re-walking the store
-        // per item would give the same answer at a cost per item.
-        let mut stored_partitions = store.stored_partitions();
-        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
-            return Err(BatchCreatePartitionErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::database_not_found(
-                        &input.database_name,
-                    )),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        };
-        let database_name = database.name.clone();
-        let Some(table) = database
-            .tables
-            .get_mut(&crate::state::fold_name(&input.table_name))
-        else {
-            return Err(BatchCreatePartitionErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::table_not_found(&input.table_name)),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        };
-
-        // A partition is one value per partition key of its table, "ordered in the same
-        // order as the partition keys" (`PartitionInput$Values`), so an item whose value
-        // count is not the table's key count names a slice of no table. That is a
-        // malformed REQUEST rather than one item the service could not create: the whole
-        // batch is refused with `InvalidInputException` BEFORE any item is applied, so a
-        // batch carrying one such item creates nothing and reports no `Errors` list at
-        // all. The refusal is the same fixed sentence a single-partition create is refused
-        // with, chosen by the one reading both share
-        // (`crate::state::PartitionCreateRefusal::for_value_count`): it discloses neither
-        // count, and a table declaring no partition keys at all is worded apart from a
-        // partitioned table whose key count the list missed.
-        let keys = table.partition_key_count();
-        if let Some(refusal) = input
-            .partition_input_list
-            .iter()
-            .find_map(|requested| {
-                crate::state::PartitionCreateRefusal::for_value_count(
-                    keys,
-                    requested.values.as_ref().map_or(0, Vec::len),
+        // The catalog's guard is held for THIS block alone and released at its end, so the
+        // state-change publication that follows — a call into ANOTHER service — is made with
+        // no lock of this one held.
+        let (database_name, table_name, errors, created, changed_partitions) = {
+            let mut store = state.lock();
+            // The store is resident memory and this create is reachable by any caller, so the
+            // number of partition records one process will hold is bounded store-wide as well
+            // as per table. The store-wide count is read ONCE, before the parent table is
+            // borrowed, and then advanced by what this batch inserts: re-walking the store
+            // per item would give the same answer at a cost per item.
+            let mut stored_partitions = store.stored_partitions();
+            let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name)
+            else {
+                return Err(BatchCreatePartitionErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::database_not_found(
+                            &input.database_name,
+                        )),
+                        from_federation_source: None,
+                    },
                 )
-            })
-        {
-            return Err(BatchCreatePartitionErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(refusal.message()),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        }
+                .into());
+            };
+            let database_name = database.name.clone();
+            let Some(table) = database
+                .tables
+                .get_mut(&crate::state::fold_name(&input.table_name))
+            else {
+                return Err(BatchCreatePartitionErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::table_not_found(&input.table_name)),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
 
-        // Each submitted partition is created on its own: `Errors` is "the errors
-        // encountered when trying to create the requested partitions", which is where a
-        // partial failure belongs, rather than failing the whole batch or claiming a
-        // clean create. The items are walked in the order they were sent, so a batch
-        // that names the same values twice creates the first and reports the second as
-        // the duplicate it is.
-        let mut errors: Vec<PartitionError> = Vec::new();
-        let mut created = 0usize;
-        for requested in &input.partition_input_list {
-            match table.create_partition(
-                requested,
-                now,
-                stored_partitions < crate::state::MAX_STORED_PARTITIONS,
-                encryption.clone(),
-            ) {
-                Ok(_) => {
-                    created += 1;
-                    stored_partitions += 1;
-                }
-                Err(refusal) => errors.push(PartitionError {
-                    // `PartitionError$PartitionValues` is "the values that define the
-                    // partition": the ones this item asked for, so a client can tell
-                    // which of its items failed. Reported exactly as sent, including the
-                    // absent list of an input that named none.
-                    partition_values: requested.values.clone(),
-                    error_detail: Some(refusal.to_error_detail()),
-                }),
+            // A partition is one value per partition key of its table, "ordered in the same
+            // order as the partition keys" (`PartitionInput$Values`), so an item whose value
+            // count is not the table's key count names a slice of no table. That is a
+            // malformed REQUEST rather than one item the service could not create: the whole
+            // batch is refused with `InvalidInputException` BEFORE any item is applied, so a
+            // batch carrying one such item creates nothing and reports no `Errors` list at
+            // all. The refusal is the same fixed sentence a single-partition create is refused
+            // with, chosen by the one reading both share
+            // (`crate::state::PartitionCreateRefusal::for_value_count`): it discloses neither
+            // count, and a table declaring no partition keys at all is worded apart from a
+            // partitioned table whose key count the list missed.
+            let keys = table.partition_key_count();
+            if let Some(refusal) = input
+                .partition_input_list
+                .iter()
+                .find_map(|requested| {
+                    crate::state::PartitionCreateRefusal::for_value_count(
+                        keys,
+                        requested.values.as_ref().map_or(0, Vec::len),
+                    )
+                })
+            {
+                return Err(BatchCreatePartitionErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(refusal.message()),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
             }
-        }
+
+            // Each submitted partition is created on its own: `Errors` is "the errors
+            // encountered when trying to create the requested partitions", which is where a
+            // partial failure belongs, rather than failing the whole batch or claiming a
+            // clean create. The items are walked in the order they were sent, so a batch
+            // that names the same values twice creates the first and reports the second as
+            // the duplicate it is.
+            let mut errors: Vec<PartitionError> = Vec::new();
+            let mut created = 0usize;
+            // The partitions this batch really stored, each by the values that address it:
+            // what the one event this call publishes names, so nothing an item failed at is
+            // reported as changed.
+            let mut changed_partitions: Vec<Vec<String>> = Vec::new();
+            for requested in &input.partition_input_list {
+                match table.create_partition(
+                    requested,
+                    now,
+                    stored_partitions < crate::state::MAX_STORED_PARTITIONS,
+                    encryption.clone(),
+                ) {
+                    Ok(stored) => {
+                        changed_partitions.push(stored.values.clone());
+                        created += 1;
+                        stored_partitions += 1;
+                    }
+                    Err(refusal) => errors.push(PartitionError {
+                        // `PartitionError$PartitionValues` is "the values that define the
+                        // partition": the ones this item asked for, so a client can tell
+                        // which of its items failed. Reported exactly as sent, including the
+                        // absent list of an input that named none.
+                        partition_values: requested.values.clone(),
+                        error_detail: Some(refusal.to_error_detail()),
+                    }),
+                }
+            }
+            let table_name = table.name.clone();
+            (
+                database_name,
+                table_name,
+                errors,
+                created,
+                changed_partitions,
+            )
+        };
         ::tracing::info!(
             operation = "BatchCreatePartition",
             catalog_id = %catalog_id,
             database = %database_name,
-            table = %table.name,
+            table = %table_name,
             created,
             failed = errors.len(),
             "created Data Catalog partitions in a batch"
         );
+        // ONE event names exactly the partitions this batch stored; a batch that stored none
+        // changed nothing and publishes nothing. Published with the store's guard released
+        // (`crate::state::catalog_events`).
+        if !changed_partitions.is_empty() {
+            crate::state::catalog_events::publish(
+                ctx.callback(),
+                &region,
+                &crate::state::catalog_events::CatalogStateChange::table(
+                    &region,
+                    &catalog_id,
+                    &database_name,
+                    &table_name,
+                    Self::NAME,
+                    &changed_partitions,
+                    now,
+                ),
+            )
+            .await;
+        }
 
         // The list is reported whether or not anything failed, the way the sibling batch
         // write `BatchDeleteTable` reports its own: an empty `Errors` is the positive

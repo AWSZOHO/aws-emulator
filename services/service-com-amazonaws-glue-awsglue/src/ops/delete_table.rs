@@ -244,44 +244,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let folded_table = crate::state::fold_name(&input.name);
 
-        let mut store = state.lock();
-        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
-            return Err(DeleteTableErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::database_not_found(
-                        &input.database_name,
-                    )),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        };
+        // The catalog's guard is held for THIS block alone and released at its end, so the
+        // state-change publication that follows — a call into ANOTHER service — is made with
+        // no lock of this one held.
+        let database_name = {
+            let mut store = state.lock();
+            let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name)
+            else {
+                return Err(DeleteTableErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::database_not_found(
+                            &input.database_name,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
 
-        let Some(removed) = database.tables.remove(&folded_table) else {
-            return Err(DeleteTableErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::table_not_found(&input.name)),
-                    from_federation_source: None,
-                },
-            )
-            .into());
+            let Some(removed) = database.tables.remove(&folded_table) else {
+                return Err(DeleteTableErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::table_not_found(&input.name)),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
+            let database_name = database.name.clone();
+            // A table's PARTITION INDEXES are a resource OF the table
+            // (`crate::service::partition_indexes`), so they go when it does, exactly as the
+            // partitions stored inside it do. Written while the catalog's guard is still held,
+            // which is the order every path takes the two stores in.
+            if let Some(records) =
+                crate::service::partition_indexes::partition_index_store(&*self.engine)
+            {
+                records.lock().forget_tables([&removed]);
+            }
+            database_name
         };
-        // A table's PARTITION INDEXES are a resource OF the table
-        // (`crate::service::partition_indexes`), so they go when it does, exactly as the
-        // partitions stored inside it do. Written while the catalog's guard is still held,
-        // which is the order every path takes the two stores in.
-        if let Some(records) =
-            crate::service::partition_indexes::partition_index_store(&*self.engine)
-        {
-            records.lock().forget_tables([&removed]);
-        }
         ::tracing::info!(
             operation = "DeleteTable",
             catalog_id = %catalog_id,
-            database = %database.name,
+            database = %database_name,
             table = %folded_table,
             "deleted a Data Catalog table"
         );
+        // The delete CHANGED a table of this database, so the change is published onto the
+        // Region's default event bus with the store's guard released, naming the table it
+        // removed (`crate::state::catalog_events`).
+        crate::state::catalog_events::publish(
+            ctx.callback(),
+            &region,
+            &crate::state::catalog_events::CatalogStateChange::database(
+                &region,
+                &catalog_id,
+                &database_name,
+                Self::NAME,
+                ::std::slice::from_ref(&folded_table),
+                ::std::time::SystemTime::now(),
+            ),
+        )
+        .await;
 
         Ok(DeleteTableOutput {})
     }

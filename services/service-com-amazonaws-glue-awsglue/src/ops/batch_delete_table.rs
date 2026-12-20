@@ -218,65 +218,76 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let mut store = state.lock();
-        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
-            return Err(BatchDeleteTableErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::database_not_found(
-                        &input.database_name,
-                    )),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        };
-        let database_name = database.name.clone();
+        // The catalog's guard is held for THIS block alone and released at its end, so the
+        // state-change publication that follows — a call into ANOTHER service — is made with
+        // no lock of this one held.
+        let (database_name, errors, deleted, changed_tables) = {
+            let mut store = state.lock();
+            let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name)
+            else {
+                return Err(BatchDeleteTableErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::database_not_found(
+                            &input.database_name,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
+            let database_name = database.name.clone();
 
-        // Delete each named table from the record the `GetTable`/`GetTables` read path
-        // consults, so a deleted table is gone for every later reader exactly as it is
-        // after the single-table `DeleteTable`. A name this database does not hold
-        // fails only that one entry: `Errors` is "a list of errors encountered in
-        // attempting to delete the specified tables", which is where a partial failure
-        // belongs, rather than failing the whole batch or claiming a clean delete.
-        let mut errors: Vec<TableError> = Vec::new();
-        let mut deleted = 0usize;
-        // The tables this batch dropped, whose partition indexes go with them below.
-        let mut dropped: Vec<crate::state::TableEntry> = Vec::new();
-        for requested in &input.tables_to_delete {
-            let folded = crate::state::fold_name(requested);
-            if let Some(removed) = database.tables.remove(&folded) {
-                deleted += 1;
-                dropped.push(removed);
-            } else {
-                errors.push(TableError {
-                    // `TableError$TableName`: "For Hive compatibility, this must be
-                    // entirely lowercase" — the folded name the catalog stores.
-                    table_name: Some(folded.clone()),
-                    // The per-item message names the table the request asked for, and
-                    // nothing else: it is built from that one name, so a client matching
-                    // the wording to tell a missing table from another per-item failure
-                    // sees the same sentence the Data Catalog writes. The containing
-                    // database is NOT part of it — the request already named one
-                    // database, so naming it again says nothing about which item failed.
-                    error_detail: Some(crate::state::catalog_error_detail(
-                        "EntityNotFoundException",
-                        format!("Table {folded} not found"),
-                    )),
-                });
+            // Delete each named table from the record the `GetTable`/`GetTables` read path
+            // consults, so a deleted table is gone for every later reader exactly as it is
+            // after the single-table `DeleteTable`. A name this database does not hold
+            // fails only that one entry: `Errors` is "a list of errors encountered in
+            // attempting to delete the specified tables", which is where a partial failure
+            // belongs, rather than failing the whole batch or claiming a clean delete.
+            let mut errors: Vec<TableError> = Vec::new();
+            let mut deleted = 0usize;
+            // The tables this batch dropped, whose partition indexes go with them below.
+            let mut dropped: Vec<crate::state::TableEntry> = Vec::new();
+            for requested in &input.tables_to_delete {
+                let folded = crate::state::fold_name(requested);
+                if let Some(removed) = database.tables.remove(&folded) {
+                    deleted += 1;
+                    dropped.push(removed);
+                } else {
+                    errors.push(TableError {
+                        // `TableError$TableName`: "For Hive compatibility, this must be
+                        // entirely lowercase" — the folded name the catalog stores.
+                        table_name: Some(folded.clone()),
+                        // The per-item message names the table the request asked for, and
+                        // nothing else: it is built from that one name, so a client matching
+                        // the wording to tell a missing table from another per-item failure
+                        // sees the same sentence the Data Catalog writes. The containing
+                        // database is NOT part of it — the request already named one
+                        // database, so naming it again says nothing about which item failed.
+                        error_detail: Some(crate::state::catalog_error_detail(
+                            "EntityNotFoundException",
+                            format!("Table {folded} not found"),
+                        )),
+                    });
+                }
             }
-        }
-        // A table's PARTITION INDEXES are a resource OF the table
-        // (`crate::service::partition_indexes`), so every table this batch dropped loses its
-        // indexes with it, exactly as the single-table `DeleteTable` does. Written while the
-        // catalog's guard is still held, which is the order every path takes the two stores
-        // in.
-        if !dropped.is_empty() {
-            if let Some(records) =
-                crate::service::partition_indexes::partition_index_store(&*self.engine)
-            {
-                records.lock().forget_tables(dropped.iter());
+            // A table's PARTITION INDEXES are a resource OF the table
+            // (`crate::service::partition_indexes`), so every table this batch dropped loses
+            // its indexes with it, exactly as the single-table `DeleteTable` does. Written
+            // while the catalog's guard is still held, which is the order every path takes
+            // the two stores in.
+            if !dropped.is_empty() {
+                if let Some(records) =
+                    crate::service::partition_indexes::partition_index_store(&*self.engine)
+                {
+                    records.lock().forget_tables(dropped.iter());
+                }
             }
-        }
+            // The tables this batch REALLY removed, which is what the one event it publishes
+            // names.
+            let changed_tables: Vec<String> =
+                dropped.iter().map(|table| table.name.clone()).collect();
+            (database_name, errors, deleted, changed_tables)
+        };
         ::tracing::info!(
             operation = "BatchDeleteTable",
             catalog_id = %catalog_id,
@@ -285,6 +296,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             failed = errors.len(),
             "deleted Data Catalog tables in a batch"
         );
+        // The batch CHANGED the tables it really removed, so ONE event names exactly those
+        // and no name an item of the same call failed at; a batch that removed nothing
+        // changed nothing and publishes nothing. Published with the store's guard released
+        // (`crate::state::catalog_events`).
+        if !changed_tables.is_empty() {
+            crate::state::catalog_events::publish(
+                ctx.callback(),
+                &region,
+                &crate::state::catalog_events::CatalogStateChange::database(
+                    &region,
+                    &catalog_id,
+                    &database_name,
+                    Self::NAME,
+                    &changed_tables,
+                    ::std::time::SystemTime::now(),
+                ),
+            )
+            .await;
+        }
 
         // The list is reported whether or not anything failed: an empty `Errors` is
         // the positive statement that every named table was deleted, which is what a
