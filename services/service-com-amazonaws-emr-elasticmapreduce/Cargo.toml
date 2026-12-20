@@ -34,8 +34,16 @@ aws-sdk-iam = { version = "1", default-features = false }
 # the VpcId, SubnetIds and security groups a Studio is wired to against the service that
 # owns them before allocating one. Only the generated client is needed.
 aws-sdk-ec2 = { version = "1", default-features = false }
-# The tree's one ARN parse, for reading a `JobFlowRole` given as an ARN.
+# The tree's one ARN parse, for reading a `JobFlowRole` given as an ARN, and its one
+# evaluation of an IAM policy document, for deciding what the CALLER of a request may do
+# with the clusters it names (`service::request_authorization`).
 service-common = { path = "../common" }
+# The account's identities and the identity-based policy documents in force on them, read
+# through IAM's own accessors, and the session a request's access key id speaks for, resolved
+# through the token service's own: a request that names a cluster is decided against that
+# cluster on the documents the account really holds (`service::request_authorization`).
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # The IAM Identity Center identity store a Studio session mapping's user or group lives
 # in, read through the same shared engine: a mapping names "the user or group" by its GUID
 # or by its name, and the member the request did not carry is resolved against the
@@ -143,10 +151,9 @@ service-com-amazonaws-kms-trentservice = { workspace = true }
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # The log files a cluster's nodes push to its `LogUri` are written with what those instances
 # hold — the role of the instance profile the launch named — so the suite that asserts which
-# writes land mounts IAM beside Amazon EMR on ONE engine and builds each instance profile the
-# way a client builds one (`CreateRole`, `PutRolePolicy`, `CreateInstanceProfile`,
-# `AddRoleToInstanceProfile`).
-service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# writes land builds each instance profile the way a client builds one (`CreateRole`,
+# `PutRolePolicy`, `CreateInstanceProfile`, `AddRoleToInstanceProfile`) against the IAM
+# service this crate already depends on.
 # The digest a step's command-line pipeline computes is asserted against one this suite
 # computes itself over the bytes it uploaded, so the expectation is a function of the input
 # rather than a value read back out of the emulator: `md-5` and `sha1` are the maintained
@@ -154,6 +161,10 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # depend on (`sha2` covers the rest).
 md-5 = "0.10"
 sha1 = "0.10"
+# `quick-xml`: the session a suite assumes a role for is read off the token service's own
+# awsQuery answer, which is an XML document — parsed with the maintained reader this workspace
+# already reads an awsQuery answer with rather than by hand.
+quick-xml = "0.41"
 
 [lints]
 workspace = true

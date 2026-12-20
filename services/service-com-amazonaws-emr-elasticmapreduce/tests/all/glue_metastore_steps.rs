@@ -39,11 +39,13 @@ use crate::job_flow_lifecycle::{at, INSTANCE_PROFILE, SERVICE_ROLE};
 /// The clock-owed spans a case waits through are the cluster's two phases of coming up
 /// (`CLUSTER_PHASE_SPAN`, 3 s each) and the step's own run (`STEP_RUN_SPAN`, 2 s), and a
 /// command-line case also waits for the command its step submits (that command's own
-/// `TRANSFER_BUDGET`, 5 s) — about 13 s of owed time in the longest case. This is a little
-/// over that, so a passing case never meets it (the condition is POLLED, so a wait that is
-/// over costs nothing) and a loaded host has room, while a case that really never settles
-/// fails promptly.
-const SETTLE_BUDGET: Duration = Duration::from_secs(20);
+/// `TRANSFER_BUDGET`, 5 s) — about 13 s of owed time in the longest case. The budget is
+/// GENEROUS over that rather than a little over it: the work a step performs runs a contained
+/// interpreter on a thread of its own, so how long it takes to finish follows how loaded the
+/// host is and how many suites of this binary are running beside it. The condition is POLLED,
+/// so a wait that is over costs a passing case nothing, and a case that really never settles
+/// still fails well inside what one test may take.
+const SETTLE_BUDGET: Duration = Duration::from_secs(90);
 
 /// How long a poll waits between asks.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);

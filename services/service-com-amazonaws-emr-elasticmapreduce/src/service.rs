@@ -109,6 +109,12 @@
 //! the handler that stores or scopes by it sees exactly what the caller sent
 //! ([`unenforced_lengths`]) — the same seam a reserved pagination member is dropped through
 //! ([`reserved_pagination`]).
+//!
+//! It is also where the CALLER's own permissions are judged: a cluster is a resource an IAM
+//! policy statement can be written about, so a request that names one is decided against that
+//! cluster before the operation runs, and a call a readable document in force on the caller
+//! explicitly DENIES is refused with this service's `AccessDeniedException`
+//! ([`request_authorization`]).
 
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, OperationContext, Refusal, Refused, Service, Violation,
@@ -123,6 +129,7 @@ pub mod declared_patterns;
 pub mod editors_plane;
 pub mod enum_value_sets;
 pub mod identifier_class;
+pub mod request_authorization;
 pub mod request_layer;
 pub mod reserved_pagination;
 pub mod stated_request_id;
@@ -576,6 +583,18 @@ impl<Eng: Send + Sync + 'static> OperationScopedRefusal<Eng> {
                     )
                     .await;
                 if let Some(response) = answered {
+                    return response;
+                }
+            }
+            // A cluster is a RESOURCE the caller's identity-based policies can be written
+            // about, so a request that names one is decided against that cluster — under the
+            // tags it holds — before the operation reads or writes anything: a call a
+            // readable document explicitly DENIES is refused here and changes nothing
+            // ([`request_authorization`]).
+            if let Some(message) =
+                request_authorization::explicit_deny_refusal(&*self.engine, ctx, operation, req)
+            {
+                if let Some(response) = access_denied_refusal_response(svc, req, message) {
                     return response;
                 }
             }
