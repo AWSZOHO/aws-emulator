@@ -55,10 +55,18 @@ fn lambda_validator(function: &str) -> Value {
 
 /// The profile every row starts from: every member `UpdateConfigurationProfile` can
 /// write is already set, so a row can change one, clear one, or leave one alone.
+///
+/// The location is the hosted store, because a profile's `KmsKeyIdentifier` is "only used
+/// for hosted configuration types"
+/// (`smithy_query(query="doc",shape="CreateConfigurationProfileRequest",member="KmsKeyIdentifier")`)
+/// and a profile on any other store may not name a key at all — the rule
+/// `tests/all/configuration_profile_kms_key_requires_the_hosted_store.rs` owns. A
+/// `RetrievalRoleArn` is not required for this location but is accepted on it, so the rows
+/// that replace it still have one to replace.
 fn baseline_body(name: &str) -> Value {
     json!({
         "Name": name,
-        "LocationUri": "s3://amzn-s3-demo-bucket/my-app/config.json",
+        "LocationUri": "hosted",
         "Type": "AWS.Freeform",
         "Description": "the profile as created",
         "RetrievalRoleArn": BASELINE_ROLE,

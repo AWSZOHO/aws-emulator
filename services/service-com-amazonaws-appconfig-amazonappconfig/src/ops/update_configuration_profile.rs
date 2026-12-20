@@ -278,6 +278,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The same cross-field rule `CreateConfigurationProfile` applies to a profile's key,
+        // applied to the record this update would leave behind: `LocationUri` is not a member
+        // of this request, so the stored location decides, and a patch that would leave a
+        // non-hosted profile naming a customer managed key is refused rather than recording
+        // an encryption AppConfig performs nothing under. A patch clearing the identifier
+        // names no key and is admitted for any location.
+        let next_kms_key_identifier = input
+            .kms_key_identifier
+            .clone()
+            .or_else(|| profile.kms_key_identifier.clone());
+        if let Some(reason) = crate::state::configuration_key::non_hosted_key_refusal(
+            &profile.location_uri,
+            next_kms_key_identifier.as_deref(),
+        ) {
+            return Err(UpdateConfigurationProfileErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(reason),
+                    reason: None,
+                    details: None,
+                },
+            )
+            .into());
+        }
+
         // The same rule `CreateConfigurationProfile` reads a `LAMBDA` validator's `Content`
         // under, applied to the list this update would leave behind: supplying `Validators`
         // replaces the whole list, so each entry of the new list is what the profile would

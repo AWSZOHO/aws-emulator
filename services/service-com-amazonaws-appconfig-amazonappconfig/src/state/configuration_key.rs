@@ -124,6 +124,37 @@ pub fn named_key(identifier: Option<&str>) -> Option<&str> {
         .filter(|value| !value.is_empty())
 }
 
+/// Why a configuration profile whose configuration lives at `location_uri` may not name the
+/// customer managed key `identifier`, as the sentence the request is refused with; `None`
+/// where it may — a profile on the hosted store, and a request naming no key at all.
+///
+/// A profile's key is the key "to encrypt new configuration data versions in the AppConfig
+/// hosted configuration store. This attribute is only used for hosted configuration types"
+/// (`smithy_query(query="doc",shape="CreateConfigurationProfileRequest",member="KmsKeyIdentifier")`),
+/// so it only means anything where AppConfig itself holds the configuration data — the store
+/// `LocationUri` selects with [`HOSTED_LOCATION_URI`]. A profile pointing at Parameter Store,
+/// Secrets Manager, CodePipeline, an S3 object or an SSM document keeps its configuration
+/// where that service holds it, and AppConfig encrypts nothing of it under the caller's key,
+/// so naming one for such a profile is refused rather than recorded as an encryption nothing
+/// performs. `KmsKeyIdentifier` is optional in the model, which makes this a server-side
+/// cross-field rule rather than one the schema walk can refuse.
+///
+/// Stated the way this service states its other `LocationUri` cross-field refusal
+/// ([`super::retrieval_role_required_message`]): the validation envelope, naming the member
+/// that may not be set, the value it carried and the uri that forbids it — all read off the
+/// request, with nothing substituted from a stored sentence.
+#[must_use]
+pub fn non_hosted_key_refusal(location_uri: &str, identifier: Option<&str>) -> Option<String> {
+    let named = named_key(identifier)?;
+    (location_uri != HOSTED_LOCATION_URI).then(|| {
+        format!(
+            "1 validation error detected: Value '{named}' at 'kmsKeyIdentifier' failed to \
+             satisfy constraint: Member must be null if the request has the following uri: \
+             {location_uri}"
+        )
+    })
+}
+
 /// The ARN of the key `identifier` names, which is what every projection of a resource that
 /// named a key reports as `KmsKeyArn`.
 ///
@@ -676,6 +707,63 @@ mod tests {
                 reported, expected,
                 "case {case:?}: expected {expected:?}, got {reported:?}"
             );
+        }
+    }
+
+    /// RULE: a configuration profile may name a customer managed key only where AppConfig
+    /// itself holds the configuration data, which is the store `LocationUri` selects with
+    /// [`HOSTED_LOCATION_URI`]; every other location is refused, and a request naming no key
+    /// is admitted wherever its configuration lives.
+    ///
+    /// The rows span the location kinds the model's `LocationUri` documentation lists,
+    /// crossed with naming a key and naming none.
+    #[test]
+    fn a_key_belongs_only_to_the_hosted_store() {
+        let locations = [
+            ("the hosted store", HOSTED_LOCATION_URI),
+            ("an ssm parameter name", "ssm-parameter://my-parameter"),
+            (
+                "an ssm parameter arn",
+                "arn:aws:ssm:us-east-1:000000000000:parameter/my-parameter",
+            ),
+            ("a codepipeline pipeline", "codepipeline://my-pipeline"),
+            ("a secrets manager secret", "secretsmanager://my-secret"),
+            ("an s3 object", "s3://amzn-s3-demo-bucket/my-config.json"),
+            ("an ssm document", "ssm-document://my-document"),
+        ];
+        let identifiers = [
+            ("a bare key id", Some("3f2b8c1d-1111-2222-3333-444455556666")),
+            ("an alias name", Some("alias/configuration")),
+            (
+                "a key arn",
+                Some("arn:aws:kms:eu-west-2:000000000000:key/3f2b8c1d-1111-2222-3333-444455556666"),
+            ),
+            ("no member at all", None),
+            ("the blank value", Some("")),
+        ];
+        for (location_case, location_uri) in locations {
+            for (identifier_case, identifier) in identifiers {
+                let refusal = non_hosted_key_refusal(location_uri, identifier);
+                let named = named_key(identifier);
+                let refused = location_uri != HOSTED_LOCATION_URI && named.is_some();
+                let case = format!("{location_case}, {identifier_case}");
+                assert_eq!(
+                    refusal.is_some(),
+                    refused,
+                    "case {case:?}: expected refused={refused}, got {refusal:?}"
+                );
+                if let (Some(message), Some(named)) = (refusal.as_deref(), named) {
+                    // The refusal is read off the request: the member that may not be set,
+                    // the value it carried and the uri that forbids it.
+                    for stated in ["kmsKeyIdentifier", named, location_uri] {
+                        assert!(
+                            message.contains(stated),
+                            "case {case:?}: expected the refusal to state {stated:?}, got \
+                             {message:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 

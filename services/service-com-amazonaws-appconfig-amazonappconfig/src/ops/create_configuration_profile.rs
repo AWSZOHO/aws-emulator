@@ -334,6 +334,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A customer managed key encrypts the configuration data AppConfig itself holds, so
+        // it applies only to a profile on the hosted store: a profile pointing anywhere else
+        // keeps its configuration in the store that URI names, and AppConfig encrypts nothing
+        // of it under the caller's key. Refused before an id is minted, so no profile records
+        // a key nothing seals under
+        // (`crate::state::configuration_key::non_hosted_key_refusal`).
+        if let Some(reason) = crate::state::configuration_key::non_hosted_key_refusal(
+            &input.location_uri,
+            input.kms_key_identifier.as_deref(),
+        ) {
+            return Err(CreateConfigurationProfileErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(reason),
+                    reason: None,
+                    details: None,
+                },
+            )
+            .into());
+        }
+
         // A profile only exists under an application, so the parent is resolved before
         // an id is minted for the child — by its id or by its name, the two forms
         // `ApplicationId` accepts.
@@ -485,10 +505,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // Answered from the stored record. `KmsKeyArn` is deliberately left unset, not
-        // overlooked: it is the ARN of the key `KmsKeyIdentifier` resolves to, and this
-        // emulator resolves no KMS key, so there is no ARN to report that would not be
-        // fabricated. `KmsKeyIdentifier` itself is persisted and answered.
+        // Answered from the stored record, `KmsKeyArn` included: the ARN of the key
+        // `KmsKeyIdentifier` named, resolved above and persisted, so this response and every
+        // later read of the profile report the same pair.
         Ok(output)
     }
 }
