@@ -1713,6 +1713,49 @@ pub fn catalog_name_outside_its_pattern(name: &str) -> String {
         .unwrap_or(clause)
 }
 
+/// An operation that addresses a catalog resource by a `CatalogId` whose id carries a path
+/// segment LONGER than a catalog name may be ([`super::overlong_catalog_path_segment`]).
+///
+/// RECORDED template, and the sibling of [`catalog_name_outside_its_pattern`]: the same
+/// cross-service constraint-report envelope over the same framework rendering of a clause, at
+/// the same member — the catalog's own `name`, the part of the id that failed rather than the
+/// wire member the id travelled in. The requirement is the `@length` MAXIMUM of the type a
+/// catalog is named by ([`super::CATALOG_NAME_MAX_CHARS`]), and the one variable part is the
+/// rejected name, taken from the request.
+pub fn catalog_name_past_its_length(name: &str) -> String {
+    let clause = ::aws_smithy_schema_server::Violation {
+        path: CATALOG_NAME_MEMBER.to_string(),
+        kind: ::aws_smithy_schema_server::ViolationKind::MaxLength(
+            // The bound is stated as the model declares it; the cast cannot change it,
+            // because it is a constant far inside the range of either type.
+            i64::try_from(super::CATALOG_NAME_MAX_CHARS).unwrap_or(i64::MAX),
+        ),
+        // The clause quotes the name the request addressed; a `CatalogId` carries no
+        // `@sensitive`, so there is nothing to withhold.
+        value: Some(name.to_string()),
+        sensitive: false,
+    }
+    .message();
+    // `envelope_over` answers `None` only for NO clause at all, and there is exactly one
+    // here, so the fallback is unreachable; it is spelled rather than panicked on for the
+    // reason [`catalog_name_outside_its_pattern`] spells its own.
+    ::service_common::validation_message::envelope_over(std::slice::from_ref(&clause))
+        .unwrap_or(clause)
+}
+
+/// An operation that addresses a catalog resource by a `CatalogId` whose id carries a path
+/// segment past the length the catalog surface PUBLISHES for a name
+/// ([`super::catalog_path_segment_past_the_published_length`]).
+///
+/// RECORDED template: fixed text plus ONE variable part, the bound that refused the request —
+/// so a client reading the ceiling out of a refusal reads the ceiling that was enforced. It is
+/// the surface's OWN sentence rather than a constraint report: it names neither the member nor
+/// the value, which is why a name only a little past the modelled maximum is answered by the
+/// report instead ([`catalog_name_past_its_length`]).
+pub fn catalog_name_past_published_maximum(maximum: usize) -> String {
+    format!("Catalog name cannot exceed the length of {maximum}")
+}
+
 /// A READ that addresses ONE connection definition by name (`GetConnection`) for a
 /// name the addressed Data Catalog holds none under. Recorded template: it names the
 /// connection the request addressed and the account whose catalog was searched, both

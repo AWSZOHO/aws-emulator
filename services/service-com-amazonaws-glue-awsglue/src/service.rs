@@ -103,6 +103,15 @@ pub mod partition_indexes;
 #[path = "state/integration_properties.rs"]
 pub mod integration_properties;
 
+/// This service's statement of the modelled `@pattern` the framework's boundary DECLARES and
+/// cannot APPLY: a value outside one is refused before any state is read, in the same wording
+/// a clause about an expression that boundary DOES apply carries.
+///
+/// It sits in front of EVERY modelled operation (read in [`Service::override_operation`]),
+/// because which members carry such an expression is a property of the MODEL rather than of
+/// one operation.
+pub mod declared_patterns;
+
 /// This service's request-DESERIALIZATION layer: how a value whose JSON class the modelled
 /// member it is bound to cannot be read from is refused — the protocol's own
 /// `SerializationException` rather than the constraint validator's `ValidationException`,
@@ -193,6 +202,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// monitoring dashboard. Claimed the same way, and for the same reason, as
     /// [`Self::session_system_logs`] (see [`session_dashboard`]).
     session_dashboard: session_dashboard::SessionDashboardRoute<Eng>,
+    /// Answers a request carrying a value outside an expression a member of it declares and
+    /// the boundary validator cannot apply ([`declared_patterns`]). Held, not built per
+    /// request, and composed inside the shared request-id report exactly as the wrappers
+    /// above are; it is zero-sized, so this is a marker rather than a second set of
+    /// operations.
+    declared_patterns: RequestIdReportingOperation<declared_patterns::DeclaredPatterns<Eng>>,
     /// Serves the operations this service answers in the REST/JSON MEDIA TYPE
     /// ([`REST_JSON_MEDIA_TYPE_OPERATIONS`]) exactly as the generated routing table would,
     /// and reports the request id on the answer the same way [`Self::request_id`] does —
@@ -211,6 +226,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 Arc::clone(&engine),
             )),
             input_refusals: glue_input_validation_table::<Eng>(),
+            declared_patterns: RequestIdReportingOperation::header(
+                declared_patterns::DeclaredPatterns::new(),
+            ),
             request_id: RequestIdHeaderOperation,
             rest_json_media_type: RequestIdReportedOperation::new(with_rest_json_media_type),
             session_system_logs: session_system_logs::SessionSystemLogsRoute::new(Arc::clone(
@@ -310,6 +328,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // operation for resolves to nothing here and keeps the framework's routing
         // failure.
         let key = self.entry.protocol().routing_key(req).ok()?;
+        // A value outside an expression one of the operation's members declares and the
+        // boundary validator CANNOT APPLY — the expressions this model spells a surrogate
+        // range in, which the framework's engine does not compile and therefore treats as
+        // satisfied ([`declared_patterns`]). Read for every modelled operation, because which
+        // members carry one is the model's own fact; a request breaking none of them is
+        // served exactly as it was before, by the layers below.
+        if declared_patterns::refuses::<Eng>(key, self.entry.protocol(), req) {
+            return Some(&self.declared_patterns as &dyn ErasedOperation);
+        }
         if let Some(wrapper) = self.input_refusals.get(key) {
             return Some(&**wrapper);
         }
@@ -1022,7 +1049,7 @@ fn named_member(path: &str) -> &str {
 /// this sentence; the first one states the refusal, as a service that checks its members one
 /// at a time states it. What the registry words here is the REQUIREMENT a member's value was
 /// outside of, whichever class states it — the bound of a page size, a definition or a name,
-/// and the character set a registry's and a schema set's name is spelled from.
+/// and the character set every member it reads is spelled from.
 fn schema_registry_bound_message(operation: &str, violations: &[Violation]) -> Option<String> {
     if violations.is_empty()
         || !violations
@@ -1078,21 +1105,86 @@ fn registry_bound_message(operation: &str, violation: &Violation) -> Option<Stri
                 named_member(path),
             ))
         }
-        // A registry's or a schema set's NAME carrying a character the type they are named by
-        // does not admit (`SchemaRegistryNameString`'s `@pattern`), stated with the member the
-        // request carried it at and the value withheld. RECORDED: the registry answers this in
-        // the operation's own class, exactly as it answers the bound above, so the two checks
-        // of one member read as one API's.
-        (path, ViolationKind::Pattern(_))
-            if SCHEMA_REGISTRY_NAME_PATHS.contains(&named_member(path))
-                && SCHEMA_REGISTRY_NAME_OPERATIONS.contains(&operation) =>
-        {
-            Some(crate::state::messages::parameter_value_not_valid(
-                named_member(path),
-            ))
-        }
+        // A member whose value is outside the EXPRESSION its modelled type declares — a name
+        // carrying a character the type it is named by does not admit, a description carrying
+        // one its own type does not. RECORDED: the registry answers this in the operation's
+        // own class, exactly as it answers the bound above, so the two checks of one member
+        // read as one API's — and it answers it for EVERY member it reads, which is why the
+        // sentence is keyed by the registry's own operations and not by the member, where the
+        // catalog surfaces keep the constraint validator's envelope for the same class.
+        (path, ViolationKind::Pattern(_)) if is_schema_registry_operation(operation) => Some(
+            crate::state::messages::parameter_value_not_valid(named_member(path)),
+        ),
         _ => None,
     }
+}
+
+/// The operations that address a catalog RESOURCE by the path of catalog names leading to it,
+/// rather than naming the Data Catalog an entity lives in: the read, the delete and the update
+/// of one catalog, and the listing of a parent catalog's children.
+///
+/// What they share is that the id they take is a catalog NAME, so it is the catalog surface's
+/// own ceiling for a name that such an id is held to ([`catalog_name_bound_message`]), not the
+/// member's own modelled length.
+const CATALOG_RESOURCE_OPERATIONS: [&str; 4] =
+    ["DeleteCatalog", "GetCatalog", "GetCatalogs", "UpdateCatalog"];
+
+/// The member paths those operations carry that catalog name at, as the framework's walk
+/// spells each.
+const CATALOG_RESOURCE_ID_PATHS: [&str; 2] = ["catalogId", "parentCatalogId"];
+
+/// The catalog surface's own sentence for an id past the length it publishes for a name, or
+/// `None` when the refusal is none of that — which keeps the constraint validator's envelope.
+///
+/// The id those operations take is a catalog NAME, and the surface holds a name to a ceiling
+/// of its own ([`crate::state::CATALOG_NAME_PUBLISHED_MAX_CHARS`]) BEFORE the member's own
+/// modelled length is reached: a NAME the boundary refuses for that length is past the
+/// published ceiling as well, so the sentence that answers it is the surface's. A name between
+/// the two bounds never reaches the boundary at all and is answered by the operation itself,
+/// in the constraint report naming the catalog's own `name`
+/// (`crate::state::messages::catalog_name_past_its_length`).
+///
+/// Every violation of the set has to be one this function words, exactly as
+/// [`schema_registry_bound_message`] requires of its own, so a request that ALSO broke a
+/// constraint the validator answers keeps that envelope.
+///
+/// A NAME of the path has to be the thing that is too long: the boundary's own maximum is over
+/// the whole id (`CatalogIdString`, up to 255), so an id built from several short segments can
+/// break it with every segment well inside the published ceiling. Such a request is no
+/// statement about a catalog name at all and keeps the constraint envelope — the ceiling a
+/// refusal names is one the request really crossed.
+fn catalog_name_bound_message(operation: &str, violations: &[Violation]) -> Option<String> {
+    if !CATALOG_RESOURCE_OPERATIONS.contains(&operation) || violations.is_empty() {
+        return None;
+    }
+    violations
+        .iter()
+        .all(|violation| {
+            matches!(violation.kind, ViolationKind::MaxLength(_))
+                && CATALOG_RESOURCE_ID_PATHS.contains(&violation.path.as_str())
+                && violation.value.as_deref().is_some_and(|submitted| {
+                    crate::state::catalog_path_segment_past_the_published_length(submitted)
+                        .is_some()
+                })
+        })
+        .then(|| {
+            crate::state::messages::catalog_name_past_published_maximum(
+                crate::state::CATALOG_NAME_PUBLISHED_MAX_CHARS,
+            )
+        })
+}
+
+/// Whether `operation` is one of the SCHEMA REGISTRY's own: the three listings, the three
+/// definition operations and the ones that address a registry or a schema set by name — the
+/// surface whose recordings show it wording its own input validation rather than leaving it to
+/// the constraint validator.
+///
+/// Read off the three sets above rather than restated, so an operation added to one of them is
+/// an operation of this surface.
+fn is_schema_registry_operation(operation: &str) -> bool {
+    SCHEMA_REGISTRY_LISTINGS.contains(&operation)
+        || SCHEMA_DEFINITION_OPERATIONS.contains(&operation)
+        || SCHEMA_REGISTRY_NAME_OPERATIONS.contains(&operation)
 }
 
 /// The PARAMETER the schema registry names a `Description` by in its own refusal sentence,
@@ -1108,7 +1200,9 @@ const DESCRIPTION_PARAMETER: &str = "description";
 /// ([`registry_bound_message`]) — so one API words one check once, over the member it is
 /// about. It is asked in the operation that reads the member, for the reason
 /// [`is_modelled_hash_string`] states: the boundary validator compiles neither expression,
-/// and a pattern it cannot compile admits every value.
+/// and a pattern it cannot compile admits every value — for a member the pre-dispatch layer
+/// over this crate's whole operation surface cannot reach ([`declared_patterns`] reaches the
+/// positions an input SCHEMA names, which a member of a NESTED structure is not).
 #[must_use]
 pub fn registry_description_refusal(description: Option<&str>) -> Option<String> {
     description
@@ -1267,6 +1361,14 @@ fn glue_input_validation_table<Eng: Send + Sync + 'static>(
     register_input_validation::<crate::ops::update_dev_endpoint::UpdateDevEndpoint<Eng>>(
         &mut refusals,
     );
+    // The CATALOG RESOURCE operations, whose id is a catalog NAME and is therefore held to the
+    // ceiling the catalog surface publishes for one rather than to the member's own modelled
+    // length ([`catalog_name_bound_message`]): that sentence is reachable only from here,
+    // because the boundary answers the member's length before any handler runs.
+    register_input_validation::<crate::ops::get_catalog::GetCatalog<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::get_catalogs::GetCatalogs<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::delete_catalog::DeleteCatalog<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::update_catalog::UpdateCatalog<Eng>>(&mut refusals);
     refusals
 }
 
@@ -1448,39 +1550,13 @@ fn stated_then_served<'r>(
                 lists(protocol, req)
             };
             let quoted_collection = |collection: &str| submitted_lists.get(collection).cloned();
-            match stated_refusal(operation, input_schema, &echoed, &quoted_collection) {
-                // Glue's own refusal, in the operation's own modelled error: a member
-                // it was given no value for, or — for an operation that reports every
-                // refusal of its input that way — the constraint envelope inside that
-                // operation's JSON envelope. The `Message` member carries the sentence
-                // the API states for the check, and nothing where the API states none
-                // ([`UNWORDED_REQUIRED_MEMBERS`]).
-                Some(StatedRefusal::Modelled(message)) => serialized_refusal(
-                    operation,
-                    protocol,
-                    &crate::ops::types::InvalidInputException {
-                        message,
-                        from_federation_source: None,
-                    },
-                    &crate::ops::types::SCHEMA_INVALID_INPUT_EXCEPTION,
-                    INVALID_INPUT_EXCEPTION,
-                    INVALID_INPUT_EXCEPTION_STATUS,
-                ),
-                // Every other violation is the constraint validator's, and is stated
-                // the way AWS states one: the envelope and clauses the shared renderer
-                // owns, over the restored values above, at the member paths Glue's own
-                // API spells and in the member's own modelled form
-                // ([`glue_constraint_refusal_of`]).
-                Some(StatedRefusal::Constraint { code, message }) => serialized_refusal(
-                    operation,
-                    protocol,
-                    &crate::scaffolded::ValidationException::new(message),
-                    &crate::scaffolded::VALIDATION_EXCEPTION_SCHEMA,
-                    &code,
-                    VALIDATION_EXCEPTION_STATUS,
-                ),
-                None => None,
-            }
+            stated_response(
+                operation,
+                input_schema,
+                protocol,
+                &echoed,
+                &quoted_collection,
+            )
         };
         if let Some(response) = refused {
             // The row the framework sequence would have recorded for this request, so
@@ -1501,6 +1577,56 @@ fn stated_then_served<'r>(
             None => svc.definition().routing_error_response(req),
         }
     })
+}
+
+/// The RESPONSE this service answers the pre-handler refusal `echoed` carries with, or `None`
+/// when there is nothing to state — which leaves the request to the operation itself.
+///
+/// The ONE place a pre-handler refusal of this service is worded and serialized, so the two
+/// layers that answer one — the wrapper above, and the layer that states the expressions the
+/// boundary cannot apply ([`declared_patterns`]) — cannot word or render one differently:
+/// which error carries the refusal is [`stated_refusal`]'s decision, and the body is
+/// [`serialized_refusal`]'s rendering of it in the protocol the request is served in.
+fn stated_response(
+    operation: &'static str,
+    input_schema: &'static ::aws_smithy_schema::Schema,
+    protocol: &dyn ServerHttpProtocol,
+    echoed: &[(Violation, SubmittedEcho)],
+    quoted_collection: &dyn Fn(&str) -> Option<String>,
+) -> Option<aws_smithy_runtime_api::http::Response> {
+    match stated_refusal(operation, input_schema, echoed, quoted_collection) {
+        // Glue's own refusal, in the operation's own modelled error: a member
+        // it was given no value for, or — for an operation that reports every
+        // refusal of its input that way — the constraint envelope inside that
+        // operation's JSON envelope. The `Message` member carries the sentence
+        // the API states for the check, and nothing where the API states none
+        // ([`UNWORDED_REQUIRED_MEMBERS`]).
+        Some(StatedRefusal::Modelled(message)) => serialized_refusal(
+            operation,
+            protocol,
+            &crate::ops::types::InvalidInputException {
+                message,
+                from_federation_source: None,
+            },
+            &crate::ops::types::SCHEMA_INVALID_INPUT_EXCEPTION,
+            INVALID_INPUT_EXCEPTION,
+            INVALID_INPUT_EXCEPTION_STATUS,
+        ),
+        // Every other violation is the constraint validator's, and is stated
+        // the way AWS states one: the envelope and clauses the shared renderer
+        // owns, over the restored values above, at the member paths Glue's own
+        // API spells and in the member's own modelled form
+        // ([`glue_constraint_refusal_of`]).
+        Some(StatedRefusal::Constraint { code, message }) => serialized_refusal(
+            operation,
+            protocol,
+            &crate::scaffolded::ValidationException::new(message),
+            &crate::scaffolded::VALIDATION_EXCEPTION_SCHEMA,
+            &code,
+            VALIDATION_EXCEPTION_STATUS,
+        ),
+        None => None,
+    }
 }
 
 /// Serialize one refusal in the protocol the request is served in, or `None` when it will
@@ -1680,7 +1806,8 @@ fn stated_refusal(
         .map(|(violation, _)| violation.clone())
         .collect();
     let own = supplies_no_value_message(operation, &violations)
-        .or_else(|| schema_registry_bound_message(operation, &violations));
+        .or_else(|| schema_registry_bound_message(operation, &violations))
+        .or_else(|| catalog_name_bound_message(operation, &violations));
     if JSON_ENVELOPE_OPERATIONS.contains(&operation) {
         let text = match own {
             Some(sentence) => sentence,

@@ -175,6 +175,49 @@ pub fn malformed_catalog_path_segment(name: &str) -> Option<&str> {
         .find(|segment| !is_catalog_name(segment))
 }
 
+/// The longest a catalog's own `Name` may be: the `@length` MAXIMUM of the type a catalog is
+/// named by (`CatalogNameString`, `smithy_query(query="shape",shape="CatalogNameString")`),
+/// held here as the model declares it.
+pub const CATALOG_NAME_MAX_CHARS: usize = 64;
+
+/// The length the catalog surface PUBLISHES as the longest name it will read at all, which is
+/// wider than the one the model declares ([`CATALOG_NAME_MAX_CHARS`]).
+///
+/// RECORDED constant: the surface states its own ceiling for a name this far past the modelled
+/// one ([`messages::catalog_name_past_published_maximum`]) and leaves a name between the two
+/// to the constraint report ([`messages::catalog_name_past_its_length`]), so the two bounds are
+/// two checks and not one.
+pub const CATALOG_NAME_PUBLISHED_MAX_CHARS: usize = 128;
+
+/// The first segment of the catalog path `name` that is longer than a catalog name may be
+/// ([`CATALOG_NAME_MAX_CHARS`]), or `None` when every segment fits.
+///
+/// The other half of the grammar [`malformed_catalog_path_segment`] answers, and it is
+/// measured for the same reason: every segment of a `CatalogId` is a catalog NAME, and the
+/// member an id travels in declares a length of its own (`CatalogIdString`, up to 255) that
+/// the boundary validator holds the WHOLE id to — so a segment past the name's own maximum
+/// reaches a handler unjudged, and no create could ever have stored a catalog under it. The
+/// segment answered here is the one that failed, which is the value the refusal reports at the
+/// catalog's `name` ([`messages::catalog_name_past_its_length`]).
+///
+/// Length is counted in CHARACTERS, the unit a Smithy `@length` on a string counts, so a name
+/// built from characters outside ASCII is measured as the model measures it.
+pub fn overlong_catalog_path_segment(name: &str) -> Option<&str> {
+    name.split(CATALOG_PATH_SEPARATOR)
+        .find(|segment| segment.chars().count() > CATALOG_NAME_MAX_CHARS)
+}
+
+/// The first segment of the catalog path `name` past the length the surface PUBLISHES for one
+/// ([`CATALOG_NAME_PUBLISHED_MAX_CHARS`]), or `None` when every segment is inside it.
+///
+/// Asked BEFORE [`overlong_catalog_path_segment`], because the two bounds are two checks of
+/// one surface and this is the wider one: a name past it earns the surface's own sentence, and
+/// a name between the two earns the constraint report.
+pub fn catalog_path_segment_past_the_published_length(name: &str) -> Option<&str> {
+    name.split(CATALOG_PATH_SEPARATOR)
+        .find(|segment| segment.chars().count() > CATALOG_NAME_PUBLISHED_MAX_CHARS)
+}
+
 /// Whether the connection `name` is one of the federation connections AWS's OWN managed
 /// integrations use, rather than one an account creates for itself.
 ///

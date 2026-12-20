@@ -68,8 +68,12 @@ const CATALOG_NAME_CEILING: usize = 64;
 
 /// A name derived from `name` by appending `suffix`, kept inside the modelled ceiling
 /// ([`CATALOG_NAME_CEILING`]) by trimming the stem, so a row whose name already sits at that
-/// ceiling reaches the handler condition under test instead of the length constraint the
-/// request boundary applies first.
+/// ceiling reaches the handler condition under test instead of the length constraint.
+///
+/// It is held on every operation that addresses a catalog, read and write alike: each segment
+/// of a `CatalogId` is a catalog NAME, so a segment past that ceiling is refused as a
+/// malformed address before the store is read (`crate::declared_pattern_refusals` pins that
+/// rule), which is not the condition any row of this table is about.
 fn derived_name(name: &str, suffix: &str) -> String {
     let room = CATALOG_NAME_CEILING - suffix.len();
     format!("{}{suffix}", &name[..name.len().min(room)])
@@ -102,14 +106,14 @@ fn conditions() -> Vec<Condition> {
         Condition {
             case: "a read of an id holding no catalog",
             operation: "GetCatalog",
-            request: |name| json!({ "CatalogId": format!("{name}-absent") }),
+            request: |name| json!({ "CatalogId": derived_name(name, "-absent") }),
             code: ENTITY_NOT_FOUND,
             message: CATALOG_NOT_FOUND,
         },
         Condition {
             case: "a delete of an id holding no catalog",
             operation: "DeleteCatalog",
-            request: |name| json!({ "CatalogId": format!("{name}-absent") }),
+            request: |name| json!({ "CatalogId": derived_name(name, "-absent") }),
             code: ENTITY_NOT_FOUND,
             message: CATALOG_NOT_FOUND,
         },
@@ -118,7 +122,7 @@ fn conditions() -> Vec<Condition> {
             operation: "UpdateCatalog",
             request: |name| {
                 json!({
-                    "CatalogId": format!("{name}-absent"),
+                    "CatalogId": derived_name(name, "-absent"),
                     "CatalogInput": { "Description": "a definition for no catalog" },
                 })
             },

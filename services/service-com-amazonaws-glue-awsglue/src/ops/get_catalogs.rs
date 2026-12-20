@@ -210,6 +210,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nesting separator itself is part of the ADDRESS and not of a name
         // (`crate::state::CATALOG_PATH_SEPARATOR`), so a nested parent still resolves and
         // reports its own miss below.
+        // A segment past the length the catalog surface PUBLISHES for a name is refused in
+        // that surface's OWN sentence, before the constraint report below
+        // (`crate::ops::get_catalog` states the rule).
+        if crate::state::catalog_path_segment_past_the_published_length(&parent.name).is_some() {
+            return Err(GetCatalogsErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::messages::catalog_name_past_published_maximum(
+                        crate::state::CATALOG_NAME_PUBLISHED_MAX_CHARS,
+                    )),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+        // A path segment LONGER than a catalog name may be is malformed for the same reason,
+        // and before the expression — the order the validator applies the two requirements of
+        // one member in (`crate::ops::get_catalog` states the rule).
+        if let Some(segment) = crate::state::overlong_catalog_path_segment(&parent.name) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::messages::catalog_name_past_its_length(segment),
+            ));
+        }
         if let Some(segment) = crate::state::malformed_catalog_path_segment(&parent.name) {
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::messages::catalog_name_outside_its_pattern(segment),

@@ -183,6 +183,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // itself is part of the ADDRESS and not of a name
         // (`crate::state::CATALOG_PATH_SEPARATOR`), so the nested ids the Data Catalog
         // publishes resolve and report their own miss below.
+        // A segment past the length the catalog surface PUBLISHES for a name is refused in
+        // that surface's OWN sentence, before the constraint report below: the two bounds are
+        // two checks, and this is the wider one.
+        if crate::state::catalog_path_segment_past_the_published_length(&reference.name).is_some() {
+            return Err(GetCatalogErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::messages::catalog_name_past_published_maximum(
+                        crate::state::CATALOG_NAME_PUBLISHED_MAX_CHARS,
+                    )),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+        // A path segment LONGER than a catalog name may be is malformed for the same reason:
+        // the boundary validator holds the WHOLE id to `CatalogIdString`'s own length and
+        // never to the name's, so no catalog could have been created under such a segment
+        // either. It is measured BEFORE the expression, the order the validator itself
+        // applies the two requirements of one member in.
+        if let Some(segment) = crate::state::overlong_catalog_path_segment(&reference.name) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::messages::catalog_name_past_its_length(segment),
+            ));
+        }
         if let Some(segment) = crate::state::malformed_catalog_path_segment(&reference.name) {
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::messages::catalog_name_outside_its_pattern(segment),
