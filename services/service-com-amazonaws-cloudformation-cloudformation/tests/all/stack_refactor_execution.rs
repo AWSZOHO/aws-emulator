@@ -429,6 +429,14 @@ async fn executing_a_refactor_carries_out_its_plan() {
                 "case {case:?}: expected {destination_id} to be the instance {source_id} already \
                  was, got {physical_id:?}"
             );
+            // A move is no action against the resource, so the status the last action left it
+            // in travels with it: the resource its former stack CREATED is still reported
+            // created, never as one an import brought under a stack's management.
+            assert_eq!(
+                reported_status, was_status,
+                "case {case:?}: expected {destination_id} to keep the status {source_id} already \
+                 reported ({was_status:?}), got {reported_status:?}"
+            );
             assert_eq!(
                 reported_status, was_status,
                 "case {case:?}: a move carries nothing out against the resource, so it keeps the \

@@ -505,14 +505,16 @@ pub fn does_not_exist(stack_refactor_id: &str) -> String {
 /// one already being executed or executed ([`StoredStackRefactor::is_executable`]).
 ///
 /// The two variable parts are read off the request and the record it addresses — the id the
-/// request named and the `ExecutionStatus` the record is in — in the same frame this service
-/// refuses an execution of a change set that is in no state to be executed with
-/// ([`crate::state::change_set_not_executable_in_execution_status`]), since it is the same
-/// refusal about the same kind of state.
+/// request named and the `ExecutionStatus` the record is in. CloudFormation words THIS
+/// refusal in its own frame, which is not the one it words the same refusal about a change
+/// set in ([`crate::state::change_set_not_executable_in_execution_status`]): the sentence
+/// leads with what cannot be done and states the status as a fact about the refactor, so a
+/// client that tells "already applied, nothing to do" from the other `ValidationError`s of
+/// this operation by the text it matches reads the refactor surface's own wording.
 pub fn not_executable_in_execution_status(stack_refactor_id: &str, execution_status: &str) -> String {
     format!(
-        "Stack refactor [{stack_refactor_id}] cannot be executed in its current execution \
-         status of [{execution_status}]"
+        "Cannot execute stack refactor [{stack_refactor_id}] as its execution status is \
+         [{execution_status}]"
     )
 }
 
