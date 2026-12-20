@@ -25,6 +25,14 @@
 //! it stands ([`::service_common::in_band_tls`]). So one address serves both the `wss://` a
 //! client of AWS dials and the `ws://` a client that does not verify a self-signed certificate
 //! dials, and this crate never touches a key or a certificate.
+//!
+//! The ADDRESS announced for it is that socket's own ([`ensure_session_data_channel`]) — the
+//! address the caller reached this emulator at, carrying the channel's own port — and never a
+//! Systems Manager hostname: what a client does with a `StreamUrl` is DIAL it, a name in a zone
+//! Amazon Web Services publishes its own endpoints in resolves nowhere near this process, and a
+//! name composed under the zone RFC 6761 reserves for the loopback interface is resolved by no
+//! resolver outside it either (`::service_common::data_plane_addressing`), so the address a
+//! core listener accepts connections at is the only one worth handing out.
 
 use crate::state::*;
 
@@ -191,16 +199,18 @@ pub fn session_id_from_data_channel_path(path: &str) -> Option<&str> {
 mod tests {
     use super::*;
 
-    /// The address a start announces leads back to the socket this emulator serves, and the
-    /// session it names reads back off it. The rows span the authority forms a core listener
-    /// lands on and the session-id forms this service mints
-    /// ([`super::sessions::mint_session_id`]).
+    /// The address a start announces leads back to the socket this emulator serves — and never
+    /// to a host Amazon Web Services publishes its own endpoints at, which resolves nowhere near
+    /// this process — and the session it names reads back off it. The rows span the authority
+    /// forms a core listener lands on, including a name an operator serves this emulator under,
+    /// and the session-id forms this service mints ([`super::sessions::mint_session_id`]).
     #[test]
     fn an_announced_stream_url_names_the_session_it_carries() {
-        let rows: [(&str, &str); 3] = [
+        let rows: [(&str, &str); 4] = [
             ("127.0.0.1:38211", "alice-0f1e2d3c4b5a69788796a5b4c3d2e1f0"),
             ("[::1]:9", "0f1e2d3c4b5a69788796a5b4c3d2e1f0"),
             ("localhost:65535", "role.session@example-1"),
+            ("emulator.example.test:8443", "alice-0f1e2d3c4b5a69788"),
         ];
         for (authority, session_id) in rows {
             let case = format!("{authority} carrying {session_id}");
@@ -209,6 +219,15 @@ mod tests {
             assert!(
                 url.starts_with(&announced),
                 "case {case:?}: expected the served address, got {url:?}"
+            );
+            // What a client does with the value is DIAL it, so the host has to be one this
+            // process answers at rather than one of Amazon Web Services' own.
+            assert!(
+                !::service_common::data_plane_addressing::addresses_an_aws_endpoint(
+                    ::service_common::data_plane_addressing::host_only(authority)
+                ),
+                "case {case:?}: an announced host must name no endpoint of Amazon Web \
+                 Services' own, got {url:?}"
             );
             let path = url.trim_start_matches(&announced);
             assert_eq!(
