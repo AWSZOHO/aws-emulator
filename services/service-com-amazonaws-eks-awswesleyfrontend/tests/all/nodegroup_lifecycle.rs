@@ -124,7 +124,11 @@ async fn describe_nodegroup_in(
     .await
 }
 
-async fn describe_nodegroup(router: &MultiServiceRouter, cluster: &str, name: &str) -> Answer {
+pub(crate) async fn describe_nodegroup(
+    router: &MultiServiceRouter,
+    cluster: &str,
+    name: &str,
+) -> Answer {
     describe_nodegroup_in(router, REGION, cluster, name).await
 }
 

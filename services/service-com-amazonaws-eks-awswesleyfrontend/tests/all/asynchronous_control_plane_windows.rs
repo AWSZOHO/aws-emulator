@@ -321,7 +321,11 @@ async fn list_addon_updates(router: &MultiServiceRouter, cluster: &str, addon: &
 // ---------------------------------------------------------------------------
 
 /// Hold the instant one of a cluster's node groups is owed its `ACTIVE` status at.
-fn hold_nodegroup_activation(
+///
+/// Reachable from the sibling suites of this test binary, so a suite that has to
+/// observe a node group WHILE its creation runs drives the clock through this one
+/// writer rather than through a copy of it.
+pub(crate) fn hold_nodegroup_activation(
     engine: &Engine,
     cluster: &str,
     nodegroup: &str,

@@ -267,7 +267,11 @@ async fn read_pod(config: &Kubeconfig, case: &str, pod: &str) -> ApiAnswer {
 
 /// Poll the pod `pod` until `holds` answers true, and answer the last read; fail naming
 /// `what` when the deadline passes first.
-async fn pod_until(
+///
+/// Reachable from the sibling suites of this test binary, so a suite that waits on a
+/// pod of the `default` namespace looks again through this one loop rather than
+/// through a copy of it.
+pub(crate) async fn pod_until(
     config: &Kubeconfig,
     case: &str,
     pod: &str,
