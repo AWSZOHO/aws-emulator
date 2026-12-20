@@ -29,11 +29,16 @@
 //! Amazon EC2's own `DescribeAvailabilityZones` — the zones that Region publishes — less exactly
 //! the zones the phase withdrew, so nothing is read back out of the answer under test and no
 //! zone name is written down.
+//!
+//! The second suite here holds the BASELINE of that relation — the list a deployment resolves
+//! before anything is withdrawn, and the three ways a template names the Region it deploys in —
+//! to the set read from `ec2:DescribeSubnets` itself under the `default-for-az` filter, so a
+//! list that merely has the Region's published zone count is not taken for the account's own.
 
 use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{call, create_stack, member, router, xml_text, xml_texts};
+use crate::harness::{call, create_stack, member, router, xml_text, xml_texts, REGION};
 use crate::stack_lifecycle::{acknowledging_iam, describe_stack, ec2, output_value, settled_stack};
 
 /// The output keys the templates below publish.
@@ -342,4 +347,191 @@ async fn fn_getazs_lists_the_zones_the_account_holds_a_default_subnet_in() {
     );
     let described = completed(&router, case, "getazs-restored", &template(case)).await;
     holds_the_list(&router, case, &described, &published_set).await;
+}
+
+/// The output keys the argument-form template publishes: the list each way of naming the
+/// Region resolves to, side by side.
+const EMPTY_ARGUMENT_OUTPUT: &str = "ZonesForTheEmptyArgument";
+const REGION_PARAMETER_OUTPUT: &str = "ZonesForTheRegionPseudoParameter";
+const NAMED_REGION_OUTPUT: &str = "ZonesForTheNamedRegion";
+
+/// The zone set Amazon EC2 ITSELF reports the account holds a default subnet in: the zones of
+/// the subnets the filter that service publishes for exactly this question selects
+/// ("default-for-az — Indicates whether this is the default subnet for the Availability Zone"),
+/// in alphabetical order and once each however many subnets a zone holds.
+///
+/// The authority the list under test is held to, asked of the service that OWNS those subnets
+/// rather than computed from the Region's name here — which is the whole of the relation: a
+/// list that happens to equal the Region's published zones has not been shown to come from
+/// this set at all.
+async fn default_subnet_zones(router: &MultiServiceRouter, case: &str) -> Vec<String> {
+    let (status, body) = ec2(
+        router,
+        "DescribeSubnets",
+        &[
+            ("Filter.1.Name", "default-for-az"),
+            ("Filter.1.Value.1", "true"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected Amazon EC2 to describe the account's default subnets, got HTTP \
+         {status} with {body}"
+    );
+    let mut zones = xml_texts(&body, "availabilityZone");
+    zones.sort();
+    zones.dedup();
+    zones
+}
+
+/// The template each phase below deploys: one VPC so the stack declares something, and the
+/// list `Fn::GetAZs` resolves published once per way of naming the Region the stack deploys in
+/// — the empty argument, the Region pseudo parameter, and the Region's own name — beside the
+/// first element an `Fn::Select` reads out of that list.
+fn argument_forms(marker: &str) -> String {
+    json!({
+        "AWSTemplateFormatVersion": "2010-09-09",
+        "Description": marker,
+        "Resources": {
+            "Vpc": {
+                "Type": "AWS::EC2::VPC",
+                "Properties": { "CidrBlock": VPC_CIDR },
+            },
+        },
+        "Outputs": {
+            EMPTY_ARGUMENT_OUTPUT: { "Value": { "Fn::Join": [",", { "Fn::GetAZs": "" }] } },
+            REGION_PARAMETER_OUTPUT: {
+                "Value": { "Fn::Join": [",", { "Fn::GetAZs": { "Ref": "AWS::Region" } }] },
+            },
+            NAMED_REGION_OUTPUT: { "Value": { "Fn::Join": [",", { "Fn::GetAZs": REGION }] } },
+            FIRST_ZONE_OUTPUT: { "Value": { "Fn::Select": [0, { "Fn::GetAZs": "" }] } },
+        },
+    })
+    .to_string()
+}
+
+/// One phase: what it does to the account's default subnets before it deploys, the stack it
+/// deploys, and whether the set it leaves is still every zone the Region publishes.
+struct Phase {
+    case: &'static str,
+    stack: &'static str,
+    /// Positions in the Region's published zone list whose default subnet this phase
+    /// withdraws, and whose default subnet it creates again — cumulative, so each phase
+    /// deploys against the set the ones before it left.
+    withdraws: Vec<usize>,
+    creates_again: Vec<usize>,
+    /// Whether the set the phase deploys against is the Region's published list, so a row
+    /// that is NOT tells the account's own subnets apart from the Region's zones.
+    is_the_published_list: bool,
+}
+
+/// RULE: the list a deployment resolves for `Fn::GetAZs` is EXACTLY the zone set Amazon EC2
+/// reports the account holds a default subnet in, in the Region the template deploys in —
+/// whatever that set is, and whichever way the template names that Region (the empty argument,
+/// the Region pseudo parameter, or the Region's own name, which all resolve alike) — so neither
+/// the Region's published zone list nor any zone table standing beside it answers for it, and
+/// an `Fn::Select` reads its first element out of that same list.
+///
+/// The rows differ along what the rule generalises over: how many default subnets the account
+/// holds (every one, one fewer, two fewer, one of them back), WHERE in the list the withdrawn
+/// zones stand (the last and one in the middle, so a shortfall cannot be read as a truncation),
+/// and whether the set still equals the Region's published zones at all. Every expectation is
+/// READ from Amazon EC2's own answer at the moment the stack deploys — no zone name and no
+/// count is written down here.
+#[tokio::test]
+async fn the_zones_listed_are_the_default_subnet_set_amazon_ec2_reports() {
+    let router = router();
+    let published_set = published_zones(&router).await;
+    let last = published_set.len() - 1;
+    let middle = 1;
+    let phases: Vec<Phase> = vec![
+        Phase {
+            case: "a default subnet in every zone the Region publishes",
+            stack: "getazs-set-whole",
+            withdraws: Vec::new(),
+            creates_again: Vec::new(),
+            is_the_published_list: true,
+        },
+        Phase {
+            case: "the last zone's default subnet withdrawn",
+            stack: "getazs-set-one-fewer",
+            withdraws: vec![last],
+            creates_again: Vec::new(),
+            is_the_published_list: false,
+        },
+        Phase {
+            case: "a zone in the middle of the list withdrawn as well",
+            stack: "getazs-set-two-fewer",
+            withdraws: vec![middle],
+            creates_again: Vec::new(),
+            is_the_published_list: false,
+        },
+        Phase {
+            case: "the middle zone's default subnet created again",
+            stack: "getazs-set-middle-back",
+            withdraws: Vec::new(),
+            creates_again: vec![middle],
+            is_the_published_list: false,
+        },
+    ];
+    for phase in &phases {
+        let case = phase.case;
+        for position in phase.withdraws.iter().copied() {
+            withdraw_the_default_subnet(&router, case, &published_set[position]).await;
+        }
+        for position in phase.creates_again.iter().copied() {
+            let zone = &published_set[position];
+            let (status, body) =
+                ec2(&router, "CreateDefaultSubnet", &[("AvailabilityZone", zone)]).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected Amazon EC2 to create the default subnet of {zone} again, \
+                 got HTTP {status} with {body}"
+            );
+        }
+        // What Amazon EC2 says the set is now — asked through the filter that service publishes
+        // for the question, after the phase's own changes and before the stack deploys.
+        let expected = default_subnet_zones(&router, case).await;
+        assert!(
+            !expected.is_empty(),
+            "case {case:?}: expected the account to still hold a default subnet somewhere in the \
+             Region, got {expected:?}"
+        );
+        assert_eq!(
+            expected == published_set,
+            phase.is_the_published_list,
+            "case {case:?}: expected the account's default-subnet zones ({expected:?}) to {} the \
+             Region's published zones ({published_set:?})",
+            if phase.is_the_published_list {
+                "equal"
+            } else {
+                "differ from"
+            }
+        );
+
+        let described = completed(&router, case, phase.stack, &argument_forms(case)).await;
+        for key in [
+            EMPTY_ARGUMENT_OUTPUT,
+            REGION_PARAMETER_OUTPUT,
+            NAMED_REGION_OUTPUT,
+        ] {
+            let listed: Vec<String> = published(case, &described, key)
+                .split(',')
+                .map(ToString::to_string)
+                .collect();
+            assert_eq!(
+                listed, expected,
+                "case {case:?}: expected {key} to list the zones Amazon EC2 reports the account \
+                 holds a default subnet in ({expected:?}), got {listed:?}"
+            );
+        }
+        let first = published(case, &described, FIRST_ZONE_OUTPUT);
+        assert_eq!(
+            Some(first.as_str()),
+            expected.first().map(String::as_str),
+            "case {case:?}: expected the selection to read {:?} out of that list, got {first:?}",
+            expected.first()
+        );
+    }
 }
