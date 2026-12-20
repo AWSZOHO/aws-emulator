@@ -133,8 +133,7 @@ async fn each_published_policy_reports_its_published_list_in_order() {
                 "diffie-hellman-group-exchange-sha256",
             ],
         ),
-        // The current FIPS server generation: no Curve25519 key exchange, and no
-        // ChaCha20-Poly1305 TLS suite.
+        // The current FIPS server generation: no Curve25519 key exchange.
         (
             "TransferSecurityPolicy-FIPS-2025-03",
             "SshKexs",
@@ -163,16 +162,21 @@ async fn each_published_policy_reports_its_published_list_in_order() {
                 "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384",
             ],
         ),
+        // The current FIPS generation publishes the same FTPS suites as the non-FIPS
+        // one: every suite in that list is FIPS-approved, so the FIPS generations
+        // narrow the SSH algorithms rather than the TLS ciphers.
         (
             "TransferSecurityPolicy-FIPS-2025-03",
             "TlsCiphers",
             &[
-                "TLS_AES_128_GCM_SHA256",
-                "TLS_AES_256_GCM_SHA384",
                 "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
-                "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
                 "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+                "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256",
+                "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256",
+                "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
                 "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+                "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384",
+                "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384",
             ],
         ),
         // The SSH-audit-compliant generation: AEAD ciphers only, and no NIST curve.

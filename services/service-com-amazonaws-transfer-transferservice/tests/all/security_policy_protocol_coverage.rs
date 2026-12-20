@@ -15,8 +15,9 @@
 //!
 //! The rows differ along what the rule generalises over: the resource type a policy
 //! attaches to, its FIPS status, its generation, and whether the generation
-//! constrains the SSH side, the TLS side or both — the whole published catalog is
-//! walked, so a policy the catalog gains is covered without touching this suite.
+//! constrains the SSH side or extends the published TLS suites — the whole published
+//! catalog is walked, so a policy the catalog gains is covered without touching this
+//! suite.
 //!
 //! `TlsCiphers` "only applies to security policies for servers" and
 //! `SshHostKeyAlgorithms` "only applies to security policies for connectors"
@@ -165,8 +166,7 @@ async fn every_server_policy_covers_ftps_and_publishes_tls_ciphers() {
 ///
 /// The rows name one generation of each kind the rule generalises over: the two
 /// experimental post-quantum ones (non-FIPS and FIPS), the SSH-audit-compliant one,
-/// a generation that narrows the TLS side instead, a plain current generation and a
-/// connector one.
+/// the AS2-restricted one, a plain current generation and a connector one.
 #[tokio::test]
 async fn an_ssh_constrained_generation_still_covers_ftps() {
     // (policy, covers FTPS)
@@ -210,9 +210,11 @@ async fn an_ssh_constrained_generation_still_covers_ftps() {
     }
 }
 
-/// RULE: the SSH-constrained generations publish the SAME TLS suites as the
-/// generation they derive from — they narrow the SSH side, not the TLS side — while a
-/// generation that restricts TLS publishes its own, narrower list.
+/// RULE: a generation that narrows what a server accepts narrows the SSH side, not
+/// the published FTPS suites — the post-quantum, SSH-audit-compliant and
+/// AS2-restricted generations all publish the TLS suites their generation enables —
+/// while the 2018-11 generation, the one that still enables the static-RSA suites,
+/// publishes that list EXTENDED, never a narrowed one.
 #[tokio::test]
 async fn an_ssh_constrained_generation_publishes_its_generations_tls_suites() {
     let emulator = Emulator::new();
@@ -232,6 +234,7 @@ async fn an_ssh_constrained_generation_publishes_its_generations_tls_suites() {
         "TransferSecurityPolicy-PQ-SSH-Experimental-2023-04",
         "TransferSecurityPolicy-PQ-SSH-FIPS-Experimental-2023-04",
         "TransferSecurityPolicy-SshAuditCompliant-2025-02",
+        "TransferSecurityPolicy-AS2Restricted-2025-07",
     ] {
         let reported = listed(&describe(&emulator, name).await, "TlsCiphers");
         assert_eq!(
@@ -241,15 +244,22 @@ async fn an_ssh_constrained_generation_publishes_its_generations_tls_suites() {
         );
     }
 
-    // The AS2-restricted generation is the counter-row: it narrows TLS, so its list
-    // differs from the baseline while still being published.
-    let restricted = listed(
-        &describe(&emulator, "TransferSecurityPolicy-AS2Restricted-2025-07").await,
+    // The 2018-11 generation is the counter-row: the one generation whose published
+    // list is not the baseline extends it with the static-RSA suites rather than
+    // dropping any of it.
+    let legacy = listed(
+        &describe(&emulator, "TransferSecurityPolicy-2018-11").await,
         "TlsCiphers",
     );
     assert!(
-        !restricted.is_empty() && restricted != baseline,
-        "case \"AS2Restricted\": expected a published TLS list of its own, got \
-         {restricted:?}"
+        legacy.len() > baseline.len() && legacy.starts_with(&baseline),
+        "case \"2018-11\": expected the baseline suites and more, got {legacy:?}"
+    );
+    assert!(
+        legacy[baseline.len()..]
+            .iter()
+            .all(|suite| suite.starts_with("TLS_RSA_")),
+        "case \"2018-11\": expected only static-RSA suites past the baseline, got \
+         {legacy:?}"
     );
 }

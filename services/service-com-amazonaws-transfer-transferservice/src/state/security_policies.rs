@@ -227,30 +227,19 @@ pub(super) const SSH_MACS_ETM_ONLY: &[&str] = &[
     "umac-128-etm@openssh.com",
 ];
 
-/// The TLS ciphers the 2018-11 server policy enables, including the CBC suites every
-/// later policy dropped.
-pub(super) const TLS_CIPHERS_LEGACY: &[&str] = &[
-    "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
-    "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
-    "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256",
-    "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384",
-    "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA",
-    "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA",
-];
-
-/// The AEAD-only TLS 1.2 suites the 2020-06 through 2022-03 server policies enable.
-pub(super) const TLS_CIPHERS_TLS12_GCM: &[&str] = &[
-    "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
-    "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
-    "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
-    "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
-];
-
-/// The suites the 2023-05 and later non-FIPS server policies enable, in the published
-/// order: each ECDHE suite's ECDSA form ahead of its RSA form, the AES-GCM pair of a
-/// key size ahead of the AES-CBC pair of that size, and the 128-bit sizes ahead of the
-/// 256-bit ones. The experimental post-quantum generations publish these suites too,
-/// FIPS form included: every one of them is an AES suite.
+/// The ephemeral-ECDHE AES suites every published policy that covers FTPS enables, in
+/// the published order: each suite in both its ECDSA and its RSA signature variant and
+/// in both its GCM and its CBC form, with each suite's ECDSA form ahead of its RSA
+/// form, the AES-GCM pair of a key size ahead of the AES-CBC pair of that size, and the
+/// 128-bit sizes ahead of the 256-bit ones.
+///
+/// It is the whole `TlsCiphers` list of every FTPS-covering generation except the
+/// 2018-11 one, which publishes it followed by the two static-RSA suites in
+/// [`TLS_CIPHERS_ECDHE_AES_WITH_STATIC_RSA`]: a policy generation narrows the SSH
+/// algorithms a server accepts, and its FTPS suites stay these — the experimental
+/// post-quantum generations included, FIPS form and all, since every one of these is an
+/// AES suite. The suites a TLS 1.3 handshake negotiates are not among them: no published
+/// policy lists a `TLS_AES_*_GCM_*` suite, because those are not policy-selectable.
 pub(super) const TLS_CIPHERS_ECDHE_AES: &[&str] = &[
     "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
     "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
@@ -262,17 +251,22 @@ pub(super) const TLS_CIPHERS_ECDHE_AES: &[&str] = &[
     "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384",
 ];
 
-/// The suites the generations that enable no ChaCha20-Poly1305 suite allow: the TLS
-/// 1.3 and TLS 1.2 AES-GCM ones. The FIPS generations from 2023-05 on enable exactly
-/// these — ChaCha20-Poly1305 is not FIPS-approved — and so does the AS2-restricted
-/// generation, which restricts AS2's TLS to the same AES-GCM suites.
-pub(super) const TLS_CIPHERS_TLS13_AES_ONLY: &[&str] = &[
-    "TLS_AES_128_GCM_SHA256",
-    "TLS_AES_256_GCM_SHA384",
+/// The suites the 2018-11 generation enables — the two policies named for it, the
+/// original server policy and its restricted sibling: [`TLS_CIPHERS_ECDHE_AES`]
+/// followed by the two static-RSA AES-CBC-SHA256 suites, which have no forward secrecy
+/// and which no later generation enables. A client keeps a server on this generation
+/// precisely to let a peer that offers no ECDHE suite still negotiate FTPS.
+pub(super) const TLS_CIPHERS_ECDHE_AES_WITH_STATIC_RSA: &[&str] = &[
     "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
-    "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
     "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+    "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256",
+    "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256",
+    "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
     "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+    "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384",
+    "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384",
+    "TLS_RSA_WITH_AES_128_CBC_SHA256",
+    "TLS_RSA_WITH_AES_256_CBC_SHA256",
 ];
 
 /// The host key algorithms a connector accepts from the remote SFTP server under a
@@ -383,7 +377,7 @@ pub const SECURITY_POLICIES: &[SecurityPolicy] = &[
         ssh_ciphers: SSH_CIPHERS_WITH_CHACHA,
         ssh_kexs: SSH_KEXS_LEGACY,
         ssh_macs: SSH_MACS_LEGACY,
-        tls_ciphers: TLS_CIPHERS_LEGACY,
+        tls_ciphers: TLS_CIPHERS_ECDHE_AES_WITH_STATIC_RSA,
         ssh_host_key_algorithms: NO_OPTIONS,
     },
     SecurityPolicy {
@@ -394,7 +388,7 @@ pub const SECURITY_POLICIES: &[SecurityPolicy] = &[
         ssh_ciphers: SSH_CIPHERS_WITH_CHACHA,
         ssh_kexs: SSH_KEXS_MODERN,
         ssh_macs: SSH_MACS_SHA2,
-        tls_ciphers: TLS_CIPHERS_TLS12_GCM,
+        tls_ciphers: TLS_CIPHERS_ECDHE_AES,
         ssh_host_key_algorithms: NO_OPTIONS,
     },
     SecurityPolicy {
@@ -405,7 +399,7 @@ pub const SECURITY_POLICIES: &[SecurityPolicy] = &[
         ssh_ciphers: SSH_CIPHERS_AES,
         ssh_kexs: SSH_KEXS_MODERN,
         ssh_macs: SSH_MACS_SHA2,
-        tls_ciphers: TLS_CIPHERS_TLS12_GCM,
+        tls_ciphers: TLS_CIPHERS_ECDHE_AES,
         ssh_host_key_algorithms: NO_OPTIONS,
     },
     SecurityPolicy {
@@ -433,8 +427,8 @@ pub const SECURITY_POLICIES: &[SecurityPolicy] = &[
         ssh_host_key_algorithms: NO_OPTIONS,
     },
     SecurityPolicy {
-        // The current non-FIPS server generation: the 2024-01 algorithm sets with the
-        // TLS 1.3 suites, and the first one a new server should be moved onto.
+        // The current non-FIPS server generation: the 2024-01 algorithm sets, and the
+        // first policy a new server should be moved onto.
         name: "TransferSecurityPolicy-2025-03",
         resource_type: SECURITY_POLICY_TYPE_SERVER,
         fips: false,
@@ -446,8 +440,9 @@ pub const SECURITY_POLICIES: &[SecurityPolicy] = &[
         ssh_host_key_algorithms: NO_OPTIONS,
     },
     SecurityPolicy {
-        // The AS2-restricted generation: AS2 rides on TLS, so this policy narrows the
-        // TLS suites and keeps the current SSH sets for the server's SFTP endpoint.
+        // The AS2-restricted generation: AS2 rides on TLS, so this policy is the one to
+        // attach where AS2 traffic must stay on a narrowed SSH set; its FTPS suites are
+        // the ones every current generation publishes.
         name: "TransferSecurityPolicy-AS2Restricted-2025-07",
         resource_type: SECURITY_POLICY_TYPE_SERVER,
         fips: false,
@@ -455,7 +450,7 @@ pub const SECURITY_POLICIES: &[SecurityPolicy] = &[
         ssh_ciphers: SSH_CIPHERS_AES,
         ssh_kexs: SSH_KEXS_MODERN,
         ssh_macs: SSH_MACS_ETM_SHA2,
-        tls_ciphers: TLS_CIPHERS_TLS13_AES_ONLY,
+        tls_ciphers: TLS_CIPHERS_ECDHE_AES,
         ssh_host_key_algorithms: NO_OPTIONS,
     },
     SecurityPolicy {
@@ -466,7 +461,7 @@ pub const SECURITY_POLICIES: &[SecurityPolicy] = &[
         ssh_ciphers: SSH_CIPHERS_AES,
         ssh_kexs: SSH_KEXS_FIPS,
         ssh_macs: SSH_MACS_FIPS,
-        tls_ciphers: TLS_CIPHERS_TLS12_GCM,
+        tls_ciphers: TLS_CIPHERS_ECDHE_AES,
         ssh_host_key_algorithms: NO_OPTIONS,
     },
     SecurityPolicy {
@@ -477,7 +472,7 @@ pub const SECURITY_POLICIES: &[SecurityPolicy] = &[
         ssh_ciphers: SSH_CIPHERS_AES,
         ssh_kexs: SSH_KEXS_FIPS,
         ssh_macs: SSH_MACS_FIPS,
-        tls_ciphers: TLS_CIPHERS_TLS13_AES_ONLY,
+        tls_ciphers: TLS_CIPHERS_ECDHE_AES,
         ssh_host_key_algorithms: NO_OPTIONS,
     },
     SecurityPolicy {
@@ -488,7 +483,7 @@ pub const SECURITY_POLICIES: &[SecurityPolicy] = &[
         ssh_ciphers: SSH_CIPHERS_AES,
         ssh_kexs: SSH_KEXS_FIPS,
         ssh_macs: SSH_MACS_ETM_SHA2,
-        tls_ciphers: TLS_CIPHERS_TLS13_AES_ONLY,
+        tls_ciphers: TLS_CIPHERS_ECDHE_AES,
         ssh_host_key_algorithms: NO_OPTIONS,
     },
     SecurityPolicy {
@@ -499,7 +494,7 @@ pub const SECURITY_POLICIES: &[SecurityPolicy] = &[
         ssh_ciphers: SSH_CIPHERS_AES,
         ssh_kexs: SSH_KEXS_FIPS,
         ssh_macs: SSH_MACS_ETM_SHA2,
-        tls_ciphers: TLS_CIPHERS_TLS13_AES_ONLY,
+        tls_ciphers: TLS_CIPHERS_ECDHE_AES,
         ssh_host_key_algorithms: NO_OPTIONS,
     },
     SecurityPolicy {
@@ -511,7 +506,7 @@ pub const SECURITY_POLICIES: &[SecurityPolicy] = &[
         ssh_ciphers: SSH_CIPHERS_AES,
         ssh_kexs: SSH_KEXS_FIPS,
         ssh_macs: SSH_MACS_ETM_SHA2,
-        tls_ciphers: TLS_CIPHERS_TLS13_AES_ONLY,
+        tls_ciphers: TLS_CIPHERS_ECDHE_AES,
         ssh_host_key_algorithms: NO_OPTIONS,
     },
     SecurityPolicy {
@@ -543,6 +538,9 @@ pub const SECURITY_POLICIES: &[SecurityPolicy] = &[
         ssh_host_key_algorithms: NO_OPTIONS,
     },
     SecurityPolicy {
+        // The restricted sibling of the original generation: it narrows the SSH MACs to
+        // the encrypt-then-MAC codes and keeps that generation's FTPS suites, the
+        // static-RSA ones included.
         name: "TransferSecurityPolicy-Restricted-2018-11",
         resource_type: SECURITY_POLICY_TYPE_SERVER,
         fips: false,
@@ -550,7 +548,7 @@ pub const SECURITY_POLICIES: &[SecurityPolicy] = &[
         ssh_ciphers: SSH_CIPHERS_AES,
         ssh_kexs: SSH_KEXS_MODERN,
         ssh_macs: SSH_MACS_ETM_ONLY,
-        tls_ciphers: TLS_CIPHERS_TLS12_GCM,
+        tls_ciphers: TLS_CIPHERS_ECDHE_AES_WITH_STATIC_RSA,
         ssh_host_key_algorithms: NO_OPTIONS,
     },
     SecurityPolicy {
@@ -561,7 +559,7 @@ pub const SECURITY_POLICIES: &[SecurityPolicy] = &[
         ssh_ciphers: SSH_CIPHERS_AES,
         ssh_kexs: SSH_KEXS_MODERN,
         ssh_macs: SSH_MACS_ETM_ONLY,
-        tls_ciphers: TLS_CIPHERS_TLS12_GCM,
+        tls_ciphers: TLS_CIPHERS_ECDHE_AES,
         ssh_host_key_algorithms: NO_OPTIONS,
     },
     SecurityPolicy {
