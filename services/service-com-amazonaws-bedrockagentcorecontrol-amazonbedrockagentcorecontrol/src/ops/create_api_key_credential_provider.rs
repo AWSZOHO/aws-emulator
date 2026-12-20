@@ -207,9 +207,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The name this account already holds a provider under, and this
         // emulator's own ceiling, are both decided before anything is minted:
         // nothing is stored in Secrets Manager for a request that is refused.
-        // The guard is dropped before the awaits below.
-        {
-            let store = state.lock();
+        // Past them, the discriminator the secret this provider's key lives in is
+        // named with is minted — once, here, so every later write of that key goes
+        // into the one secret this provider reports. The guard is dropped before
+        // the awaits below.
+        let discriminator = {
+            let mut store = state.lock();
             if store.api_key_credential_providers.contains_key(&input.name) {
                 return Err(name_taken(&input.name));
             }
@@ -229,7 +232,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
-        }
+            store.mint_managed_secret_discriminator(vault, &input.name, now)
+        };
 
         // The secret the provider reports is a secret this emulator's OWN Secrets
         // Manager really holds: the one this create puts the caller's key into for
@@ -251,7 +255,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The model states no rule making the two members exclusive, so the
         // request is served rather than refused over it.
         let secret = requested
-            .resolve(&*self.engine, ctx, &region, vault, &input.name)
+            .resolve(&*self.engine, ctx, &region, vault, &input.name, &discriminator)
             .await
             .map_err(|problem| secret_problem(problem, &input.name))?;
 
@@ -263,6 +267,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             name: input.name,
             secret,
+            secret_discriminator: discriminator,
             tags: crate::state::sorted_map(input.tags),
             created_at: now,
             updated_at: now,

@@ -53,11 +53,14 @@
 //! `smithy_query(query="shape",shape="TaggableResourcesArn")`). So an ARN that nests a
 //! sub-resource under its parent addresses THE SUB-RESOURCE, and the tag set it is
 //! served against is that sub-resource's own record's — not the parent's, and not a
-//! parent whose id happens to carry slashes. An agent runtime's endpoint is the
-//! sub-resource this service publishes such an ARN for ([`runtime_endpoint_arn`]), and
-//! it carries a tag map of its own ([`AgentRuntimeEndpointRecord`]), so the two tag sets
-//! are independent: a write against the runtime's ARN leaves every endpoint's alone, and
-//! a write against an endpoint's ARN leaves the runtime's alone.
+//! parent whose id happens to carry slashes. An agent runtime's endpoint is one such
+//! sub-resource ([`runtime_endpoint_arn`]), carrying a tag map of its own
+//! ([`AgentRuntimeEndpointRecord`]), so the two tag sets are independent: a write against
+//! the runtime's ARN leaves every endpoint's alone, and a write against an endpoint's ARN
+//! leaves the runtime's alone. A WORKLOAD IDENTITY is the other: it is published only as
+//! the sub-resource of the directory that holds it ([`workload_identity_arn`]), so the
+//! nested path is the ONLY form its ARN takes, and the identity's own create takes the
+//! `tags` map this plane serves against it.
 //!
 //! Which answer such a path earns is decided by the resource it ADDRESSES, not by the one
 //! leading it. A POLICY is the other sub-resource this service publishes a nested ARN for
@@ -74,14 +77,14 @@ use crate::ops::types::ServiceQuotaExceededException;
 ///
 /// The operation's own documentation states the families: the feature "is currently
 /// available only for AgentCore Runtime, Browser, Browser Profile, Code Interpreter
-/// tool, and Gateway" (`smithy_query(query="doc",shape="TagResource")`), and three more
-/// families are served on RECORDED behaviour: a memory, a configuration bundle and a
-/// policy engine are each answered with HTTP 200 and the tag set that family's create
-/// persisted rather than refused, so for those three the documented list is the narrower,
-/// stale statement — the same way the browser and the code interpreter are
-/// policy-carrying in [`POLICY_CARRYING_TARGETS`]. Each of the three takes a tag set on
-/// its own create
-/// (`smithy_query(query="shape",shape="CreateMemoryInput,CreateConfigurationBundleRequest,CreatePolicyEngineRequest")`),
+/// tool, and Gateway" (`smithy_query(query="doc",shape="TagResource")`), and four more
+/// families are served on RECORDED behaviour: a memory, a configuration bundle, a
+/// policy engine and a workload identity are each answered with HTTP 200 and the tag set
+/// that family's create persisted rather than refused, so for those four the documented
+/// list is the narrower, stale statement — the same way the browser and the code
+/// interpreter are policy-carrying in [`POLICY_CARRYING_TARGETS`]. Each of the four takes
+/// a tag set on its own create
+/// (`smithy_query(query="shape",shape="CreateMemoryInput,CreateConfigurationBundleRequest,CreatePolicyEngineRequest,CreateWorkloadIdentityRequest")`),
 /// which is what a later recording of another such family would be read against: a family
 /// this plane has not been observed serving stays refused, whatever its create declares.
 ///
@@ -107,6 +110,7 @@ pub const TAGGABLE_ARN_RESOURCES: &[&str] = &[
     SYSTEM_CODE_INTERPRETER_ARN_RESOURCE,
     ARN_TYPE_CONFIGURATION_BUNDLE,
     ARN_TYPE_POLICY_ENGINE,
+    WORKLOAD_IDENTITY_DIRECTORY_ARN_RESOURCE,
 ];
 
 /// The nested resource types this service PUBLISHES an ARN for whose own create takes no
@@ -118,6 +122,35 @@ pub const TAGGABLE_ARN_RESOURCES: &[&str] = &[
 /// resource exists — unlike a path nesting a type this service publishes nothing under,
 /// which names no resource at all and so resolves to nothing.
 const UNTAGGED_NESTED_ARN_RESOURCES: &[&str] = &[ARN_TYPE_POLICY];
+
+/// The ARN resource types whose TAGGABLE resources are only the sub-resources nested
+/// under them, paired with the nested type that carries the tag set: a workload
+/// identity is published only as `workload-identity/<name>` under the directory that
+/// holds it ([`workload_identity_arn`]), and the identity's own create takes the `tags`
+/// map, while nothing of this service creates the DIRECTORY itself, so the directory
+/// carries no tag set of its own.
+///
+/// A path of such a type that nests nothing addresses that parent, which is a resource
+/// of this service this plane does not tag, so it earns the TYPE refusal
+/// ([`tagging_unsupported_type`]) exactly as the token vault beside it does.
+const NESTED_ONLY_TAGGABLE_ARN_RESOURCES: &[(&str, &str)] = &[(
+    WORKLOAD_IDENTITY_DIRECTORY_ARN_RESOURCE,
+    WORKLOAD_IDENTITY_ARN_RESOURCE,
+)];
+
+/// Whether `resource_id`, the id part of an ARN of the type `resource_type`, addresses
+/// the PARENT of a type whose taggable resources are only its nested sub-resources
+/// ([`NESTED_ONLY_TAGGABLE_ARN_RESOURCES`]) — the one case where a taggable type's own
+/// path still takes no tags.
+fn addresses_an_untagged_parent(resource_type: &str, resource_id: &str) -> bool {
+    NESTED_ONLY_TAGGABLE_ARN_RESOURCES
+        .iter()
+        .find(|(parent, _)| *parent == resource_type)
+        .is_some_and(|(_, nested)| {
+            nested_sub_resource(resource_id)
+                .is_none_or(|(_, nested_type, _)| nested_type != *nested)
+        })
+}
 
 /// How many tags one resource holds at most: `TagsMap`'s own ceiling, which the
 /// request member carrying a whole tag set is bounded by
@@ -260,10 +293,13 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
         }
         // A path nesting a resource type of this service whose own create takes no tag set
         // is answered on that TYPE, as every other untagged family is, and does not depend
-        // on whether the resource it names exists.
+        // on whether the resource it names exists — and so is a path that addresses the
+        // untagged PARENT of a type whose taggable resources are only the ones nested under
+        // it.
         if nested_sub_resource(resource_id).is_some_and(|(_, nested_type, _)| {
             UNTAGGED_NESTED_ARN_RESOURCES.contains(&nested_type)
-        }) {
+        }) || addresses_an_untagged_parent(resource_type, resource_id)
+        {
             return TagTarget::OutOfScope;
         }
         let published = ::engine::emulator_arn(ARN_SERVICE, region, resource);
@@ -335,6 +371,13 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
                 .get(resource_id)
                 .filter(|record| !record.is_deleting())
                 .map(|record| &record.tags),
+            // A workload identity is published as the sub-resource of the directory that
+            // holds it, so what such a path addresses is the IDENTITY, and the tag set it
+            // is served against is the one that identity's own create persisted.
+            (
+                WORKLOAD_IDENTITY_DIRECTORY_ARN_RESOURCE,
+                Some((_, WORKLOAD_IDENTITY_ARN_RESOURCE, name)),
+            ) => self.workload_identities.get(name).map(|record| &record.tags),
             // A path of a form this service publishes no resource under, and the sandboxes
             // this service provides, whose ARN this plane cannot carry (see
             // [`TAGGABLE_ARN_RESOURCES`]).
@@ -395,6 +438,13 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
                 .policy_engines
                 .get_mut(resource_id)
                 .filter(|record| !record.is_deleting())
+                .map(|record| &mut record.tags),
+            (
+                WORKLOAD_IDENTITY_DIRECTORY_ARN_RESOURCE,
+                Some((_, WORKLOAD_IDENTITY_ARN_RESOURCE, name)),
+            ) => self
+                .workload_identities
+                .get_mut(name)
                 .map(|record| &mut record.tags),
             _ => None,
         }

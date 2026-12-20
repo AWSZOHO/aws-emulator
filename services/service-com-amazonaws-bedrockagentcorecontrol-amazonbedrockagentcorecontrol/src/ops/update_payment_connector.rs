@@ -343,9 +343,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A configuration the REQUEST names has to name a credential provider of this
-        // account's token vault, exactly as the create's does: an ARN that is not one a
-        // provider of this vault reports is a resource referenced by the operation that
-        // does not exist. Nothing is written for it, so no connector reports credentials
+        // account's token vault, exactly as the create's does: the ARN is a value the
+        // caller supplied, so an ARN that is not one a payment credential provider of
+        // this vault reports is a member this service refuses, in the sentence that names
+        // that member. Nothing is written for it, so no connector reports credentials
         // that are not there.
         for configuration in input.credential_provider_configurations.iter().flatten() {
             let Some(arn) = crate::state::configured_credential_provider_arn(configuration) else {
@@ -358,12 +359,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &store.payment_credential_providers,
                 arn,
             ) {
-                return Err(
-                    UpdatePaymentConnectorErrorModeled::ResourceNotFoundException(
-                        crate::state::payment_credential_provider_not_found(),
-                    )
-                    .into(),
-                );
+                return Err(UpdatePaymentConnectorErrorModeled::ValidationException(
+                    crate::state::credential_provider_arn_unresolved(),
+                )
+                .into());
             }
         }
 

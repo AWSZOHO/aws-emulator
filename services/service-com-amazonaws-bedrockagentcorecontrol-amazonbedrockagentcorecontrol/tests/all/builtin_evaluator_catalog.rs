@@ -17,8 +17,9 @@
 //! `smithy_query(query="shape",shape="EvaluatorArn")`), an `evaluatorId` and `evaluatorName`
 //! that are the `Builtin.<Name>` token itself, a level `EvaluatorLevel` declares and a
 //! description. The catalog is not created by any call, so nothing an account does adds to it
-//! or takes from it, its instants are the same on every read — one publication instant, on
-//! `createdAt` and `updatedAt` alike, because the catalog was published as a whole — and its
+//! or takes from it, its instants are the same on every read — the one instant the catalog was
+//! published at on `createdAt` and the one it was last revised at on `updatedAt`, because the
+//! catalog was published as a whole and revised as a whole — and its
 //! entries are reported at the positions the SERVICE declares them at rather than at the
 //! positions their ids would sort into.
 //!
@@ -405,13 +406,15 @@ async fn the_catalog_is_served_in_the_order_the_service_declares() {
     }
 }
 
-/// Every published entry carries the catalog's ONE publication instant, on `createdAt` and on
-/// `updatedAt` alike: the catalog was published as a whole, and no call of this account
-/// created it, so the instants are not a clock read.
+/// Every published entry carries the catalog's OWN two instants: the one the catalog was
+/// published at on `createdAt` and the one it was last revised at on `updatedAt`. The catalog
+/// is service-owned reference data that no call of this account created, so neither instant is
+/// a clock read, every entry carries the same pair, and a client that asks whether the catalog
+/// has been revised since it was published reads `createdAt` before `updatedAt`.
 #[tokio::test]
-async fn every_published_entry_carries_the_catalogs_publication_instant() {
+async fn every_published_entry_carries_the_catalogs_own_instants() {
     let router = router();
-    let case = "the publication instants of the catalog";
+    let case = "the instants of the catalog";
 
     let entries = whole_catalog(&router, case, MAX_PAGE_SIZE).await;
     let published: Vec<&Value> = entries
@@ -423,19 +426,57 @@ async fn every_published_entry_carries_the_catalogs_publication_instant() {
         "case {case:?}: expected the service to publish its catalog, got {entries:?}"
     );
 
-    let first = instant(published[0], "createdAt");
+    let created_at = instant(published[0], "createdAt");
+    let updated_at = instant(published[0], "updatedAt");
+    assert!(
+        created_at < updated_at,
+        "case {case:?}: expected the catalog's publication instant to precede the revision it\
+         reports, got {created_at} against {updated_at}"
+    );
     for entry in &published {
         let entry_case = format!("{case}: the entry {:?}", text(entry, "evaluatorId"));
         assert_eq!(
             (instant(entry, "createdAt"), instant(entry, "updatedAt")),
-            (first, first),
-            "case {entry_case}: expected the catalog's single publication instant on both \
-             members, got {entry}"
+            (created_at, updated_at),
+            "case {entry_case}: expected the catalog's own pair of instants, got {entry}"
+        );
+    }
+
+    // A second read of the catalog reports the same pair: nothing about them is per-run.
+    let read_again = whole_catalog(&router, case, MAX_PAGE_SIZE).await;
+    for entry in read_again
+        .iter()
+        .filter(|entry| text(entry, "evaluatorId").starts_with(BUILTIN_PREFIX))
+    {
+        assert_eq!(
+            (instant(entry, "createdAt"), instant(entry, "updatedAt")),
+            (created_at, updated_at),
+            "case {case:?}: a second read reports the same instants, got {entry}"
+        );
+    }
+
+    // A second account — a fresh store — is served that same pair, which is what makes the
+    // catalog identical in every account.
+    let elsewhere = {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut fresh = MultiServiceRouter::default();
+        fresh.register_service(EmulatedService::new(engine));
+        fresh
+    };
+    let elsewhere_entries = whole_catalog(&elsewhere, case, MAX_PAGE_SIZE).await;
+    for entry in elsewhere_entries
+        .iter()
+        .filter(|entry| text(entry, "evaluatorId").starts_with(BUILTIN_PREFIX))
+    {
+        assert_eq!(
+            (instant(entry, "createdAt"), instant(entry, "updatedAt")),
+            (created_at, updated_at),
+            "case {case:?}: another store reports the same instants, got {entry}"
         );
     }
 
     // An evaluator this account creates is stamped by the clock, and the catalog was published
-    // before this run: the publication instant is not a clock read this run took.
+    // and revised before this run: neither instant is a clock read this run took.
     let created = send(
         &router,
         "POST",
@@ -462,9 +503,9 @@ async fn every_published_entry_carries_the_catalogs_publication_instant() {
         .find(|entry| text(entry, "evaluatorId") == own)
         .unwrap_or_else(|| panic!("case {case:?}: the account's own evaluator is listed"));
     assert!(
-        first < instant(own_entry, "createdAt"),
-        "case {case:?}: expected the catalog's publication instant to precede an evaluator \
-         this run created, got {first} against {}",
+        updated_at < instant(own_entry, "createdAt"),
+        "case {case:?}: expected the catalog's instants to precede an evaluator this run \
+         created, got {updated_at} against {}",
         instant(own_entry, "createdAt")
     );
 }

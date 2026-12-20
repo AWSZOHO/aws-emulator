@@ -243,9 +243,9 @@ fn rows() -> Vec<Row> {
         // The same type in YAML with short-form tags, named from a stack PARAMETER, read
         // back through `Fn::GetAtt Name`, with two allowed return URLs and the type's own
         // `Tags` — which the create carries beside the ones CloudFormation propagates. The
-        // tag set itself is not read back here: `ListTagsForResource` is still one of that
-        // service's scaffolds, so what this row holds to is that a declaration carrying
-        // tags is created rather than refused.
+        // tag set itself is not read back here, which the agentcore crate's own tag-plane
+        // suite does; what this row holds to is that a declaration carrying tags is created
+        // rather than refused.
         Row {
             case: "a parameterised name, two return URLs and declared tags, YAML spelling",
             stack_name: "agentcore-wi-getatt-stack",

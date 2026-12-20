@@ -58,16 +58,21 @@ const EVALUATOR_LEVEL_TOOL_CALL: &str = "TOOL_CALL";
 const EVALUATOR_LEVEL_TRACE: &str = "TRACE";
 const EVALUATOR_LEVEL_SESSION: &str = "SESSION";
 
-/// When the service published its builtin catalog, as seconds since the epoch.
+/// When the service published its builtin catalog, and when it last revised it, as seconds
+/// since the epoch.
 ///
-/// A FIXED instant and never a clock read: no call creates these evaluators, so their
-/// `createdAt` and `updatedAt` are not a per-run value — two reads of the catalog, in one
-/// process or in two, report the same instants, and EVERY entry reports this one instant on
-/// both members, because the whole catalog was published at once. The instant itself
-/// (2024-10-22T00:00:00Z) is the publication instant of the catalog this service serves, as
-/// the behavioural recording this catalog was implemented against reports it on every entry
-/// alike; the model states none.
-const BUILTIN_EVALUATOR_PUBLISHED_AT_EPOCH_SECONDS: u64 = 1_729_555_200;
+/// FIXED instants and never a clock read: no call creates these evaluators, so their
+/// `createdAt` and `updatedAt` are not per-run values — two reads of the catalog, in one
+/// process or in two, report the same instants, and EVERY entry reports these two, because
+/// the catalog was published as a whole and revised as a whole. The catalog is service-owned
+/// reference data that is identical in every account, so the instants themselves are part of
+/// this service's fixture rather than of any account's state: they are the ones the
+/// behavioural recording this catalog was implemented against reports on every entry alike,
+/// the model stating none. They are DISTINCT — a published catalog that has since been
+/// revised reports its revision later than its publication — so a client that asserts an
+/// entry has been updated since it was created reads what the service reports.
+const BUILTIN_EVALUATOR_PUBLISHED_AT_EPOCH_SECONDS: u64 = 1_764_633_600;
+const BUILTIN_EVALUATOR_UPDATED_AT_EPOCH_SECONDS: u64 = 1_790_812_800;
 
 /// One evaluator the service provides: the name after
 /// [`BUILTIN_EVALUATOR_ID_PREFIX`](super::evaluators::BUILTIN_EVALUATOR_ID_PREFIX), the scope
@@ -213,11 +218,14 @@ pub fn account_evaluator_order_key(evaluator_id: &str) -> String {
 /// Every entry is `ACTIVE` and locked for modification: these evaluators are the service's,
 /// so no account's request changes one — which is what `lockedForModification` reports of
 /// them, and what `UpdateEvaluator` and `DeleteEvaluator` already refuse. Every entry also
-/// carries the one publication instant on both of its instants, because the catalog was
-/// published as a whole rather than an entry at a time.
+/// carries the catalog's own two instants, because the catalog was published as a whole and
+/// revised as a whole rather than an entry at a time.
 pub fn builtin_evaluator_summaries() -> BTreeMap<String, EvaluatorSummary> {
     let published = timestamp(
         SystemTime::UNIX_EPOCH + Duration::from_secs(BUILTIN_EVALUATOR_PUBLISHED_AT_EPOCH_SECONDS),
+    );
+    let revised = timestamp(
+        SystemTime::UNIX_EPOCH + Duration::from_secs(BUILTIN_EVALUATOR_UPDATED_AT_EPOCH_SECONDS),
     );
     BUILTIN_EVALUATORS
         .iter()
@@ -235,7 +243,7 @@ pub fn builtin_evaluator_summaries() -> BTreeMap<String, EvaluatorSummary> {
                 level: Some(builtin.level.to_string()),
                 status: EVALUATOR_STATUS_ACTIVE.to_string(),
                 created_at: published,
-                updated_at: published,
+                updated_at: revised,
                 locked_for_modification: Some(true),
                 // No customer managed key encrypts an evaluator the service owns: the member
                 // "is only present for evaluators encrypted with a customer managed key"

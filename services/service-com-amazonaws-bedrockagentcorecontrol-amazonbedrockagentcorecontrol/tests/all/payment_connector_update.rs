@@ -94,8 +94,10 @@ const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/PaymentManagerRole";
 const GHOST_PROVIDER_ARN: &str = "arn:aws:bedrock-agentcore:us-east-1:000000000000:\
      token-vault/default/paymentcredentialprovider/ghost";
 
-/// The sentence this service refuses a credential provider the account does not hold with.
-const PROVIDER_NOT_FOUND: &str = "PaymentCredentialProvider not found";
+/// The sentence this service refuses a `credentialProviderArn` that references no payment
+/// credential provider of the account's token vault with.
+const PROVIDER_ARN_UNRESOLVED: &str =
+    "credentialProviderArn does not reference an existing payment credential provider";
 
 /// The sentence a request that would leave a connector with no credential provider
 /// configuration is refused with.
@@ -741,9 +743,9 @@ async fn a_refused_update_changes_nothing() {
                 "credentialProviderConfigurations":
                     configuration(MEMBER_COINBASE_CDP, GHOST_PROVIDER_ARN)
             }),
-            404,
-            "ResourceNotFoundException",
-            PROVIDER_NOT_FOUND.to_string(),
+            400,
+            "ValidationException",
+            PROVIDER_ARN_UNRESOLVED.to_string(),
         ),
     ];
 

@@ -203,18 +203,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // acceptance.
         store.expire_deleted_policy_engines_and_policies(now);
 
-        // A policy is addressed only THROUGH the engine that evaluates it, so an
-        // engine id this account does not hold is reported in its own sentence
-        // before the policy is looked at — the same order `GetPolicy` resolves
-        // the pair in.
-        let engine = store
-            .policy_engines
-            .get_mut(&input.policy_engine_id)
-            .ok_or_else(|| {
-                DeletePolicyErrorModeled::ResourceNotFoundException(
-                    crate::state::policy_engine_not_found(&input.policy_engine_id),
-                )
-            })?;
+        // A DELETE is addressed TO the policy: it is `@idempotent`, and the
+        // resource it acts on is the one the `policyId` names, so the policy is
+        // what a refusal reports missing — named by the `policyId` the request
+        // carried — whether the engine in the path holds no such policy or holds
+        // nothing at all. Reporting the engine instead would answer a delete of a
+        // policy with a sentence about a different resource.
+        let Some(engine) = store.policy_engines.get_mut(&input.policy_engine_id) else {
+            return Err(
+                DeletePolicyErrorModeled::ResourceNotFoundException(crate::state::policy_not_found(
+                    &input.policy_id,
+                ))
+                .into(),
+            );
+        };
         let record = engine.policies.get_mut(&input.policy_id).ok_or_else(|| {
             DeletePolicyErrorModeled::ResourceNotFoundException(crate::state::policy_not_found(
                 &input.policy_id,

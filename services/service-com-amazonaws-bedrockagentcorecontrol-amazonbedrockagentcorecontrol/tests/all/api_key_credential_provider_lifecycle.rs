@@ -66,11 +66,11 @@ const MAX_PROVIDER_NAME_LEN: usize = 128;
 const MAX_API_KEY_LEN: usize = 65_536;
 const MANAGED_DOCUMENT_OVERHEAD: usize = 13;
 
-/// The name the secret holding a managed provider's key is created under, and the
-/// JSON key that secret's value carries the key under — the layout of a secret
-/// the SERVICE manages, which is why no response reports it. Spelled out here
-/// rather than read off the implementation, so a drift in either is a failing
-/// test.
+/// The name the secret holding a managed provider's key is created under, up to the
+/// discriminator this service mints per provider and appends to it, and the JSON key that
+/// secret's value carries the key under — the layout of a secret the SERVICE manages, which
+/// is why no response reports it. Spelled out here rather than read off the
+/// implementation, so a drift in either is a failing test.
 fn managed_secret_name(provider: &str) -> String {
     format!("bedrock-agentcore-identity!{VAULT}/apikey/{provider}")
 }
@@ -658,10 +658,11 @@ async fn a_repeated_name_is_refused_and_changes_nothing() {
         "case {case:?}: the refused create may not replace the stored key, got {held:?}"
     );
     let names = emulator.secret_names(case, REGION).await;
-    assert_eq!(
-        names,
-        vec![managed_secret_name(name)],
-        "case {case:?}: exactly one secret is held for one provider, got {names:?}"
+    let expected_prefix = format!("{}-", managed_secret_name(name));
+    assert!(
+        names.len() == 1 && names[0].starts_with(&expected_prefix),
+        "case {case:?}: exactly one secret is held for one provider, under \
+         {expected_prefix:?}, got {names:?}"
     );
 }
 

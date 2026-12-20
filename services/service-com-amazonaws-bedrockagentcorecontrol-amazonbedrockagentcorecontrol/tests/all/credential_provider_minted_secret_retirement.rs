@@ -587,7 +587,9 @@ async fn the_retirement_reaches_only_the_provider_the_delete_names() {
     );
 
     // The name is free again, and the provider created under it reports a key of its own
-    // that reads back — the retirement ends the credential, not the name.
+    // that reads back — the retirement ends the credential, not the name. The service mints
+    // one secret per PROVIDER, so the new provider's key lives in a secret of its own rather
+    // than in the one the retired provider's delete scheduled for deletion.
     let recreated = create_api_key_provider(&emulator, "retired-key", "sk-recreated-0003").await;
     assert_eq!(
         recreated.status, 201,
@@ -595,10 +597,10 @@ async fn the_retirement_reaches_only_the_provider_the_delete_names() {
         recreated.status, recreated.body
     );
     let recreated_secret = recreated.at("the re-created provider", API_KEY_SECRET_POINTER);
-    assert_eq!(
+    assert_ne!(
         recreated_secret, retired_secret,
-        "the re-created provider's key lives in the secret named for the provider, expected \
-         {retired_secret:?}, got {recreated_secret:?}"
+        "the re-created provider's key lives in a secret of its own, not in the retired \
+         provider's {retired_secret:?}"
     );
     let value = emulator.get_secret_value(&recreated_secret).await;
     assert_eq!(

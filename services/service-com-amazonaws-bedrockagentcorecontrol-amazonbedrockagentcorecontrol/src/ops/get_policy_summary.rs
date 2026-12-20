@@ -184,21 +184,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rather than reporting a policy that no longer exists.
         store.expire_deleted_policy_engines_and_policies(now);
 
-        // A policy is addressed by its OWN id THROUGH the engine that evaluates it,
-        // so an id that policy engine holds no policy under is the modelled 404 for
-        // the POLICY, named by the `policyId` the request asked for — including when
-        // the policy exists in ANOTHER engine, and when the path's engine id names
-        // no engine either, where reporting the engine instead would point the
-        // caller at the wrong resource. The same lookup `GetPolicy` resolves.
-        let record = store
+        // A policy is READ THROUGH the engine that evaluates it, so this read
+        // resolves the pair in the order `GetPolicy` resolves it: an engine id
+        // this account holds nothing under is reported as the missing POLICY
+        // ENGINE before the policy inside it is looked at, and only once the
+        // engine resolves is an id it holds no policy under the modelled 404 for
+        // the POLICY, named by the `policyId` the request asked for — including
+        // when the policy exists in ANOTHER engine.
+        let engine = store
             .policy_engines
             .get(&input.policy_engine_id)
-            .and_then(|engine| engine.policies.get(&input.policy_id))
             .ok_or_else(|| {
                 GetPolicySummaryErrorModeled::ResourceNotFoundException(
-                    crate::state::policy_not_found(&input.policy_id),
+                    crate::state::policy_engine_not_found(&input.policy_engine_id),
                 )
             })?;
+        let record = engine.policies.get(&input.policy_id).ok_or_else(|| {
+            GetPolicySummaryErrorModeled::ResourceNotFoundException(crate::state::policy_not_found(
+                &input.policy_id,
+            ))
+        })?;
 
         Ok(record.summary_output(now))
     }

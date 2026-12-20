@@ -186,8 +186,12 @@ pub fn builtin_evaluator_modification_refused(modification: &str) -> ValidationE
 
 /// The modifications [`builtin_evaluator_modification_refused`] names: what `UpdateEvaluator`
 /// asks of the evaluator it addresses, and what `DeleteEvaluator` asks of it.
+///
+/// Each is the bare verb the asking operation's own name carries — `UpdateEvaluator` asks
+/// for an `update` and `DeleteEvaluator` for a `delete` — which is how the recorded refusal
+/// of each names the modification it refuses.
 pub const EVALUATOR_MODIFICATION_UPDATE: &str = "update";
-pub const EVALUATOR_MODIFICATION_DELETION: &str = "deletion";
+pub const EVALUATOR_MODIFICATION_DELETION: &str = "delete";
 
 /// The member of a code-based configuration a refusal over the function it names points at,
 /// both in the `fieldList` entry the refusal carries and in the sentence that names it:

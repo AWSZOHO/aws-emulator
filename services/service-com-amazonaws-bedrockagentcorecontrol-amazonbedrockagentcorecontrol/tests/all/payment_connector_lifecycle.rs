@@ -756,9 +756,10 @@ async fn a_create_that_cannot_name_a_credential_provider_is_refused() {
                 "credentialProviderConfigurations":
                     configuration(MEMBER_COINBASE_CDP, &absent_provider_arn),
             }),
-            404,
-            "ResourceNotFoundException",
-            "PaymentCredentialProvider not found".to_string(),
+            400,
+            "ValidationException",
+            "credentialProviderArn does not reference an existing payment credential provider"
+                .to_string(),
         ),
         (
             "a connector on a payment manager this account does not hold",
@@ -815,6 +816,162 @@ async fn a_create_that_cannot_name_a_credential_provider_is_refused() {
         read.status, 200,
         "the connector the refusals did not stop reads back, got {} ({})",
         read.status, read.body
+    );
+}
+
+/// RULE: the `credentialProviderArn` a configuration carries is a VALUE of the request, so
+/// one that references no payment credential provider of this account's token vault is
+/// refused as that member — the modelled `ValidationException` (HTTP 400) carrying the
+/// sentence that names it — and it is refused BEFORE the payment manager the path addresses
+/// is resolved, because what is wrong is what the caller sent rather than the resource it
+/// was sent to.
+///
+/// The rows differ along what the rule generalises over: which part of the ARN makes it
+/// resolve nothing (the provider's name, the token vault, the account, the Region and the
+/// partition), the connector `type` the configuration is carried for, and whether the
+/// manager the path names is one this account holds at all. The control row then shows the
+/// order exactly: the same absent manager, with a configuration naming a provider that DOES
+/// exist, is the manager's own modelled 404.
+#[tokio::test]
+async fn an_unresolvable_credential_provider_arn_is_refused_before_the_path_is_resolved() {
+    let emulator = Emulator::new();
+    let manager_id = emulator.create_manager("arnOrder").await;
+    let coinbase_arn = emulator
+        .create_credential_provider("order-coinbase", TYPE_COINBASE_CDP)
+        .await;
+    let privy_arn = emulator
+        .create_credential_provider("order-privy", TYPE_STRIPE_PRIVY)
+        .await;
+
+    /// A `PaymentManagerId` inside the modelled pattern
+    /// `^([0-9a-z][-]?){1,100}-[0-9a-z]{10}$` that this account holds no manager under.
+    const ABSENT_MANAGER: &str = "absentmanager-cccccccccc";
+
+    /// How this service words a `credentialProviderArn` that references no payment
+    /// credential provider of the account's token vault. Entirely fixed text: the ARN is
+    /// the caller's own value, so nothing of it is echoed back.
+    const ARN_UNRESOLVED: &str =
+        "credentialProviderArn does not reference an existing payment credential provider";
+
+    // Every ARN below is one `PaymentCredentialProviderArn`'s own form admits and that no
+    // provider of this account reports, each differing from a resolvable one in a different
+    // part of the ARN.
+    let unresolvable: [(&str, String); 5] = [
+        (
+            "a provider name nothing was created under",
+            format!(
+                "arn:aws:bedrock-agentcore:{REGION}:{ACCOUNT}:token-vault/default/\
+                 paymentcredentialprovider/never-created"
+            ),
+        ),
+        (
+            "the held provider's name under another token vault",
+            coinbase_arn.replace("token-vault/default", "token-vault/other-vault"),
+        ),
+        (
+            "the held provider's name under another account",
+            coinbase_arn.replace(ACCOUNT, "210987654321"),
+        ),
+        (
+            "the held provider's name in another Region",
+            coinbase_arn.replace(REGION, "eu-west-3"),
+        ),
+        (
+            "the held provider's name in another partition",
+            coinbase_arn.replace("arn:aws:", "arn:aws-us-gov:"),
+        ),
+    ];
+
+    for (case, arn) in &unresolvable {
+        for (connector_type, member) in [
+            (TYPE_COINBASE_CDP, MEMBER_COINBASE_CDP),
+            (TYPE_STRIPE_PRIVY, MEMBER_STRIPE_PRIVY),
+        ] {
+            for (addressed, manager) in [
+                ("a manager this account holds", manager_id.clone()),
+                ("a manager it does not", ABSENT_MANAGER.to_string()),
+            ] {
+                let row = format!("{case:?}/{connector_type}/{addressed}");
+                let refused = emulator
+                    .create_connector(
+                        &manager,
+                        &json!({
+                            "name": "unresolvableProvider",
+                            "type": connector_type,
+                            "credentialProviderConfigurations": configuration(member, arn),
+                        }),
+                    )
+                    .await;
+                assert_eq!(
+                    (
+                        refused.status,
+                        error_code(&refused.body),
+                        text(&refused.body, "message")
+                    ),
+                    (
+                        400,
+                        "ValidationException".to_string(),
+                        ARN_UNRESOLVED.to_string()
+                    ),
+                    "case {row}: expected HTTP 400 ValidationException {ARN_UNRESOLVED:?}, got \
+                     {} ({})",
+                    refused.status,
+                    refused.body
+                );
+            }
+        }
+    }
+
+    // The order, exactly: with a provider this account DOES hold, the same absent manager
+    // is reported as the missing manager it is.
+    for (connector_type, member, arn) in [
+        (TYPE_COINBASE_CDP, MEMBER_COINBASE_CDP, &coinbase_arn),
+        (TYPE_STRIPE_PRIVY, MEMBER_STRIPE_PRIVY, &privy_arn),
+    ] {
+        let refused = emulator
+            .create_connector(
+                ABSENT_MANAGER,
+                &json!({
+                    "name": "resolvableProvider",
+                    "type": connector_type,
+                    "credentialProviderConfigurations": configuration(member, arn),
+                }),
+            )
+            .await;
+        assert_eq!(
+            (
+                refused.status,
+                error_code(&refused.body),
+                text(&refused.body, "message")
+            ),
+            (
+                404,
+                "ResourceNotFoundException".to_string(),
+                format!("Payment manager not found: managerId={ABSENT_MANAGER}")
+            ),
+            "case {connector_type}: a resolvable provider leaves the manager as what does not \
+             resolve, got {} ({})",
+            refused.status,
+            refused.body
+        );
+    }
+
+    // Nothing was written by any of them: the manager still takes a well-formed create.
+    let created = emulator
+        .create_connector(
+            &manager_id,
+            &json!({
+                "name": "afterArnRefusals",
+                "type": TYPE_COINBASE_CDP,
+                "credentialProviderConfigurations":
+                    configuration(MEMBER_COINBASE_CDP, &coinbase_arn),
+            }),
+        )
+        .await;
+    assert_eq!(
+        created.status, 202,
+        "a well-formed create after the refusals is served, got {} ({})",
+        created.status, created.body
     );
 }
 

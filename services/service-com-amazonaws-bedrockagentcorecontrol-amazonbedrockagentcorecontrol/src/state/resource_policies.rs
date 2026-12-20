@@ -98,7 +98,7 @@ pub const AGENTCORE_RESOURCE_TYPES: &[&str] = &[
     ARN_TYPE_POLICY_ENGINE,
     "consent-portal",
     "token-vault",
-    "workload-identity-directory",
+    WORKLOAD_IDENTITY_DIRECTORY_ARN_RESOURCE,
 ];
 
 /// The `resourceArn` member, as a refusal of the value it carried names it.

@@ -3722,6 +3722,23 @@ fn suffix_of_length(name: &str, counter: u64, at: SystemTime, len: usize) -> Str
         .collect()
 }
 
+/// `len` characters of `[0-9a-f]` from the same derivation [`suffix_of_length`]
+/// uses, for a value whose published form is written in lower-case hex rather
+/// than in this service's alphanumeric id alphabet.
+fn hex_suffix_of_length(name: &str, counter: u64, at: SystemTime, len: usize) -> String {
+    use sha2::{Digest, Sha256};
+
+    let nanos = at
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let mut hasher = Sha256::new();
+    hasher.update(name.as_bytes());
+    hasher.update(counter.to_be_bytes());
+    hasher.update(nanos.to_be_bytes());
+    ::hex::encode(hasher.finalize()).chars().take(len).collect()
+}
+
 /// A UUID-shaped identifier for an id whose pattern is the hyphenated UUID form
 /// rather than this service's `name-suffix` ids.
 ///
@@ -3872,13 +3889,25 @@ pub fn runtime_endpoint_arn(region: &str, agent_runtime_id: &str, endpoint_name:
     )
 }
 
+/// The ARN resource type a workload identity is published under — the DIRECTORY
+/// that holds it — and the nested type the identity itself is published as:
+/// `WorkloadIdentityArnType` renders
+/// `…:workload-identity-directory/{directory}/workload-identity/{name}`, so the
+/// type the ARN leads with is the directory's and the identity is the
+/// sub-resource nested under it.
+pub const WORKLOAD_IDENTITY_DIRECTORY_ARN_RESOURCE: &str = "workload-identity-directory";
+pub const WORKLOAD_IDENTITY_ARN_RESOURCE: &str = "workload-identity";
+
 /// The workload identity minted alongside a runtime, in the token vault's
 /// `default` directory.
 pub fn workload_identity_arn(region: &str, resource_id: &str) -> String {
     ::engine::emulator_arn(
         ARN_SERVICE,
         region,
-        &format!("workload-identity-directory/default/workload-identity/{resource_id}"),
+        &format!(
+            "{WORKLOAD_IDENTITY_DIRECTORY_ARN_RESOURCE}/{DEFAULT_TOKEN_VAULT_ID}/\
+             {WORKLOAD_IDENTITY_ARN_RESOURCE}/{resource_id}"
+        ),
     )
 }
 

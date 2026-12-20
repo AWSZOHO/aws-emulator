@@ -202,14 +202,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // This operation "Updates an existing API key credential provider", and
         // the store is keyed by the `name` every credential-provider route
         // addresses a provider by, so a name naming no stored provider is the
-        // modelled 404 rather than a provider minted by an update. The guard is
-        // dropped before the await below.
-        {
+        // modelled 404 rather than a provider minted by an update. The
+        // discriminator the provider's own managed secret is named with is read
+        // off its record here: a new key goes into the secret this provider
+        // already reports rather than into a second one. The guard is dropped
+        // before the await below.
+        let discriminator = {
             let store = state.lock();
-            if !store.api_key_credential_providers.contains_key(&input.name) {
+            let Some(record) = store.api_key_credential_providers.get(&input.name) else {
                 return Err(provider_not_found().into());
-            }
-        }
+            };
+            record.secret_discriminator.clone()
+        };
 
         // The secret the updated provider reports is a secret this emulator's
         // OWN Secrets Manager really holds: the one this update puts the
@@ -218,7 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation's own answer, so the provider is left untouched — and no
         // success reported — when there is no secret to name.
         let secret = requested
-            .resolve(&*self.engine, ctx, &region, vault, &input.name)
+            .resolve(&*self.engine, ctx, &region, vault, &input.name, &discriminator)
             .await
             .map_err(|problem| secret_problem(problem, &input.name))?;
 

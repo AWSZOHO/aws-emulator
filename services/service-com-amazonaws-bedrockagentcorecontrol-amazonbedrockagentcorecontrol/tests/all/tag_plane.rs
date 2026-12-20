@@ -709,14 +709,9 @@ async fn a_resource_type_this_plane_does_not_tag_is_refused_as_a_validation_erro
     let account = ::engine::emulator_account_id();
     let vault = "default";
     // (case, the ARN addressed). Source: each family's own `*Arn` pattern as this crate's
-    // `crate::state` builders render it — the credential providers and the workload
-    // identity are nested under the token vault and the workload identity directory, so
-    // the type their ARN carries is the parent's.
+    // `crate::state` builders render it — the credential providers are nested under the
+    // token vault, so the type their ARN carries is the vault's.
     let out_of_scope: Vec<(&str, String)> = vec![
-        (
-            "a workload identity ARN",
-            state::workload_identity_arn(REGION, "probe-identity"),
-        ),
         (
             "an API key credential provider ARN",
             state::api_key_credential_provider_arn(REGION, vault, "probe-provider"),
@@ -762,7 +757,8 @@ async fn a_resource_type_this_plane_does_not_tag_is_refused_as_a_validation_erro
             format!("arn:aws:bedrock-agentcore:{REGION}:{account}:token-vault/{vault}"),
         ),
         (
-            // The identity directory itself, for the same reason.
+            // The identity DIRECTORY itself: nothing of this service creates one, so it
+            // carries no tag set, even though the identities nested under it do.
             "a workload identity directory ARN",
             format!(
                 "arn:aws:bedrock-agentcore:{REGION}:{account}:workload-identity-directory/{vault}"

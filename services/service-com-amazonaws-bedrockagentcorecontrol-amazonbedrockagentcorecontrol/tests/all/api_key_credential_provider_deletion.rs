@@ -41,9 +41,6 @@ use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol 
 /// The Region the rows are signed for.
 const REGION: &str = "us-east-1";
 
-/// The token vault a request naming none addresses, which a managed secret's name carries.
-const VAULT: &str = "default";
-
 /// The longest name `CredentialProviderName` admits: length 1..128, pattern
 /// `^[a-zA-Z0-9\-_]+$` (`smithy_query(query="shape",shape="CredentialProviderName")`).
 const MAX_PROVIDER_NAME_LEN: usize = 128;
@@ -70,12 +67,6 @@ fn generated_provider_name(rng: &mut StdRng) -> String {
             char::from(PROVIDER_NAME_ALPHABET[index])
         })
         .collect()
-}
-
-/// The name the secret holding a managed provider's key is created under. Spelled out here
-/// rather than read off the implementation, so a drift in either is a failing test.
-fn managed_secret_name(provider: &str) -> String {
-    format!("bedrock-agentcore-identity!{VAULT}/apikey/{provider}")
 }
 
 /// The emulator the rows run against: the control plane, and Secrets Manager beside it on
@@ -451,7 +442,12 @@ async fn deleting_a_provider_leaves_the_other_providers_and_the_callers_own_secr
         "setup: the managed provider must be created, got {} ({})",
         managed.status, managed.body
     );
-    let managed_secret = managed_secret_name("managed-key");
+    let managed_secret = managed
+        .body
+        .pointer("/apiKeySecretArn/secretArn")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("setup: the managed create reports its secret ARN, got {}", managed.body))
+        .to_string();
     let before = emulator.get_secret_value(&managed_secret).await;
     assert_eq!(
         before.status, 200,
@@ -521,7 +517,21 @@ async fn deleting_a_provider_leaves_the_other_providers_and_the_callers_own_secr
         "the retired name takes a new provider, got {} ({})",
         recreated.status, recreated.body
     );
-    let value = emulator.get_secret_value(&managed_secret).await;
+    // The re-created provider's key lives in the secret ITS own create minted, which the
+    // response names: the service mints one secret per provider, so the retired provider's
+    // secret is not what the new one reports.
+    let recreated_secret = recreated
+        .body
+        .pointer("/apiKeySecretArn/secretArn")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            panic!(
+                "the re-created provider reports its secret ARN, got {}",
+                recreated.body
+            )
+        })
+        .to_string();
+    let value = emulator.get_secret_value(&recreated_secret).await;
     assert_eq!(
         value.status, 200,
         "the new provider's key is readable from the secret the service manages, got {} ({})",
@@ -605,7 +615,13 @@ async fn a_provider_delete_that_resolves_nothing_succeeds_and_deletes_nothing() 
         intact.status, intact.body
     );
     let secret = emulator
-        .get_secret_value(&managed_secret_name("bystander-key"))
+        .get_secret_value(
+            intact
+                .body
+                .pointer("/apiKeySecretArn/secretArn")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )
         .await;
     assert_eq!(
         secret.status, 200,
@@ -695,7 +711,15 @@ async fn deleting_any_name_the_model_admits_is_idempotent() {
         "seed {seed}: no generated delete reached the bystander provider, got {} ({})",
         intact.status, intact.body
     );
-    let secret = emulator.get_secret_value(&managed_secret_name(BYSTANDER)).await;
+    let secret = emulator
+        .get_secret_value(
+            intact
+                .body
+                .pointer("/apiKeySecretArn/secretArn")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )
+        .await;
     assert_eq!(
         secret.status, 200,
         "seed {seed}: the secret behind the bystander provider is left alone, got {} ({})",

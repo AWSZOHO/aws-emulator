@@ -218,6 +218,55 @@ pub fn managed_secret_name(path: &str) -> String {
 /// The segment of a managed secret's name that says what is in it.
 const MANAGED_SECRET_KIND: &str = "apikey";
 
+/// How many characters the DISCRIMINATOR that ends a managed API key secret's name
+/// carries.
+///
+/// The name of the secret this service mints for a provider ends in a discriminator of
+/// its own, after the provider's name: the recorded service creates the secret at
+/// `<namespace>!<vault>/apikey/<name>-<discriminator>`, which Secrets Manager then appends
+/// its own six random characters to. So the name carries TWO values after the provider's
+/// own: one this service mints per provider, and one the secret's owner mints per secret.
+/// What is fixed is that the discriminator is there, is this width, and comes between the
+/// provider's name and Secrets Manager's suffix; the characters themselves are a per-run
+/// value, which is why nothing reads them back.
+const MANAGED_SECRET_DISCRIMINATOR_LEN: usize = 8;
+
+/// A discriminator for the managed secret of ONE credential provider: 8 characters of
+/// `[0-9a-f]`, derived from the provider's path, the store's mint counter and the instant
+/// the provider was created, so two providers created under the same name in the same
+/// instant still get distinct secret names.
+///
+/// Derived through the crate's own hashed-suffix derivation rather than drawn from a
+/// random source, for the reason every minted identifier of this service is: a value a
+/// response carries has to be reproducible from what was stored. It names a SECRET's path,
+/// never a credential — the key itself is in Secrets Manager.
+fn managed_secret_discriminator(path: &str, counter: u64, at: SystemTime) -> String {
+    super::hex_suffix_of_length(path, counter, at, MANAGED_SECRET_DISCRIMINATOR_LEN)
+}
+
+impl super::ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
+    /// Mint the discriminator the managed secret of the provider `provider_name` in the
+    /// vault `token_vault_id` is named with ([`managed_secret_discriminator`]).
+    ///
+    /// Minted ONCE per provider, by the create that mints the provider, and kept on its
+    /// record: every later write of that provider's key goes into the secret of the same
+    /// name, so an update replaces the key the provider reports rather than leaving a
+    /// second secret behind it.
+    pub fn mint_managed_secret_discriminator(
+        &mut self,
+        token_vault_id: &str,
+        provider_name: &str,
+        at: SystemTime,
+    ) -> String {
+        self.mint_counter = self.mint_counter.wrapping_add(1);
+        managed_secret_discriminator(
+            &format!("{token_vault_id}/{MANAGED_SECRET_KIND}/{provider_name}"),
+            self.mint_counter,
+            at,
+        )
+    }
+}
+
 /// The JSON key the service's own managed secret holds the API key under: a
 /// secret's value is a JSON document, so the key sits in it under a name of its
 /// own. That name is the layout of a secret this SERVICE manages rather than a
@@ -233,18 +282,23 @@ pub fn managed_api_key_secret_value(api_key: &str) -> String {
 }
 
 /// The name the secret holding a `MANAGED` provider's API key is created under:
-/// the service's own prefix, the token vault the provider belongs to, and the
-/// provider's name, so the name is a function of the resource rather than of
-/// anything else the caller sent.
+/// the service's own prefix, the token vault the provider belongs to, the
+/// provider's name and the discriminator this service minted for that provider
+/// ([`MANAGED_SECRET_DISCRIMINATOR_LEN`]), so the name is a function of the
+/// resource rather than of anything else the caller sent.
 ///
 /// Every character of it is one Secrets Manager admits in a secret name (ASCII
 /// letters, numbers and `/_+=.@-!`, which `CreateSecret` refuses anything
 /// outside of), and a `CredentialProviderName` is `^[a-zA-Z0-9\-_]+$` of at most
 /// 128 characters (`smithy_query shape=CredentialProviderName`), so the whole
 /// name stays well inside that operation's 1..512 length.
-pub fn managed_api_key_secret_name(token_vault_id: &str, provider_name: &str) -> String {
+pub fn managed_api_key_secret_name(
+    token_vault_id: &str,
+    provider_name: &str,
+    discriminator: &str,
+) -> String {
     managed_secret_name(&format!(
-        "{token_vault_id}/{MANAGED_SECRET_KIND}/{provider_name}"
+        "{token_vault_id}/{MANAGED_SECRET_KIND}/{provider_name}-{discriminator}"
     ))
 }
 
@@ -284,6 +338,11 @@ pub struct ApiKeyCredentialProviderRecord {
     pub credential_provider_arn: String,
     /// The secret the provider's API key lives in, as its owner reported it.
     pub secret: StoredApiKeySecret,
+    /// The discriminator the secret this service manages for THIS provider is
+    /// named with ([`managed_api_key_secret_name`]), minted once by the create
+    /// that minted the provider: an update puts the new key into the secret of
+    /// that same name rather than leaving a second secret behind the provider.
+    pub secret_discriminator: String,
     pub tags: BTreeMap<String, String>,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
@@ -462,6 +521,7 @@ impl RequestedApiKeySecret {
         region: &str,
         token_vault_id: &str,
         provider_name: &str,
+        discriminator: &str,
     ) -> Result<StoredApiKeySecret, ApiKeySecretProblem> {
         match self {
             Self::Managed(api_key) => Ok(StoredApiKeySecret {
@@ -471,6 +531,7 @@ impl RequestedApiKeySecret {
                     region,
                     token_vault_id,
                     provider_name,
+                    discriminator,
                     &api_key,
                 )
                 .await?,
@@ -553,6 +614,7 @@ pub async fn store_managed_api_key<Eng: ::std::marker::Send + ::std::marker::Syn
     region: &str,
     token_vault_id: &str,
     provider_name: &str,
+    discriminator: &str,
     api_key: &str,
 ) -> Result<String, ApiKeySecretProblem> {
     store_managed_secret(
@@ -560,7 +622,7 @@ pub async fn store_managed_api_key<Eng: ::std::marker::Send + ::std::marker::Syn
         ctx,
         region,
         token_vault_id,
-        &managed_api_key_secret_name(token_vault_id, provider_name),
+        &managed_api_key_secret_name(token_vault_id, provider_name, discriminator),
         &managed_api_key_secret_value(api_key),
     )
     .await
@@ -823,13 +885,13 @@ mod tests {
         let rows: [(&str, String, &str); 6] = [
             (
                 "an API key provider of the default vault",
-                managed_api_key_secret_name("default", "my-provider"),
-                "default/apikey/my-provider",
+                managed_api_key_secret_name("default", "my-provider", "0a1b2c3d"),
+                "default/apikey/my-provider-0a1b2c3d",
             ),
             (
                 "an API key provider of another vault",
-                managed_api_key_secret_name("vault_2", "Provider_9"),
-                "vault_2/apikey/Provider_9",
+                managed_api_key_secret_name("vault_2", "Provider_9", "deadbeef"),
+                "vault_2/apikey/Provider_9-deadbeef",
             ),
             (
                 "an OAuth2 provider",
@@ -889,6 +951,82 @@ mod tests {
                 name.chars().all(is_secret_arn_name_character),
                 "case {case:?}: every character must be one a secret ARN admits, got {name}"
             );
+        }
+    }
+
+    /// The secret this service manages for an API key provider is named with a
+    /// DISCRIMINATOR of its own after the provider's name: the provider's path, then a
+    /// hyphen, then 8 characters of `[0-9a-f]` — which is what Secrets Manager then
+    /// appends its own six to.
+    ///
+    /// The rows span what the minting generalises over: the token vault, the character
+    /// classes a `CredentialProviderName` admits, the mint counter and the instant. Two
+    /// mints of the SAME provider path differ, which is what keeps one provider's secret
+    /// apart from a later provider of the same name.
+    #[test]
+    fn a_managed_api_key_secret_is_named_with_a_per_provider_discriminator() {
+        let instant = SystemTime::UNIX_EPOCH + ::std::time::Duration::from_secs(1_700_000_000);
+        let rows: [(&str, &str, &str, u64, SystemTime); 4] = [
+            ("the default vault", "default", "my-provider", 1, instant),
+            ("another vault", "vault_2", "Provider_9", 2, instant),
+            (
+                "the same provider at another counter",
+                "default",
+                "my-provider",
+                2,
+                instant,
+            ),
+            (
+                "the same provider at another instant",
+                "default",
+                "my-provider",
+                1,
+                instant + ::std::time::Duration::from_secs(1),
+            ),
+        ];
+
+        let mut minted = Vec::new();
+        for (case, vault, provider, counter, at) in rows {
+            let discriminator = managed_secret_discriminator(
+                &format!("{vault}/{MANAGED_SECRET_KIND}/{provider}"),
+                counter,
+                at,
+            );
+            assert_eq!(
+                discriminator.len(),
+                MANAGED_SECRET_DISCRIMINATOR_LEN,
+                "case {case:?}: expected {MANAGED_SECRET_DISCRIMINATOR_LEN} characters, got \
+                 {discriminator:?}"
+            );
+            assert!(
+                discriminator.chars().all(|character| character.is_ascii_digit()
+                    || ('a'..='f').contains(&character)),
+                "case {case:?}: expected lower-case hex, got {discriminator:?}"
+            );
+            let name = managed_api_key_secret_name(vault, provider, &discriminator);
+            let expected = format!(
+                "{MANAGED_SECRET_PREFIX}{MANAGED_SECRET_NAMESPACE_SEPARATOR}{vault}/\
+                 {MANAGED_SECRET_KIND}/{provider}-{discriminator}"
+            );
+            assert_eq!(
+                name, expected,
+                "case {case:?}: expected {expected}, got {name}"
+            );
+            assert!(
+                name.chars().all(is_secret_arn_name_character),
+                "case {case:?}: every character must be one a secret ARN admits, got {name}"
+            );
+            minted.push((case, discriminator));
+        }
+
+        for (index, (case, discriminator)) in minted.iter().enumerate() {
+            for (other_case, other) in minted.iter().skip(index + 1) {
+                assert_ne!(
+                    discriminator, other,
+                    "case {case:?} against {other_case:?}: two mints must not collide, got \
+                     {discriminator:?}"
+                );
+            }
         }
     }
 }

@@ -35,6 +35,12 @@ const VAULT: &str = "default";
 /// service carries, which are the service's own per-secret value.
 const ARN_SUFFIX_LENGTH: usize = 6;
 
+/// How many characters the discriminator this SERVICE mints for one provider's
+/// managed secret carries, after the `-` that ends the provider's own name: a
+/// per-provider value, so what the rule fixes is its width and its place in the
+/// name and not the characters themselves.
+const DISCRIMINATOR_LENGTH: usize = 8;
+
 /// One request through the control plane, signed for `region`.
 async fn call(
     router: &MultiServiceRouter,
@@ -116,19 +122,20 @@ async fn a_managed_provider_reports_the_arn_of_the_secret_created_for_it() {
             .unwrap_or_else(|| panic!("case {case:?}: expected a secretArn, got {created}"))
             .to_string();
         // The name the service gives the secret: its own namespace, the separator a
-        // service-managed secret's name carries, and the path of the provider.
-        let expected_name = format!("bedrock-agentcore-identity!{VAULT}/apikey/{name}");
+        // service-managed secret's name carries, the path of the provider, and the
+        // discriminator this service mints for that provider.
+        let expected_name_prefix = format!("bedrock-agentcore-identity!{VAULT}/apikey/{name}-");
         let expected_prefix =
-            format!("arn:aws:secretsmanager:{region}:{ACCOUNT}:secret:{expected_name}-");
+            format!("arn:aws:secretsmanager:{region}:{ACCOUNT}:secret:{expected_name_prefix}");
         assert!(
             secret_arn.starts_with(&expected_prefix),
             "case {case:?}: expected an ARN under {expected_prefix:?}, got {secret_arn:?}"
         );
         assert_eq!(
             secret_arn.len() - expected_prefix.len(),
-            ARN_SUFFIX_LENGTH,
-            "case {case:?}: expected the secret's own six characters after its name, got \
-             {secret_arn:?}"
+            DISCRIMINATOR_LENGTH + 1 + ARN_SUFFIX_LENGTH,
+            "case {case:?}: expected the provider's discriminator and then the secret's own \
+             six characters after its name, got {secret_arn:?}"
         );
         let arn_tail = secret_arn
             .rsplit_once(":secret:")
@@ -139,6 +146,11 @@ async fn a_managed_provider_reports_the_arn_of_the_secret_created_for_it() {
             "case {case:?}: every character after `secret:` must be one the ARN pattern \
              admits, got {arn_tail:?}"
         );
+        // The secret's NAME is that tail without Secrets Manager's own six characters.
+        let expected_name = arn_tail
+            .get(..arn_tail.len() - (ARN_SUFFIX_LENGTH + 1))
+            .unwrap_or_default()
+            .to_string();
 
         // The secret really is there, at the ARN the provider reports: the read is
         // Secrets Manager's own, so the provider names a secret that service holds.

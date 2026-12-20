@@ -32,7 +32,7 @@ use super::*;
 use super::consent_portals::escaped;
 use crate::ops::types::{
     CreatePaymentConnectorOutput, CredentialsProviderConfiguration, GetPaymentConnectorOutput,
-    UpdatePaymentConnectorOutput,
+    UpdatePaymentConnectorOutput, ValidationException,
 };
 
 /// `PaymentConnectorStatus` members this service drives. The enum's full value
@@ -269,6 +269,34 @@ pub fn holds_payment_credential_provider(
         .values()
         .any(|provider| provider.credential_provider_arn == credential_provider_arn)
 }
+
+/// The modelled validation error for a `credentialProviderArn` a configuration of
+/// the request carries that references no payment credential provider of this
+/// account's token vault.
+///
+/// It is the REQUEST member that is wrong, not a resource the request addresses:
+/// the ARN is a value the caller supplied inside
+/// `credentialProviderConfigurations`, so the remedy is to send the ARN of a
+/// provider that exists rather than to go looking for a resource that is gone.
+/// Hence the modelled `ValidationException` (HTTP 400) and not the 404 a path the
+/// service cannot resolve earns, with `reason` saying a field failed validation.
+///
+/// The sentence is entirely fixed and names the member it is about, in the form
+/// this plane states a member whose value it refuses in: nothing of the caller's
+/// own ARN is echoed back, so one answer covers every ARN that resolves nothing.
+/// Shared by the create and the update, which judge the same member by the same
+/// rule, so neither can refuse it in a sentence the other does not.
+pub fn credential_provider_arn_unresolved() -> ValidationException {
+    ValidationException {
+        message: CREDENTIAL_PROVIDER_ARN_UNRESOLVED_MESSAGE.to_string(),
+        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: None,
+    }
+}
+
+/// How [`credential_provider_arn_unresolved`] words it.
+pub const CREDENTIAL_PROVIDER_ARN_UNRESOLVED_MESSAGE: &str =
+    "credentialProviderArn does not reference an existing payment credential provider";
 
 /// One payment connector of a payment manager: the configuration
 /// `CreatePaymentConnector` persisted for it, and the status it reports.

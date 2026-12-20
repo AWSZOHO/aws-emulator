@@ -684,7 +684,7 @@ async fn a_built_in_evaluator_cannot_be_modified() {
             Some(json!({"description": "never applied"})),
             "update",
         ),
-        ("DeleteEvaluator", "DELETE", None, "deletion"),
+        ("DeleteEvaluator", "DELETE", None, "delete"),
     ];
 
     for (case, evaluator_id) in builtins {

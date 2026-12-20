@@ -373,11 +373,12 @@ async fn a_summary_read_projects_the_stored_policy_onto_the_summary_members() {
     }
 }
 
-/// A summary read resolves the policy only through the engine its path names: an identifier
-/// that engine holds no policy under is the modelled 404 for the POLICY, whether the policy
-/// lives in another engine of the same account, the path's engine does not exist, or no
-/// policy of that id was ever created — and a policy whose accepted deletion the clock has
-/// made due is gone from the summary too.
+/// A summary read resolves the policy only through the engine its path names, and resolves
+/// that engine FIRST: an engine this account does not hold is the modelled 404 for the POLICY
+/// ENGINE, and once the engine resolves, an identifier it holds no policy under is the
+/// modelled 404 for the POLICY — whether the policy lives in another engine of the same
+/// account or no policy of that id was ever created — and a policy whose accepted deletion
+/// the clock has made due is gone from the summary too.
 #[tokio::test]
 async fn a_summary_read_resolves_the_policy_only_through_the_engine_that_holds_it() {
     let router = router();
@@ -428,31 +429,36 @@ async fn a_summary_read_resolves_the_policy_only_through_the_engine_that_holds_i
     let absent_engine = "Absent_engine-abcdefghij";
     let absent_policy = "Absent_policy-abcdefghij";
 
-    // (case, the engine the path names, the policy the path names)
-    let rows: [(&str, &str, &str); 4] = [
+    // (case, the engine the path names, the policy the path names, the resource the refusal
+    // names — the engine when the engine is what does not resolve, else the policy)
+    let rows: [(&str, &str, &str, &str); 4] = [
         (
             "the policy read through another engine of the account",
             &other_engine,
+            &policy_id,
             &policy_id,
         ),
         (
             "an engine this account does not hold",
             absent_engine,
             &policy_id,
+            absent_engine,
         ),
         (
             "a policy identifier nothing was created under",
             &holding_engine,
+            absent_policy,
             absent_policy,
         ),
         (
             "neither the engine nor the policy exists",
             absent_engine,
             absent_policy,
+            absent_engine,
         ),
     ];
 
-    for (case, engine_id, named_policy) in rows {
+    for (case, engine_id, named_policy, named_resource) in rows {
         let refused = get_summary(&router, engine_id, named_policy).await;
         assert_eq!(
             refused.status, 404,
@@ -465,7 +471,11 @@ async fn a_summary_read_resolves_the_policy_only_through_the_engine_that_holds_i
             "case {case:?}: expected ResourceNotFoundException, got {code:?} ({})",
             refused.body
         );
-        let expected = format!("Policy with ID {named_policy} not found");
+        let expected = if named_resource == engine_id {
+            format!("Policy engine with ID {named_resource} not found")
+        } else {
+            format!("Policy with ID {named_resource} not found")
+        };
         assert_eq!(
             text(&refused.body, "message"),
             expected,

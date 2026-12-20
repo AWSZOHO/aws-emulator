@@ -482,15 +482,16 @@ async fn policy_engine(router: &MultiServiceRouter, name: &str) -> String {
     created.text("policyEngineId")
 }
 
-/// A read of a policy this account does not hold is the modelled 404 naming the POLICY the
-/// request asked for, not the policy engine the path routed through.
+/// A read of a policy this account does not hold is the modelled 404 naming the resource
+/// that did not resolve: the POLICY the request asked for when the engine it is read through
+/// resolves, and that POLICY ENGINE when the path names no engine of the account.
 ///
-/// The rows differ along why the policy does not resolve — an engine that exists and does
-/// not hold it, an engine the account does not hold at all, and a policy held by ANOTHER
-/// engine of the account — and along the `policyId` spelling (`ResourceId` is 12..59 with
-/// `^[A-Za-z][A-Za-z0-9_]*-[a-z0-9_]{10}$`).
+/// The rows differ along why the read does not resolve — an engine that exists and does
+/// not hold the policy, an engine the account does not hold at all, and a policy held by
+/// ANOTHER engine of the account — and along the `policyId` spelling (`ResourceId` is 12..59
+/// with `^[A-Za-z][A-Za-z0-9_]*-[a-z0-9_]{10}$`).
 #[tokio::test]
-async fn a_policy_read_names_the_policy_it_asked_for() {
+async fn a_policy_read_names_the_resource_that_did_not_resolve() {
     let router = router();
     let held_engine = policy_engine(&router, "Holding_engine").await;
     let other_engine = policy_engine(&router, "Other_engine").await;
@@ -507,36 +508,50 @@ async fn a_policy_read_names_the_policy_it_asked_for() {
     );
     let held_policy = created.text("policyId");
 
-    // (case, the engine id the path carries, the policy id it asks for)
+    // (case, the engine id the path carries, the policy id it asks for, the sentence the
+    // refusal names the resource that did not resolve in)
     let rows = [
         (
             "an id the holding engine carries no policy under",
             held_engine.clone(),
             "Absent_policy-0123456789".to_string(),
+            format!("Policy with ID {} not found", "Absent_policy-0123456789"),
         ),
         (
             "an id of the shortest shape the pattern admits",
             held_engine.clone(),
             "A-0123456789".to_string(),
+            format!("Policy with ID {} not found", "A-0123456789"),
         ),
         (
             "an id of the longest shape the pattern admits",
             held_engine.clone(),
             format!("P{}-zz00zz00zz", "x".repeat(47)),
+            format!(
+                "Policy with ID {} not found",
+                format_args!("P{}-zz00zz00zz", "x".repeat(47))
+            ),
         ),
         (
+            // The engine is resolved before the policy inside it, so an engine the account
+            // does not hold is what this refusal names.
             "an engine the account does not hold either",
             "Missing_engine-abcdefghij".to_string(),
             "Absent_policy-0123456789".to_string(),
+            format!(
+                "Policy engine with ID {} not found",
+                "Missing_engine-abcdefghij"
+            ),
         ),
         (
             "a policy of another engine of the account",
             other_engine.clone(),
             held_policy.clone(),
+            format!("Policy with ID {held_policy} not found"),
         ),
     ];
 
-    for (case, engine_id, policy_id) in rows {
+    for (case, engine_id, policy_id, expected) in rows {
         let refused = send(
             &router,
             "GET",
@@ -550,12 +565,9 @@ async fn a_policy_read_names_the_policy_it_asked_for() {
                 refused.error_code(),
                 refused.text("message")
             ),
-            (
-                404,
-                "ResourceNotFoundException".to_string(),
-                format!("Policy with ID {policy_id} not found")
-            ),
-            "case {case:?}: expected the modelled 404 naming the policy asked for, got {} ({})",
+            (404, "ResourceNotFoundException".to_string(), expected),
+            "case {case:?}: expected the modelled 404 naming the resource that did not \
+             resolve, got {} ({})",
             refused.status,
             refused.body
         );

@@ -230,10 +230,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.expire_deleted_payment_managers(now);
         store.expire_deleted_payment_connectors(now);
 
-        // The resource the PATH addresses is resolved BEFORE this operation's own judgement
-        // of the body: a connector belongs TO a payment manager, this route carries that
-        // manager's id, and an id this account holds no manager under names nothing to
-        // create a connector on, whatever the body carries. This route addresses the
+        // A configuration names the credential provider the connector authenticates
+        // through, and that provider is a resource of this account's TOKEN VAULT, resolved
+        // before the payment manager the path addresses: an ARN that is not one a payment
+        // credential provider of this vault reports is a `credentialProviderArn` this
+        // service refuses, in the sentence that names that member, and the refusal is the
+        // modelled `ValidationException` (HTTP 400) because what is wrong is a value of the
+        // request rather than the resource it addresses. Nothing is written for it, so no
+        // connector reports credentials that are not there.
+        let credential_provider_configurations =
+            input.credential_provider_configurations.unwrap_or_default();
+        for configuration in &credential_provider_configurations {
+            let Some(arn) = crate::state::configured_credential_provider_arn(configuration) else {
+                // An `awsBilling` configuration names the account's own Marketplace
+                // service-linked role rather than a credential provider of the token
+                // vault, so there is no provider of this account to resolve.
+                continue;
+            };
+            if !crate::state::holds_payment_credential_provider(
+                &store.payment_credential_providers,
+                arn,
+            ) {
+                return Err(CreatePaymentConnectorErrorModeled::ValidationException(
+                    crate::state::credential_provider_arn_unresolved(),
+                )
+                .into());
+            }
+        }
+
+        // The resource the PATH addresses is resolved before this operation's own judgement
+        // of the body's FORM: a connector belongs TO a payment manager, this route carries
+        // that manager's id, and an id this account holds no manager under names nothing to
+        // create a connector on, whatever else the body carries. This route addresses the
         // manager's connector COLLECTION and carries no connector id, so the manager is
         // the resource reported missing, in the labelled form this surface names it by.
         if !store
@@ -260,8 +288,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and an `AwsBilling` connector, which authenticates through the account's own
         // Amazon Web Services Marketplace service-linked role — "For an AwsBilling
         // payment connector, omit this parameter or specify an empty list".
-        let credential_provider_configurations =
-            input.credential_provider_configurations.unwrap_or_default();
         let aws_billing = input.r#type == crate::state::PAYMENT_CONNECTOR_TYPE_AWS_BILLING;
         if !quick_create && !aws_billing && credential_provider_configurations.is_empty() {
             return Err(CreatePaymentConnectorErrorModeled::ValidationException(
@@ -299,9 +325,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A replayed request carrying the same `clientToken` answers with the connector
         // that token first created, rather than adding a second one: "If this token
         // matches a previous request, the service ignores the request, but doesn't
-        // return an error." Decided where it was before the path's manager was hoisted
-        // above it — after the body this service judges for itself — so a token replayed
-        // with a body this service refuses is still refused.
+        // return an error." Decided after the body this service refuses for itself, so a
+        // token replayed with a body this service refuses is still refused.
         if let Some(replayed) = store
             .payment_managers
             .get(&input.payment_manager_id)
@@ -357,30 +382,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
-        }
-
-        // The configuration names the credential provider the connector authenticates
-        // through, which is a resource of this account's token vault: an ARN that is not
-        // one a provider of this vault reports is a resource referenced by the operation
-        // that does not exist, stated in the sentence this service reports a missing
-        // payment credential provider in. Nothing is written for it, so no connector
-        // reports credentials that are not there.
-        for configuration in &credential_provider_configurations {
-            let Some(arn) = crate::state::configured_credential_provider_arn(configuration) else {
-                // An `awsBilling` configuration names the account's own Marketplace
-                // service-linked role rather than a credential provider of the token
-                // vault, so there is no provider of this account to resolve.
-                continue;
-            };
-            if !crate::state::holds_payment_credential_provider(
-                &store.payment_credential_providers,
-                arn,
-            ) {
-                return Err(CreatePaymentConnectorErrorModeled::ResourceNotFoundException(
-                    crate::state::payment_credential_provider_not_found(),
-                )
-                .into());
-            }
         }
 
         // The caller named the connector, and the service mints the
