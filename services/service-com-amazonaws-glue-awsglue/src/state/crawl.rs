@@ -439,6 +439,10 @@ pub enum DatasetStorage {
         /// The table the items sit in, as the store that owns it addresses that table: its
         /// Amazon Resource Name, which is the dataset's `StorageDescriptor$Location`.
         location: String,
+        /// The attribute that addresses an item in that table — its PARTITION key, as the
+        /// table's own key schema declares it — which the crawled table records under
+        /// [`HASH_KEY_PARAMETER`]. `None` when the store reported no such key.
+        hash_key: Option<String>,
     },
 }
 
@@ -447,7 +451,7 @@ impl DatasetStorage {
     /// under, or the resource that addresses the table the items sit in.
     pub fn location(&self) -> Option<String> {
         match self {
-            Self::TextObjects { location, .. } | Self::StoreItems { location } => {
+            Self::TextObjects { location, .. } | Self::StoreItems { location, .. } => {
                 Some(location.clone())
             }
         }
@@ -681,11 +685,17 @@ impl DiscoveredTable {
                     );
                 }
             }
-            DatasetStorage::StoreItems { .. } => {
+            DatasetStorage::StoreItems { hash_key, .. } => {
                 parameters.insert(
                     TYPE_OF_DATA_PARAMETER.to_string(),
                     TYPE_OF_DATA_TABLE.to_string(),
                 );
+                // The data stays in that table, so a reader of this definition has to go back
+                // to it: WHICH attribute addresses an item there is read off the table's own
+                // key schema, and recorded only where the store declared one.
+                if let Some(hash_key) = hash_key {
+                    parameters.insert(HASH_KEY_PARAMETER.to_string(), hash_key.clone());
+                }
             }
         }
         parameters

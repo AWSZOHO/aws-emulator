@@ -69,6 +69,22 @@ pub const SAMPLED_CRAWLED_ITEMS: usize = 50;
 /// keys its reader off.
 pub const CLASSIFICATION_DYNAMODB: &str = "dynamodb";
 
+/// The table property a crawl of another store's table records the PARTITION KEY attribute of
+/// that table under.
+///
+/// A crawled table describes data that stays where it was read from, so the properties a crawl
+/// records about it are what a reader needs to go back to it: the columns say what the items
+/// carry and the location says which table they sit in, and this says which of those attributes
+/// addresses an item — the attribute the table's own key schema marks as its HASH key
+/// (`KeySchemaElement$KeyType`). Without it a reader of the cataloged table cannot tell which
+/// column it has to drive a read of the source table with.
+pub const HASH_KEY_PARAMETER: &str = "hashKey";
+
+/// The `KeySchemaElement$KeyType` of the attribute an item's PARTITION is chosen by, which is
+/// the key the crawled table reports under [`HASH_KEY_PARAMETER`].
+const PARTITION_KEY_TYPE: ::aws_sdk_dynamodb::types::KeyType =
+    ::aws_sdk_dynamodb::types::KeyType::Hash;
+
 /// `Column$Type` of an attribute holding binary data (`AttributeValue$B`), which Hive spells
 /// this way.
 pub const BINARY_TYPE: &str = "binary";
@@ -228,6 +244,9 @@ pub(super) async fn walk_dynamodb_targets(
                 location: described
                     .arn
                     .unwrap_or_else(|| dynamodb_table_arn(region, table)),
+                // WHICH attribute addresses an item in it: the one the table's own key schema
+                // marks as its partition key.
+                hash_key: described.hash_key,
             },
         };
         // Two targets that resolve to the same table name describe one dataset, and the
@@ -245,6 +264,7 @@ type ScannedItem = ::std::collections::HashMap<String, AttributeValue>;
 
 /// What a crawl reads off one DynamoDB table's own DESCRIPTION: where the table is, and which
 /// of its attributes are key attributes.
+#[derive(Default)]
 struct DescribedTable {
     /// The resource that addresses the table, as the store itself reported it
     /// (`TableDescription$TableArn`), which is the dataset's location. `None` when the
@@ -253,6 +273,10 @@ struct DescribedTable {
     /// The table's KEY attributes, in the order its definition declares them — the partition
     /// key first and the sort key, where it has one, after it.
     key_attributes: Vec<String>,
+    /// The attribute the table's key schema marks as its PARTITION key
+    /// (`KeySchemaElement$KeyType` = `HASH`), which is what the crawled table records under
+    /// [`HASH_KEY_PARAMETER`]. `None` when the description declared no such element.
+    hash_key: Option<String>,
 }
 
 /// The table's own description: where it is and which attributes are its keys.
@@ -276,20 +300,25 @@ async fn describe_table(
                 ::aws_smithy_types::error::display::DisplayErrorContext(&error)
             )
         })?;
-    let description = described.table();
+    // A description the store did not carry describes no table at all: the dataset then has
+    // no location of its own and no key attribute, which is what the empty answer below says.
+    let Some(description) = described.table() else {
+        return Ok(DescribedTable::default());
+    };
+    // ONE walk of the key schema answers both of the things the crawl reads off it: the key
+    // attributes in declaration order, and which of them the schema marks as the partition
+    // key.
+    let key_schema = description.key_schema();
     Ok(DescribedTable {
-        arn: description
-            .and_then(|description| description.table_arn())
-            .map(str::to_string),
-        key_attributes: description
-            .map(|description| {
-                description
-                    .key_schema()
-                    .iter()
-                    .map(|element| element.attribute_name().to_string())
-                    .collect()
-            })
-            .unwrap_or_default(),
+        arn: description.table_arn().map(str::to_string),
+        key_attributes: key_schema
+            .iter()
+            .map(|element| element.attribute_name().to_string())
+            .collect(),
+        hash_key: key_schema
+            .iter()
+            .find(|element| element.key_type() == &PARTITION_KEY_TYPE)
+            .map(|element| element.attribute_name().to_string()),
     })
 }
 
