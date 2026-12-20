@@ -845,6 +845,7 @@ fn submitted_violations<Op: Operation>(
     // body for every operation of this service.
     let (refused, _lists) =
         ::service_common::validation::refusing_violations_with_mapped_echoes::<Op>(protocol, req);
+    // Only the WALK above is per operation; what is then done with what it found is one body.
     stated_violations(refused, req)
 }
 
