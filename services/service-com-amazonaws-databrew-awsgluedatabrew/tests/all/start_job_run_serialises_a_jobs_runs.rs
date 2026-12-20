@@ -14,10 +14,12 @@
 //! That is the refusal a client serialises its runs by: it starts, catches
 //! `ConflictException` and backs off, so the job records ONE run per start that was
 //! admitted. The run held in flight for the refusal is SEEDED in the very store the handlers
-//! serve from (`crate::databrew_harness::Emulator::given_run_in_flight`) rather than raced:
-//! a run STARTED over the wire has had its work performed by the time the start answers
-//! (`crate::job_run_state_on_first_read`), and the refusal a start made WHILE that work is
-//! being performed gets is `crate::start_job_run_admits_one_of_simultaneous_starts`'s.
+//! serve from (`crate::databrew_harness::Emulator::given_run_in_flight`) rather than raced,
+//! so the window outlasts the case however fast the host runs; the refusal a start made
+//! inside the window of a run STARTED over the wire gets is
+//! `crate::start_job_run_refused_inside_the_window_of_its_own_run`'s, and the one a start
+//! made while the first start is still being served gets is
+//! `crate::start_job_run_admits_one_of_simultaneous_starts`'s.
 //!
 //! The rows differ along what the rule generalises over: the kind of job
 //! (`CreateProfileJob` and `CreateRecipeJob`), the outcome the run's own work reaches

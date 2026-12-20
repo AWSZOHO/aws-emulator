@@ -713,12 +713,29 @@ pub const MAX_JOB_RUNS: usize = 10_000;
 
 /// How long into a run it is reported `RUNNING` rather than `STARTING`.
 ///
-/// A run is non-terminal for as long as its work is in flight ([`job_execution::perform`]),
-/// and this span is what splits that window into the two non-terminal states a run moves
-/// through on its way to its end (model: `JobRunState` carries `STARTING` and `RUNNING`); it
-/// is CHOSEN, as AWS publishes no duration for it. A run whose work finishes sooner than
-/// this reports the state that work reached: the run's end is its work's, never a span's.
+/// A run is non-terminal until its end falls due ([`RUN_COMPLETION_DUE_AFTER`]), and this
+/// span is what splits that window into the two non-terminal states a run moves through on
+/// its way to its end (model: `JobRunState` carries `STARTING` and `RUNNING`); it is CHOSEN,
+/// as AWS publishes no duration for it, and shorter than the window itself, so a run is
+/// reported in each of the two states it moves through.
 const RUN_RUNNING_DUE_AFTER: Duration = Duration::from_millis(300);
+
+/// How long after `StartJobRun` a started run's END falls due: the span a run of a job is
+/// IN FLIGHT for.
+///
+/// `StartJobRun` answers the id of a run that is still being performed (model:
+/// `StartJobRunResponse` carries the `RunId` and nothing of the run's outcome, and
+/// `JobRunState` carries the non-terminal `STARTING` and `RUNNING` a started run is reported
+/// in), so a run is in flight for a span rather than for the instant this emulator takes to
+/// compute what the run produces: the work is performed up front and the state it settled is
+/// held against the run ([`JobRunRecord::settled_work`]), but the run REPORTS it only once
+/// this span has passed. The span is CHOSEN, as AWS publishes no duration for a run, and
+/// deliberately non-zero: a client that starts a run and acts straight after still observes
+/// the run in flight and the refusal that window carries
+/// ([`JOB_ALREADY_RUNNING_MESSAGE`]). Nothing SLEEPS for it — the end is materialised by
+/// whoever next reads the run ([`JobRunRecord::advance_to`]), and it was owed at that
+/// instant whether or not anybody called.
+const RUN_COMPLETION_DUE_AFTER: Duration = Duration::from_secs(3);
 
 /// How long after `StopJobRun` a stopped run's `STOPPING -> STOPPED` transition falls
 /// due. CHOSEN, as AWS publishes no duration for it, and deliberately non-zero: a stop is
@@ -1215,9 +1232,10 @@ pub struct JobRunRecord {
     /// work finished ([`JobRunRecord::finish`]), and `None` for as long as the run has work
     /// in flight.
     ///
-    /// This is the state the run REPORTS from the instant that work answered, to every
-    /// caller alike ([`JobRunRecord::advance_to`]): WHICH terminal state a run reaches is its
-    /// work's to settle, and a run is in flight for exactly as long as its work is.
+    /// This is the state the run REPORTS once its end falls due, to every caller alike
+    /// ([`JobRunRecord::advance_to`]): WHICH terminal state a run reaches is its work's to
+    /// settle, and WHEN it reports it is the span a started run is in flight for
+    /// ([`RUN_COMPLETION_DUE_AFTER`]).
     pub settled_work: Option<SettledWork>,
 }
 
@@ -1350,9 +1368,9 @@ impl ComAmazonawsDatabrewAwsgluedatabrewState {
     /// not one a run stops moving out of ([`TERMINAL_RUN_STATES`]).
     ///
     /// A DataBrew job runs at most one run at a time, so this is what `StartJobRun` admits
-    /// a start by: a run is in flight for exactly as long as its own work is
-    /// ([`JobRunRecord::advance_to`]), so a start that arrives while a run of the job is
-    /// being performed is refused and one that arrives after it has answered is admitted. The
+    /// a start by: a run is in flight until its end falls due
+    /// ([`JobRunRecord::advance_to`]), so a start that arrives inside that window is refused
+    /// and one that arrives after it is admitted. The
     /// runs of one job are a contiguous
     /// range of the map, so the walk is bounded by that job's retained runs
     /// ([`MAX_RUNS_PER_JOB`]) rather than by the whole store.
@@ -2008,10 +2026,11 @@ impl JobRunRecord {
     /// `SUCCEEDED` run backed by the objects the run wrote.
     ///
     /// The outcome is held as [`JobRunRecord::settled_work`] and is the state the run
-    /// REPORTS from this instant on: the end of a run is owed from the moment its work
-    /// answered, to every caller alike, so it is materialised by whoever next reads the run
-    /// ([`JobRunRecord::advance_to`]) and here, against the run itself, for a run whose work
-    /// has answered already.
+    /// REPORTS once the span a started run is in flight for has passed
+    /// ([`RUN_COMPLETION_DUE_AFTER`]): the end of a run is owed at one instant to every
+    /// caller alike, so it is materialised by whoever next reads the run
+    /// ([`JobRunRecord::advance_to`]) and here, against the run itself, for a run whose end
+    /// is due already.
     ///
     /// `ExecutionTime` is the whole seconds the run consumed (model: "The amount of time,
     /// in seconds, during which the job run consumed resources"), measured from
@@ -2028,19 +2047,20 @@ impl JobRunRecord {
             outcome,
             finished_on: finished,
         });
-        // The run's end is due from this instant, so it is reported here rather than left
-        // for a reader to materialise.
+        // Reported here as well, so a run whose end is due already does not wait for a
+        // reader to materialise it.
         self.advance_to(finished);
     }
 
-    /// Report the state this run's own WORK settled, once that work has ANSWERED by `now`:
+    /// Report the state this run's own WORK settled, once that state is DUE by `now`:
     /// the terminal state the work reached, the instant the run completed, and the
     /// `ExecutionTime` that span consumed ([`JobRunRecord::complete`]).
     ///
-    /// A run's end is owed from the instant its work answered ([`JobRunRecord::finish`]) —
-    /// the same instant for every caller, so no operation sees a run in a state another
-    /// operation would report differently, and whoever reads the run next only materialises
-    /// what was already due.
+    /// A run's end is owed at the later of the instant its work answered
+    /// ([`JobRunRecord::finish`]) and the end of the span a started run is in flight for
+    /// ([`RUN_COMPLETION_DUE_AFTER`]) — the same instant for every caller, so no operation
+    /// sees a run in a state another operation would report differently, and whoever reads
+    /// the run next only materialises what was already due.
     ///
     /// WHICH state a performed run reaches is never a clock's: it is the one its work
     /// recorded — except that a run whose job gave it a `Timeout`
@@ -2059,14 +2079,21 @@ impl JobRunRecord {
         let Some(settled) = self.settled_work.clone() else {
             return;
         };
-        if now < settled.finished_on {
+        // The end of a run is owed at the LATER of the two: the instant its work answered,
+        // and the end of the span a started run is in flight for
+        // ([`RUN_COMPLETION_DUE_AFTER`]) — a run whose work this emulator computed in
+        // microseconds is still a run the service was performing.
+        let due = settled
+            .finished_on
+            .max(self.started_on + RUN_COMPLETION_DUE_AFTER);
+        if now < due {
             return;
         }
         let (outcome, completed_on) = match timeout_period(self.timeout) {
             Some(period) if run_cut_off_by_timeout(self.timeout) => {
                 (RunOutcome::timed_out(), self.started_on + period)
             }
-            _ => (settled.outcome, settled.finished_on),
+            _ => (settled.outcome, due),
         };
         self.complete(outcome, completed_on);
     }
@@ -2074,8 +2101,8 @@ impl JobRunRecord {
     /// Materialise onto this run everything it is already owed by `now`.
     ///
     /// A run still in flight is reported `RUNNING` rather than `STARTING` once that span
-    /// has passed ([`RUN_RUNNING_DUE_AFTER`]); a run whose work has ANSWERED reports the
-    /// state that work settled ([`JobRunRecord::settle_the_work_it_answered`]); and a run a
+    /// has passed ([`RUN_RUNNING_DUE_AFTER`]); a run whose end is DUE reports the
+    /// state its work settled ([`JobRunRecord::settle_the_work_it_answered`]); and a run a
     /// caller asked to stop reaches the terminal `STOPPED` ([`RUN_STOPPED_DUE_AFTER`]). Every
     /// one of them was owed at this instant whether or not anybody called, and WHICH state a
     /// performed run reaches is never this clock's.
@@ -2091,7 +2118,8 @@ impl JobRunRecord {
         if self.state == "STARTING" && now >= self.started_on + RUN_RUNNING_DUE_AFTER {
             self.state = "RUNNING".to_string();
         }
-        // The end of a run whose work has answered, owed from the instant it answered.
+        // The end of a run whose work has answered, owed once the run's own window has
+        // passed.
         self.settle_the_work_it_answered(now);
         if !run_state_is_terminal(&self.state)
             && self.stop_requested_on.is_none()

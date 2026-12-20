@@ -19,7 +19,8 @@ use serde_json::{json, Value};
 
 use crate::databrew_harness::{
     create_dataset, create_project, job_outputs, label, poll_until_terminal, s3_input,
-    seed_dataset_and_recipe, Emulator, ARN_PREFIX, CALLER_PRINCIPAL, ROLE_ARN,
+    seed_dataset_and_recipe, Emulator, ARN_PREFIX, CALLER_PRINCIPAL, IN_FLIGHT_RUN_STATES,
+    ROLE_ARN,
 };
 
 /// `Source` is the input definition the dataset carries, for every value the model
@@ -770,9 +771,10 @@ async fn the_stores_a_caller_can_grow_are_bounded() {
     );
 }
 
-/// A run reports the state its WORK reached, and reaches it as soon as that work finishes:
-/// `StartJobRun` admits the run and hands it to a task of its own, so the read a client
-/// takes straight after the start already reports the terminal `SUCCEEDED` with the
+/// A run reports the state its WORK reached, once the span the run is IN FLIGHT for has
+/// passed: `StartJobRun` admits the run and hands it to a task of its own, so the read a
+/// client takes straight after the start reports one of the non-terminal states a started
+/// run is in, and the poll that follows reports the terminal `SUCCEEDED` with the
 /// `CompletedOn`/`ExecutionTime` and the output that go with it. Once terminal it stays
 /// put, and `ListJobRuns` reports the same.
 ///
@@ -817,20 +819,20 @@ async fn a_job_run_reports_the_state_its_work_reached() {
         .text("RunId");
     let run_uri = format!("/jobs/demo-job/jobRun/{run_id}");
 
-    // The read a client takes straight after the start: it ASKS how this run ended, so it
-    // is told the state the run's own work settled, with the completion that goes with it.
+    // The read a client takes straight after the start: the run is still in flight, so it
+    // is told one of the non-terminal states a started run is reported in, and nothing has
+    // completed.
     let first_read = emulator.call("GET", &run_uri, None).await;
-    assert_eq!(
-        first_read.text("State"),
-        "SUCCEEDED",
-        "case \"one read straight after StartJobRun\": expected the state the run's work \
-         settled, got {:?}",
+    assert!(
+        IN_FLIGHT_RUN_STATES.contains(&first_read.text("State").as_str()),
+        "case \"one read straight after StartJobRun\": expected the run in one of \
+         {IN_FLIGHT_RUN_STATES:?}, got {:?}",
         first_read.body
     );
     assert!(
-        !first_read.is_absent("CompletedOn"),
-        "case \"one read straight after StartJobRun\": a run that has finished reports when \
-         it completed, got {:?}",
+        first_read.is_absent("CompletedOn"),
+        "case \"one read straight after StartJobRun\": a run still in flight has not \
+         completed, got {:?}",
         first_read.body
     );
 

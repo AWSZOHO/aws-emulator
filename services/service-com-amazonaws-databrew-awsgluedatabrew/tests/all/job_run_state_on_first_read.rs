@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! THE RULE UNDER TEST: `StartJobRun` admits a run and answers its id, and the run reaches
-//! the terminal `JobRunState` its own WORK settled — so the FIRST `DescribeJobRun` of the
-//! minted id, the call a client polls to learn how its run ended, reports that state, with
-//! the `CompletedOn` and `ExecutionTime` that go with it and the outputs the run wrote,
-//! rather than a span of this emulator's choosing later: `SUCCEEDED` where the artifact was
-//! written, `FAILED` with the reason where the input could not be read, `TIMEOUT` where the
-//! job's own period cut the work off before it began. `ListJobRuns` reports the same run,
-//! and a job whose run has finished takes a new run again, under an id of its own, which the
-//! listing then carries beside the first.
+//! THE RULE UNDER TEST: `StartJobRun` admits a run and answers its id, and that run is IN
+//! FLIGHT for a span — so a read of the minted id taken straight after the start reports one
+//! of the non-terminal `JobRunState` values a started run is in (`STARTING`, `RUNNING`), and
+//! the run then reaches the terminal state its own WORK settled, with the `CompletedOn` and
+//! `ExecutionTime` that go with it and the outputs the run wrote: `SUCCEEDED` where the
+//! artifact was written, `FAILED` with the reason where the input could not be read,
+//! `TIMEOUT` where the job's own period cut the work off before it began. WHICH state a run
+//! reaches is its work's, never a clock's; WHEN it reports it is the window a started run is
+//! in flight for. `ListJobRuns` reports the same run, and a job whose run has finished takes
+//! a new run again, under an id of its own, which the listing then carries beside the first.
 //!
-//! The window in which the JOB is busy is a different question, decided against the run's
-//! own work rather than against a span: a start that arrives while a run of the job is being
-//! performed is refused `ConflictException`
+//! The window in which the JOB is busy is the same one: a start that arrives while a run of
+//! the job is in flight is refused `ConflictException`
 //! (`crate::start_job_run_admits_one_of_simultaneous_starts` and
 //! `crate::job_run_in_flight_window` are about that refusal).
 //!
@@ -29,7 +29,7 @@
 use serde_json::{json, Value};
 
 use crate::databrew_harness::{
-    poll_until_terminal, Emulator, Reply, ROLE_ARN, TERMINAL_RUN_STATES,
+    poll_until_terminal, Emulator, Reply, IN_FLIGHT_RUN_STATES, ROLE_ARN, TERMINAL_RUN_STATES,
 };
 
 /// The bucket every case stages its dataset object in and writes its artifact to.
@@ -138,7 +138,7 @@ async fn listed_run_ids(emulator: &Emulator, job: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn the_first_read_of_a_started_run_reports_the_state_its_work_reached() {
+async fn a_started_run_is_in_flight_and_then_reports_the_state_its_work_reached() {
     let cases = [
         Case {
             case: "a profile job whose run writes its profile",
@@ -218,8 +218,8 @@ async fn the_first_read_of_a_started_run_reports_the_state_its_work_reached() {
             case.case
         );
 
-        // The FIRST read of the minted id: it asks how this run ended, so it reports the
-        // state the run's own work settled, with the completion that goes with it.
+        // The FIRST read of the minted id: the run is still in flight, so it is reported in
+        // one of the non-terminal states a started run is in and has not completed.
         let run_uri = format!("/jobs/{job}/jobRun/{first_id}");
         let first_read = emulator.call("GET", &run_uri, None).await;
         assert_eq!(
@@ -227,16 +227,15 @@ async fn the_first_read_of_a_started_run_reports_the_state_its_work_reached() {
             "case {:?}: the minted RunId must resolve, got {} {:?}",
             case.case, first_read.status, first_read.body
         );
-        assert_eq!(
-            first_read.text("State"),
-            case.expected,
-            "case {:?}: the first read must report the state the run's work settled, got {:?}",
+        assert!(
+            IN_FLIGHT_RUN_STATES.contains(&first_read.text("State").as_str()),
+            "case {:?}: expected the run in one of {IN_FLIGHT_RUN_STATES:?}, got {:?}",
             case.case,
             first_read.body
         );
         assert!(
-            !first_read.is_absent("CompletedOn"),
-            "case {:?}: a run that has finished reports when it completed, got {:?}",
+            first_read.is_absent("CompletedOn"),
+            "case {:?}: a run still in flight has not completed, got {:?}",
             case.case,
             first_read.body
         );
@@ -252,7 +251,7 @@ async fn the_first_read_of_a_started_run_reports_the_state_its_work_reached() {
         );
         assert_eq!(
             settled.member("CompletedOn"),
-            first_read.member("CompletedOn"),
+            emulator.call("GET", &run_uri, None).await.member("CompletedOn"),
             "case {:?}: a finished run keeps the completion its work left it, got {:?}",
             case.case,
             settled.body
@@ -327,18 +326,18 @@ async fn the_first_read_of_a_started_run_reports_the_state_its_work_reached() {
     }
 }
 
-/// The artifact a `SUCCEEDED` profile run leaves behind is reportable at that same FIRST
-/// read: the run carries exactly ONE `Outputs` entry, its `Location.Key` is a `.json` object
-/// under the prefix the job was created with, and Amazon S3 serves the profile document at
-/// that key — the run is what wrote it, so a client that polls once is told where to find
-/// it and finds it there.
+/// The artifact a `SUCCEEDED` profile run leaves behind is reportable at the read that
+/// finds it settled: the run carries exactly ONE `Outputs` entry, its `Location.Key` is a
+/// `.json` object under the prefix the job was created with, and Amazon S3 serves the profile
+/// document at that key — the run is what wrote it, so a client that polls its run is told
+/// where to find it and finds it there.
 ///
 /// The rows differ along what the rule generalises over: the prefix the output is addressed
 /// by (a bare one, a nested one, none at all) and the dataset the profile is computed over
 /// (how many rows, and columns of different types), so neither the key nor the statistics
 /// are a property of one input.
 #[tokio::test]
-async fn the_first_read_reports_the_artifact_the_profile_run_wrote() {
+async fn a_settled_profile_run_reports_the_artifact_it_wrote() {
     struct Artifact {
         case: &'static str,
         /// The key prefix the job's `OutputLocation` names, `""` for a location naming no
@@ -413,13 +412,12 @@ async fn the_first_read_reports_the_artifact_the_profile_run_wrote() {
         );
 
         let run_id = start_job_run(&emulator, &job).await.text("RunId");
-        let first_read = emulator
-            .call("GET", &format!("/jobs/{job}/jobRun/{run_id}"), None)
-            .await;
+        let first_read =
+            poll_until_terminal(&emulator, &format!("/jobs/{job}/jobRun/{run_id}")).await;
         assert_eq!(
             first_read.text("State"),
             "SUCCEEDED",
-            "case {case:?}: the first read must report what the run's work settled, got {:?}",
+            "case {case:?}: the settled run must report what its work settled, got {:?}",
             first_read.body
         );
         let outputs = first_read.member("Outputs");

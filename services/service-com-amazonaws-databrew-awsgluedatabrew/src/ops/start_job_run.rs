@@ -17,11 +17,11 @@
 //! been written, and the state that work settled has been recorded against the run
 //! ([`crate::state::JobRunRecord::finish`]) — nothing is ever reported for work that did
 //! not run, and the objects a `SUCCEEDED` run wrote are in Amazon S3 by the time the id
-//! reaches the caller. A run is in flight for exactly as long as its own work is: its end is
-//! owed from the instant that work answered, to every caller alike
-//! ([`crate::state::JobRunRecord::advance_to`]), so the first `DescribeJobRun` on the
-//! answered id reports the state the run reached rather than a span of this emulator's
-//! choosing. Nothing sleeps, in the handler or in the task.
+//! reaches the caller. The run itself is IN FLIGHT for the span a started DataBrew run is
+//! in flight for ([`crate::state::JobRunRecord::advance_to`]), not for the microseconds
+//! this emulator spent computing what the run produced: a client that starts a run and acts
+//! straight after still observes the run in flight and the refusal that window carries.
+//! Nothing sleeps, in the handler or in the task.
 //!
 //! The run belongs to the JOB rather than to this request: the task performing it outlives
 //! a caller that stops waiting for the answer, so an abandoned or timed-out start still
@@ -261,10 +261,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "the task performing a DataBrew job run did not finish"
             );
         }
-        // The run the caller is told the id of is the one its own work settled: a run is in
-        // flight for exactly as long as that work is, so a start that arrives while a run of
-        // the job is being performed is refused `ConflictException` and a client polling
-        // `DescribeJobRun` is told the state the run reached.
+        // The run the caller is told the id of is one still in flight: a start that arrives
+        // inside that window is refused `ConflictException`, and a client polling
+        // `DescribeJobRun` is told the state the run reached once its end falls due.
         Ok(StartJobRunOutput { run_id })
     }
 }

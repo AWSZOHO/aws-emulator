@@ -3,17 +3,17 @@
 //! THE RULE UNDER TEST: a job run's progression is its own WORK's doing — the run is
 //! admitted, its work proceeds on a task of its own, and the run reaches the terminal
 //! `JobRunState` that work settled, with the `CompletedOn` and the `Outputs` that go with
-//! it, owed from the instant the work answered. No call has to perform the run for it, and
-//! no call decides what it came to.
+//! it. No call has to perform the run for it, and no call decides what it came to.
 //!
 //! `StartJobRun` admits the run and hands it to a task of its own, which reads the dataset,
 //! applies the recipe or computes the profile, writes what it produced and records what it
 //! came to against the run. This suite asserts that where a read cannot be what did the
 //! work: in the very store the handlers serve from (`engine.state::<...>()`),
-//! inspected after the start — which already holds the state the run's work settled, with
+//! inspected after the start — which already holds the outcome the run's work settled, with
 //! no `DescribeJobRun` or `ListJobRuns` call having been made — and in Amazon S3,
-//! where the artifact of a run that succeeds appears without any such call either. Only then
-//! is the run read, and it reports exactly the state its work reached.
+//! where the artifact of a run that succeeds appears without any such call either. The run
+//! REPORTS that outcome once the span a started run is in flight for has passed, so only
+//! then is it read, and it reports exactly the state its work reached.
 //!
 //! Then the artifact itself: one `DescribeJobRun` reports exactly one `Outputs` entry naming
 //! the object the run wrote — in the job's bucket, a `.json` document under the job's own
@@ -166,6 +166,9 @@ struct StoredRun {
     execution_time: i32,
     outputs: usize,
     error_message: Option<String>,
+    /// The terminal state the run's own WORK settled, held against the run the moment that
+    /// work finished and reported by the run once its end falls due.
+    settled_outcome: Option<String>,
 }
 
 fn stored_run(emulator: &Emulator, job: &str, run_id: &str) -> Option<StoredRun> {
@@ -180,6 +183,10 @@ fn stored_run(emulator: &Emulator, job: &str, run_id: &str) -> Option<StoredRun>
         execution_time: run.execution_time,
         outputs: run.outputs.len(),
         error_message: run.error_message.clone(),
+        settled_outcome: run
+            .settled_work
+            .as_ref()
+            .map(|settled| settled.outcome.state.clone()),
     })
 }
 
@@ -252,19 +259,23 @@ async fn a_runs_own_work_settles_it_without_anything_reading_it() {
         let run_id = started.text("RunId");
 
         // The store itself — no `DescribeJobRun`, no `ListJobRuns`, nothing that could have
-        // moved the run — already holds the state the run's own WORK settled: the work was
-        // performed by the run's task, and its end is owed from the instant that work
-        // answered rather than from a read.
+        // moved the run — already holds the outcome the run's own WORK settled: the work was
+        // performed by the run's task rather than by a read. The run is still IN FLIGHT,
+        // because the span a started run is in flight for has not passed, so nothing has
+        // completed yet.
         let admitted = stored_run(&emulator, &job, &run_id)
             .unwrap_or_else(|| panic!("case {case:?}: the started run must be recorded"));
         assert_eq!(
-            admitted.state, row.expected,
-            "case {case:?}: expected the state the run's work settled, got {:?}",
+            admitted.settled_outcome.as_deref(),
+            Some(row.expected),
+            "case {case:?}: expected the store to hold the outcome the run's work settled, \
+             got {:?} in state {:?}",
+            admitted.settled_outcome,
             admitted.state
         );
         assert!(
-            admitted.completed,
-            "case {case:?}: a run that has finished records when it completed, got state {:?}",
+            !admitted.completed,
+            "case {case:?}: a run still in flight has not completed, got state {:?}",
             admitted.state
         );
 

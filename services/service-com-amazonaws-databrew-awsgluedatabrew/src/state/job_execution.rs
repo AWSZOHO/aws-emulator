@@ -14,9 +14,9 @@
 //! applied. This module decides WHICH state a run reaches, by doing the work and answering
 //! the [`super::RunOutcome`] that was reached; the task that performed it records that
 //! state against the run the moment the work finishes
-//! ([`super::JobRunRecord::finish`]), and the run is reported there at the first call that
-//! asks how it ended ([`super::JobRunRecord::advance_to`]), owed from that very instant — a
-//! run is in flight for exactly as long as its own work is. A
+//! ([`super::JobRunRecord::finish`]), and the run reports it at the first call that asks how
+//! it ended once the span a started run is in flight for has passed
+//! ([`super::JobRunRecord::advance_to`]). A
 //! run
 //! whose dataset
 //! could not be read, whose recipe could not be applied, or whose output could not be

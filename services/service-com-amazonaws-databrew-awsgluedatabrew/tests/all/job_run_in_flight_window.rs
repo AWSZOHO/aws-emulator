@@ -14,9 +14,9 @@
 //!
 //! The run held in flight here is one nothing has performed — SEEDED in the very store the
 //! handlers serve from (`crate::databrew_harness::Emulator::given_run_in_flight`) rather
-//! than raced: a run STARTED over the wire reports the state its own work reached, which it
-//! reaches as that work finishes (`crate::job_run_state_on_first_read`), so what this suite
-//! is about is the window of a run that has NOT finished.
+//! than raced, so the window outlasts the case however fast the host runs. The window of a
+//! run STARTED over the wire is
+//! `crate::start_job_run_refused_inside_the_window_of_its_own_run`'s.
 //!
 //! The rows differ along what the rule generalises over: the kind of job
 //! (`CreateProfileJob` and `CreateRecipeJob`) and the shape of the output location (a bare

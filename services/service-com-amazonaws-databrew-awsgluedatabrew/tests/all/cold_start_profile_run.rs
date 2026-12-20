@@ -2,10 +2,13 @@
 
 //! THE RULE UNDER TEST, from a COLD START: the whole sequence a client that profiles a
 //! dataset drives — create the bucket, stage the object, create the IAM role the job runs
-//! as, create the dataset, create the profile job, start it, then ask ONCE how that run
-//! ended — is served end to end, and the single `DescribeJobRun` reports the state the run's
-//! own work settled, where the profile document was written, and serves that document at the
-//! key it names.
+//! as, create the dataset, create the profile job, start it, then poll how that run ended —
+//! is served end to end, and `DescribeJobRun` reports the state the run's own work settled,
+//! where the profile document was written, and serves that document at the key it names.
+//!
+//! A started run is IN FLIGHT for a span, so the run's end is waited for by polling for the
+//! CONDITION (`crate::databrew_harness::poll_until_terminal`): nothing here waits for a
+//! fixed time or asserts on the clock.
 //!
 //! What this suite adds over `crate::job_run_state_on_first_read` is the ROLE: the job is
 //! created with a role this emulator's own IAM holds, trusting the DataBrew service
@@ -22,7 +25,7 @@
 
 use serde_json::{json, Value};
 
-use crate::databrew_harness::Emulator;
+use crate::databrew_harness::{poll_until_terminal, Emulator};
 
 /// The bucket the dataset is staged in and the profile is written to.
 const BUCKET: &str = "brew-cold-start";
@@ -104,10 +107,10 @@ async fn a_cold_start_profile_run_is_answered_at_the_first_ask() {
     );
     let run_id = started.text("RunId");
 
-    // ONE ask, and it is answered with what the run came to.
-    let asked = emulator
-        .call("GET", &format!("/jobs/cold-job/jobRun/{run_id}"), None)
-        .await;
+    // The run is asked after until it has ended, and what it came to is the state its own
+    // work settled.
+    let run_uri = format!("/jobs/cold-job/jobRun/{run_id}");
+    let asked = poll_until_terminal(&emulator, &run_uri).await;
     assert_eq!(
         asked.text("State"),
         "SUCCEEDED",
@@ -173,9 +176,7 @@ async fn a_cold_start_profile_run_is_answered_at_the_first_ask() {
         "case \"stopping a finished run\": the stop answers the id it addressed, got {:?}",
         stopped.body
     );
-    let after = emulator
-        .call("GET", &format!("/jobs/cold-job/jobRun/{run_id}"), None)
-        .await;
+    let after = emulator.call("GET", &run_uri, None).await;
     for member in ["State", "CompletedOn", "ExecutionTime"] {
         assert_eq!(
             after.body[member], asked.body[member],
