@@ -4892,6 +4892,12 @@ pub mod key_grant;
 /// Declared (and not glob re-exported, so a handler names the KMS hop it makes) here, so it is
 /// reached as `crate::state::encryption_key::…` like every other part of this store.
 pub mod encryption_key;
+/// The settings a repository THIS REGISTRY creates on the account's behalf is born with —
+/// the repository creation template covering its name for the scenario it is created in — in
+/// `state/creation_template.rs`. Declared (and not glob re-exported, so a caller names the
+/// template application it makes) here, so it is reached as
+/// `crate::state::creation_template::…` like every other part of this store.
+pub mod creation_template;
 /// The data key an object stored into a KMS-encrypted repository is wrapped under, drawn from
 /// that repository's own key, in `state/layer_data_key.rs`. Declared (and not glob
 /// re-exported, so a caller names the KMS hop it makes) here, so it is reached as

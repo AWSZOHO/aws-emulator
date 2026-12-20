@@ -1014,13 +1014,32 @@ pub fn import_covered_image(
     let digest = manifest_digest(&imported.manifest);
     let config_digest = content_digest(imported.config.as_bytes());
     let layer_digest = content_digest(&imported.layer);
+    // The settings a cache repository is created with, resolved before the entry is taken:
+    // "repositories created through pull through cache actions" are exactly what a
+    // repository creation template whose `appliedFor` names `PULL_THROUGH_CACHE` defines the
+    // settings for (`super::creation_template`), and a name no such template covers is
+    // created with the settings a repository nobody configured carries.
+    let templated = super::creation_template::template_for(
+        store,
+        repository_name,
+        super::creation_template::PULL_THROUGH_CACHE,
+    )
+    .cloned();
     let repository = store
         .repositories
         .entry(repository_key(region, repository_name))
-        // The repository a first pull through the cache creates, with the settings a
-        // repository this registry creates without a request carries: tags mutable, nothing
-        // scanned on push, and the service-default encryption ([`Repo::created`]).
-        .or_insert_with(|| Repo::created(region, repository_name, now));
+        // The repository a first pull through the cache creates, with the settings the
+        // template covering it defines and, where none does, the settings a repository this
+        // registry creates without a request carries: tags mutable, nothing scanned on push,
+        // and the service-default encryption ([`Repo::created`]).
+        .or_insert_with(|| {
+            super::creation_template::repository_from_template(
+                region,
+                repository_name,
+                now,
+                templated.as_ref(),
+            )
+        });
     // The configuration document the imported manifest describes is held as the blob it
     // describes, under the digest of its own bytes, so the manifest references nothing the
     // repository does not have.
@@ -1066,7 +1085,9 @@ pub fn import_covered_image(
 /// one whose `ecrRepositoryPrefix` is a leading NAMESPACE of the repository name — "the
 /// repository name prefix to use when caching images from the source registry", with "always an
 /// assumed `/` applied to the end of the prefix" — and the LONGEST such prefix when several of
-/// them do.
+/// them do. That reading of a prefix is this service's one reading of one
+/// ([`super::namespace_prefix_covers`]), which a repository creation template's own prefix is
+/// resolved by.
 ///
 /// Only that Region's rules are considered: a rule belongs to the registry it was created in
 /// ([`super::cache_rule_key`]), so a repository name under a prefix ANOTHER Region's registry
@@ -1080,10 +1101,7 @@ fn covering_cache_rule(
         .pull_through_cache_rules
         .iter()
         .filter(|((held, prefix), _)| {
-            held == region
-                && repository_name
-                    .strip_prefix(prefix.as_str())
-                    .is_some_and(|rest| rest.starts_with('/') && rest.len() > 1)
+            held == region && super::namespace_prefix_covers(prefix, repository_name)
         })
         .max_by_key(|((_, prefix), _)| prefix.len())
         .map(|(_, rule)| rule.clone())

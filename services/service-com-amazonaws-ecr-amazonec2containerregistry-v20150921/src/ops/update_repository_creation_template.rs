@@ -236,6 +236,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(|fault| invalid_parameter(fault.message().to_string()))?;
         }
 
+        // `customRoleArn` is "the ARN of the role to be assumed by Amazon ECR", and Amazon
+        // ECR assumes a ROLE: a value naming anything else names no principal this registry
+        // could create a repository as, so it is refused BEFORE the stored template is
+        // reached and the role the template already holds stays in place. The reading is
+        // this service's one reading of such a member (`crate::state::role_arn_defect`),
+        // the same one the create and the pull through cache rule's role members take.
+        if let Some(message) = crate::state::role_arn_defect(input.custom_role_arn.as_deref()) {
+            return Err(invalid_parameter(message.to_string()).into());
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 

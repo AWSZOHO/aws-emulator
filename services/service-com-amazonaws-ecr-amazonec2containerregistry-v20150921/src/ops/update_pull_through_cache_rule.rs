@@ -153,13 +153,6 @@ impl From<UpdatePullThroughCacheRuleErrorModeled> for UpdatePullThroughCacheRule
     }
 }
 
-/// The sentence ECR refuses a `customRoleArn` that is not an IAM role ARN with.
-///
-/// A fixed sentence naming neither the value nor the member — the wording AWS answers this
-/// request with, which is this operation's own validation rather than the clause the
-/// boundary walk states for a modelled constraint.
-const INVALID_ROLE_ARN_MESSAGE: &str = "Invalid role ARN supplied in request.";
-
 /// The modelled error a `credentialArn` the update would store is refused with, or `None`
 /// for a secret state this operation does not refuse.
 ///
@@ -397,16 +390,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.upstream_role_arn.as_deref(),
             ),
         ] {
-            let Some(role) = role.filter(|role| !role.trim().is_empty()) else {
-                continue;
-            };
-            if !crate::state::is_iam_role_arn(role) {
+            // What such a member may hold, and the sentence a value outside it is refused
+            // with, are this service's one reading of a role it is to assume
+            // (`crate::state::role_arn_defect`) — the same one the repository creation
+            // template's own `customRoleArn` is judged by.
+            if let Some(message) = crate::state::role_arn_defect(role) {
                 return Err(refusal(
                     reason,
                     &caller_akid,
                     UpdatePullThroughCacheRuleErrorModeled::InvalidParameterException(
                         InvalidParameterException {
-                            message: Some(INVALID_ROLE_ARN_MESSAGE.to_string()),
+                            message: Some(message.to_string()),
                         },
                     ),
                 )

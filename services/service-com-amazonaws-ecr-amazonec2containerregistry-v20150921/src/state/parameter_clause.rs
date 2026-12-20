@@ -220,3 +220,26 @@ pub fn too_many_resource_tags() -> Fault {
 pub fn malformed_arn_constraint(kind: &str, value: &str) -> String {
     format!("The {kind} ARN '{value}' must be well formed")
 }
+
+/// The sentence ECR refuses a member naming the IAM role IT IS TO ASSUME with, when the
+/// value names no role: Amazon ECR assumes a ROLE, so an ARN naming anything else is no
+/// value the member can hold.
+///
+/// Fixed text — nothing of the request reaches it — and one sentence for every member of
+/// that kind: a pull through cache rule's `customRoleArn` and `upstreamRoleArn`, and the
+/// `customRoleArn` a repository creation template carries for Amazon ECR to create its
+/// repositories under.
+pub const INVALID_ROLE_ARN_MESSAGE: &str = "Invalid role ARN supplied in request.";
+
+/// What is wrong with `value` as a member naming the role Amazon ECR is to assume — the
+/// sentence above — and `None` where there is nothing wrong with it.
+///
+/// A member that is absent, and one holding the empty value its `@length(0..2048)` admits,
+/// names NO role rather than a bad one: Amazon ECR then "use[s] the service-linked role"
+/// (`customRoleArn`), so there is nothing to refuse. Anything else has to be an IAM role ARN
+/// of this account, which is the one reading of such a value this service takes
+/// ([`is_iam_role_arn`]).
+pub fn role_arn_defect(value: Option<&str>) -> Option<&'static str> {
+    let value = value.filter(|role| !role.trim().is_empty())?;
+    (!super::is_iam_role_arn(value)).then_some(INVALID_ROLE_ARN_MESSAGE)
+}

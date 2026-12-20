@@ -42,8 +42,21 @@ pub const REPOSITORY_NAME_MAX_LENGTH: i64 = 256;
 /// The API label a repository name is carried as, which a refusal about one names.
 const REPOSITORY_NAME_PARAMETER: &str = "repositoryName";
 
-/// How long `name` is to the model's `@length`: the number of CHARACTERS, which is what the
-/// model-driven walk counts for a string.
+/// Whether the namespace prefix `prefix` covers the repository name `name`: `prefix` is a
+/// leading NAMESPACE of the name — the assumed separator, and then a name of its own under
+/// it.
+///
+/// One reading for every namespace prefix this registry addresses repositories by: a pull
+/// through cache rule's `ecrRepositoryPrefix` and a repository creation template's `prefix`
+/// document the same rule — "a prefix of prod would apply to all repositories beginning with
+/// prod/" with "There is always an assumed / applied to the end of the prefix" — so the two
+/// cannot drift. `prefix` is spelled the way [`super::normalize_prefix`] spells it, which is
+/// how both records are keyed; the registry-wide `ROOT` prefix names no namespace at all and
+/// is read where those records are resolved.
+pub fn namespace_prefix_covers(prefix: &str, name: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|rest| rest.starts_with('/') && rest.len() > 1)
+}
 fn name_length(name: &str) -> i64 {
     i64::try_from(name.chars().count()).unwrap_or(i64::MAX)
 }

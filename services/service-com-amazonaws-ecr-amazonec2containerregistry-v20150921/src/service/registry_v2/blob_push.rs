@@ -101,6 +101,14 @@ pub(super) fn open_upload_session<Eng: Send + Sync + 'static>(
         .repository(repository.region, repository.name)
         .is_err()
     {
+        if let Some(refusal) = created_on_push(&mut store, repository) {
+            return refusal;
+        }
+    }
+    if store
+        .repository(repository.region, repository.name)
+        .is_err()
+    {
         return registry_error(404, "NAME_UNKNOWN", NAME_UNKNOWN_MESSAGE);
     }
     // The one open this registry makes whichever plane the push arrives on, which mints the
@@ -127,6 +135,54 @@ pub(super) fn open_upload_session<Eng: Send + Sync + 'static>(
         crate::state::REPORTED_LAYER_PART_SIZE.to_string(),
     );
     response
+}
+
+/// Create the repository this push addresses from the `CREATE_ON_PUSH` repository creation
+/// template covering its name, and answer the refusal the push earns instead — `None` when
+/// there is none to answer, whether the repository was created or no such template covers
+/// the name.
+///
+/// "Repositories created by Amazon ECR on your behalf" is what a creation template is for
+/// (`crate::state::creation_template`), and a push to a name this registry holds no
+/// repository of is one of the scenarios it names: the push and the control plane's
+/// `InitiateLayerUpload` are the same push, so they create the repository the same way and
+/// from the same template. A name no such template covers stays the "no such repository" the
+/// caller is answered with afterwards.
+fn created_on_push(
+    store: &mut crate::state::ComAmazonawsEcrAmazonec2containerregistryV20150921State,
+    repository: &AddressedRepository<'_>,
+) -> Option<RtResponse> {
+    use crate::state::creation_template::{create_from_template, TemplatedCreation, CREATE_ON_PUSH};
+
+    match create_from_template(
+        store,
+        repository.region,
+        repository.name,
+        CREATE_ON_PUSH,
+        ::std::time::SystemTime::now(),
+    ) {
+        TemplatedCreation::Created => {
+            ::tracing::info!(
+                target: "emulator::audit",
+                audit = true,
+                operation = "RegistryBlobUpload",
+                outcome = "repository created from a creation template",
+                registry_id = %crate::state::registry_id(),
+                region = %repository.region,
+                "repository created on push"
+            );
+            None
+        }
+        // A repository this registry has no room for is no repository: the push is refused
+        // for the capacity it met, which is the registry API's own answer to a push this
+        // registry cannot take right now.
+        TemplatedCreation::AtCapacity => Some(registry_error(
+            429,
+            "TOOMANYREQUESTS",
+            TOO_MANY_REQUESTS_MESSAGE,
+        )),
+        TemplatedCreation::NotCovered => None,
+    }
 }
 
 /// Append the bytes this request carries to the session `upload_id`.
@@ -267,6 +323,14 @@ fn store_pushed_blob<Eng: Send + Sync + 'static>(
         return registry_error(400, "DIGEST_INVALID", DIGEST_INVALID_MESSAGE);
     }
     let mut store = state.lock();
+    if store
+        .repository(repository.region, repository.name)
+        .is_err()
+    {
+        if let Some(refusal) = created_on_push(&mut store, repository) {
+            return refusal;
+        }
+    }
     if !store.has_byte_budget_for(content.len()) {
         return registry_error(413, "BLOB_UPLOAD_INVALID", BLOB_UPLOAD_INVALID_MESSAGE);
     }

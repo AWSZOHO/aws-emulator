@@ -208,6 +208,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // namespace a template is keyed by carries no trailing slash.
         let prefix = crate::state::normalize_prefix(&input.prefix);
 
+        // `customRoleArn` is "the ARN of the role to be assumed by Amazon ECR", and Amazon
+        // ECR assumes a ROLE: a value naming anything else — another vendor's resource, an
+        // IAM resource that is no role, or no ARN at all — names no principal this registry
+        // could create a repository as, so the template is not stored at all. The member
+        // carries no `@pattern` the boundary walk could refuse it against, so the reading is
+        // this service's one reading of such a member (`crate::state::role_arn_defect`),
+        // which the pull through cache rule's own role members are judged by.
+        if let Some(message) = crate::state::role_arn_defect(input.custom_role_arn.as_deref()) {
+            return Err(invalid_parameter(message.to_string()).into());
+        }
+
         // "If this parameter is omitted, the default setting of MUTABLE will be used
         // which will allow image tags to be overwritten" (`imageTagMutability`). A value
         // outside the `ImageTagMutability` enum was refused at the boundary.

@@ -83,6 +83,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+// The repository a push to an absent name creates, read off the registry's own repository
+// creation templates: this operation is one of the two planes that push, and both create it
+// the same way and from the same template.
+use crate::state::creation_template::{create_from_template, TemplatedCreation, CREATE_ON_PUSH};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -233,8 +238,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // The layer is uploaded into a repository, so there has to be one: an upload
-        // against a repository that does not exist is refused rather than opened.
+        // The layer is uploaded into a repository, so there has to be one — and a push to a
+        // name this registry holds none of is where a `CREATE_ON_PUSH` repository creation
+        // template creates it: the template covering that name defines the repository's
+        // settings, and from here on the push proceeds against a repository like any other
+        // (`crate::state::creation_template`). A name no such template covers is the plain
+        // "no such repository" it would be under no template at all.
+        if store.repository(&region, &input.repository_name).is_err() {
+            match create_from_template(
+                &mut store,
+                &region,
+                &input.repository_name,
+                CREATE_ON_PUSH,
+                ::std::time::SystemTime::now(),
+            ) {
+                TemplatedCreation::Created => {
+                    ::tracing::info!(
+                        target: "emulator::audit",
+                        audit = true,
+                        operation = "InitiateLayerUpload",
+                        outcome = "repository created from a creation template",
+                        caller_akid = %caller_akid,
+                        registry_id = %crate::state::registry_id(),
+                        "repository created on push"
+                    );
+                }
+                // A repository the registry has no room for is no repository, so the push
+                // is refused for the capacity it met — this registry's own, which is the
+                // `ServerException` an upload past the registry's caps is refused with.
+                TemplatedCreation::AtCapacity => {
+                    return Err(refusal(
+                        "repository cap reached",
+                        &caller_akid,
+                        InitiateLayerUploadErrorModeled::ServerException(ServerException {
+                            message: Some(format!(
+                                "this registry already holds the maximum of {} repositories",
+                                crate::state::MAX_REPOSITORIES
+                            )),
+                        }),
+                    )
+                    .into());
+                }
+                TemplatedCreation::NotCovered => {}
+            }
+        }
         store
             .repository(&region, &input.repository_name)
             .map_err(|fault| refusal("no such repository", &caller_akid, fault_error(fault)))?;

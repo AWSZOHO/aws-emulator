@@ -47,7 +47,7 @@ use ::std::time::{Duration, SystemTime};
 
 use super::{
     service_state, ComAmazonawsEcrAmazonec2containerregistryV20150921State, ImageRecord,
-    ImageReplication, LayerBlob, Repo,
+    ImageReplication, LayerBlob,
 };
 
 /// How long past a copy's due instant the delivery task looks for work.
@@ -313,10 +313,26 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
         let destination_region = copy.destination_region.clone();
         let repository_name = copy.repository_name.clone();
         let created_at = replica.image.pushed_at;
+        // The settings the destination repository is created with, resolved before the entry
+        // is taken: a repository creation template whose `appliedFor` names `REPLICATION`
+        // defines the settings for the repositories replication creates
+        // ([`super::creation_template`]).
+        let templated = super::creation_template::template_for(
+            self,
+            &repository_name,
+            super::creation_template::REPLICATION,
+        )
+        .cloned();
         let destination = self.repositories.entry(key).or_insert_with(|| {
             // ECR creates the destination repository for a replicated image, with the
-            // settings a repository nobody configured carries.
-            Repo::created(&destination_region, &repository_name, created_at)
+            // settings the template covering it defines and, where none does, the settings a
+            // repository nobody configured carries.
+            super::creation_template::repository_from_template(
+                &destination_region,
+                &repository_name,
+                created_at,
+                templated.as_ref(),
+            )
         });
         for blob in replica.blobs {
             destination
