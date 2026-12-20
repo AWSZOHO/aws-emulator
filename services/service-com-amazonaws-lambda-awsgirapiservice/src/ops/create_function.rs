@@ -1122,6 +1122,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Nothing is being deployed to a function that is still being created, so the
             // package it serves is the one it was created with.
             serving_code: None,
+            // ... and the environments of the unpublished version stand on the code and the
+            // configuration this call is storing, which is the build they are keyed by until
+            // one of the two changes (`crate::state::FunctionRecord::environment_revision`).
+            environment_revision: crate::state::mint_revision_id(),
             // "When you create a function, Lambda provisions an instance of the
             // function and its supporting resources. [...] During this time, you can't
             // invoke or modify the function." The move to `Active` is owed by the clock

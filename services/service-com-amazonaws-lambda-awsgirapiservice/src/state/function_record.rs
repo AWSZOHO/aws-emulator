@@ -84,15 +84,18 @@ impl FunctionTeardown {
 /// A code update opens a window — `LastUpdateStatus` is `InProgress` until the clock makes
 /// its completion due — and "During this time, you can't modify the function, but you can
 /// still invoke it": an invocation inside the window is served by the deployment that was
-/// already in place. So the package it runs is kept here, beside the revision it was
-/// deployed at, which is what says which execution environments may serve it
+/// already in place. So the package it runs is kept here, beside the BUILD it was deployed
+/// at, which is what says which execution environments may serve it
 /// ([`FunctionRecord::serving_code_of`], [`FunctionRecord::serving_revision_of`]).
 #[derive(Debug, Clone)]
 pub struct ServingDeployment {
     /// The deployment package that keeps serving until the update completes.
     pub code: CodeRecord,
-    /// The `RevisionId` the function was at when that package was deployed.
-    pub revision_id: String,
+    /// The BUILD the execution environments of that package stand on
+    /// ([`FunctionRecord::environment_revision`]), so an invocation the window serves is
+    /// served by an environment of the package that is still serving and never by one of the
+    /// package taking over.
+    pub environment_revision: String,
 }
 
 /// One Lambda function: its unpublished (`$LATEST`) configuration, its code, its
@@ -121,6 +124,27 @@ pub struct FunctionRecord {
     /// no code update in flight holds none at all. Read it through
     /// [`Self::serving_code_of`].
     pub serving_code: Option<ServingDeployment>,
+    /// WHICH BUILD the execution environments of the unpublished version stand on.
+    ///
+    /// An execution environment is built from a function's CODE and CONFIGURATION, and
+    /// "Lambda provisions an instance of the function and its supporting resources" whenever
+    /// either changes — so no environment built before such a change serves an invocation that
+    /// arrives after it, which is what this value says
+    /// ([`crate::state::execution::warm_pool::EnvironmentKey`]). It is minted afresh by the
+    /// deployment of a package ([`Self::deploy_code`]) and by a change to the configuration
+    /// ([`Self::rebuild_environments`]), and by nothing else: a call that changes NEITHER —
+    /// publishing a version, which "creates a version from the current code and configuration
+    /// of a function" and alters neither of them, allocating provisioned concurrency, tagging
+    /// the function, granting a permission — leaves the environments standing, so the
+    /// invocation after it is served in one that was already there and pays no initialization.
+    ///
+    /// It is held apart from [`FunctionConfig::revision_id`], which names one STATE of the
+    /// function and so advances at every call that changes which state that is — publishing a
+    /// version among them — because what an environment is built from is not what a revision
+    /// precondition is taken over. A PUBLISHED version needs none: its configuration and its
+    /// package are frozen at the instant it was published, so the revision it froze stands for
+    /// its build for as long as the version exists ([`Self::serving_revision_of`]).
+    pub environment_revision: String,
     /// The model's `State` of the function.
     pub state: String,
     /// The model's `StateReason`, while there is one.
@@ -477,6 +501,17 @@ impl FunctionRecord {
         self.last_update_due = Some(now + UPDATE_DELAY);
     }
 
+    /// Record that what the execution environments of the unpublished version are BUILT FROM
+    /// has changed, so none of the environments standing may serve an invocation that arrives
+    /// after this ([`Self::environment_revision`]).
+    ///
+    /// Called by the CONFIGURATION change — "When you update a function, Lambda provisions an
+    /// instance of the function and its supporting resources" — while a package deployment
+    /// does it as part of replacing the package ([`Self::deploy_code`]).
+    pub fn rebuild_environments(&mut self) {
+        self.environment_revision = mint_revision_id();
+    }
+
     /// Store `code` as this function's deployment package, keeping the one it replaces
     /// SERVING until the update that is starting completes.
     ///
@@ -488,9 +523,15 @@ impl FunctionRecord {
     /// [`Self::serving_code`] that remembers.
     pub fn deploy_code(&mut self, code: CodeRecord) {
         let replaced = ServingDeployment {
-            revision_id: self.config.revision_id.clone(),
+            environment_revision: self.environment_revision.clone(),
             code: ::std::mem::replace(&mut self.code, code),
         };
+        // A new package is a new BUILD of every environment of the unpublished version: none
+        // built from the package this one replaces may serve an invocation that arrives once
+        // it has taken over ([`Self::environment_revision`]). The deployment that keeps
+        // serving carries the build it was deployed at, so the invocations the window still
+        // serves are served in its environments.
+        self.environment_revision = mint_revision_id();
         // The window is exclusive — a second deployment inside it is refused with the
         // modelled conflict — so the deployment that was serving when this one arrived is
         // the one just replaced, unless one is already waiting to take over.
@@ -1495,18 +1536,24 @@ impl FunctionRecord {
     /// The REVISION an invocation of `version` runs at, given the revision its resolved
     /// configuration is at.
     ///
-    /// It is that revision, except inside a code update's window on the unpublished version:
-    /// what serves there is the deployment the update replaced, so the invocation runs at the
-    /// revision THAT deployment was made at. The revision is what says which execution
-    /// environments may serve an invocation
-    /// ([`crate::state::execution::warm_pool::EnvironmentKey`]), so naming the new one for a
+    /// It is what the environments of that qualifier are BUILT from, which a PUBLISHED version
+    /// froze with everything else when it was published — its own revision, never minted again
+    /// — while the unpublished version carries it on its own
+    /// ([`Self::environment_revision`]), because the function's revision advances at calls
+    /// that change nothing an environment is built from. Inside a code update's window the
+    /// deployment the update replaced is what serves, so an invocation there runs at the build
+    /// THAT deployment was made at.
+    ///
+    /// The value is what says which execution environments may serve an invocation
+    /// ([`crate::state::execution::warm_pool::EnvironmentKey`]), so naming the new build for a
     /// run of the old package would let an environment built from the old package serve
     /// invocations once the new one has taken over.
     #[must_use]
     pub fn serving_revision_of(&self, version: &str, resolved_revision: &str) -> String {
         match (self.published_code_of(version), &self.serving_code) {
-            (None, Some(serving)) => serving.revision_id.clone(),
-            _ => resolved_revision.to_string(),
+            (Some(_), _) => resolved_revision.to_string(),
+            (None, Some(serving)) => serving.environment_revision.clone(),
+            (None, None) => self.environment_revision.clone(),
         }
     }
 

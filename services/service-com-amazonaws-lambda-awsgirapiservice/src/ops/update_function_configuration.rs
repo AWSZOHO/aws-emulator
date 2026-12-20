@@ -1109,6 +1109,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `Successful` is owed by the clock at `last_update_due`, and nothing waits for
         // it here.
         record.begin_update(now);
+        // What the environments of the unpublished version are BUILT from has changed, so none
+        // of the ones standing serves an invocation that arrives after this call: the instance
+        // Lambda provisions in the window this update opened is a new EXECUTION ENVIRONMENT
+        // (`crate::state::FunctionRecord::environment_revision`).
+        record.rebuild_environments();
 
         // Answered by reading the record back out of the store, so
         // `GetFunctionConfiguration` reports exactly what this call persisted.

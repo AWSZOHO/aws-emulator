@@ -18,6 +18,13 @@
 //! addressed are this invocation's, and the event it was given is appended to what the
 //! environment has seen, so nothing of one invocation stands in for the next.
 //!
+//! WHICH calls end that reuse is the other half of the rule, and the table at the end of this
+//! suite pins it: only a change to what an environment is BUILT from — the function's code or
+//! its configuration — leaves no environment that may serve the invocation after it. A call
+//! that changes neither, such as publishing a version from the state the function is already
+//! in, pointing an alias at one or allocating provisioned concurrency for one, leaves every
+//! environment standing.
+//!
 //! The rows differ along what the rule generalises over: the event an invocation carries, the
 //! qualifier it names (the unpublished version, a published version, an alias resolving to
 //! it), what changed about the function between two invocations (its code, its
@@ -646,4 +653,246 @@ async fn only_a_completed_invocation_leaves_its_environment_standing() {
          stopped run's, got {}",
         after_stop.text()
     );
+}
+
+/// Where the provisioned-concurrency operations of one function are bound
+/// (`PUT /2019-09-30/functions/{FunctionName}/provisioned-concurrency?Qualifier=`).
+const PROVISIONED_CONCURRENCY_URI: &str = "/2019-09-30/functions";
+
+/// The field a `REPORT` line states the span of an initialization THE INVOCATION PAID in, which
+/// is therefore stated only where the invocation initialized its own environment.
+const INIT_DURATION_FIELD: &str = "Init Duration:";
+
+/// The frame one invocation's `REPORT` line opens with.
+const REPORT_PREFIX: &str = "REPORT RequestId: ";
+
+/// One row of the table below: a call made BETWEEN two invocations of the unpublished version,
+/// and whether the environment the first invocation initialized may serve the second.
+#[derive(Clone, Copy, Debug)]
+struct Intervening {
+    /// What the row is about.
+    case: &'static str,
+    /// Whether the function is created with a version already published, which the row's call
+    /// addresses.
+    published_at_creation: bool,
+    /// Whether the environment of the first invocation still serves the second one.
+    survives: bool,
+}
+
+/// The `REPORT` line of one invocation's log.
+fn report_line(case: &str, answered: &Answer) -> String {
+    let log = answered.log();
+    log.lines()
+        .find(|line| line.starts_with(REPORT_PREFIX))
+        .map(str::to_string)
+        .unwrap_or_else(|| panic!("case {case:?}: no {REPORT_PREFIX:?} line in {log:?}"))
+}
+
+/// Make the row's intervening call and answer what it came to.
+async fn intervening_call(
+    router: &MultiServiceRouter,
+    row: &Intervening,
+    name: &str,
+    version: &str,
+) -> Answer {
+    match row.case {
+        "publishing a version" => {
+            call(
+                router,
+                "POST",
+                &format!("{FUNCTIONS_URI}/{name}/versions"),
+                b"{}",
+                &[],
+            )
+            .await
+        }
+        "creating an alias of a published version" => {
+            call(
+                router,
+                "POST",
+                &format!("{FUNCTIONS_URI}/{name}/aliases"),
+                &serde_json::to_vec(&json!({ "Name": "live", "FunctionVersion": version }))
+                    .expect("the alias body serializes"),
+                &[],
+            )
+            .await
+        }
+        "allocating provisioned concurrency to a published version" => {
+            call(
+                router,
+                "PUT",
+                &format!(
+                    "{PROVISIONED_CONCURRENCY_URI}/{name}/provisioned-concurrency\
+                     ?Qualifier={version}"
+                ),
+                &serde_json::to_vec(&json!({ "ProvisionedConcurrentExecutions": 1 }))
+                    .expect("the allocation body serializes"),
+                &[],
+            )
+            .await
+        }
+        "updating the code" => {
+            call(
+                router,
+                "PUT",
+                &format!("{FUNCTIONS_URI}/{name}/code"),
+                &serde_json::to_vec(&json!({
+                    "ZipFile": base64::engine::general_purpose::STANDARD
+                        .encode(package(&reporting("second"))),
+                }))
+                .expect("the code body serializes"),
+                &[],
+            )
+            .await
+        }
+        "updating the configuration" => {
+            call(
+                router,
+                "PUT",
+                &format!("{FUNCTIONS_URI}/{name}/configuration"),
+                &serde_json::to_vec(&json!({ "Description": "changed" }))
+                    .expect("the configuration body serializes"),
+                &[],
+            )
+            .await
+        }
+        other => panic!("case {other:?}: no call is defined for this row"),
+    }
+}
+
+/// WHICH calls recycle a function's execution environments: the ones that change what an
+/// environment is BUILT from, and no others.
+///
+/// An environment holds one function version's code and configuration, and "when you update a
+/// function, Lambda provisions an instance of the function and its supporting resources" — so a
+/// change to either leaves no environment that may serve an invocation arriving after it, while
+/// a call that changes NEITHER leaves every environment standing: the next invocation is served
+/// in the one already there, pays no initialization and states no `Init Duration` on its
+/// `REPORT` line. Publishing a version is such a call — it "creates a version from the current
+/// code and configuration of a function" without altering either — and so is allocating
+/// provisioned concurrency to a version, or pointing an alias at one.
+///
+/// The rows differ along the KIND of call that intervenes between two invocations of the
+/// unpublished version: one that mints a resource from the function's current state, one that
+/// attaches a resource to a version, one that allocates capacity for a version, and the two
+/// that really do change what an environment is built from.
+#[tokio::test]
+async fn only_a_change_to_the_code_or_the_configuration_recycles_an_environment() {
+    let _stream = one_invocation_stream_at_a_time().await;
+    let rows = [
+        Intervening {
+            case: "publishing a version",
+            published_at_creation: false,
+            survives: true,
+        },
+        Intervening {
+            case: "creating an alias of a published version",
+            published_at_creation: true,
+            survives: true,
+        },
+        Intervening {
+            case: "allocating provisioned concurrency to a published version",
+            published_at_creation: true,
+            survives: true,
+        },
+        Intervening {
+            case: "updating the code",
+            published_at_creation: false,
+            survives: false,
+        },
+        Intervening {
+            case: "updating the configuration",
+            published_at_creation: false,
+            survives: false,
+        },
+    ];
+    for (index, row) in rows.iter().enumerate() {
+        let Intervening {
+            case,
+            published_at_creation,
+            survives,
+        } = row;
+        let engine = Arc::new(engine::InMemoryEngine::new());
+        let router = router_on(&engine);
+        let name = &format!("probe-intervening-{index}");
+        create_function(&router, name, &reporting("first"), 10, *published_at_creation).await;
+
+        // The first invocation builds the environment and pays its initialization, which is
+        // what its own `REPORT` line states.
+        let first = invoke(&router, name, &json!({ "mark": "before" })).await;
+        assert_eq!(
+            first.status,
+            200,
+            "case {case:?}: the first invocation must be served, got {} {}",
+            first.status,
+            first.text()
+        );
+        let standing = first.member("environment");
+        assert_eq!(
+            first.served(),
+            1,
+            "case {case:?}: expected an environment of its own for the first invocation, got {}",
+            first.text()
+        );
+        let opened = report_line(case, &first);
+        assert!(
+            opened.contains(INIT_DURATION_FIELD),
+            "case {case:?}: expected the invocation that initialized its environment to state \
+             {INIT_DURATION_FIELD:?}, got {opened:?}"
+        );
+
+        let answered = intervening_call(&router, row, name, "1").await;
+        assert!(
+            (200..300).contains(&answered.status),
+            "case {case:?}: the intervening call must succeed, got {} {}",
+            answered.status,
+            answered.text()
+        );
+        // A call that opened an update window is waited out as a condition, so the second
+        // invocation is served the state the row just wrote.
+        settled(&router, name, case).await;
+
+        let second = invoke(&router, name, &json!({ "mark": "after" })).await;
+        assert_eq!(
+            second.status,
+            200,
+            "case {case:?}: the second invocation must be served, got {} {}",
+            second.status,
+            second.text()
+        );
+        let served = second.member("environment");
+        let closed = report_line(case, &second);
+        if *survives {
+            assert_eq!(
+                (served.clone(), second.served()),
+                (standing.clone(), 2),
+                "case {case:?}: expected the standing environment {standing:?} to serve the \
+                 second invocation as its second, got {}",
+                second.text()
+            );
+            assert!(
+                !closed.contains(INIT_DURATION_FIELD),
+                "case {case:?}: expected an invocation a standing environment served to state \
+                 no {INIT_DURATION_FIELD:?}, got {closed:?}"
+            );
+        } else {
+            assert_eq!(
+                second.served(),
+                1,
+                "case {case:?}: expected an environment of its own after the change, got {}",
+                second.text()
+            );
+            assert_ne!(
+                served, standing,
+                "case {case:?}: expected a different environment from the one built before the \
+                 change, got {}",
+                second.text()
+            );
+            assert!(
+                closed.contains(INIT_DURATION_FIELD),
+                "case {case:?}: expected the invocation that initialized the new environment to \
+                 state {INIT_DURATION_FIELD:?}, got {closed:?}"
+            );
+        }
+    }
 }
