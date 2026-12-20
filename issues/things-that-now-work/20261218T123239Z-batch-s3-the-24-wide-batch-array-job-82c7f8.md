@@ -46,3 +46,30 @@ Model evidence: smithy_query(query="operation", operation="SubmitJob", model_pat
 6. Poll DescribeJobs on the array job id for status in {SUCCEEDED, FAILED} and read arrayProperties.statusSummary.
 Observed: the parent never leaves its non-terminal status, no child is enumerable, and the poll runs until the check's process budget expires and the process is killed. Expected: a terminal status with statusSummary.SUCCEEDED=24, 24 distinct child tasks, the 24 correct out/ objects, and HTTP 403 AccessDenied for the out-of-scope PUT with nothing left under other/.
 7. Re-replay batch__s3.batch-array-24-shards-write-own-object-and-out-of-scope-put-denied and confirm it reaches a verdict.
+
+## Resolution note (added by the fix that closed this report)
+
+The array job is expanded, placed, run and settled, and always was. What ENDED every child was
+its own container's program: the one contained Python this workspace embeds answered
+`socket.gethostname()` — a read of the name of the machine the program is running on, not a
+reach for a network — by raising, so a program whose first act is to label the work it does with
+the host that did it (which is what each of these 24 children does) died on that line with exit
+code 1, wrote no object and reported no denial. The parent then settled on 24 failures, which is
+why nothing downstream of the submit was observable. The guest `socket` now answers both that
+call and `getfqdn` with the name the runtime that started the program stated in its environment —
+the same name the `hostname` utility of a shell in the same container answers — and this
+process's own loopback host where it stated none.
+
+With that fixed the whole scenario is served: every child SUCCEEDS, `out/shard-<i>` holds the
+SHA-256 of `in/shard-<i>`, and the probe job's report carries the 403 `AccessDenied` its PUT
+outside the role's prefix got, with nothing under `other/`.
+
+Why the replay verdict stays `failed`: the check's own BODY now runs to completion (it polls the
+parent to its terminal status, lists all 24 children, describes each, reads every `out/` object
+and lists the `other/` prefix) and the process is killed in its TEARDOWN, which runs a second
+cleanup pass after its first has already deleted the job queue: that pass calls `UpdateJobQueue`
+on the deleted queue — answered with the modelled `ClientException` naming the ARN that does not
+exist, as AWS answers it — and then polls `DescribeJobQueues` for the queue once a second for as
+long as the process is left alive. `DescribeJobQueues` answers an empty list for a queue nobody
+holds, which is what AWS answers; no emulator-side behaviour in that loop differs.
+

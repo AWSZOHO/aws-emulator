@@ -1220,7 +1220,10 @@ pub fn runtime_stdlib_modules() -> Vec<PackageModule> {
 /// this emulator can name an address in. The NAMES are all here — the address families, the
 /// socket types, the option levels, the errors and the default timeout — so a module that
 /// imports `socket` to name one of them imports cleanly, which is what the standard library's
-/// own HTTP, email and URL modules do.
+/// own HTTP, email and URL modules do. The host's own NAME is not one of those calls: it is a
+/// read of where the program is running rather than a reach for a network, so it is answered
+/// out of the environment the host installed for the run ([`_own_hostname`] in the source
+/// below) — the same name the `hostname` utility of a shell in the same place answers.
 const SOCKET_SOURCE: &str = r#"
 """The socket interface of this runtime: a connection reaches this emulator's own listeners."""
 
@@ -1360,6 +1363,12 @@ _UNREACHABLE = "a Lambda function in this emulator has no host network to reach"
 # served: the one name this runtime resolves, because it names THIS process's own host.
 _LOOPBACK_NAMES = ("localhost", "localhost.localdomain", "ip6-localhost")
 _LOOPBACK_ADDRESS = "127.0.0.1"
+
+# The variable the runtimes of this emulator state the name of the host they run a program on
+# in: a container runtime puts the container's own hostname there (the value the `hostname`
+# utility of a shell in the same container answers), and so does every other place that runs a
+# program on a host of its own. It is what `gethostname` reads ([`_own_hostname`]).
+_HOSTNAME_VARIABLE = "HOSTNAME"
 
 
 def getdefaulttimeout():
@@ -1557,12 +1566,42 @@ def gethostbyaddr(*_arguments, **_keywords):
     raise gaierror(_UNREACHABLE)
 
 
+def _own_hostname():
+    """The name of the host this program is running ON, as the environment it was given states
+    it.
+
+    A READ of this environment's own identity, which resolves nothing and opens nothing: the
+    runtimes of this emulator state the name of the host they run a program on in that
+    program's environment, under [`_HOSTNAME_VARIABLE`] — the same value the `hostname` utility
+    of a shell in the same place answers — so a program reads one name whichever of the two it
+    asks. An environment that states none is this process's own loopback host, which is the
+    only host a program here runs on.
+    """
+    import os
+
+    named = os.environ.get(_HOSTNAME_VARIABLE) or ""
+    return named.strip() or _LOOPBACK_NAMES[0]
+
+
 def gethostname():
-    raise error(_UNREACHABLE)
+    """"Return a string containing the hostname of the machine where the Python interpreter is
+    currently executing" (the `socket` module), which is the machine this emulator is running
+    this program on ([`_own_hostname`])."""
+    return _own_hostname()
 
 
 def getfqdn(name=""):
-    raise error(_UNREACHABLE)
+    """"Return a fully qualified domain name for name. If name is omitted or empty, it is
+    interpreted as the local host."
+
+    The hosts this runtime names carry no domain of their own, so a name is itself and the
+    local host is this machine's own name ([`_own_hostname`]) — the reading the standard
+    library's own `getfqdn` ends at when a lookup adds no domain to the name it was given.
+    """
+    named = "" if name is None else str(name)
+    if not named or named in ("0.0.0.0", "::"):
+        return _own_hostname()
+    return named
 
 
 def inet_aton(address):
