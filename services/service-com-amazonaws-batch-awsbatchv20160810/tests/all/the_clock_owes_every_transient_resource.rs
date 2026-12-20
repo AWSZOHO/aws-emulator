@@ -100,7 +100,10 @@ async fn until_environment_valid(batch: &Batch, case: &str, environment: &str) -
 }
 
 /// Look again until the queue `queue` reports `VALID`, and answer its detail.
-async fn until_queue_valid(batch: &Batch, case: &str, queue: &str) -> Value {
+///
+/// `pub(crate)` because the suites that need a queue SETTLED before they assert anything
+/// about it wait for the condition through this one reader rather than copying the loop.
+pub(crate) async fn until_queue_valid(batch: &Batch, case: &str, queue: &str) -> Value {
     for _ in 0..POLLS {
         let described = describe_job_queue(batch, queue).await;
         if described["status"].as_str() == Some(state::STATUS_VALID) {
