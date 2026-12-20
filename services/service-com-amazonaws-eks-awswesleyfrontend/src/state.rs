@@ -4895,6 +4895,7 @@ pub mod kubernetes_service_account_tokens;
 pub mod kubernetes_services;
 pub mod kubernetes_storage_classes;
 pub mod kubernetes_subject_access_review;
+pub mod kubernetes_tables;
 pub mod kubernetes_version_info;
 pub mod kubernetes_volume_provisioning;
 pub mod kubernetes_watch;

@@ -388,6 +388,67 @@ pub fn published_at(path: &str) -> Option<&'static [&'static str]> {
     }
 }
 
+/// ONE offer of an `Accept` header: the media type the client states it can read, and
+/// the parameters it states on that offer.
+///
+/// The ONE reading of an offer in this crate, because the two questions this server asks
+/// an `Accept` are asked of the same text: WHICH encoding of a published document the
+/// client can read ([`negotiated`]) and WHETHER it asked for the table representation of
+/// what it reads ([`super::kubernetes_tables::asked_for_table`]), which is a parameter on
+/// an offer rather than a media type of its own.
+#[derive(Debug, Clone, Copy)]
+pub struct Offer<'accept> {
+    /// The media type itself, with no parameters and no surrounding space.
+    pub media_type: &'accept str,
+    /// The parameters as the client wrote them, `;`-separated.
+    parameters: &'accept str,
+}
+
+impl<'accept> Offer<'accept> {
+    /// The value the offer states for the parameter `name`, and `None` for one it does
+    /// not state. The LAST value wins, which is what an offer that states one twice
+    /// says.
+    #[must_use]
+    pub fn parameter(&self, name: &str) -> Option<&'accept str> {
+        self.parameters
+            .split(';')
+            .filter_map(|parameter| {
+                let (stated, value) = parameter.split_once('=')?;
+                stated.trim().eq_ignore_ascii_case(name).then(|| value.trim())
+            })
+            .next_back()
+    }
+
+    /// The quality the client takes this offer at; an offer that states none is taken at
+    /// full quality, and `0` says the client does NOT accept it ("a quality value of 0
+    /// means 'not acceptable'", RFC 9110).
+    ///
+    /// A qvalue is "a number ... between 0 and 1" (RFC 9110), so a value outside that
+    /// range is clamped into it and one that is no number at all — including a
+    /// non-finite one, which no comparison orders — is read as the quality an offer
+    /// stating none is taken at.
+    #[must_use]
+    pub fn quality(&self) -> f32 {
+        self.parameter("q")
+            .and_then(|quality| quality.parse::<f32>().ok())
+            .filter(|quality| quality.is_finite())
+            .map_or(1.0, |quality| quality.clamp(0.0, 1.0))
+    }
+}
+
+/// The offers an `Accept` header states, in the order the client wrote them.
+pub fn offers(accept: &str) -> impl Iterator<Item = Offer<'_>> {
+    accept.split(',').map(|offered| {
+        let (media_type, parameters) = offered
+            .split_once(';')
+            .unwrap_or((offered, ""));
+        Offer {
+            media_type: media_type.trim(),
+            parameters,
+        }
+    })
+}
+
 /// The encoding `accept` chooses out of the ones a document is `published` in, and
 /// `None` when it admits none of them — the request this server answers as
 /// unacceptable rather than with a body the client cannot decode.
@@ -415,21 +476,11 @@ pub fn negotiated(accept: Option<&str>, published: &[&'static str]) -> Option<&'
         return preferred;
     };
     let mut chosen: Option<(f32, &'static str)> = None;
-    for offered in accept.split(',') {
-        let mut parameters = offered.split(';');
-        let media_type = parameters.next().unwrap_or_default().trim();
+    for offered in offers(accept) {
+        let media_type = offered.media_type;
         // The quality the client takes this offer at, which is the last `q` it stated
         // on it; an offer states none at full quality.
-        let quality = parameters
-            .filter_map(|parameter| {
-                let (name, value) = parameter.split_once('=')?;
-                name.trim()
-                    .eq_ignore_ascii_case("q")
-                    .then(|| value.trim().parse::<f32>().ok())
-                    .flatten()
-            })
-            .next_back()
-            .unwrap_or(1.0);
+        let quality = offered.quality();
         if quality <= 0.0 {
             continue;
         }

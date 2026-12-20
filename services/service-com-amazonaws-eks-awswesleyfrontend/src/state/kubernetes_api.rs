@@ -1554,6 +1554,30 @@ fn answered(
                     bytes,
                 })
         });
+    // WHAT THE CLIENT ASKED TO BE HANDED: a read that asked for the `Table`
+    // representation is answered the table this server PRINTS for the kind it read
+    // ([`super::kubernetes_tables`]) rather than the object itself, which is where a
+    // client reading a collection for a person to look at takes every column it prints
+    // from.
+    //
+    // It is the LAST thing done to the answer, so everything decided from the object is
+    // still decided from the object: the record the audit log owes names the object the
+    // request acted on, and an answer written in an encoding the client negotiated is that
+    // answer. A read that asked for no table, a request that is not a read, and the stream
+    // a watch is answered with are all answered with the object exactly as before — a
+    // watch's events carry the objects themselves.
+    if body.is_none()
+        && status == ::http::StatusCode::OK.as_u16()
+        && request.method == ::http::Method::GET.as_str()
+        && !super::kubernetes_watch::asked_for_stream(request.query)
+        && super::kubernetes_tables::asked_for_table(request.accept)
+    {
+        if let Some(table) =
+            super::kubernetes_tables::table_of(&document, request.query, answered_at)
+        {
+            document = table;
+        }
+    }
     Served {
         status,
         document,
