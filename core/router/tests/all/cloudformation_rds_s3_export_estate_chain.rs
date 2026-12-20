@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The snapshot-export ESTATE a CloudFormation stack deploys, and the export it exists to run.
+//!
+//! RULE: **a stack that declares the resources a snapshot export needs — a destination bucket,
+//! an IAM role the export principal may assume, a KMS key and a DB instance — reaches a
+//! TERMINAL status with every declared output resolved, and each resource it reports created is
+//! one the service that OWNS it holds and reports READY, so the work that follows the deploy is
+//! reachable: a manual snapshot of that instance leaves `creating` for `available` carrying its
+//! own ARN, and `StartExportTask` against it is DECIDED on the call — a destination the object
+//! store holds no bucket under is refused with the modelled `InvalidS3BucketFault` (HTTP 400)
+//! and records no task at all, while the same export to the bucket the stack created is
+//! accepted at a non-terminal status and reaches a terminal one that is not `FAILED`.** No step
+//! of that chain may leave a client polling: a stack, a snapshot or a task that never settles
+//! gives a caller nothing to branch on.
+//!
+//! Only a cross-service suite can pin this: the chain is served by five services over ONE
+//! engine, exactly as `core/router/src/lib.rs` mounts them — CloudFormation deploys the estate
+//! and publishes its outputs, Amazon S3 owns the destination bucket, IAM the export role, AWS
+//! KMS the key the exported data is encrypted under, and Amazon RDS the DB instance, its
+//! snapshot and the export task.
+//!
+//! The rows differ along what the rule generalises over: WHICH destination the export names —
+//! two well-formed names of different form and length that the object store holds nothing
+//! under, and the bucket the stack itself created, which is the control that must be accepted.
+//! The two refusals assert the sentence the fault carries, built here from the name the REQUEST
+//! named rather than from any one run's value.
+//!
+//! Every wait is on the CONDITION the next step needs, looked at again until it holds or a
+//! deadline far beyond this emulator's own spans passes, so a loaded host cannot decide any
+//! outcome here.
+
+use serde_json::json;
+
+// The assembled emulator, the Amazon RDS wire, the poll on a condition and the "it was served"
+// reader this crate already writes once for its RDS export suites, reused rather than copied.
+use crate::cfn_custom_resource_rds_export_settles::{
+    emulator, params, rds, read_rds_until, served, TERMINAL_EXPORT_STATUSES,
+};
+// The CloudFormation wire, the deploy that asserts its own acceptance and polls for a status no
+// longer in flight, and the Region and account every call here is made in.
+use crate::cloudformation_completed_stack_output_values::{completed_stack, ACCOUNT, REGION};
+use crate::query_wire::{element, opt_element, outputs_of, unescape};
+
+/// The stack the estate is deployed as.
+const STACK: &str = "rds-export-estate";
+
+/// The bucket the stack creates, which is the destination the control export writes to.
+const GOOD_BUCKET: &str = "rds-export-estate-destination";
+
+/// The export role the stack creates.
+const EXPORT_ROLE: &str = "rds-export-estate-role";
+
+/// The DB instance the stack creates, whose snapshot every export below reads.
+const INSTANCE: &str = "rds-export-estate-instance";
+
+/// The manual snapshot of [`INSTANCE`] the exports read.
+const SNAPSHOT: &str = "rds-export-estate-snapshot";
+
+/// The master user the declared DB instance is created with, and its password — test
+/// credentials, and the only place in this suite they appear.
+const MASTER_USER: &str = "estateadmin";
+const MASTER_PASSWORD: &str = "estate-Secret-99";
+
+/// `ExportTask$Status` — the status an accepted export is reported at before it is running.
+const STARTING: &str = "STARTING";
+
+/// The statuses an export that has been accepted can be reported at while it is still running,
+/// which is what the start call itself may answer: a client that polls one of these is polling
+/// a task that is on its way.
+const RUNNING_EXPORT_STATUSES: [&str; 2] = [STARTING, "IN_PROGRESS"];
+
+/// `ExportTask$Status` — the terminal status an export that did not finish its work carries.
+const FAILED: &str = "FAILED";
+
+/// One row: the destination an export names, and what the service must answer for it.
+struct Row {
+    case: &'static str,
+    /// The export task's own identifier, so each row is a task of its own.
+    task: &'static str,
+    /// The destination bucket, as the request names it.
+    bucket: &'static str,
+    /// Whether the object store HOLDS a bucket of that name — the stack's own destination.
+    held: bool,
+}
+
+const ROWS: &[Row] = &[
+    Row {
+        case: "a destination the object store holds nothing under",
+        task: "rds-export-estate-absent",
+        bucket: "rds-export-estate-no-such-bucket",
+        held: false,
+    },
+    Row {
+        // Another absent destination, of a different form and length: the refusal is about the
+        // destination not being there, not about one particular name.
+        case: "a second absent destination, named differently",
+        task: "rds-export-estate-absent-two",
+        bucket: "exports.elsewhere-99",
+        held: false,
+    },
+    Row {
+        case: "the destination the stack itself created",
+        task: "rds-export-estate-held",
+        bucket: GOOD_BUCKET,
+        held: true,
+    },
+];
+
+/// The sentence Amazon RDS refuses an export whose destination it cannot find with, built from
+/// the name the REQUEST carried: the two sentences are fixed and the bucket name is the only
+/// part that varies.
+fn invalid_bucket_sentence(bucket: &str) -> String {
+    format!(
+        "The S3 bucket {bucket} isn't valid. Either it isn't located in the current AWS Region \
+         or it doesn't exist."
+    )
+}
+
+/// The estate's template: the four resources an export needs, and the outputs a deploy reads
+/// the identities of what it created from.
+fn template() -> String {
+    json!({
+        "AWSTemplateFormatVersion": "2010-09-09",
+        "Parameters": {
+            "RoleName": {"Type": "String"},
+            "GoodBucketName": {"Type": "String"},
+            "DbInstanceId": {"Type": "String"},
+            "MasterUserPassword": {"Type": "String", "NoEcho": true},
+        },
+        "Resources": {
+            "GoodBucket": {
+                "Type": "AWS::S3::Bucket",
+                "Properties": {"BucketName": {"Ref": "GoodBucketName"}},
+            },
+            "ExportRole": {
+                "Type": "AWS::IAM::Role",
+                "Properties": {
+                    "RoleName": {"Ref": "RoleName"},
+                    // The principal that performs a snapshot export, which is the only one
+                    // that can assume an export role.
+                    "AssumeRolePolicyDocument": {
+                        "Version": "2012-10-17",
+                        "Statement": [{
+                            "Effect": "Allow",
+                            "Principal": {"Service": "export.rds.amazonaws.com"},
+                            "Action": "sts:AssumeRole",
+                        }],
+                    },
+                    // The actions "to allow the transfer of files from Amazon RDS or Amazon
+                    // Aurora to an S3 bucket" (`StartExportTask$IamRoleArn`), on the bucket
+                    // this stack creates and the objects in it.
+                    "Policies": [{
+                        "PolicyName": "export-to-s3",
+                        "PolicyDocument": {
+                            "Version": "2012-10-17",
+                            "Statement": [{
+                                "Effect": "Allow",
+                                "Action": [
+                                    "s3:PutObject*",
+                                    "s3:GetObject*",
+                                    "s3:ListBucket",
+                                    "s3:DeleteObject*",
+                                    "s3:GetBucketLocation",
+                                ],
+                                "Resource": [
+                                    {"Fn::Sub": "arn:aws:s3:::${GoodBucketName}"},
+                                    {"Fn::Sub": "arn:aws:s3:::${GoodBucketName}/*"},
+                                ],
+                            }],
+                        },
+                    }],
+                },
+            },
+            "ExportKmsKey": {
+                "Type": "AWS::KMS::Key",
+                "Properties": {
+                    "Description": "the export's own key",
+                    // The account's own root, and the two operations the caller of an export
+                    // "must be authorized to run" on the key (`StartExportTask$KmsKeyId`)
+                    // granted to the export role itself.
+                    "KeyPolicy": {
+                        "Version": "2012-10-17",
+                        "Statement": [
+                            {
+                                "Effect": "Allow",
+                                "Principal": {"AWS": format!("arn:aws:iam::{ACCOUNT}:root")},
+                                "Action": "kms:*",
+                                "Resource": "*",
+                            },
+                            {
+                                "Effect": "Allow",
+                                "Principal": {"AWS": {"Fn::GetAtt": ["ExportRole", "Arn"]}},
+                                "Action": ["kms:CreateGrant", "kms:DescribeKey"],
+                                "Resource": "*",
+                            },
+                        ],
+                    },
+                },
+            },
+            "DbInstance": {
+                "Type": "AWS::RDS::DBInstance",
+                "Properties": {
+                    "DBInstanceIdentifier": {"Ref": "DbInstanceId"},
+                    "Engine": "postgres",
+                    "DBInstanceClass": "db.t3.micro",
+                    "AllocatedStorage": "20",
+                    "MasterUsername": MASTER_USER,
+                    "MasterUserPassword": {"Ref": "MasterUserPassword"},
+                    "BackupRetentionPeriod": 0,
+                    "PubliclyAccessible": false,
+                },
+            },
+        },
+        "Outputs": {
+            "ExportRoleArn": {"Value": {"Fn::GetAtt": ["ExportRole", "Arn"]}},
+            "ExportKmsKeyArn": {"Value": {"Fn::GetAtt": ["ExportKmsKey", "Arn"]}},
+            "GoodBucketName": {"Value": {"Ref": "GoodBucket"}},
+            "DbInstanceId": {"Value": {"Ref": "DbInstance"}},
+        },
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn a_deployed_export_estate_settles_and_its_snapshot_export_is_decided_on_the_call() {
+    let case = "the deployed export estate";
+    let router = emulator();
+
+    // ---- the estate: the stack settles at CREATE_COMPLETE and publishes what it created ----
+    let described = completed_stack(
+        &router,
+        case,
+        STACK,
+        &template(),
+        &[
+            ("RoleName", EXPORT_ROLE),
+            ("GoodBucketName", GOOD_BUCKET),
+            ("DbInstanceId", INSTANCE),
+            ("MasterUserPassword", MASTER_PASSWORD),
+        ],
+    )
+    .await;
+    let outputs = outputs_of(&described);
+    for (key, expected) in [
+        (
+            "ExportRoleArn",
+            format!("arn:aws:iam::{ACCOUNT}:role/{EXPORT_ROLE}"),
+        ),
+        ("GoodBucketName", GOOD_BUCKET.to_string()),
+        ("DbInstanceId", INSTANCE.to_string()),
+    ] {
+        assert_eq!(
+            outputs.get(key).map(String::as_str),
+            Some(expected.as_str()),
+            "case {case:?}: expected the stack to publish {key} as {expected:?}, got \
+             {outputs:?} in {described}"
+        );
+    }
+    let key_arn = outputs
+        .get("ExportKmsKeyArn")
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: the stack publishes its key, got {outputs:?}"));
+    assert!(
+        key_arn.starts_with(&format!("arn:aws:kms:{REGION}:{ACCOUNT}:key/")),
+        "case {case:?}: expected the key ARN AWS KMS minted, got {key_arn:?}"
+    );
+    let role_arn = outputs.get("ExportRoleArn").cloned().unwrap_or_default();
+
+    // ---- the DB instance the stack reports created is READY in the service that owns it ----
+    let instance = served(
+        case,
+        rds(
+            &router,
+            "DescribeDBInstances",
+            &params!["DBInstanceIdentifier" => INSTANCE],
+        )
+        .await,
+    );
+    assert_eq!(
+        element(&instance, "DBInstanceStatus"),
+        "available",
+        "case {case:?}: expected Amazon RDS to report the deployed instance available once the \
+         stack reports it created, got {instance}"
+    );
+
+    // ---- the manual snapshot the exports read leaves `creating` for `available` ----
+    served(
+        case,
+        rds(
+            &router,
+            "CreateDBSnapshot",
+            &params![
+                "DBInstanceIdentifier" => INSTANCE,
+                "DBSnapshotIdentifier" => SNAPSHOT,
+            ],
+        )
+        .await,
+    );
+    let snapshot = read_rds_until(
+        &router,
+        case,
+        "DescribeDBSnapshots",
+        &params!["DBSnapshotIdentifier" => SNAPSHOT],
+        "Status",
+        &["available"],
+    )
+    .await;
+    let snapshot_arn = element(&snapshot, "DBSnapshotArn");
+    assert_eq!(
+        snapshot_arn,
+        format!("arn:aws:rds:{REGION}:{ACCOUNT}:snapshot:{SNAPSHOT}"),
+        "case {case:?}: expected the snapshot's own ARN, got {snapshot}"
+    );
+    assert_eq!(
+        element(&snapshot, "SnapshotType"),
+        "manual",
+        "case {case:?}: a snapshot a client took is a manual one, got {snapshot}"
+    );
+
+    // ---- the exports: each destination decided on the call ----
+    for row in ROWS {
+        let Row { case, task, .. } = row;
+        let answered = rds(
+            &router,
+            "StartExportTask",
+            &params![
+                "ExportTaskIdentifier" => task,
+                "SourceArn" => snapshot_arn,
+                "S3BucketName" => row.bucket,
+                "IamRoleArn" => role_arn,
+                "KmsKeyId" => key_arn,
+            ],
+        )
+        .await;
+        let body = answered.text();
+        if !row.held {
+            assert_eq!(
+                answered.status, 400,
+                "case {case:?}: expected the export to a destination nobody holds to be refused \
+                 with HTTP 400, got {} with {body}",
+                answered.status
+            );
+            assert_eq!(
+                opt_element(&body, "Code").unwrap_or_default(),
+                "InvalidS3BucketFault",
+                "case {case:?}: expected the fault that reports a destination this export \
+                 cannot be run to, got {body}"
+            );
+            assert_eq!(
+                unescape(&opt_element(&body, "Message").unwrap_or_default()),
+                invalid_bucket_sentence(row.bucket),
+                "case {case:?}: expected the sentence that fault carries for the bucket the \
+                 request named, got {body}"
+            );
+            // The refused call created NOTHING: a client that reads the identifier it tried
+            // finds no task under it.
+            let read = served(
+                case,
+                rds(
+                    &router,
+                    "DescribeExportTasks",
+                    &params!["ExportTaskIdentifier" => task],
+                )
+                .await,
+            );
+            assert!(
+                opt_element(&read, "ExportTaskIdentifier").is_none(),
+                "case {case:?}: a refused export must record no task, got {read}"
+            );
+            continue;
+        }
+
+        let body = served(case, answered);
+        let accepted = element(&body, "Status");
+        assert!(
+            RUNNING_EXPORT_STATUSES.contains(&accepted.as_str()),
+            "case {case:?}: expected the accepted export to be reported running, got \
+             {accepted:?} in {body}"
+        );
+        assert_eq!(
+            element(&body, "S3Bucket"),
+            row.bucket,
+            "case {case:?}: the task reports the destination the request named, got {body}"
+        );
+        // And it SETTLES: the status leaves the running ones for a terminal one, and that one
+        // is not the failure.
+        let settled = read_rds_until(
+            &router,
+            case,
+            "DescribeExportTasks",
+            &params!["ExportTaskIdentifier" => task],
+            "Status",
+            &TERMINAL_EXPORT_STATUSES,
+        )
+        .await;
+        assert_ne!(
+            element(&settled, "Status"),
+            FAILED,
+            "case {case:?}: an export to the bucket the stack created, under the role and key \
+             it created, must not fail; it reported {settled}"
+        );
+    }
+}
