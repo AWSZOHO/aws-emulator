@@ -352,11 +352,13 @@ async fn a_rate_controlled_parent_reports_one_fan_out_step_per_target() {
     }
 }
 
-/// RULE, the negative control: an automation that resolves NO target is not rate-controlled,
-/// so it walks the runbook itself and reports the runbook's own steps.
+/// RULE, the negative control: an automation that fans out over NOTHING is not
+/// rate-controlled, so it walks the runbook itself and reports the runbook's own steps.
 ///
-/// The rows differ along how a start can carry no targets at all and along the parameter it
-/// supplies instead, so the fan-out is keyed to the rate control rather than to the runbook.
+/// A start fans out when it names the resources to run the runbook for — targets bound to a
+/// target parameter, or target maps, which are covered by the suite about the fan-out those
+/// name (`all/automation_target_map_fan_out.rs`) — so a start that names neither walks the
+/// runbook with the parameters it supplied itself.
 #[tokio::test]
 async fn an_automation_with_no_targets_reports_the_runbooks_own_steps() {
     let (router, engine) = router_with_engine();
@@ -368,8 +370,8 @@ async fn an_automation_with_no_targets_reports_the_runbooks_own_steps() {
             json!({"DocumentName": "PerTarget", "Parameters": {"Node": ["one"]}}),
         ),
         (
-            "a start that names its parameter through a target map",
-            json!({"DocumentName": "PerTarget", "TargetMaps": [{"Node": ["one"]}]}),
+            "a start that supplies an empty target list",
+            json!({"DocumentName": "PerTarget", "Parameters": {"Node": ["one"]}, "Targets": []}),
         ),
     ];
 

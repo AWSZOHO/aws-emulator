@@ -986,16 +986,6 @@ async fn a_start_that_resolves_nothing_is_refused_and_persists_nothing() {
             "InvalidAutomationExecutionParametersException",
             "Target key can have only following values",
         ),
-        (
-            "a target that resolves to no resource",
-            json!({
-                "DocumentName": "Requiring",
-                "TargetParameterName": "Node",
-                "Targets": [{"Key": "tag:env", "Values": ["dev"]}],
-            }),
-            "InvalidTarget",
-            "Targets",
-        ),
     ];
 
     for (case, body, expected_code, says) in rows {

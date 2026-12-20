@@ -760,6 +760,13 @@ fn supplied_body_structure(
         if let Some(why) = super::automation::runbook::loop_rejection(content) {
             return Err(ContentRejection::Content(why));
         }
+        // The step a cancellation sends the automation to is resolved against the runbook's
+        // own steps here, where the body is supplied: a handler naming a step the body does
+        // not declare is a cancellation path nothing could follow
+        // ([`super::automation::runbook::on_cancel_rejection`]).
+        if let Some(why) = super::automation::runbook::on_cancel_rejection(content) {
+            return Err(ContentRejection::Content(why));
+        }
     }
     Ok(())
 }

@@ -446,22 +446,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         // "The target isn't valid or doesn't exist. It might not be configured for Systems
-        // Manager" (`InvalidTarget`): a target that resolves to nothing names no resource
-        // to run the automation for, so there is nothing to start.
-        if !targets.is_empty() && resolved_target_values.is_empty() {
+        // Manager" (`InvalidTarget`): a target that DESCRIBES its resources by tag is resolved
+        // through a resource-type filter built from the type the runbook is typed for, so a
+        // runbook typed for a resource type no such resolution supports has a filter the
+        // resolution cannot be made with — a refusal of that declared TYPE, stated as the type
+        // (`crate::state::automation::unsupported_tag_target_type`). A runbook that declares no
+        // target type restricts the resolution not at all, so its tag target is resolved and
+        // the execution it starts is the one the resolution came to, however few resources that
+        // is.
+        if let Some(declared) = crate::state::automation::unsupported_tag_target_type(
+            version.target_type.as_deref(),
+            &targets,
+        ) {
             return Err(StartAutomationExecutionErrorModeled::InvalidTarget(InvalidTarget {
-                message: Some(
-                    "Targets resolved no resource in this Region to run the automation for"
-                        .to_string(),
-                ),
+                message: Some(crate::state::automation::unsupported_target_type_message(
+                    declared,
+                )),
             })
             .into());
         }
 
+        // The units this start fans the runbook out over: one child execution per resolved
+        // target value, or per target map — the two ways a start says which resources it runs
+        // the runbook for (`crate::state::automation::fan_out_units`).
+        let fanned = crate::state::automation::fan_out_units(
+            target_parameter_name,
+            &resolved_target_values,
+            &target_maps,
+        );
+
         // "The number of simultaneously running Automation executions exceeded the
-        // allowable limit": the start begins its own execution and one per resolved
-        // target, so every one of them is admitted against the limit together.
-        let starting = 1 + resolved_target_values.len();
+        // allowable limit": the start begins its own execution and one per unit it fans
+        // out over, so every one of them is admitted against the limit together.
+        let starting = 1 + fanned.len();
         if store.running_automation_executions(&region) + starting
             > crate::state::automation::MAX_CONCURRENT_EXECUTIONS
         {
@@ -493,36 +510,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => store.mint_automation_id(),
         };
         // An execution that walks the runbook itself holds one step record per step the
-        // runbook declares. A RATE-CONTROLLED start walks nothing itself: it fans the target
-        // parameter out over the values its targets resolved to, one child execution per
-        // value, so its own step executions are those invocations — one
-        // `aws:executeAutomation` step per target, named by the target's value and carrying
-        // the resolved target parameter bound to it
-        // (`crate::state::automation::StepExecutionRecord::fan_out`) — and each child holds
-        // the runbook's own steps.
-        let own_steps: Vec<crate::state::automation::StepExecutionRecord> =
-            if resolved_target_values.is_empty() {
-                steps
-                    .iter()
-                    .map(|definition| {
-                        crate::state::automation::StepExecutionRecord::pending(
-                            definition.clone(),
-                            store.mint_automation_id(),
-                        )
-                    })
-                    .collect()
-            } else {
-                resolved_target_values
-                    .iter()
-                    .map(|value| {
-                        crate::state::automation::StepExecutionRecord::fan_out(
-                            value,
-                            target_parameter_name,
-                            store.mint_automation_id(),
-                        )
-                    })
-                    .collect()
-            };
+        // runbook declares. A RATE-CONTROLLED start — one that says WHICH resources to run the
+        // runbook for, through its targets or its target maps — walks nothing itself: it fans
+        // the runbook out over the units those name, one child execution per unit, so its own
+        // step executions are those invocations — one `aws:executeAutomation` step per unit,
+        // named by the unit and carrying the parameters that unit binds
+        // (`crate::state::automation::StepExecutionRecord::fan_out`) — and each child holds the
+        // runbook's own steps. A rate-controlled start whose targets resolved to no resource
+        // fans out over nothing, so it holds no step of its own either: there is nothing to run
+        // for a target set that is empty.
+        let rate_controlled = !targets.is_empty() || !target_maps.is_empty();
+        let own_steps: Vec<crate::state::automation::StepExecutionRecord> = if rate_controlled {
+            fanned
+                .iter()
+                .map(|unit| {
+                    crate::state::automation::StepExecutionRecord::fan_out(
+                        unit,
+                        store.mint_automation_id(),
+                    )
+                })
+                .collect()
+        } else {
+            steps
+                .iter()
+                .map(|definition| {
+                    crate::state::automation::StepExecutionRecord::pending(
+                        definition.clone(),
+                        store.mint_automation_id(),
+                    )
+                })
+                .collect()
+        };
         let mut record = crate::state::automation::AutomationExecutionRecord {
             execution_id: execution_id.clone(),
             region: region.clone(),
@@ -577,10 +595,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             published_status: crate::state::automation::STATUS_PENDING.to_string(),
             failure_message: None,
             timed_out: false,
+            // Nothing has cancelled this execution: a cancellation is what sets this, and
+            // what then ends the execution cancelled (`crate::state::automation`).
+            cancelling: false,
             // Where the walk stands: at the first step for an execution that walks the
             // runbook itself, and nowhere for a rate-controlled parent, whose walk is its
             // children's.
-            current: (resolved_target_values.is_empty() && !own_steps.is_empty()).then_some(0),
+            current: (!rate_controlled && !own_steps.is_empty()).then_some(0),
             // "The list of execution outputs as defined in the Automation runbook": read out
             // of the content of the version this start resolved, beside the steps that
             // produce them, so the outputs this execution projects are the ones the runbook
@@ -593,17 +614,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::automation::runbook::MAX_RESOLVED_INPUT_BYTES,
         };
 
-        // One child per resolved target value, each with the target parameter bound to its
-        // own value and its own step executions. `MaxConcurrency` is how many of them run
-        // at a time, so the rest are queued until the parent releases them
+        // One child per unit the start fans out over, each with that unit's parameters bound
+        // and its own step executions. `MaxConcurrency` is how many of them run at a time, so
+        // the rest are queued until the parent releases them
         // (`ComAmazonawsSsmAmazonssmState::advance_automations`).
-        let concurrency = crate::state::automation::rate_count(
-            &record.max_concurrency,
-            resolved_target_values.len(),
-        )
-        .max(1);
-        let mut children = Vec::with_capacity(resolved_target_values.len());
-        for (position, value) in resolved_target_values.iter().enumerate() {
+        let concurrency =
+            crate::state::automation::rate_count(&record.max_concurrency, fanned.len()).max(1);
+        let mut children = Vec::with_capacity(fanned.len());
+        for (position, unit) in fanned.iter().enumerate() {
             let child_id = store.mint_automation_id();
             let child_steps = steps
                 .iter()
@@ -616,7 +634,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect();
             let runnable_at =
                 (position < concurrency).then(|| now + crate::state::automation::PICKUP_DELAY);
-            children.push(record.child(child_id.clone(), value.clone(), child_steps, runnable_at));
+            children.push(record.child(child_id.clone(), unit, child_steps, runnable_at));
             record.children.push(child_id);
         }
         store.insert_automation_execution(record);

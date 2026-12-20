@@ -454,7 +454,7 @@ impl ComAmazonawsSsmAmazonssmState {
             TASK_TYPE_AUTOMATION => {
                 let execution = self.automation_execution(region, execution_id)?;
                 Some(if execution.ended() {
-                    let outcome = work_outcome(&execution.status);
+                    let outcome = work_outcome(TASK_TYPE_AUTOMATION, &execution.status);
                     (
                         DispatchWork::Ended(execution.ended_at.unwrap_or(now), outcome),
                         outcome.and(execution.failure_message.clone()),
@@ -477,7 +477,7 @@ impl ComAmazonawsSsmAmazonssmState {
                 }
                 Some(match command.ended_at() {
                     Some(ended_at) => {
-                        let outcome = work_outcome(&command.status);
+                        let outcome = work_outcome(TASK_TYPE_RUN_COMMAND, &command.status);
                         (
                             DispatchWork::Ended(ended_at, outcome),
                             outcome.map(|_| command.status_details.clone()),
@@ -733,9 +733,9 @@ fn bounded_detail(why: &str) -> String {
     why.chars().take(MAX_STATUS_DETAILS).collect()
 }
 
-/// The `MaintenanceWindowExecutionStatus` a dispatch reports for work whose own record ended
-/// at the status `status`, or `None` for work that ended without a failure of its own — where
-/// the dispatch's own progression stands.
+/// The `MaintenanceWindowExecutionStatus` a dispatch of `task_type` reports for work whose own
+/// record ended at the status `status`, or `None` for work that ended without a failure of its
+/// own — where the dispatch's own progression stands.
 ///
 /// A window execution is a wrapper over the work its tasks started, so the outcome travels up
 /// from that work's own record: a run is "SUCCESS" only where every one of them completed, and
@@ -746,11 +746,26 @@ fn bounded_detail(why: &str) -> String {
 /// ([`super::commands::TERMINAL_INVOCATION_STATUSES`]) — so one reading serves both. Every
 /// other terminal value is an end without a failure: `Success`, and the `Exited` of an
 /// execution a step ended early as the runbook instructed.
+///
+/// The ONE outcome the task type decides is a TIMEOUT. "TIMED_OUT" is the window's own status
+/// for work a window stopped because its time ran out — a Run Command task that outlived the
+/// window's cutoff or the command's own timeout, which Run Command reports as the invocation's
+/// `TimedOut` — whereas an Automation run that ran out of a step's `timeoutSeconds` is work the
+/// window did not stop: the automation reached a terminal outcome of its own, which the window
+/// records as a task that did not succeed, FAILED. RECORDED BEHAVIOUR (corpus
+/// `simparity-behavioral-aws-v1`, check
+/// `ssm.maintenance-window-automation-step-timeout-ends-the-window-execution-failed`): the
+/// task, its invocation and the window execution all read `FAILED` while the automation itself
+/// reads `TimedOut`.
 #[must_use]
-fn work_outcome(status: &str) -> Option<&'static str> {
+fn work_outcome(task_type: &str, status: &str) -> Option<&'static str> {
     match status {
         super::automation::STATUS_FAILED => Some(EXECUTION_STATUS_FAILED),
-        super::automation::STATUS_TIMED_OUT => Some(EXECUTION_STATUS_TIMED_OUT),
+        super::automation::STATUS_TIMED_OUT => Some(if task_type == TASK_TYPE_AUTOMATION {
+            EXECUTION_STATUS_FAILED
+        } else {
+            EXECUTION_STATUS_TIMED_OUT
+        }),
         super::automation::STATUS_CANCELLED => Some(EXECUTION_STATUS_CANCELLED),
         _ => None,
     }
@@ -1505,48 +1520,65 @@ mod tests {
     /// `AutomationExecutionStatus` an execution may rest at names the
     /// `MaintenanceWindowExecutionStatus` the dispatch reports for it — and an execution that
     /// ran to its end names no failure, which leaves the dispatch's own progression standing.
+    /// Work that ran out of a window of its OWN is the one outcome the task type decides: a
+    /// timed-out AUTOMATION run is a task that did not succeed, which the window records
+    /// FAILED, while "TIMED_OUT" is the window's status for a Run Command task its own time ran
+    /// out on.
     ///
     /// The catalog is the modelled `AutomationExecutionStatus` enum's terminal members
     /// (`crate::state::automation::TERMINAL_STATUSES`, from
     /// `smithy_query(query="shape",shape="AutomationExecutionStatus")`), with a non-terminal
-    /// member beside them.
+    /// member beside them, each read for both task types a window dispatches.
     #[test]
     fn a_dispatch_reports_what_the_work_it_started_came_to() {
-        // (case, the execution's AutomationExecutionStatus, the status the dispatch reports)
-        let rows: [(&str, &str, Option<&str>); 6] = [
-            ("an execution that ran to its end", "Success", None),
-            ("one a step ended early as instructed", "Exited", None),
-            ("one that failed", "Failed", Some(EXECUTION_STATUS_FAILED)),
+        // (case, the work's terminal status, what an AUTOMATION dispatch reports, what a
+        // RUN_COMMAND dispatch reports)
+        let rows: [(&str, &str, Option<&str>, Option<&str>); 6] = [
+            ("work that ran to its end", "Success", None, None),
+            ("one a step ended early as instructed", "Exited", None, None),
             (
-                "one that outlasted its own window",
+                "one that failed",
+                "Failed",
+                Some(EXECUTION_STATUS_FAILED),
+                Some(EXECUTION_STATUS_FAILED),
+            ),
+            (
+                "one that outlasted a window of its own",
                 "TimedOut",
+                Some(EXECUTION_STATUS_FAILED),
                 Some(EXECUTION_STATUS_TIMED_OUT),
             ),
             (
                 "one a caller stopped",
                 "Cancelled",
                 Some(EXECUTION_STATUS_CANCELLED),
+                Some(EXECUTION_STATUS_CANCELLED),
             ),
-            ("one that is still running", "InProgress", None),
+            ("one that is still running", "InProgress", None, None),
         ];
 
-        for (case, status, expected) in rows {
-            let reported = work_outcome(status);
-            assert_eq!(
-                reported, expected,
-                "case {case:?}: expected a dispatch over a {status} execution to report \
-                 {expected:?}, got {reported:?}"
-            );
+        for (case, status, automation, run_command) in rows {
+            for (task_type, expected) in [
+                (TASK_TYPE_AUTOMATION, automation),
+                (TASK_TYPE_RUN_COMMAND, run_command),
+            ] {
+                let reported = work_outcome(task_type, status);
+                assert_eq!(
+                    reported, expected,
+                    "case {case:?}: expected a {task_type} dispatch over {status} work to \
+                     report {expected:?}, got {reported:?}"
+                );
+            }
         }
 
         // Every terminal status of that enum is one of these rows, so none of them is left
         // deciding nothing by accident.
         for status in crate::state::automation::TERMINAL_STATUSES {
             assert!(
-                rows.iter().any(|(_, held, _)| held == status),
+                rows.iter().any(|(_, held, _, _)| held == status),
                 "expected the terminal status {status} to name what a dispatch reports for it, \
                  the rows cover {:?}",
-                rows.iter().map(|(_, held, _)| *held).collect::<Vec<_>>()
+                rows.iter().map(|(_, held, _, _)| *held).collect::<Vec<_>>()
             );
         }
     }

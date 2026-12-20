@@ -1764,6 +1764,24 @@ pub fn parameter_mismatch<'a>(
                 });
             }
         }
+        // The declared PATTERN is read on its own next, for the same reason: the value that
+        // does not match and the expression it had to match are what a refusal of a
+        // pattern-constrained parameter states.
+        if let Some(pattern) = constraints
+            .allowed_pattern
+            .as_deref()
+            .filter(|declared| !declared.is_empty())
+        {
+            if let Some(expression) = super::parameter_pattern(pattern) {
+                if let Some(outside) = values.iter().find(|value| !expression.is_match(value)) {
+                    return Some(ParameterMismatch::NotMatchingPattern {
+                        name: constraints.name.as_str(),
+                        value: outside.as_str(),
+                        pattern,
+                    });
+                }
+            }
+        }
         if !values_a_parameter_admits(constraints, values) {
             return Some(ParameterMismatch::Value(constraints.name.as_str()));
         }
@@ -1875,6 +1893,14 @@ pub enum ParameterMismatch<'a> {
         value: &'a str,
         allowed: &'a [String],
     },
+    /// A declared parameter was supplied a value its own `allowedPattern` does not match:
+    /// the parameter, the FIRST value outside the pattern, and the pattern the declaration
+    /// states.
+    NotMatchingPattern {
+        name: &'a str,
+        value: &'a str,
+        pattern: &'a str,
+    },
     /// A declared parameter was supplied values its own declaration does not admit for
     /// another reason: its pattern, the lengths it bounds, or how many values it takes.
     Value(&'a str),
@@ -1915,6 +1941,7 @@ pub fn parameter_mismatch_message(document_name: &str, mismatch: &ParameterMisma
         }
         ParameterMismatch::NotAllowed { name, .. }
         | ParameterMismatch::NotOfType { name, .. }
+        | ParameterMismatch::NotMatchingPattern { name, .. }
         | ParameterMismatch::Value(name) => format!(
             "Document {document_name} doesn't support the values supplied for parameter {name}"
         ),

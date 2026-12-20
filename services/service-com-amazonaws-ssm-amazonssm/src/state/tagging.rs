@@ -436,10 +436,103 @@ impl ComAmazonawsSsmAmazonssmState {
         found.into_iter().collect()
     }
 
+    /// The resources of `region` that carry the tag a criterion names, each by the id a tag
+    /// request addresses it by, in the order the types are walked and without repeats.
+    ///
+    /// A tag criterion selects the resources carrying a KEY — at one of the values it names, or
+    /// at any value where it names none or names the wildcard
+    /// (`super::commands::TARGET_VALUE_ALL`, the `Target$Values` doc's "`*`") — and the two tag
+    /// forms a criterion is written in say which key that is: `tag:<key>` names the key in the
+    /// criterion's own key and its values are the tag's, while `tag-key` names the KEYS
+    /// themselves as its values and matches them at any value ("Valid tag examples:
+    /// `Key=tag-key,Values=Purpose`", `Key=tag:Purpose,Values=Test`").
+    ///
+    /// Every resource type this store holds a tag set for and names a RESOURCE by is walked
+    /// ([`ComAmazonawsSsmAmazonssmState::resource_tags`] resolves the same set), each answering
+    /// the id it is held and addressed under — a parameter's and a document's name, a node's id,
+    /// and the id each other type's create minted — because that id is what names the resource
+    /// to whoever acts on it. An automation EXECUTION is left out: it is a run of this plane
+    /// rather than a resource a run acts on, so a tag on one names nothing to target.
+    pub fn resources_carrying_tag(&self, region: &str, key: &str, values: &[String]) -> Vec<String> {
+        let (named_keys, matched_values): (Vec<String>, &[String]) =
+            if key == super::TAG_KEY_FILTER_KEY {
+                (values.to_vec(), &[])
+            } else {
+                (
+                    vec![key
+                        .strip_prefix(super::TAG_FILTER_KEY_PREFIX)
+                        .unwrap_or(key)
+                        .to_string()],
+                    values,
+                )
+            };
+        let carries = |tags: &BTreeMap<String, String>| -> bool {
+            named_keys.iter().any(|named| {
+                tags.get(named).is_some_and(|held| {
+                    matched_values.is_empty()
+                        || matched_values.iter().any(|wanted| {
+                            wanted == held || wanted == super::commands::TARGET_VALUE_ALL
+                        })
+                })
+            })
+        };
+        let mut carried: Vec<String> = Vec::new();
+        let mut note = |id: &str, tags: &BTreeMap<String, String>| {
+            if carries(tags) && !carried.iter().any(|held| held == id) {
+                carried.push(id.to_string());
+            }
+        };
+        for ((held, id), node) in &self.managed_nodes {
+            if held == region {
+                note(id, &node.tags);
+            }
+        }
+        for ((held, id), parameter) in &self.parameters {
+            if held == region {
+                note(id, &parameter.tags);
+            }
+        }
+        for ((held, id), document) in &self.documents {
+            if held == region {
+                note(id, &document.tags);
+            }
+        }
+        for ((held, id), window) in &self.maintenance_windows {
+            if held == region {
+                note(id, &window.tags);
+            }
+        }
+        for ((held, id), baseline) in &self.patch_baselines {
+            if held == region {
+                note(id, &baseline.tags);
+            }
+        }
+        for ((held, id), association) in &self.associations {
+            if held == region {
+                note(id, &association.tags);
+            }
+        }
+        for ((held, id), ops_item) in &self.ops_items {
+            if held == region {
+                note(id, &ops_item.tags);
+            }
+        }
+        for ((held, id), object) in &self.ops_metadata {
+            if held == region {
+                note(id, &object.tags);
+            }
+        }
+        for ((held, id), connector) in &self.cloud_connectors {
+            if held == region {
+                note(id, &connector.tags);
+            }
+        }
+        carried
+    }
+
     /// The tag set the resource `(resource_type, resource_id)` names in `region`
     /// carries, or `None` when the Region holds no such resource — which is what the tag
-    /// operations refuse as an invalid resource id.
-    ///
+    /// operations refuse as an invalid resource id.    ///
     /// A resource type this store holds no records for resolves to nothing for the same
     /// reason: nothing has created a resource of that type, so no id names one.
     ///

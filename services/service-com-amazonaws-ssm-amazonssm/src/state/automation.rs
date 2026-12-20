@@ -142,6 +142,12 @@ pub const STATUS_FAILED: &str = "Failed";
 /// The `AutomationExecutionStatus` of an execution a stop ended (same enum).
 pub const STATUS_CANCELLED: &str = "Cancelled";
 
+/// The `AutomationExecutionStatus` of an execution a stop has reached but not ended yet
+/// (same enum): the cancellation is being carried out — the step the automation stood at has
+/// been cancelled and the handler that step's `onCancel` names is being processed — and the
+/// execution reaches [`STATUS_CANCELLED`] once that handler is finished with.
+pub const STATUS_CANCELLING: &str = "Cancelling";
+
 /// The `AutomationExecutionStatus` of an execution a step outlived its own
 /// `timeoutSeconds` in (same enum): the step ran out of the window the runbook gave it, so
 /// the automation ended at that window rather than at an outcome its action reached.
@@ -809,36 +815,32 @@ impl StepExecutionRecord {
     }
 
     /// The step execution a RATE-CONTROLLED automation's parent records for ONE of the
-    /// targets it fanned its target parameter out over: the invocation of the child
-    /// execution that runs the runbook for that target.
+    /// units it fanned the runbook out over: the invocation of the child execution that runs
+    /// the runbook for that unit.
     ///
     /// Such a parent walks no step of the runbook itself — the runbook is walked once per
-    /// target, by the children — so what its own step executions report is the fan-out, not
+    /// unit, by the children — so what its own step executions report is the fan-out, not
     /// the runbook: "the action this step performs" is the one that runs a secondary
     /// automation ([`ACTION_EXECUTE_AUTOMATION`]), "the name of this execution step" is the
-    /// target's own value, and the step's "fully-resolved values passed into the step before
-    /// execution" (`StepExecution$Inputs`) are the target parameter bound to that value —
-    /// which is the one thing that differs per target
-    /// ([`AutomationExecutionRecord::child`] binds the same value in the child's
-    /// parameters). The inputs are resolved by the FAN-OUT rather than by a walk, so they
-    /// are on the record from the start.
+    /// unit's own name and the step's "fully-resolved values passed into the step before
+    /// execution" (`StepExecution$Inputs`) are the parameters that unit binds —
+    /// which is what differs per unit ([`AutomationExecutionRecord::child`] binds the same
+    /// values in the child's parameters). The inputs are resolved by the FAN-OUT rather than
+    /// by a walk, so they are on the record from the start.
     ///
-    /// A start that names no target parameter has no parameter to bind, so such a step
-    /// carries no resolved input; the fan-out itself is what the step reports either way.
-    pub fn fan_out(
-        target: &str,
-        target_parameter_name: Option<&str>,
-        step_execution_id: String,
-    ) -> Self {
-        let mut inputs: BTreeMap<String, String> = BTreeMap::new();
-        if let Some(name) = target_parameter_name {
-            inputs.insert(name.to_string(), target.to_string());
-        }
+    /// A start that binds no parameter through its fan-out has nothing to bind, so such a
+    /// step carries no resolved input; the fan-out itself is what the step reports either way.
+    pub fn fan_out(fanned: &FanOutUnit, step_execution_id: String) -> Self {
+        let inputs: BTreeMap<String, String> = fanned
+            .bindings
+            .iter()
+            .map(|(name, values)| (name.clone(), values.join(",")))
+            .collect();
         Self {
             inputs,
             ..Self::pending(
                 runbook::RunbookStep {
-                    name: target.to_string(),
+                    name: fanned.name.clone(),
                     action: ACTION_EXECUTE_AUTOMATION.to_string(),
                     // The step's DECLARATION is the fan-out's, not a runbook's: nothing
                     // declared it, so it names no flow member, no window and no output, and
@@ -850,6 +852,7 @@ impl StepExecutionRecord {
                     is_critical: None,
                     max_attempts: None,
                     timeout_seconds: None,
+                    on_cancel: None,
                     outputs: Vec::new(),
                 },
                 step_execution_id,
@@ -1057,6 +1060,74 @@ impl StepExecutionRecord {
     }
 }
 
+/// ONE unit a rate-controlled start fans the runbook out over: the child execution that
+/// start begins for it, and the parameters that child runs with.
+///
+/// A start says which resources it runs the runbook for in one of two ways, and both fan the
+/// runbook out the same way — one child execution per unit, each running the runbook with the
+/// parameters that unit binds:
+///
+/// * "a key-value mapping to target resources" bound to "the name of the parameter used as
+///   the target resource for the rate-controlled execution" (`Targets` with
+///   `TargetParameterName`): each VALUE the targets resolved to is a unit, binding that one
+///   parameter to that one value;
+/// * "a key-value mapping of document parameters to target resources" (`TargetMaps`): each
+///   MAP is a unit, binding every parameter that map names to the values it names for it.
+///
+/// The two cannot both be named ([`TARGETS_AND_TARGET_MAPS_MESSAGE`]), so a start fans out
+/// one way or the other, and a start that names neither fans out at all: it walks the
+/// runbook itself.
+#[derive(Debug, Clone)]
+pub struct FanOutUnit {
+    /// What this unit is known by: the parent's own step execution for it carries this as
+    /// its step name and the child it starts reports it as "the target of the execution"
+    /// (`AutomationExecution$Target`) — the target's own value where the start resolved
+    /// targets, and the values the map binds, in its own key order, where it mapped them.
+    pub name: String,
+    /// The runbook parameters this unit binds, and the values it binds them to.
+    pub bindings: BTreeMap<String, Vec<String>>,
+}
+
+/// The units a start fans the runbook out over ([`FanOutUnit`]), in the order the start
+/// named them, and EMPTY for a start that fans out over nothing — which is the start that
+/// walks the runbook itself.
+///
+/// ONE statement of the fan-out, so how many children a start begins and what each of them
+/// runs with are decided in one place, whichever of the two ways the start said which
+/// resources it runs the runbook for.
+pub fn fan_out_units(
+    target_parameter_name: Option<&str>,
+    resolved_target_values: &[String],
+    target_maps: &[::std::collections::HashMap<String, Vec<String>>],
+) -> Vec<FanOutUnit> {
+    let mut units: Vec<FanOutUnit> = resolved_target_values
+        .iter()
+        .map(|value| FanOutUnit {
+            name: value.clone(),
+            bindings: target_parameter_name
+                .map(|name| {
+                    BTreeMap::from([(name.to_string(), vec![value.clone()])])
+                })
+                .unwrap_or_default(),
+        })
+        .collect();
+    for map in target_maps {
+        let bindings: BTreeMap<String, Vec<String>> = map
+            .iter()
+            .map(|(parameter, values)| (parameter.clone(), values.clone()))
+            .collect();
+        units.push(FanOutUnit {
+            name: bindings
+                .values()
+                .flat_map(|values| values.iter().cloned())
+                .collect::<Vec<String>>()
+                .join(","),
+            bindings,
+        });
+    }
+    units
+}
+
 /// One automation execution as this store holds it: the start as Systems Manager received
 /// it, the runbook it resolved, and what the walk has done with it.
 #[derive(Debug, Clone)]
@@ -1138,6 +1209,11 @@ pub struct AutomationExecutionRecord {
     /// [`STATUS_TIMED_OUT`] rather than [`STATUS_FAILED`]. Written beside
     /// [`Self::failure_message`], by the same step, so the two cannot disagree.
     pub timed_out: bool,
+    /// Whether a CANCELLATION has reached this execution: the stop cancelled the step it
+    /// stood at and the walk is processing the handler that step's `onCancel` named, so the
+    /// walk ends the execution [`STATUS_CANCELLED`] rather than at an outcome of its own
+    /// ([`Self::cancel_where_it_stands`]).
+    pub cancelling: bool,
     /// The outputs the RUNBOOK declares at document level, read out of the version this
     /// execution runs when it started ([`runbook::declared_outputs`]): each names one
     /// step's output as `<step>.<output>`, and what the steps produced for them is what
@@ -1162,42 +1238,49 @@ pub struct AutomationExecutionRecord {
 }
 
 impl AutomationExecutionRecord {
-    /// A child of this rate-controlled execution: the same start, with the target
-    /// parameter bound to `target` and its own steps.
+    /// A child of this rate-controlled execution: the same start, with the parameters the
+    /// fan-out unit `fanned` binds written over the parent's, and its own steps.
     ///
     /// "The combination of … where you want to run the automation" is the parent's; what
-    /// differs per child is the ONE value of the target parameter, so a child resolves its
-    /// references against the parent's parameters with that value written over them.
+    /// differs per child is what that unit binds — the ONE value of the target parameter for a
+    /// start that targets resources, and the parameters one target map carries for a start
+    /// that maps them ([`FanOutUnit`]) — so a child resolves its references against the
+    /// parent's parameters with those values written over them.
     ///
-    /// That binding is the child's OWN execution parameter as well as the value its
+    /// Those bindings are the child's OWN execution parameters as well as the values its
     /// references resolve to: "The name of the parameter used as the target resource for the
-    /// rate-controlled execution" (`StartAutomationExecutionRequest$TargetParameterName`) is
-    /// a parameter of the runbook, and the child is the run of that runbook FOR one target —
-    /// so "the key-value map of execution parameters" the child reports
-    /// (`AutomationExecution$Parameters`) carries it at that child's own value, which is how
-    /// a client reading the children of a rate-controlled start tells which target each of
-    /// them ran for. Written beside [`Self::resolved_parameters`] from the one value, so what
-    /// a child reports and what it resolved its steps' inputs against cannot disagree.
+    /// rate-controlled execution" (`StartAutomationExecutionRequest$TargetParameterName`) and
+    /// the keys of "a key-value mapping of document parameters to target resources"
+    /// (`StartAutomationExecutionRequest$TargetMaps`) are parameters of the runbook, and the
+    /// child is the run of that runbook FOR one of them — so "the key-value map of execution
+    /// parameters" the child reports (`AutomationExecution$Parameters`) carries them at that
+    /// child's own values, which is how a client reading the children of a rate-controlled
+    /// start tells which unit each of them ran for. Written beside
+    /// [`Self::resolved_parameters`] from the one set of bindings, so what a child reports and
+    /// what it resolved its steps' inputs against cannot disagree.
     pub fn child(
         &self,
         execution_id: String,
-        target: String,
+        fanned: &FanOutUnit,
         steps: Vec<StepExecutionRecord>,
         runnable_at: Option<SystemTime>,
     ) -> Self {
         let mut resolved_parameters = self.resolved_parameters.clone();
         let mut supplied_parameters = self.supplied_parameters.clone();
-        if let Some(name) = &self.target_parameter_name {
-            resolved_parameters.insert(name.clone(), vec![target.clone()]);
-            supplied_parameters.insert(name.clone(), vec![target.clone()]);
+        for (name, values) in &fanned.bindings {
+            resolved_parameters.insert(name.clone(), values.clone());
+            supplied_parameters.insert(name.clone(), values.clone());
         }
         Self {
             execution_id,
             resolved_parameters,
             supplied_parameters,
-            target: Some(target),
+            target: Some(fanned.name.clone()),
             targets: Vec::new(),
             resolved_target_values: Vec::new(),
+            // A child runs ONE unit of the fan-out, so it fans nothing out of its own: the
+            // members that say what was fanned out belong to the parent alone.
+            target_maps: Vec::new(),
             parent_execution_id: Some(self.execution_id.clone()),
             children: Vec::new(),
             client_token: None,
@@ -1398,6 +1481,17 @@ impl AutomationExecutionRecord {
             }
             self.status = STATUS_IN_PROGRESS.to_string();
         }
+        // A RATE-CONTROLLED start whose targets resolved to no resource fans out over nothing:
+        // it holds no child to run and no step of its own, so there is nothing left for it to
+        // do at the instant the service picked it up, and its status is the aggregate of the no
+        // children it started — the same reading
+        // ([`ComAmazonawsSsmAmazonssmState::advance_rate_control`]) a parent whose children have
+        // all ended is given.
+        if self.steps.is_empty() && self.children.is_empty() {
+            self.status = STATUS_SUCCESS.to_string();
+            self.ended_at = Some(now);
+            return;
+        }
         if self.status == STATUS_WAITING || self.steps.is_empty() {
             return;
         }
@@ -1435,6 +1529,15 @@ impl AutomationExecutionRecord {
                 }
                 Walked::Moved(next) => self.current = next,
             }
+        }
+        // A CANCELLATION has already decided what this execution ends as: the walk was
+        // carrying on only to process the handler the cancelled step's `onCancel` named, and
+        // whatever that handler came to, the automation was cancelled
+        // ([`Self::cancel_where_it_stands`]).
+        if self.cancelling {
+            self.status = STATUS_CANCELLED.to_string();
+            self.ended_at = Some(now);
+            return;
         }
         // "Interactive … you must manually start each step": such an automation is its
         // CALLER's to carry on and to END — the walk running out of steps leaves it waiting
@@ -1946,6 +2049,11 @@ impl AutomationExecutionRecord {
     ) -> Walked {
         let next = match (ends, named) {
             (true, _) => None,
+            // A cancellation runs the ONE step the cancelled step's `onCancel` named and
+            // nothing after it: the automation is being cancelled, so where that handler's
+            // own flow members point is not somewhere the walk goes
+            // ([`Self::cancel_where_it_stands`]).
+            _ if self.cancelling => None,
             // A step the LOOP materialised returns to the loop step when nothing names a
             // successor, so the loop decides whether another iteration runs; every other
             // step falls through to the step the runbook declares after it at its own level
@@ -2435,7 +2543,7 @@ impl AutomationExecutionRecord {
         if !names_the_step_it_stands_at {
             return false;
         }
-        self.end_where_it_stands(now, STATUS_CANCELLED);
+        self.cancel_where_it_stands(now);
         true
     }
 
@@ -2486,8 +2594,44 @@ impl AutomationExecutionRecord {
             return Ok(());
         }
         self.open_the_step_it_is_stopped_at(now);
-        self.end_where_it_stands(now, STATUS_CANCELLED);
+        self.cancel_where_it_stands(now);
         Ok(())
+    }
+
+    /// CANCEL this execution where it stands: the step it was standing at ends `Cancelled`,
+    /// and the step that step's `onCancel` names is processed before the execution ends
+    /// `Cancelled`.
+    ///
+    /// "Specify which step the automation processes immediately following a request to cancel
+    /// the automation": a cancelled step whose declaration names such a handler does not end
+    /// the automation — the handler step is entered and run, which is what lets a runbook
+    /// release what the cancelled step held — and the automation reports
+    /// [`STATUS_CANCELLING`] until the handler is finished with and [`STATUS_CANCELLED`]
+    /// afterwards, whatever that handler itself came to. Nothing the cancelled step would
+    /// otherwise have flowed to is entered either way: the only step a cancellation runs is
+    /// the handler, and the steps the walk never reached keep their `Pending` status.
+    ///
+    /// A step that declares no handler, and one naming a step the runbook holds none of, end
+    /// the execution where it stands ([`Self::end_where_it_stands`]).
+    fn cancel_where_it_stands(&mut self, now: SystemTime) {
+        let handler = self
+            .current
+            .and_then(|index| self.steps.get(index))
+            .filter(|step| !is_terminal(&step.status))
+            .and_then(|step| step.definition.on_cancel_step().map(str::to_string))
+            .and_then(|named| self.step_named(&named));
+        let Some(handler) = handler else {
+            self.end_where_it_stands(now, STATUS_CANCELLED);
+            return;
+        };
+        self.end_where_it_stands(now, STATUS_CANCELLING);
+        // The automation has NOT ended: the handler is entered from where the cancelled step
+        // stood, and the walk ends the execution once it is finished with it
+        // ([`Self::walk`]).
+        self.ended_at = None;
+        self.cancelling = true;
+        self.current = Some(handler);
+        self.walk(now);
     }
 
     /// Open the step a stop is about to end ([`Self::open_step`]) when nothing has opened it
@@ -3051,8 +3195,9 @@ impl ComAmazonawsSsmAmazonssmState {
     /// started when the service picked that child up, it ended when the child ended, and it
     /// carries the message the child failed with.
     ///
-    /// Each step is matched to its child by the TARGET value, which is the step's own name
-    /// and the child's `Target`, so the two cannot drift apart.
+    /// Each step is matched to its child by POSITION: the start creates one step and one
+    /// child per unit it fanned the runbook out over, in the one order
+    /// ([`fan_out_units`]), so the two cannot drift apart however a unit is named.
     ///
     /// Materialised rather than projected, so the step report
     /// (`DescribeAutomationStepExecutions`) and the execution read agree about one step, and
@@ -3067,32 +3212,29 @@ impl ComAmazonawsSsmAmazonssmState {
         }
         let region = parent.region.clone();
         let children = parent.children.clone();
-        let summarized: BTreeMap<String, SummarizedStep> = children
+        let summarized: Vec<Option<SummarizedStep>> = children
             .iter()
-            .filter_map(|child_id| self.automation_execution(&region, child_id))
-            .map(|child| {
-                (
-                    child.target.clone().unwrap_or_default(),
-                    SummarizedStep {
-                        status: child.status.clone(),
-                        // The invocation of a target is under way from the instant the
-                        // service picked its child up, which is the instant the child left
-                        // `Pending`; a target the parent has not released yet has nothing
-                        // started for it.
-                        started_at: (child.status != STATUS_PENDING)
-                            .then_some(child.runnable_at)
-                            .flatten(),
-                        ended_at: child.ended_at,
-                        failure_message: child.failure_message.clone(),
-                    },
-                )
+            .map(|child_id| {
+                let child = self.automation_execution(&region, child_id)?;
+                Some(SummarizedStep {
+                    status: child.status.clone(),
+                    // The invocation of a unit is under way from the instant the
+                    // service picked its child up, which is the instant the child left
+                    // `Pending`; a unit the parent has not released yet has nothing
+                    // started for it.
+                    started_at: (child.status != STATUS_PENDING)
+                        .then_some(child.runnable_at)
+                        .flatten(),
+                    ended_at: child.ended_at,
+                    failure_message: child.failure_message.clone(),
+                })
             })
             .collect();
         let Some(parent) = self.automation_executions.get_mut(key) else {
             return;
         };
-        for step in parent.steps.iter_mut() {
-            let Some(summary) = summarized.get(&step.definition.name) else {
+        for (step, summary) in parent.steps.iter_mut().zip(summarized) {
+            let Some(summary) = summary else {
                 continue;
             };
             step.status = summary.status.clone();
@@ -3259,10 +3401,26 @@ impl ComAmazonawsSsmAmazonssmState {
     /// target's key is not one an automation targets by.
     ///
     /// `Key=ParameterValues` carries the values themselves, so they resolve to exactly
-    /// what the start named. Every other key is a criterion over the managed nodes, which
-    /// resolves through the one node matcher this service has
-    /// ([`super::commands::nodes_matching_target`]) — so a criterion that describes no
-    /// registered node resolves to nothing.
+    /// what the start named. Every other key is a CRITERION over the account's resources:
+    ///
+    /// * the managed nodes it describes, through the one node matcher this service has
+    ///   ([`super::commands::nodes_matching_target`]), which is what the node-id and
+    ///   resource-group forms select by;
+    /// * and, for a TAG criterion, every other resource of the Region carrying that tag
+    ///   ([`ComAmazonawsSsmAmazonssmState::resources_carrying_tag`]) — an automation acts on a
+    ///   resource through that resource's own service rather than through a node's agent, so
+    ///   "a key-value mapping to target resources" (`StartAutomationExecutionRequest$Targets`)
+    ///   resolves to whatever RESOURCES the tag names, each by the id it is addressed by, and
+    ///   the target parameter is bound to them one at a time.
+    ///
+    /// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, check
+    /// `ssm.tag-target-on-parameter-typed-runbook-rejected-as-invalid-target`): a tag target of
+    /// a runbook that declares no target type resolves to the Parameter Store parameters
+    /// carrying that tag, each as its own name, and the start runs one child execution per
+    /// parameter.
+    ///
+    /// A criterion that describes no resource at all resolves to nothing, which is a start that
+    /// fans out over nothing rather than a refusal.
     pub fn automation_target_values(
         &self,
         region: &str,
@@ -3275,6 +3433,14 @@ impl ComAmazonawsSsmAmazonssmState {
         for id in super::commands::nodes_matching_target(self, region, target)? {
             if !resolved.iter().any(|held| held == id) {
                 resolved.push(id.to_string());
+            }
+        }
+        if let Some(key) = target.key.as_deref().filter(|key| describes_resources_by_tag(key)) {
+            let values = target.values.clone().unwrap_or_default();
+            for id in self.resources_carrying_tag(region, key, &values) {
+                if !resolved.iter().any(|held| held == &id) {
+                    resolved.push(id);
+                }
             }
         }
         Ok(resolved)
@@ -3331,12 +3497,14 @@ impl ComAmazonawsSsmAmazonssmState {
 ///
 /// The reading is the one every document-running operation applies
 /// ([`super::commands::parameter_mismatch`]); what belongs to the Automation plane is the
-/// WORDING of two of those mismatches: an execution input the runbook declares no parameter
-/// of, stated as the set of such inputs ([`undefined_execution_inputs_message`]), and a value
+/// WORDING of three of those mismatches: an execution input the runbook declares no parameter
+/// of, stated as the set of such inputs ([`undefined_execution_inputs_message`]), a value
 /// outside a parameter's own `allowedValues`, which states the parameter, the value that was
-/// refused and the values the runbook enumerates — so a caller sees which value was refused
-/// and what the document accepts ([`parameter_not_allowed_message`]). Every other mismatch is
-/// worded the one way this service words it.
+/// refused and the values the runbook enumerates ([`parameter_not_allowed_message`]), and a
+/// value outside its `allowedPattern`, which states the parameter, the value and the pattern
+/// it had to match ([`parameter_not_matching_message`]) — so a caller sees WHICH value was
+/// refused and WHAT it had to be. Every other mismatch is worded the one way this service
+/// words it.
 pub fn parameter_rejection(
     document_name: &str,
     document: &super::ParsedDocumentContent,
@@ -3359,6 +3527,11 @@ pub fn parameter_rejection(
             value,
             allowed,
         } => parameter_not_allowed_message(name, value, allowed),
+        super::commands::ParameterMismatch::NotMatchingPattern {
+            name,
+            value,
+            pattern,
+        } => parameter_not_matching_message(name, value, pattern),
         super::commands::ParameterMismatch::NotOfType {
             name,
             declared_type,
@@ -3439,6 +3612,18 @@ pub fn parameter_not_allowed_message(name: &str, value: &str, allowed: &[String]
         "Parameter \"{name}\" has value \"{value}\" not found in [{}].",
         allowed.join(", ")
     )
+}
+
+/// How the Automation plane states that a value does not match the `allowedPattern` the
+/// runbook declares for that parameter.
+///
+/// The parameter's name, the value the start supplied and the pattern the runbook declares
+/// are the variable parts — the first two from the request, the third from the runbook — and
+/// the rest is fixed text: the quoted name, the quoted value and the quoted pattern, ended by
+/// a full stop. The sibling of [`parameter_not_allowed_message`], which states the same
+/// refusal for the enumeration a parameter declares instead.
+pub fn parameter_not_matching_message(name: &str, value: &str, pattern: &str) -> String {
+    format!("Parameter \"{name}\" has value \"{value}\" not matching \"{pattern}\".")
 }
 
 /// The prefix a reference to a Parameter Store parameter carries inside a document:
@@ -3674,6 +3859,85 @@ pub fn invalid_target_value_message(key: &str) -> String {
     format!("Invalid target value for key {key}")
 }
 
+/// The `TargetType` values a runbook may declare and still have a TAG target resolved for it:
+/// the managed-node resource types, in the slash-prefixed spelling a document's target type is
+/// declared in ("to run a document on EC2 instances, specify the following value:
+/// `/AWS::EC2::Instance`", `CreateDocumentRequest$TargetType`), plus the `/` that says "the
+/// document can run on all types of resources" (same doc).
+///
+/// A tag target is a CRITERION over the resources the runbook is typed for, and Systems Manager
+/// resolves such a criterion through a resource-type filter built from that declared type: the
+/// resources an automation runs for are managed nodes, which are the two types this service's
+/// own resource reporting spells ([`super::execution_previews::TARGET_TYPE_EC2_INSTANCE`],
+/// [`super::execution_previews::TARGET_TYPE_MANAGED_INSTANCE`]), so a runbook typed for any
+/// other single resource type has a filter no such resolution supports
+/// ([`unsupported_tag_target_type`]). A runbook that declares NO target type restricts the
+/// resolution not at all, which is why it is held to what the criterion selected instead.
+pub const TAG_RESOLVED_TARGET_TYPES: &[&str] = &[
+    TARGET_TYPE_EVERY_RESOURCE,
+    "/AWS::EC2::Instance",
+    "/AWS::SSM::ManagedInstance",
+];
+
+/// The `TargetType` that declares a document runs on every kind of resource: "if you specify a
+/// value of '/' the document can run on all types of resources"
+/// (`CreateDocumentRequest$TargetType`).
+pub const TARGET_TYPE_EVERY_RESOURCE: &str = "/";
+
+/// How an automation start words the refusal of a tag target on a runbook typed for a resource
+/// type no such resolution supports: the type the RUNBOOK declares, which is the only variable
+/// part.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, check
+/// `ssm.tag-target-on-parameter-typed-runbook-rejected-as-invalid-target`): a start whose tag
+/// target is resolved for a runbook typed `/AWS::SSM::Parameter` is refused `InvalidTarget`
+/// with this sentence, whose text up to the declared type is fixed — including the service the
+/// filter was read as. The SAME tag target on a runbook that declares no target type is served
+/// by that recording, which is what makes this a refusal of the declared TYPE rather than of
+/// what the criterion selected.
+#[must_use]
+pub fn unsupported_target_type_message(declared: &str) -> String {
+    format!("Unsupported service=/AWS in ResourceTypeFilter - {declared}")
+}
+
+/// The target type the runbook declares that a TAG target of this start cannot be resolved
+/// over ([`TAG_RESOLVED_TARGET_TYPES`]), or `None` when every target the start names is one
+/// this runbook's type admits.
+///
+/// A target that NAMES its resources — node ids, the values of the target parameter itself —
+/// is resolved from the request rather than by describing the Region's resources, so no
+/// resource-type filter is involved in it and the runbook's declared type restricts it not at
+/// all; a target that DESCRIBES them by tag is the one resolved through that filter.
+pub fn unsupported_tag_target_type<'a>(
+    declared_target_type: Option<&'a str>,
+    targets: &[Target],
+) -> Option<&'a str> {
+    let declared = declared_target_type.filter(|declared| !declared.is_empty())?;
+    if TAG_RESOLVED_TARGET_TYPES.contains(&declared) {
+        return None;
+    }
+    targets
+        .iter()
+        .any(|target| {
+            target
+                .key
+                .as_deref()
+                .is_some_and(describes_resources_by_tag)
+        })
+        .then_some(declared)
+}
+
+/// Whether a target `Key` describes its resources by TAG: the two tag forms a target is
+/// written in ("Valid tag examples: `Key=tag-key,Values=Purpose`", `Key=tag:Purpose,
+/// Values=Test`", the `Target` doc's own forms — [`super::TAG_KEY_FILTER_KEY`] and
+/// [`super::TAG_FILTER_KEY_PREFIX`]).
+fn describes_resources_by_tag(key: &str) -> bool {
+    key == super::TAG_KEY_FILTER_KEY
+        || key
+            .strip_prefix(super::TAG_FILTER_KEY_PREFIX)
+            .is_some_and(|name| !name.is_empty())
+}
+
 /// The `Key` of a target that NAMES managed nodes this Region holds none of, or `None` when
 /// every node it names is one the Region holds.
 ///
@@ -3858,6 +4122,11 @@ pub fn unknown_step_references(steps: &[runbook::RunbookStep]) -> Vec<String> {
             .on_failure()
             .strip_prefix(runbook::ON_FAILURE_STEP_PREFIX)
         {
+            note(named);
+        }
+        // The step a cancellation sends the walk to is named the same way, so it is resolved
+        // against the declared steps the same way ([`runbook::RunbookStep::on_cancel_step`]).
+        if let Some(named) = step.on_cancel_step() {
             note(named);
         }
         if step.action == ACTION_BRANCH {

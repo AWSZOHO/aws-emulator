@@ -41,6 +41,17 @@ pub const ON_FAILURE_CONTINUE: &str = "Continue";
 /// The `onFailure` form that names the step to go to instead: `onFailure: "step:<name>"`.
 pub const ON_FAILURE_STEP_PREFIX: &str = "step:";
 
+/// The member a step declares the step a CANCELLATION sends the automation to in:
+/// "`onCancel` — specify which step the automation processes immediately following a request
+/// to cancel the automation" (the Systems Manager Automation actions reference), whose value
+/// is in the same `step:<name>` form [`ON_FAILURE_STEP_PREFIX`] spells.
+pub const ON_CANCEL_MEMBER: &str = "onCancel";
+
+/// The member a step declares the step the walk goes to next in
+/// (`StepExecution$NextStep`), read beside [`ON_CANCEL_MEMBER`] where a flow member is named
+/// as the content spells it.
+pub const NEXT_STEP_MEMBER: &str = "nextStep";
+
 /// One step of a runbook, exactly as the content declares it.
 #[derive(Debug, Clone)]
 pub struct RunbookStep {
@@ -69,6 +80,10 @@ pub struct RunbookStep {
     pub max_attempts: Option<i32>,
     /// "The timeout seconds of the step" (`StepExecution$TimeoutSeconds`).
     pub timeout_seconds: Option<i64>,
+    /// "Specify which step the automation processes immediately following a request to cancel
+    /// the automation" — the step's `onCancel`, as the content declares it, in the
+    /// `step:<name>` form ([`ON_CANCEL_MEMBER`]).
+    pub on_cancel: Option<String>,
     /// The values the step DECLARES it produces, in the content's own order: the `outputs`
     /// of a step whose action answers a document ([`StepOutput`]). Empty for a step that
     /// declares none, which produces nothing to select.
@@ -140,6 +155,19 @@ impl RunbookStep {
             .as_deref()
             .filter(|declared| !declared.is_empty())
             .unwrap_or(ON_FAILURE_ABORT)
+    }
+
+    /// The step a CANCELLATION of the automation sends the walk to, by name: the step this
+    /// step's `onCancel` names, with the `step:` form stripped off it.
+    ///
+    /// "The value must be in the form `step:step_name`": a declaration in any other form names
+    /// no step, so nothing is dispatched for it. A step that declares no `onCancel` has no
+    /// handler, which is what makes a cancellation end the automation where it stands.
+    pub fn on_cancel_step(&self) -> Option<&str> {
+        self.on_cancel
+            .as_deref()
+            .and_then(|declared| declared.strip_prefix(ON_FAILURE_STEP_PREFIX))
+            .filter(|named| !named.is_empty())
     }
 }
 
@@ -214,6 +242,7 @@ pub fn steps_declared(declared: &[Value]) -> Result<Vec<RunbookStep>, String> {
             is_end: declaration.get("isEnd").and_then(Value::as_bool),
             on_failure: text_of(declaration, "onFailure"),
             is_critical: declaration.get("isCritical").and_then(Value::as_bool),
+            on_cancel: text_of(declaration, ON_CANCEL_MEMBER),
             max_attempts: declaration
                 .get("maxAttempts")
                 .and_then(Value::as_i64)
@@ -774,6 +803,84 @@ fn loop_step_rejection(step: &Value) -> Option<String> {
     body.iter()
         .take(MAX_RUNBOOK_STEPS)
         .find_map(loop_step_rejection)
+}
+
+/// The steps one step declaration runs INSIDE it: the body an `aws:loop` declares, whose
+/// entries are step declarations of this same runbook ([`steps_declared`] reads both).
+fn body_of(declaration: &Map<String, Value>) -> &[Value] {
+    declaration
+        .get("inputs")
+        .and_then(Value::as_object)
+        .and_then(|inputs| inputs.get(LOOP_STEPS_INPUT))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+/// How Systems Manager states that a flow member of a runbook names a step the runbook
+/// declares none of: the step NAME the content named, inside its own quotes, and the member
+/// that named it.
+///
+/// The name is the variable part — taken from the submitted content — and the member is the
+/// one the content declared it in; everything else is fixed text.
+#[must_use]
+pub fn unknown_step_name_message(named: &str, member: &str) -> String {
+    format!("Unknown step name: \"{named}\" in {member}")
+}
+
+/// Why `content` declares an `onCancel` naming a step the runbook does not declare, or
+/// `None` when every `onCancel` it declares names one it does.
+///
+/// Read when a document is SUPPLIED rather than when it is started, the same way a loop's own
+/// declaration is ([`loop_rejection`]): the step a cancellation sends the automation to is
+/// resolved against the runbook's declared steps at the write, so a runbook whose handler
+/// names nothing is refused rather than stored as a document whose cancellation path could
+/// never be followed. Every step of the body is read, including the steps a loop runs inside
+/// it, and a step name is any the content declares at any level. Content this reading cannot
+/// make sense of at all is left to the readings that are about the content as a whole.
+pub fn on_cancel_rejection(content: &str) -> Option<String> {
+    let tree = super::super::load_single_document(content).ok()?;
+    let document = super::super::document_as_json(&tree, super::super::MAX_DOCUMENT_DEPTH)?;
+    let declared = document.get("mainSteps").and_then(Value::as_array)?;
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    collect_step_names(declared, &mut names);
+    unknown_on_cancel_step(declared, &names)
+}
+
+/// Every step name `declared` carries, at every level of the bodies its steps run.
+fn collect_step_names(declared: &[Value], names: &mut BTreeSet<String>) {
+    for step in declared.iter().take(MAX_RUNBOOK_STEPS) {
+        let Some(declaration) = step.as_object() else {
+            continue;
+        };
+        if let Some(name) = text_of(declaration, "name") {
+            names.insert(name);
+        }
+        collect_step_names(body_of(declaration), names);
+    }
+}
+
+/// The first `onCancel` of `declared` that names a step outside `names`, as the refusal of
+/// such content words it.
+fn unknown_on_cancel_step(declared: &[Value], names: &BTreeSet<String>) -> Option<String> {
+    for step in declared.iter().take(MAX_RUNBOOK_STEPS) {
+        let Some(declaration) = step.as_object() else {
+            continue;
+        };
+        let on_cancel = text_of(declaration, ON_CANCEL_MEMBER).unwrap_or_default();
+        let named = on_cancel
+            .strip_prefix(ON_FAILURE_STEP_PREFIX)
+            .filter(|named| !named.is_empty());
+        if let Some(named) = named {
+            if !names.contains(named) {
+                return Some(unknown_step_name_message(named, ON_CANCEL_MEMBER));
+            }
+        }
+        if let Some(why) = unknown_on_cancel_step(body_of(declaration), names) {
+            return Some(why);
+        }
+    }
+    None
 }
 
 /// How deep a choice's conditions may nest through `And`, `Or` and `Not`.
