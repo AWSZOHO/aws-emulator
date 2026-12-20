@@ -384,14 +384,12 @@ const UNREADABLE_NEXT_TOKEN_MESSAGE: &str = "Can't decrypt marker";
 /// A token continues the lookup that minted it — "this token must be passed in with the
 /// same parameters that were specified in the original call" — so a readable marker sent
 /// with different parameters is a token/request mismatch rather than an unreadable value,
-/// and the recorded refusal of one is this one sentence, which names what went wrong and
-/// the remedy and quotes neither the token nor the parameters. Telling the two apart is
-/// what lets a client distinguish a cursor it must restart the scan for (the parameters
-/// changed) from a value that was never a cursor.
-const MISMATCHED_NEXT_TOKEN_MESSAGE: &str =
-    "The pagination token included in this request is invalid. This can occur if you are \
-     reusing a pagination token (also known as a NextToken) from a different request. Try \
-     running the request again to get a new pagination token.";
+/// and the recorded refusal of one is this one sentence, which states that the token does
+/// not match the request it was sent with and quotes neither the token nor the parameters.
+/// Telling the two apart is what lets a client distinguish a cursor it must restart the
+/// scan for (the parameters changed) from a value that was never a cursor
+/// ([`UNREADABLE_NEXT_TOKEN_MESSAGE`]).
+const MISMATCHED_NEXT_TOKEN_MESSAGE: &str = "Your pagination token does not match your request";
 
 /// `MaxResults`'s modelled lower bound (`range 1..50`).
 const MAX_RESULTS_MIN: i32 = 1;
@@ -657,10 +655,12 @@ const READ_ONLY_ATTRIBUTE_KEY: &str = "ReadOnly";
 /// Each arm reads the SAME field of the record that the event reports under that name,
 /// so a lookup by an attribute selects exactly the events whose reported value matches.
 /// `ResourceType` / `ResourceName` match an event that refers to ANY such resource,
-/// which is what a list of referenced resources means — and a `ResourceName` is folded the
-/// way the recorder folds the identifier a call addressed a resource by
-/// ([`crate::state::folded_resource_name`]), so the resource's ARN and its bare name select
-/// the same events whichever form the recorded call was made in.
+/// which is what a list of referenced resources means — and a `ResourceName` match folds
+/// BOTH the value the lookup was given and the value the record holds
+/// ([`crate::state::folded_resource_name`]), because a record names a resource by the
+/// identifier its call carried: the two forms of one identifier name one resource, so a
+/// lookup in either form selects every call that touched it whichever form that call was
+/// made in.
 fn matches_attribute(event: &ManagementEvent, attribute: &LookupAttribute) -> bool {
     let value = attribute.attribute_value.as_str();
     match attribute.attribute_key.as_str() {
@@ -679,7 +679,7 @@ fn matches_attribute(event: &ManagementEvent, attribute: &LookupAttribute) -> bo
                 .call
                 .resources
                 .iter()
-                .any(|resource| resource.resource_name == named)
+                .any(|resource| crate::state::folded_resource_name(&resource.resource_name) == named)
         }
         "EventSource" => event.call.event_source == value,
         "AccessKeyId" => event.call.access_key_id.as_deref() == Some(value),

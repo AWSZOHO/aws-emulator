@@ -81,10 +81,7 @@ const UNREADABLE_MARKER: &str = "Can't decrypt marker";
 /// The refusal text for a marker CloudTrail CAN read that was issued for another request:
 /// its fixed sentence for that `InvalidNextTokenException` class, which also names no part
 /// of the request.
-const MISMATCHED_MARKER: &str =
-    "The pagination token included in this request is invalid. This can occur if you are \
-     reusing a pagination token (also known as a NextToken) from a different request. Try \
-     running the request again to get a new pagination token.";
+const MISMATCHED_MARKER: &str = "Your pagination token does not match your request";
 
 /// The refusal text for an `EventCategory` outside the categories a lookup selects on:
 /// CloudTrail's fixed sentence for `InvalidEventCategoryException`, which quotes neither

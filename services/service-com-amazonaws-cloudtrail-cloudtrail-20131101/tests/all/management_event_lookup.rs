@@ -55,6 +55,16 @@ use crate::emulator::{Emulator, Reply, HOME_REGION};
 /// Another Region, for the cases that check a lookup is Region-scoped.
 const OTHER_REGION: &str = "eu-west-1";
 
+/// The ARN of the trail named `name` in the Region this suite calls in: the second
+/// identifier form a record names an addressed trail under, built the way every CloudTrail
+/// resource ARN is — `arn:aws:cloudtrail:<region>:<account>:trail/<name>`.
+fn trail_arn_of(name: &str) -> String {
+    format!(
+        "arn:aws:cloudtrail:{HOME_REGION}:{}:trail/{name}",
+        engine::emulator_account_id()
+    )
+}
+
 /// The access key id the shared fixture signs every request with.
 const ACCESS_KEY_ID: &str = "AKIDEMULATOR";
 
@@ -229,12 +239,17 @@ async fn a_served_write_is_recorded_and_reported() {
         "case EventTime: expected the instant the call was served, got {event:?}"
     );
     // `Resource$ResourceName` is "the name of the resource referenced by the event …
-    // user-created names", so the record names the trail by its NAME whichever form the
-    // caller addressed it in.
+    // user-created names", so the record names the trail by the name the request wrote and
+    // by the ARN the response established for it, plus the log destination bucket the trail
+    // references, typed as Amazon S3 reports a bucket.
     assert_eq!(
         event.get("Resources"),
-        Some(&json!([{"ResourceType": "AWS::CloudTrail::Trail", "ResourceName": trail}])),
-        "case Resources: expected the created trail, got {event:?}"
+        Some(&json!([
+            {"ResourceType": "AWS::CloudTrail::Trail", "ResourceName": trail},
+            {"ResourceType": "AWS::CloudTrail::Trail", "ResourceName": &trail_arn},
+            {"ResourceType": "AWS::S3::Bucket", "ResourceName": "my-bucket"},
+        ])),
+        "case Resources: expected the created trail and its destination, got {event:?}"
     );
 
     let document = cloud_trail_event(event, "CreateTrail");
@@ -433,13 +448,26 @@ async fn every_mutating_operation_records_its_call() {
             "false",
             "case {case:?}: a call that changes state is a write event, got {recorded:?}"
         );
+        // The record names the addressed trail by the identifier the request wrote, the ARN
+        // a create's response established for the trail it created, and every resource of
+        // another service its parameters named.
+        let mut expected = vec![json!({
+            "ResourceType": "AWS::CloudTrail::Trail",
+            "ResourceName": addressed,
+        })];
+        if *operation == "CreateTrail" {
+            expected.push(json!({
+                "ResourceType": "AWS::CloudTrail::Trail",
+                "ResourceName": trail_arn_of(addressed),
+            }));
+        }
+        if let Some(bucket) = request.get("S3BucketName").and_then(Value::as_str) {
+            expected.push(json!({"ResourceType": "AWS::S3::Bucket", "ResourceName": bucket}));
+        }
         assert_eq!(
             recorded.get("Resources"),
-            Some(&json!([{
-                "ResourceType": "AWS::CloudTrail::Trail",
-                "ResourceName": addressed,
-            }])),
-            "case {case:?}: expected the addressed trail, got {recorded:?}"
+            Some(&Value::Array(expected.clone())),
+            "case {case:?}: expected {expected:?}, got {recorded:?}"
         );
         let document = cloud_trail_event(recorded, case);
         assert_eq!(

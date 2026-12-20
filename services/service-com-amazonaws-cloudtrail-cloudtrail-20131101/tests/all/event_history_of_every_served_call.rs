@@ -439,8 +439,8 @@ async fn a_record_states_its_instant_and_its_caller_the_way_a_client_reads_them(
 }
 
 /// RULE: a record names the resource its call addressed, so a lookup by `ResourceName` or
-/// `ResourceType` selects the calls that touched that resource — and an identifier is
-/// folded to the resource's NAME whether the request wrote the bare name or the ARN.
+/// `ResourceType` selects the calls that touched it — and the two forms of an identifier
+/// name one resource, so a lookup in either form selects a call made in either form.
 ///
 /// The rows span the resource KINDS this service's calls address and the two FORMS an
 /// identifier takes, with one row per operation that addresses the resource a different
@@ -578,8 +578,19 @@ async fn a_lookup_by_resource_finds_every_call_that_addressed_it() {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
+            // The identifier a record holds is the one its own call carried, and the two
+            // forms of one identifier name one resource, so the match is on the name both
+            // forms fold to — the fold a `ResourceName` lookup itself applies.
+            let folded = |identifier: &str| {
+                identifier
+                    .rsplit_once('/')
+                    .filter(|(prefix, _)| prefix.starts_with("arn:"))
+                    .map_or_else(|| identifier.to_string(), |(_, name)| name.to_string())
+            };
             assert!(
-                resources.iter().any(|resource| text(resource, key) == value),
+                resources
+                    .iter()
+                    .any(|resource| folded(&text(resource, key)) == folded(&value)),
                 "case {case:?}: every reported record names {key} {value}, got \
                  {resources:?}"
             );

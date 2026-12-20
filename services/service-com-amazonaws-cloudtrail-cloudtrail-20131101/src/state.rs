@@ -917,11 +917,12 @@ pub fn named_cloudtrail_resource(value: &str) -> Option<(ResourceKind, &str)> {
 ///
 /// Every surface that identifies a resource by a value a caller wrote takes both forms of
 /// that value — "the name of the trail or trail ARN" is how this model documents a trail
-/// identifier — so the ONE fold is stated here and read by both sides of event history: the
-/// recorder names the resource a call addressed by this name
-/// (`crate::service::management_events`), and a `LookupEvents` filter on `ResourceName`
-/// folds the value it is given the same way, so a resource addressed by ARN and the same
-/// resource looked up by name select each other.
+/// identifier — so the ONE fold is stated here and read wherever two such values must be
+/// compared: a `LookupEvents` filter on `ResourceName` folds the value it is given AND the
+/// identifier a record holds (`crate::ops::lookup_events`), so a resource addressed by ARN
+/// and the same resource looked up by name select each other. A RECORD itself folds nothing:
+/// it names the resource by the identifier its call carried
+/// (`crate::service::management_events`).
 pub fn folded_resource_name(identifier: &str) -> &str {
     named_cloudtrail_resource(identifier).map_or(identifier, |(_kind, name)| name)
 }
@@ -3661,6 +3662,21 @@ impl ResourceKind {
             region,
             &format!("{}{name}", self.resource_prefix()),
         )
+    }
+
+    /// Whether this kind's ARN carries the resource's USER-CREATED name, so that a request
+    /// naming the resource by name determines its ARN as well.
+    ///
+    /// A trail's ARN and a dashboard's are built from the name the create supplied
+    /// ([`trail_arn`], [`dashboard_arn`]), so the two identifier forms of such a resource
+    /// each determine the other. An event data store's and a channel's carry an id THIS
+    /// service mints ([`event_data_store_arn`], [`channels::channel_arn`]), which no name a
+    /// request wrote determines — so a call that named one by name names no ARN of it.
+    pub fn arn_carries_the_resource_name(self) -> bool {
+        match self {
+            Self::Trail | Self::Dashboard => true,
+            Self::EventDataStore | Self::Channel => false,
+        }
     }
 
     /// The CloudFormation-style type name CloudTrail reports for this kind of resource in

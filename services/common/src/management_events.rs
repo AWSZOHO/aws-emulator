@@ -1507,15 +1507,21 @@ impl ManagementEvent {
             "requestParameters".to_string(),
             call.request_parameters.clone(),
         );
-        // The resources the call acted on. CloudTrail identifies each one by its ARN beside
-        // the type, which is what a reader of a data event joins the record to the resource
-        // by, so a resource recorded by a bare NAME contributes no entry here rather than an
-        // "ARN" that is not one — such a resource is still reported through the event's own
-        // `Resources` (`LookupEvents`), which is where a name belongs.
+        // The resources the call acted on. CloudTrail identifies each one by its type AND its
+        // ARN, which is what a reader of a data event joins the record to the resource by, so
+        // an entry is written only for a resource the record holds BOTH for: a resource
+        // recorded by a bare NAME contributes no entry here rather than an "ARN" that is not
+        // one, and one the serving service states no type for contributes none rather than an
+        // entry naming a type that is not one. Such a resource is still reported through the
+        // event's own `Resources` (`LookupEvents`), which is where a name and an untyped
+        // resource belong.
         let resources: Vec<serde_json::Value> = call
             .resources
             .iter()
-            .filter(|resource| resource.resource_name.starts_with(ARN_PREFIX))
+            .filter(|resource| {
+                !resource.resource_type.is_empty()
+                    && resource.resource_name.starts_with(ARN_PREFIX)
+            })
             .map(|resource| {
                 recorded_resource(
                     &resource.resource_type,

@@ -6,9 +6,10 @@
 //! Every operation of this service that addresses a resource takes both forms of its
 //! identifier — "the name of the trail or trail ARN" is how the model documents one — so the
 //! two forms name one resource everywhere the service reads an identifier, event history
-//! included: a lookup by `ResourceName` folds the value it is given the way the recorder
-//! folds the identifier a call carried, and a client auditing a resource finds every call
-//! that touched it whichever form each of those calls was made in.
+//! included: a record names the resource by the identifier its own call carried, and a
+//! lookup by `ResourceName` folds both the value it is given and the value a record holds,
+//! so a client auditing a resource finds every call that touched it whichever form each of
+//! those calls was made in.
 //!
 //! What a record TYPES is a separate fact: a request member declared for ONE kind of
 //! resource says what kind the call acted on, while a member carrying the ARN of any
@@ -176,13 +177,15 @@ async fn a_resource_is_found_by_either_form_of_its_identifier() {
         );
 
         // The tagging call states no type: `ResourceId` carries the ARN of ANY CloudTrail
-        // resource, so the call says which resource and not what kind it is.
+        // resource, so the call says which resource and not what kind it is — and it names
+        // the resource by the ARN it was given, the identifier that call carried.
         let tagged = resources_of(&found, "AddTags")
             .unwrap_or_else(|| panic!("case {:?}: no record of AddTags", row.case));
         assert!(
             tagged.iter().any(|resource| {
                 resource.get("ResourceType").is_none()
-                    && resource.get("ResourceName").and_then(Value::as_str) == Some(row.name)
+                    && resource.get("ResourceName").and_then(Value::as_str)
+                        == Some(resource_arn.as_str())
             }),
             "case {:?}: the AddTags record must name the resource untyped, got {tagged:?}",
             row.case

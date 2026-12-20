@@ -53,10 +53,7 @@ fn unreadable_next_token(token: &str) -> String {
 }
 
 /// CloudTrail's fixed sentence for a marker it CAN read that belongs to another request.
-const MISMATCHED_MARKER: &str =
-    "The pagination token included in this request is invalid. This can occur if you are \
-     reusing a pagination token (also known as a NextToken) from a different request. Try \
-     running the request again to get a new pagination token.";
+const MISMATCHED_MARKER: &str = "Your pagination token does not match your request";
 
 /// CloudTrail's fixed sentence for a value that is no marker at all.
 const UNREADABLE_MARKER: &str = "Can't decrypt marker";

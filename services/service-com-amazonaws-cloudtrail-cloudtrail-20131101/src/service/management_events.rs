@@ -118,8 +118,7 @@ impl<Eng: Send + Sync + 'static> AuditedService for CloudTrailAudit<Eng> {
         request_parameters: &serde_json::Value,
         region: &str,
     ) -> Vec<AuditedResource> {
-        let _ = region;
-        addressed_resources(operation, request_parameters)
+        addressed_resources(operation, request_parameters, region)
     }
 
     fn sensitive_members(&self) -> &'static [&'static str] {
@@ -233,28 +232,108 @@ const IDENTIFIER_LIST_MEMBERS: &[(&str, Option<ResourceKind>)] = &[
     ("EventDataStores", Some(ResourceKind::EventDataStore)),
 ];
 
-/// The resources the call `operation` served addressed, from the identifiers its request
-/// carried.
+/// The members naming a resource ANOTHER service owns, with the type that service's
+/// resources are reported under in an event's `Resources`.
 ///
-/// A record names the resource a call acted on so that a lookup by `ResourceName` or
-/// `ResourceType` selects it, and `Resource$ResourceName` is documented as "the name of
-/// the resource referenced by the event … user-created names" — so an identifier is folded
-/// to the resource's NAME whether the caller wrote the bare name or the resource's ARN. An
+/// `Resource$ResourceType` is "the type of a resource referenced by the event returned", and
+/// the examples it gives are resources of OTHER services ("<b>Instance</b> for EC2 …
+/// <b>DBInstance</b> for Amazon RDS, and <b>AccessKey</b> for IAM"), so a record lists every
+/// resource the call referenced and not only the CloudTrail resource it addressed. These are
+/// the members whose value names a resource CloudTrail resolves in the service that owns it
+/// before it accepts a trail ([`crate::state::referenced_resources`]): the log-file
+/// destination bucket, the notification topic, the encryption key, and the CloudWatch Logs
+/// destination with the role a delivery to it is made as. Each type is that service's own
+/// resource type name, and the member alone decides it, so a row holds for every operation
+/// carrying a member of that name (`CreateTrail` and `UpdateTrail` carry all five).
+///
+/// A referenced resource is named as the request wrote it, which is a user-created name for
+/// the bucket, the topic and the key and an ARN for the log group and the role: a record
+/// reports the identifier the call carried, and no form of it this service does not mint.
+const REFERENCED_RESOURCE_MEMBERS: &[(&str, &str)] = &[
+    ("S3BucketName", "AWS::S3::Bucket"),
+    ("SnsTopicName", "AWS::SNS::Topic"),
+    ("KmsKeyId", "AWS::KMS::Key"),
+    ("CloudWatchLogsLogGroupArn", "AWS::Logs::LogGroup"),
+    ("CloudWatchLogsRoleArn", "AWS::IAM::Role"),
+];
+
+/// The resources the call `operation` served REFERENCED: the CloudTrail resource its
+/// request identified, the ARN the call ASSIGNED a resource it created, and every resource
+/// of another service its parameters named.
+///
+/// A record names a resource so that a lookup by `ResourceName` or `ResourceType` selects
+/// the calls that touched it, and it names it by the identifiers the CALL itself carried:
+/// the one the request wrote, as written ([`named_resource`]), the one its response
+/// established for a resource it created ([`created_resource_arn`]), and the one its
+/// parameters wrote for each resource it referenced in another service
+/// ([`REFERENCED_RESOURCE_MEMBERS`]). No identifier is folded into another form — a resource
+/// is found by either of its forms because the LOOKUP folds both sides
+/// (`crate::ops::lookup_events`), not because the record dropped the form the call used. An
 /// identifier that names no CloudTrail resource of a known kind contributes nothing rather
 /// than a resource built from a value the service does not recognise.
 fn addressed_resources(
     operation: &str,
     request_parameters: &serde_json::Value,
+    region: &str,
 ) -> Vec<AuditedResource> {
     let mut addressed: Vec<AuditedResource> = Vec::new();
+    let mut referenced = |resource: AuditedResource| {
+        if !addressed.contains(&resource) {
+            addressed.push(resource);
+        }
+    };
     for (kind, identifier) in addressed_identifiers(operation, request_parameters).named {
         if let Some(resource) = named_resource(kind, identifier) {
-            if !addressed.contains(&resource) {
-                addressed.push(resource);
+            referenced(resource);
+        }
+    }
+    if let Some(resource) = created_resource_arn(operation, request_parameters, region) {
+        referenced(resource);
+    }
+    for (member, resource_type) in REFERENCED_RESOURCE_MEMBERS {
+        if let Some(identifier) = member_text(request_parameters, member) {
+            if !identifier.is_empty() {
+                referenced(AuditedResource::new(*resource_type, identifier));
             }
         }
     }
     addressed
+}
+
+/// The resource a CREATE assigned an ARN to, named by that ARN — the second identifier such
+/// a call carries for the resource it created.
+///
+/// A create answers with the ARN the service assigned the resource
+/// (`CreateTrailResponse$TrailARN`, `CreateDashboardResponse$DashboardArn`), so the call
+/// carries the resource under two identifiers: the name its request wrote and the ARN its
+/// response established. A kind whose ARN carries an id THIS service mints
+/// ([`ResourceKind::arn_carries_the_resource_name`]) is left to the name its request wrote,
+/// since the parameters a record is read from determine no ARN of it.
+fn created_resource_arn(
+    operation: &str,
+    request_parameters: &serde_json::Value,
+    region: &str,
+) -> Option<AuditedResource> {
+    let kind =
+        created_resource_kind(operation).filter(|kind| kind.arn_carries_the_resource_name())?;
+    let name = member_text(request_parameters, "Name").filter(|name| !name.is_empty())?;
+    Some(AuditedResource::new(
+        kind.audited_resource_type(),
+        kind.resource_arn(region, name),
+    ))
+}
+
+/// Which kind of resource `operation` CREATES, or `None` for an operation that creates
+/// none: each create names the resource it creates at its `Name` member
+/// ([`NAMED_BY_OPERATION`] for the three whose resource is not a trail's).
+fn created_resource_kind(operation: &str) -> Option<ResourceKind> {
+    if operation == "CreateTrail" {
+        return Some(ResourceKind::Trail);
+    }
+    NAMED_BY_OPERATION
+        .iter()
+        .find(|(named, _)| *named == operation)
+        .map(|(_, kind)| *kind)
 }
 
 /// How many identifiers of ONE request are read, at most.
@@ -340,12 +419,16 @@ fn name_member_kind(operation: &str) -> Option<ResourceKind> {
         .map(|(_, kind)| *kind)
 }
 
-/// The resource `identifier` names: the name it folds to, and the type the CALL gives it.
+/// The resource `identifier` names in a record: the identifier the request WROTE, with the
+/// type the CALL gives it.
 ///
-/// An `arn:` value and the bare name of one resource fold to the same name
-/// ([`crate::state::folded_resource_name`]), so a caller that addresses a resource by ARN
-/// and one that addresses it by name are recorded as the same resource. An ARN that is not
-/// a CloudTrail resource ARN of a known kind names no resource.
+/// Every operation of this service that addresses a resource takes both forms of its
+/// identifier — "the name of the trail or trail ARN" — and a record names the form the call
+/// carried rather than folding it into the other: an identifier is what the call itself says
+/// about the resource, and a resource is found by either of its forms because a
+/// `ResourceName` lookup folds the value it is given AND the value a record holds
+/// (`crate::ops::lookup_events`). An ARN that is not a CloudTrail resource ARN of a known
+/// kind names no resource.
 ///
 /// `kind` is the kind the MEMBER names, which is also what decides whether the record TYPES
 /// the resource: a member declared for one kind of resource says what kind the call acted
@@ -355,16 +438,15 @@ fn name_member_kind(operation: &str) -> Option<ResourceKind> {
 /// caller happened to write. A bare identifier under such a member names no resource at all,
 /// since nothing in the request says what it is.
 fn named_resource(kind: Option<ResourceKind>, identifier: &str) -> Option<AuditedResource> {
+    let resource_type = audited_resource_type(kind);
     if identifier.starts_with("arn:") {
-        let (_named_by_the_arn, name) = crate::state::named_cloudtrail_resource(identifier)?;
-        return Some(AuditedResource::new(
-            audited_resource_type(kind),
-            name.to_string(),
-        ));
+        // Read through the one reading of a CloudTrail resource ARN this crate owns, so a
+        // value nothing resolves contributes no resource.
+        crate::state::named_cloudtrail_resource(identifier)?;
+        return Some(AuditedResource::new(resource_type, identifier));
     }
-    let kind = kind?;
-    (!identifier.is_empty())
-        .then(|| AuditedResource::new(kind.audited_resource_type(), identifier.to_string()))
+    kind.filter(|_| !identifier.is_empty())
+        .map(|_| AuditedResource::new(resource_type, identifier))
 }
 
 /// The `Resource$ResourceType` a record states for a resource the call named a kind for, or

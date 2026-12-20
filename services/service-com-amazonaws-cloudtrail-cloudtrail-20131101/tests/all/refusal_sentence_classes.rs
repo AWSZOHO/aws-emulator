@@ -513,10 +513,7 @@ async fn a_token_replayed_against_another_filter_states_the_documented_remedy() 
             .expect_ok("CreateTrail");
     }
 
-    let expected = "The pagination token included in this request is invalid. This can occur \
-                    if you are reusing a pagination token (also known as a NextToken) from a \
-                    different request. Try running the request again to get a new pagination \
-                    token.";
+    let expected = "Your pagination token does not match your request";
 
     let issued = emulator
         .call(
