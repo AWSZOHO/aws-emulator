@@ -49,8 +49,10 @@
 //!   back leaving no file system the template named behind — while a `Deny` that does not reach
 //!   that action, and the same locking document declared with
 //!   `BypassPolicyLockoutSafetyCheck`, both deploy and are read back by
-//!   `DescribeFileSystemPolicy`. Those rows vary which action the `Deny` reaches and whether the
-//!   declaration asks for the check to be bypassed.
+//!   `DescribeFileSystemPolicy` — each statement carrying the file system's OWN ARN as its
+//!   `Resource`, that being what a statement naming no resource of its own is scoped to by the
+//!   service the document is attached in. Those rows vary which action the `Deny` reaches and
+//!   whether the declaration asks for the check to be bypassed.
 //!
 //! No expected value is read out of the answer being checked: each is either what the row's own
 //! template declares, or what the OWNING service reports for the resource. The minted ids are
@@ -1586,7 +1588,9 @@ async fn described_file_system_policy(
 /// future `PutFileSystemPolicy` request on the file system fails the resource with that
 /// refusal, under the class a refused REQUEST falls in, and the stack rolls back leaving no
 /// file system the template named behind — while a `Deny` that does not reach that action, and
-/// the same locking document declared with the bypass, both deploy and are read back.
+/// the same locking document declared with the bypass, both deploy and are read back, each
+/// statement scoped to the file system's own ARN because the declaration named no resource of
+/// its own.
 #[tokio::test]
 async fn a_file_system_policy_that_locks_out_future_updates_fails_the_stack() {
     let router = build_router();
@@ -1695,5 +1699,14 @@ async fn a_file_system_policy_that_locks_out_future_updates_fails_the_stack() {
                 statements[0][element]
             );
         }
+        // The declared statement names no resource of its own, so what the service it was
+        // attached in carries is that statement scoped to the file system the policy is ON:
+        // its own ARN, read off that service's description of it rather than written here.
+        assert_eq!(
+            statements[0]["Resource"], reported["FileSystemArn"],
+            "case {case:?}: expected the statement to be scoped to the file system's own ARN \
+             {:?}, got {:?}",
+            reported["FileSystemArn"], statements[0]["Resource"]
+        );
     }
 }
