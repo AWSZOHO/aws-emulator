@@ -12832,6 +12832,7 @@ dependencies = [
  "rand 0.9.5",
  "serde_json",
  "service-com-amazonaws-apigateway-backplanecontrolservice",
+ "service-com-amazonaws-bedrock-amazonbedrockcontrolplaneservice",
  "service-com-amazonaws-bedrockagent-amazonbedrockagentbuildtimelambda",
  "service-com-amazonaws-bedrockagentruntime-amazonbedrockagentruntimeservice",
  "service-com-amazonaws-cloudwatchlogs-logs-20140328",
