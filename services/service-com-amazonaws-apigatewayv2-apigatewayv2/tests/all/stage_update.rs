@@ -40,9 +40,11 @@ use crate::api_lifecycle::{as_str, assert_minted_id, call, emulator, error_code,
 /// `UpdateStage$Description` targets.
 const MAX_DESCRIPTION_LEN: usize = 1024;
 
-/// The upper bound of `StringWithLengthBetween0And2048`, the value shape of
-/// `StageVariablesMap` (`smithy_query(query="shape", shape="StageVariablesMap")`).
-const MAX_STAGE_VARIABLE_VALUE_LEN: usize = 2048;
+/// The longest stage variable value the service stores, from the crate's own bound
+/// (`crate::state::MAX_STAGE_VARIABLE_VALUE_LEN`), so this table and the writers it drives
+/// cannot disagree about where the bound is.
+const MAX_STAGE_VARIABLE_VALUE_LEN: usize =
+    service_com_amazonaws_apigatewayv2_apigatewayv2::state::MAX_STAGE_VARIABLE_VALUE_LEN;
 
 /// The `DeploymentStatus` a released deployment carries, from the values
 /// `DeploymentStatus` declares — `PENDING | FAILED | DEPLOYED`.

@@ -192,7 +192,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .stage_variables
             .map(|variables| variables.into_iter().collect());
         if let Some(variables) = stage_variables.as_ref() {
-            crate::state::validate_stage_variables(variables.iter()).map_err(bad_request)?;
+            // A patch REPLACES the stage's whole variable map, so the map it carries is held to
+            // exactly the bounds the create's is — how many entries it has, and how long each
+            // name and value may be (`crate::state::stage_variables`).
+            crate::state::validate_stage_variable_map(variables.len(), variables.iter())
+                .map_err(bad_request)?;
         }
         if let Some(settings) = input.access_log_settings.as_ref() {
             crate::state::validate_access_log_settings(settings).map_err(bad_request)?;

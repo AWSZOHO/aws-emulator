@@ -193,6 +193,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.tags.as_ref(),
         )
         .map_err(bad_request)?;
+        // And the SIZE of that collection: a resource carries a bounded number of tags, so a
+        // create carrying more than the resource may be left holding mints nothing
+        // (`crate::state::tag_set_bound`, the one place every writer of a tag collection of
+        // this service reads that bound from).
+        crate::state::tag_set_bound::validate_tags_carried(input.tags.as_ref())
+            .map_err(bad_request)?;
         if let Some(description) = input.description.as_ref() {
             let length = description.chars().count();
             if length > MAX_DESCRIPTION_LEN {
@@ -207,7 +213,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_default()
             .into_iter()
             .collect();
-        crate::state::validate_stage_variables(stage_variables.iter()).map_err(bad_request)?;
+        // Including how MANY of them there are: the stage variable map is a quota'd
+        // configuration, so a map past the per-stage count, or carrying a name or a value past
+        // its own bound, creates no stage (`crate::state::stage_variables`, the one place both
+        // writers of a stage read those bounds from).
+        crate::state::validate_stage_variable_map(stage_variables.len(), stage_variables.iter())
+            .map_err(bad_request)?;
         if let Some(settings) = input.access_log_settings.as_ref() {
             crate::state::validate_access_log_settings(settings).map_err(bad_request)?;
             // Naming a log destination has API Gateway set a CloudWatch Logs DELIVERY to it

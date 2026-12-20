@@ -280,6 +280,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.tags.as_ref(),
         )
         .map_err(|message| bad_request(&message))?;
+        // And how MANY tags it carries: a resource carries a bounded number of them, so a
+        // create carrying more than the resource may be left holding mints nothing
+        // (`crate::state::tag_set_bound`, the one place every writer of a tag collection of
+        // this service reads that bound from).
+        crate::state::tag_set_bound::validate_tags_carried(input.tags.as_ref())
+            .map_err(|message| bad_request(&message))?;
 
         // `RouteSelectionExpression` "is required for WebSocket APIs" and defaults to
         // `$request.method $request.path` for HTTP APIs

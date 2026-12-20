@@ -79,6 +79,9 @@ pub mod selection_expression;
 // The length a tag key a request writes has to fall in — one rule for every writer of a tag
 // collection.
 pub mod tag_key_bound;
+// How many tags the resource a request writes may be left carrying — one rule for every writer
+// of a tag collection.
+pub mod tag_set_bound;
 pub mod websocket_transport;
 pub mod wire_status;
 
@@ -2845,67 +2848,6 @@ pub fn resolve_route_settings(
 pub mod stage_name;
 pub use stage_name::*;
 
-/// The longest stage variable VALUE the service accepts: the upper bound of
-/// `StringWithLengthBetween0And2048`, the value shape of `StageVariablesMap`
-/// (`smithy_query(query="shape", shape="StageVariablesMap")`).
-pub const MAX_STAGE_VARIABLE_VALUE_LEN: usize = 2048;
-
-/// Refuse a stage variable whose name or value is not one the service accepts.
-///
-/// "Variable names can have alphanumeric and underscore characters, and the values
-/// must match [A-Za-z0-9-._~:/?#&=,]+" (`Stage$StageVariables`), and a value is bounded
-/// by [`MAX_STAGE_VARIABLE_VALUE_LEN`], the upper bound of the map's value shape.
-/// Neither is a modelled trait, so the request walk does not enforce them and this
-/// does.
-///
-/// `Ok(())` or the message for the operation's `BadRequestException`. A NAME the rule does
-/// not admit is refused in the service's own words for that rule: it names the kind of
-/// thing that was invalid, quotes the offending name from the request, and states the rule
-/// as the remedy to apply — "Invalid stage variable name: <name>.  Please use names with
-/// only word characters." (the doubled space before "Please" is the service's own, so it is
-/// reproduced rather than normalised).
-pub fn validate_stage_variables<'a, I>(variables: I) -> Result<(), String>
-where
-    I: IntoIterator<Item = (&'a String, &'a String)>,
-{
-    for (name, value) in variables {
-        if name.is_empty()
-            || !name
-                .chars()
-                .all(|character| character.is_ascii_alphanumeric() || character == '_')
-        {
-            return Err(format!(
-                "Invalid stage variable name: {name}.  Please use names with only word \
-                 characters."
-            ));
-        }
-        let length = value.chars().count();
-        if length > MAX_STAGE_VARIABLE_VALUE_LEN {
-            return Err(format!(
-                "Invalid value for StageVariables: the value of '{name}' must have length \
-                 less than or equal to {MAX_STAGE_VARIABLE_VALUE_LEN}, got {length}."
-            ));
-        }
-        if value.is_empty() || !value.chars().all(is_stage_variable_value_character) {
-            return Err(format!(
-                "Invalid value for StageVariables: the value of '{name}' must match \
-                 [A-Za-z0-9-._~:/?#&=,]+."
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Is `character` one the stage variable value pattern `[A-Za-z0-9-._~:/?#&=,]`
-/// admits (`Stage$StageVariables`)?
-fn is_stage_variable_value_character(character: char) -> bool {
-    character.is_ascii_alphanumeric()
-        || matches!(
-            character,
-            '-' | '.' | '_' | '~' | ':' | '/' | '?' | '#' | '&' | '=' | ','
-        )
-}
-
 /// What a stage's `AccessLogSettings` has to say for this service to configure access
 /// logging from it, which `CreateStage` and `UpdateStage` hold every settings block to
 /// alike.
@@ -3333,6 +3275,11 @@ mod integration_validation;
 /// read as, the document shape that schema language requires and the data types it defines;
 /// see [`model_schema`], re-exported in full like every other part of this module.
 mod model_schema;
+/// How many stage variables a stage carries, how long each one's name and value may be, and
+/// the alphabets they are drawn from — see [`stage_variables`], one rule for both writers of a
+/// stage.
+mod stage_variables;
+pub use stage_variables::*;
 pub use model_schema::*;
 pub use integration_validation::*;
 pub use access_log_format::*;

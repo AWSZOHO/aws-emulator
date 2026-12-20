@@ -199,6 +199,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request does not name keeps the value it had. So this is a merge over the stored
         // collection and never a replacement of it, which is what makes a tag written after
         // the create show up beside the tags the create stored.
+        //
+        // Which is what the resource may be left HOLDING is weighed over: the bound is on the
+        // resultant set, so the keys the write only rewrites do not count towards it
+        // (`crate::state::tag_set_bound`, the one place every writer of a tag collection of
+        // this service reads that bound from). Weighed before the merge, so a refused write
+        // leaves the resource's tags exactly as they were.
+        if let Err(message) =
+            crate::state::tag_set_bound::validate_resultant_tag_set(stored, Some(&requested))
+        {
+            return Err(TagResourceErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+            })
+            .into());
+        }
         for (key, value) in requested {
             stored.insert(key, value);
         }

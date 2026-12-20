@@ -175,6 +175,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(bad_request(message));
         }
+        // And how MANY tags it carries: a resource carries a bounded number of them, so a
+        // create carrying more than the resource may be left holding mints nothing
+        // (`crate::state::tag_set_bound`, the one place every writer of a tag collection of
+        // this service reads that bound from).
+        if let Err(message) = crate::state::tag_set_bound::validate_tags_carried(input.tags.as_ref())
+        {
+            return Err(bad_request(message));
+        }
 
         // `SubnetIds` and `SecurityGroupIds` are lists of unconstrained `__string`, so
         // the EC2 id form is this handler's to enforce: a value that is not an id of

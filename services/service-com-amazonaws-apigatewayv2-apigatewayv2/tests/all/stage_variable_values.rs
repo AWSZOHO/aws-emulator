@@ -5,8 +5,9 @@
 //!
 //! "A map that defines the stage variables for a Stage. Variable names can have
 //! alphanumeric and underscore characters, and the values must match
-//! `[A-Za-z0-9-._~:/?#&=,]+`" (`Stage$StageVariables`), bounded by the 2048 characters of
-//! the map's value shape (`StringWithLengthBetween0And2048`). So the rules under test are:
+//! `[A-Za-z0-9-._~:/?#&=,]+`" (`Stage$StageVariables`), bounded in length by the service's own
+//! value bound (`crate::state::MAX_STAGE_VARIABLE_VALUE_LEN`, which `stage_limits` tables).
+//! So the rules under test are:
 //!
 //! * a value drawn from that documented character set is ACCEPTED by `CreateStage` and
 //!   `UpdateStage` and round-trips through `GetStage`; a value carrying a character outside
