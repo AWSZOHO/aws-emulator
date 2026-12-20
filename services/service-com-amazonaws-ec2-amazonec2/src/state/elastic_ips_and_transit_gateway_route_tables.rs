@@ -2323,59 +2323,108 @@ pub fn require_resolvable_image_with<'store, E>(
         .ok_or_else(|| not_found(image_id))
 }
 
-/// EC2's sentence for an `EnableFastLaunch` naming an AMI the feature cannot apply to.
+/// How each Windows fast launch operation NAMES ITSELF in the refusals it words, filling the
+/// `Can't <call>.` clause of [`fast_launch_refusal`]: the verb of the call followed by the
+/// feature, in the capitalisation AWS writes the feature's name in.
 ///
-/// FIXED text end to end: the refusal is about the operating system PLATFORM of the AMI, so it
-/// names neither the image nor any other value of the request. That is the recorded wording —
-/// the corpus unit `ec2.op-contract-enableFastLaunch` asserts this message in full for a
-/// non-Windows AMI — in the capitalisation AWS writes the feature's name in.
-pub const ENABLE_FAST_LAUNCH_UNSUPPORTED_PLATFORM_MESSAGE: &str =
-    "Can't enable EC2 Fast Launch. EC2 Fast Launch is only available for the Windows operating \
-     system platform.";
+/// The recorded refusals of this family are built that way — the non-Windows refusals of the
+/// enable and the disable differ only in this clause, and the unresolvable-image refusals name
+/// the same clause before the image id — so the clause is a fact of the CALL and the reason
+/// after it is a fact of what was wrong.
+pub const FAST_LAUNCH_CALL_ENABLE: &str = "enable EC2 Fast Launch";
 
-/// The same sentence for the discontinuation of that setting, which differs only in the verb of
-/// the call it refuses — the clause stating what the feature is available for is the same, and
-/// the recorded unit `ec2.op-contract-disable-fast-launch` asserts this message in full for a
-/// non-Windows AMI.
-pub const DISABLE_FAST_LAUNCH_UNSUPPORTED_PLATFORM_MESSAGE: &str =
-    "Can't disable EC2 Fast Launch. EC2 Fast Launch is only available for the Windows operating \
-     system platform.";
+/// The same clause for the discontinuation of the setting. See [`FAST_LAUNCH_CALL_ENABLE`].
+pub const FAST_LAUNCH_CALL_DISABLE: &str = "disable EC2 Fast Launch";
+
+/// The same clause for the report of the setting, which names the IMAGES it describes rather
+/// than the feature alone. See [`FAST_LAUNCH_CALL_ENABLE`].
+pub const FAST_LAUNCH_CALL_DESCRIBE: &str = "describe EC2 Fast Launch images";
+
+/// Refuse a Windows fast launch request as a request the feature does not serve: HTTP 400
+/// [`INVALID_REQUEST`], `Can't <call>. <reason>`.
+///
+/// The ONE sentence template of this family, so every operation of it states a refusal the same
+/// way: the clause naming the CALL ([`FAST_LAUNCH_CALL_ENABLE`] and its siblings), then the
+/// reason. [`INVALID_REQUEST`] is the class because what is refused is the REQUEST — the feature
+/// cannot serve it at all for the image it named, however the account or a stored configuration
+/// stands — rather than a value to choose again ([`INVALID_PARAMETER_VALUE`]) or a state that
+/// would pass ([`incorrect_state`]).
+pub fn fast_launch_refusal<E>(call: &str, reason: &str) -> Scaffolded<E> {
+    invalid_request(format!("Can't {call}. {reason}"))
+}
+
+/// The REASON an AMI the feature cannot apply to is refused for: fixed text end to end, naming
+/// neither the image nor any other value of the request, because the refusal is about the
+/// operating system PLATFORM of the AMI.
+///
+/// The recorded wording: the corpus units of the enable and of the disable each assert the whole
+/// sentence ([`fast_launch_refusal`] with the asking call's clause) for a non-Windows AMI.
+pub const FAST_LAUNCH_UNSUPPORTED_PLATFORM_REASON: &str =
+    "EC2 Fast Launch is only available for the Windows operating system platform.";
+
+/// Refuse an image id a Windows fast launch request names that resolves to no image the calling
+/// account can see: [`fast_launch_refusal`] with the reason `Image ID: <id> is not valid.`
+///
+/// The family folds image resolution into its OWN request validation: an id it cannot resolve
+/// makes the request one the feature does not serve, so it is refused in this class and this
+/// wording rather than delegated to EC2's shared AMI-lookup refusals
+/// ([`invalid_ami_id_not_found`]) — which a caller branching on the code reads as an image that
+/// may yet appear. The recorded refusals of the enable and of the report are worded this way,
+/// each naming its own call; the only variable part is the id the REQUEST sent, named through
+/// [`echoed_resource_id`] like every other refusal that quotes a caller's value.
+pub fn fast_launch_image_not_valid<E>(call: &str, image_id: &str) -> Scaffolded<E> {
+    fast_launch_refusal(
+        call,
+        &format!("Image ID: {} is not valid.", echoed_resource_id(image_id)),
+    )
+}
 
 /// Refuse an image id a Windows fast launch change names that cannot carry one.
 ///
-/// Either the account cannot resolve it ([`require_visible_image`]), or the image is not a
-/// Windows AMI: Windows fast launch is a setting of "Windows AMIs that you own or that have
-/// been shared with you" (`EnableFastLaunch`), and "this value is set to `windows` for
-/// Windows AMIs; otherwise, it is blank" (`Image$Platform`) is what says which an image is.
-/// The images this account may change are therefore its own and the public ones — the same
-/// set [`image_is_visible`] answers, no image here carrying an explicit launch permission.
+/// Either the account cannot resolve it, or the image is not a Windows AMI: Windows fast launch
+/// is a setting of "Windows AMIs that you own or that have been shared with you"
+/// (`EnableFastLaunch`), and "this value is set to `windows` for Windows AMIs; otherwise, it is
+/// blank" (`Image$Platform`) is what says which an image is. The images this account may change
+/// are therefore its own and the public ones — the same set [`image_is_visible`] answers, no
+/// image here carrying an explicit launch permission — in the Region the request asked in, an
+/// AMI being a resource of ONE Region ([`account_can_see_image`]).
 ///
-/// An image whose platform is not Windows can NEVER carry this setting, however the account
-/// or the configuration stands, so that refusal is EC2's [`INVALID_REQUEST`] — the class of a
-/// request the service does not serve for the resource it named — rather than a value to
-/// choose again ([`INVALID_PARAMETER_VALUE`]) or a state that would pass
-/// ([`incorrect_state`]): a client branching on the code must be able to tell a permanent
-/// refusal from a transient one. Both the setting's operations answer it, and they answer it
-/// BEFORE anything about a stored configuration is read, because the platform of the AMI
-/// decides whether a configuration could exist at all.
+/// BOTH refusals are this family's own ([`fast_launch_refusal`], `Can't <call>. <reason>`): an
+/// id that resolves to no image makes the request one the feature cannot serve just as a
+/// non-Windows AMI does, so neither is delegated to EC2's shared AMI-lookup refusals, and
+/// [`INVALID_REQUEST`] is the class of both — a client branching on the code must be able to
+/// tell a permanent refusal from a transient one, and an image that may yet appear is what
+/// [`invalid_ami_id_not_found`] would have told it. They are answered BEFORE anything about a
+/// stored configuration is read, because what the AMI is decides whether a configuration could
+/// exist at all.
 ///
-/// `unsupported_platform` is that refusal's SENTENCE, which is the asking operation's own
-/// (`ENABLE_FAST_LAUNCH_UNSUPPORTED_PLATFORM_MESSAGE` beside
-/// `DISABLE_FAST_LAUNCH_UNSUPPORTED_PLATFORM_MESSAGE`): it names the call it refuses and
-/// carries no value of the request, the way the not-found sentence of
-/// [`require_own_image_by`] comes from its caller.
+/// `call` is the clause the asking operation names itself by ([`FAST_LAUNCH_CALL_ENABLE`] beside
+/// [`FAST_LAUNCH_CALL_DISABLE`]), which is the only part of either sentence that is the
+/// caller's, the way the not-found sentence of [`require_own_image_by`] comes from its caller.
 pub fn require_windows_image<E>(
     store: &ComAmazonawsEc2Amazonec2State,
     region: &str,
     image_id: &str,
-    unsupported_platform: &str,
+    call: &str,
 ) -> Result<(), Scaffolded<E>> {
-    require_visible_image(store, region, image_id)?;
+    // The FORM question stays EC2's shared one: a value that is no AMI id at all names an image
+    // that could never exist, which both callers refuse before they reach this ([`
+    // crate::ops::enable_fast_launch`], [`crate::ops::disable_fast_launch`]) so that the answer
+    // does not depend on the `DryRun` flag.
+    if !image_id_is_well_formed(image_id) {
+        return Err(invalid_ami_id_malformed(image_id));
+    }
+    if !account_can_see_image(store, region, image_id) {
+        return Err(fast_launch_image_not_valid(call, image_id));
+    }
     let is_windows = super::image_in_region(store, region, image_id)
         .and_then(|image| image.platform.as_deref())
         == Some(IMAGE_PLATFORM_WINDOWS);
     if !is_windows {
-        return Err(invalid_request(unsupported_platform));
+        return Err(fast_launch_refusal(
+            call,
+            FAST_LAUNCH_UNSUPPORTED_PLATFORM_REASON,
+        ));
     }
     Ok(())
 }

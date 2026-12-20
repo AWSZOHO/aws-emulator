@@ -169,7 +169,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            ENABLE_FAST_LAUNCH_UNSUPPORTED_PLATFORM_MESSAGE, FAST_LAUNCH_RESOURCE_TYPE_SNAPSHOT,
+            FAST_LAUNCH_CALL_ENABLE, FAST_LAUNCH_RESOURCE_TYPE_SNAPSHOT,
             FAST_LAUNCH_STATE_DISABLING, FAST_LAUNCH_STATE_ENABLING, FastLaunchMove,
             FastLaunchRecord, FastLaunchTransition, MIN_FAST_LAUNCH_MAX_PARALLEL_LAUNCHES,
             MIN_FAST_LAUNCH_TARGET_RESOURCE_COUNT, image_id_is_well_formed, incorrect_state,
@@ -272,14 +272,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "You can only change these settings for Windows AMIs that you own or that have
-        // been shared with you": an id the account can see no image for does not exist, and
-        // an image that is not a Windows AMI cannot carry this setting at all.
-        require_windows_image(
-            &store,
-            &region,
-            &input.image_id,
-            ENABLE_FAST_LAUNCH_UNSUPPORTED_PLATFORM_MESSAGE,
-        )?;
+        // been shared with you": an id the account can see no image of this Region for names
+        // nothing this call could enable the feature for, and an image that is not a Windows
+        // AMI cannot carry this setting at all — so both are refusals of the REQUEST, worded
+        // as this family words them (`Can't enable EC2 Fast Launch. …`) through the one place
+        // that rule lives.
+        require_windows_image(&store, &region, &input.image_id, FAST_LAUNCH_CALL_ENABLE)?;
 
         // "The launch template to use when launching Windows instances from
         // pre-provisioned snapshots. Launch template parameters can include either the

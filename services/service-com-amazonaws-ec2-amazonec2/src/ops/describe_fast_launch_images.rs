@@ -146,9 +146,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            CompiledFilter, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUE_BYTES, MAX_FILTER_VALUES,
-            MAX_FILTERS, MAX_RESOURCE_IDS, MatchBudget, account_can_see_image, decode_page_token,
-            encode_page_token, image_id_is_well_formed, invalid_pagination_token_for, invalid_request,
+            CompiledFilter, FAST_LAUNCH_CALL_DESCRIBE, MAX_FILTER_MATCH_STEPS,
+            MAX_FILTER_VALUE_BYTES, MAX_FILTER_VALUES, MAX_FILTERS, MAX_RESOURCE_IDS, MatchBudget,
+            account_can_see_image, decode_page_token, encode_page_token,
+            fast_launch_image_not_valid, image_id_is_well_formed, invalid_pagination_token_for,
             request_region, require_service_state,
         };
 
@@ -227,20 +228,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Specify one or more Windows AMI image IDs for the request" (`ImageIds`): an id
         // this operation cannot resolve to an image the account can see is refused rather
-        // than reported as an absent row, and the code it is refused with is this
-        // operation's own `InvalidRequest` rather than the `InvalidAMIID.*` codes the
-        // id-keyed describes answer. The message is built from the request the way the
-        // service builds it — "Can't describe EC2 Fast Launch images. Image ID: <id> is
-        // not valid." — so the caller is told which id it was. An image the account CAN see
+        // than reported as an absent row, and the code it is refused with is this family's
+        // own `InvalidRequest` rather than the `InvalidAMIID.*` codes the id-keyed describes
+        // answer. The message is built from the request the way the service builds it —
+        // "Can't describe EC2 Fast Launch images. Image ID: <id> is not valid." — so the
+        // caller is told which id it was, through the one place this family words that
+        // refusal ([`crate::state::fast_launch_image_not_valid`], which the enable and the
+        // disable of the setting answer with their own clause). An image the account CAN see
         // that carries no fast launch configuration is a different thing: it is simply not
         // one of the "images that meet the requested criteria" (`FastLaunchImages`), so
         // naming it narrows the report instead.
         for image_id in &requested_ids {
             if !image_id_is_well_formed(image_id) || !account_can_see_image(&store, &region, image_id)
             {
-                return Err(invalid_request(format!(
-                    "Can't describe EC2 Fast Launch images. Image ID: {image_id} is not valid."
-                )));
+                return Err(fast_launch_image_not_valid(
+                    FAST_LAUNCH_CALL_DESCRIBE,
+                    image_id,
+                ));
             }
         }
 

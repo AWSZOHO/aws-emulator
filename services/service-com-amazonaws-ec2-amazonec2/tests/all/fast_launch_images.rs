@@ -618,14 +618,14 @@ async fn a_value_the_model_does_not_document_is_refused_and_stores_nothing() {
             "EnableFastLaunch",
             vec![p("ImageId", UNKNOWN_IMAGE_ID)],
             400,
-            "InvalidAMIID.NotFound",
+            "InvalidRequest",
         ),
         (
             "an enable on a private Windows AMI of another account",
             "EnableFastLaunch",
             vec![p("ImageId", seeded.private_windows.as_str())],
             400,
-            "InvalidAMIID.NotFound",
+            "InvalidRequest",
         ),
         (
             "an enable on an image that is not a Windows AMI",
@@ -711,7 +711,7 @@ async fn a_value_the_model_does_not_document_is_refused_and_stores_nothing() {
             "DisableFastLaunch",
             vec![p("ImageId", UNKNOWN_IMAGE_ID)],
             400,
-            "InvalidAMIID.NotFound",
+            "InvalidRequest",
         ),
         (
             "a describe with a filter this operation does not document",

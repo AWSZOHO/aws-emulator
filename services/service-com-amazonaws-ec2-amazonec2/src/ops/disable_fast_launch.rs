@@ -164,7 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            DISABLE_FAST_LAUNCH_UNSUPPORTED_PLATFORM_MESSAGE, FAST_LAUNCH_STATE_DISABLING,
+            FAST_LAUNCH_CALL_DISABLE, FAST_LAUNCH_STATE_DISABLING,
             FastLaunchMove, FastLaunchRecord, FastLaunchTransition, image_id_is_well_formed,
             incorrect_state, invalid_ami_id_malformed, request_region, require_service_state,
             require_windows_image, system_time_to_date_time,
@@ -204,19 +204,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.materialize_due_transitions();
 
         // "You can only change these settings for Windows AMIs that you own or that have
-        // been shared with you": an id that is not an AMI id is malformed, one the
-        // account can see no image for does not exist, and an image whose platform is not
-        // Windows can never carry this setting at all — which is a request this service
-        // does not serve for the AMI it named rather than a state that would pass, so it
-        // is answered through the one place that rule lives
-        // ([`require_windows_image`], the same reading `EnableFastLaunch` takes) and
-        // BEFORE anything about a stored configuration is read.
-        require_windows_image(
-            &store,
-            &region,
-            &input.image_id,
-            DISABLE_FAST_LAUNCH_UNSUPPORTED_PLATFORM_MESSAGE,
-        )?;
+        // been shared with you": an id that is not an AMI id is malformed, and an id the
+        // account can see no image of this Region for names nothing this call could
+        // discontinue the feature for, just as an image whose platform is not Windows can
+        // never carry this setting at all — both of which are requests this service does not
+        // serve for the AMI they named rather than a state that would pass, so both are
+        // answered through the one place that rule lives ([`require_windows_image`], the same
+        // reading `EnableFastLaunch` takes, each call naming itself) and BEFORE anything about
+        // a stored configuration is read.
+        require_windows_image(&store, &region, &input.image_id, FAST_LAUNCH_CALL_DISABLE)?;
 
         if !store.fast_launch_images.contains_key(&input.image_id) {
             return Err(incorrect_state(format!(
