@@ -28,9 +28,11 @@ use super::cleanrooms_configured_table::create_body;
 const CONFIGURED_TABLE: &str = "CONFIGURED_TABLE";
 
 /// Identifiers in the model's `ConfiguredTableIdentifier` form (36 chars,
-/// `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`) that no create mints.
-const NEVER_MINTED_IDS: [&str; 2] = [
+/// `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`) that no create mints: both
+/// extremes of the space that form admits, and one in between.
+const NEVER_MINTED_IDS: [&str; 3] = [
     "00000000-0000-0000-0000-000000000000",
+    "ffffffff-ffff-ffff-ffff-ffffffffffff",
     "0123456f-89ab-cdef-0123-456789abcdef",
 ];
 
@@ -199,5 +201,21 @@ async fn a_configured_table_lookup_that_resolves_to_nothing_is_refused_in_awss_w
     assert_eq!(
         read["configuredTable"], held["configuredTable"],
         "the refusals must not have changed the stored table, got {read}"
+    );
+
+    // Nor did a refused call bring into existence what it addressed: the store still holds the
+    // one table that exists, and the refused analysis-rule creates persisted no rule.
+    let store = emulator.store();
+    let store = store.lock();
+    assert_eq!(
+        store.configured_tables.len(),
+        1,
+        "expected the one held table to be all the store holds, got {} table(s)",
+        store.configured_tables.len()
+    );
+    assert!(
+        store.configured_table_analysis_rules.is_empty(),
+        "expected no analysis rule for a table the store does not hold, got {} rule(s)",
+        store.configured_table_analysis_rules.len()
     );
 }
