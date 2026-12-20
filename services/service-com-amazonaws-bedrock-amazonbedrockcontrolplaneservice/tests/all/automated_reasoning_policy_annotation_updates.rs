@@ -24,7 +24,10 @@
 //!    the hash of the set the workflow currently holds is refused 400 `ConflictException`
 //!    with this service's wording, and persists NOTHING — the rows span a hash that was
 //!    current before an earlier write, the hash of another set and a hash nothing ever
-//!    minted, each one a value `AutomatedReasoningPolicyHash` admits.
+//!    minted, each one a value `AutomatedReasoningPolicyHash` admits. That wording is FIXED
+//!    TEXT for the error class: it reads the same whichever admitted hash was quoted, which
+//!    pair was addressed and what the refused write submitted, interpolating neither hash
+//!    nor the pair.
 //! 3. **Writes chain**: the hash one update answers is the token the next update is accepted
 //!    with, so a caller can walk a workflow's annotations forward without re-reading it.
 //! 4. **The set is addressed by the policy AND the workflow**: an ARN naming no policy of
@@ -65,6 +68,25 @@ const UNMINTED_WORKFLOW_ID: &str = "00000000-0000-4000-8000-000000000000";
 /// request carrying it reaches the handler's concurrency check.
 fn unminted_hash() -> String {
     "0".repeat(128)
+}
+
+/// The LAST value `AutomatedReasoningPolicyHash` admits: 128 of the highest digit its
+/// `@pattern` (`^[0-9a-z]{128}$`) allows, so a row carrying it is as far from any digest as
+/// the member's own range reaches.
+fn highest_admitted_hash() -> String {
+    "z".repeat(128)
+}
+
+/// `current` with ONE digit changed — the NEAREST stale token a caller can quote, so the
+/// refusal is shown not to be keyed to how far the submitted hash is from the stored one.
+fn hash_off_by_one_digit(current: &str) -> String {
+    let mut digits: Vec<char> = current.chars().collect();
+    let last = digits
+        .len()
+        .checked_sub(1)
+        .expect("a reported annotation set hash is not empty");
+    digits[last] = if digits[last] == '0' { '1' } else { '0' };
+    digits.into_iter().collect()
 }
 
 /// Create a policy and hand back the `policyArn` it minted.
@@ -448,6 +470,182 @@ async fn a_write_against_a_hash_the_set_does_not_hold_is_refused() {
         accepted_again.status, 200,
         "the current token must still be accepted, got {} {:?}",
         accepted_again.status, accepted_again.body
+    );
+}
+
+/// One row of [`the_stale_hash_refusal_is_one_fixed_sentence`]: the pair the refused write
+/// addressed, the hash that pair's set is actually under, the stale token the write quoted
+/// and the set it tried to put on the workflow.
+struct StaleRow<'a> {
+    case: &'a str,
+    policy_arn: &'a str,
+    build_workflow_id: &'a str,
+    current: &'a str,
+    token: String,
+    submitted: Vec<Value>,
+}
+
+#[tokio::test]
+async fn the_stale_hash_refusal_is_one_fixed_sentence() {
+    let emu = emulator();
+    let assorted = assorted_annotations();
+
+    // The pair most rows are held against, plus a SECOND pair under its own policy carrying
+    // its own set, so the sentence is read off two resources rather than one.
+    let policy_arn = policy(&emu, "fixed sentence policy").await;
+    let id = start(&emu, &policy_arn).await;
+    let settled_hash = seed(&emu, &policy_arn, &id, &assorted[..2]).await;
+    let other_arn = policy(&emu, "fixed sentence other policy").await;
+    let other_id = start(&emu, &other_arn).await;
+    let other_hash = seed(&emu, &other_arn, &other_id, &rule_annotations(5)).await;
+
+    // A workflow no write has reached holds the EMPTY set, so the hash a read of it reports
+    // is a real digest of a set other than either pair's.
+    let fresh_arn = policy(&emu, "fixed sentence fresh policy").await;
+    let fresh_id = start(&emu, &fresh_arn).await;
+    let empty_set_hash = current_hash(&emu, &fresh_arn, &fresh_id).await;
+
+    // Rows spanning the token's form (a digest of another set, a hash nothing minted, the
+    // top of the member's range, the stored hash off by one digit), the size of the set the
+    // refused write submitted (0, 1, 2, 3 and the modelled maximum of 10) and which pair the
+    // write addressed.
+    let rows = vec![
+        StaleRow {
+            case: "a hash nothing ever minted, clearing the set",
+            policy_arn: &policy_arn,
+            build_workflow_id: &id,
+            current: &settled_hash,
+            token: unminted_hash(),
+            submitted: Vec::new(),
+        },
+        StaleRow {
+            case: "the highest hash the member's pattern admits",
+            policy_arn: &policy_arn,
+            build_workflow_id: &id,
+            current: &settled_hash,
+            token: highest_admitted_hash(),
+            submitted: rule_annotations(1),
+        },
+        StaleRow {
+            case: "the stored hash with one digit changed",
+            policy_arn: &policy_arn,
+            build_workflow_id: &id,
+            current: &settled_hash,
+            token: hash_off_by_one_digit(&settled_hash),
+            submitted: rule_annotations(10),
+        },
+        StaleRow {
+            case: "the digest of the empty set another workflow still holds",
+            policy_arn: &policy_arn,
+            build_workflow_id: &id,
+            current: &settled_hash,
+            token: empty_set_hash.clone(),
+            submitted: assorted[..3].to_vec(),
+        },
+        StaleRow {
+            case: "another policy's workflow hash on this one",
+            policy_arn: &policy_arn,
+            build_workflow_id: &id,
+            current: &settled_hash,
+            token: other_hash.clone(),
+            submitted: rule_annotations(4),
+        },
+        StaleRow {
+            case: "this policy's workflow hash on another one",
+            policy_arn: &other_arn,
+            build_workflow_id: &other_id,
+            current: &other_hash,
+            token: settled_hash.clone(),
+            submitted: rule_annotations(2),
+        },
+    ];
+
+    for StaleRow {
+        case,
+        policy_arn: arn,
+        build_workflow_id: workflow_id,
+        current,
+        token,
+        submitted,
+    } in rows
+    {
+        let refused = update_annotations(&emu, arn, workflow_id, &submitted, &token).await;
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?}: the stale-hash refusal must answer 400, got {} {:?}",
+            refused.status, refused.body
+        );
+        assert_eq!(
+            refused.error.as_deref(),
+            Some("ConflictException"),
+            "case {case:?}: the stale-hash refusal must be ConflictException, got {:?}",
+            refused.error
+        );
+        let message = refused.text("message");
+        assert_eq!(
+            message, STALE_HASH_MESSAGE,
+            "case {case:?}: the stale-hash refusal must carry this service's one sentence, got \
+             {message:?}"
+        );
+
+        // The sentence is FIXED TEXT: nothing of the request or of the stored resource is
+        // interpolated into it, so it reads the same whichever pair was addressed and
+        // whichever admitted hash was quoted.
+        for (what, value) in [
+            ("the submitted hash", token.as_str()),
+            ("the stored hash", current),
+            ("the policy ARN", arn),
+            ("the build workflow id", workflow_id),
+        ] {
+            assert!(
+                !message.contains(value),
+                "case {case:?}: the refusal must not interpolate {what} ({value:?}), got \
+                 {message:?}"
+            );
+        }
+    }
+
+    // Each refused write persisted NOTHING: both pairs still hold the set, and report the
+    // hash, their own accepted write left behind.
+    for (case, arn, workflow_id, expected_hash, expected_set) in [
+        (
+            "the pair most rows addressed",
+            &policy_arn,
+            &id,
+            &settled_hash,
+            assorted[..2].to_vec(),
+        ),
+        (
+            "the second pair",
+            &other_arn,
+            &other_id,
+            &other_hash,
+            rule_annotations(5),
+        ),
+    ] {
+        let read = get_annotations(&emu, arn, workflow_id).await;
+        assert_eq!(
+            read.get("annotations"),
+            Value::Array(expected_set),
+            "case {case:?}: the refused writes must leave the stored set alone, got {:?}",
+            read.get("annotations")
+        );
+        assert_eq!(
+            read.text("annotationSetHash"),
+            *expected_hash,
+            "case {case:?}: the refused writes must leave the hash alone, got {:?}",
+            read.get("annotationSetHash")
+        );
+    }
+
+    // The current token still goes through, so every row above was refused for its token and
+    // not because the operation refuses everything.
+    let accepted = update_annotations(&emu, &policy_arn, &id, &rule_annotations(1), &settled_hash)
+        .await;
+    assert_eq!(
+        accepted.status, 200,
+        "the current token must still be accepted, got {} {:?}",
+        accepted.status, accepted.body
     );
 }
 

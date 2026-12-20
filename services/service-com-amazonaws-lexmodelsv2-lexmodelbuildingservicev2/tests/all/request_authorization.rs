@@ -582,6 +582,150 @@ async fn the_resources_own_policy_grants_the_principal_it_names_and_nothing_else
     );
 }
 
+/// Which resource of a bot a row attaches the policy to — the two kinds a Lex V2 resource
+/// policy can be attached to (`crate::state::PolicyResource`).
+#[derive(Clone, Copy, Debug)]
+enum PolicyOn {
+    Bot,
+    Alias,
+}
+
+/// Which delete a row releases the policy with: the delete of the resource it is attached
+/// to, or the delete of the BOT that resource hangs off.
+#[derive(Clone, Copy, Debug)]
+enum ReleasedBy {
+    TheBotsDelete,
+    TheAliasesDelete,
+}
+
+/// RULE: a resource-based policy is attached to ONE resource, so the delete of that resource
+/// releases it — a grant it carried decides nothing about a later request addressing the same
+/// identifier, and the record is not left for a delete of the policy that can no longer be
+/// addressed.
+#[tokio::test]
+async fn a_resource_policy_does_not_outlive_the_resource_it_is_attached_to() {
+    // The rows span which resource carries the policy and which delete releases it: the
+    // resource's own, and (for an alias) the delete of the bot the alias hangs off.
+    let rows = [
+        (
+            "the bot's own policy, released by the bot's delete",
+            PolicyOn::Bot,
+            ReleasedBy::TheBotsDelete,
+        ),
+        (
+            "an alias's policy, released by the alias's delete",
+            PolicyOn::Alias,
+            ReleasedBy::TheAliasesDelete,
+        ),
+        (
+            "an alias's policy, released by its bot's delete",
+            PolicyOn::Alias,
+            ReleasedBy::TheBotsDelete,
+        ),
+    ];
+
+    let (router, engine) = emulator_with_identity();
+    given_session(&engine);
+    for (index, (case, policy_on, released_by)) in rows.into_iter().enumerate() {
+        // One bot per row, each with an alias of its own: a bot name is unique in the
+        // account, so each row names its own.
+        let bot_id = create_bot(
+            &router,
+            &create_body(&format!("PolicyReleaseBot{index}"), 300, json!({})),
+        )
+        .await;
+        let (status, created) = crate::bot_aliases::create_alias(
+            &router,
+            &bot_id,
+            json!({ "botAliasName": "Prod" }),
+        )
+        .await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: the alias must be created, got {status} {created:?}"
+        );
+        let bot_alias_id = text(&created, "botAliasId");
+
+        // The read the row's grant is about, addressed at the resource the policy is
+        // attached to.
+        let under = match policy_on {
+            PolicyOn::Bot => Guarded {
+                operation: "DescribeBot",
+                method: "GET",
+                uri: format!("/bots/{bot_id}"),
+                body: None,
+                resource: Some(bot_arn(&bot_id)),
+            },
+            PolicyOn::Alias => Guarded {
+                operation: "DescribeBotAlias",
+                method: "GET",
+                uri: format!("/bots/{bot_id}/botaliases/{bot_alias_id}"),
+                body: None,
+                resource: Some(bot_alias_arn(&bot_id, &bot_alias_id)),
+            },
+        };
+        let resource = under
+            .resource
+            .clone()
+            .expect("every row addresses a resource of this service");
+        let action = format!("{ACTION_PREFIX}:{}", under.operation);
+
+        // The resource's own policy, written by this service's own operation, grants the
+        // session the one action the row reads with.
+        let statements_uri = format!(
+            "/policy/{}/statements",
+            ::percent_encoding::utf8_percent_encode(
+                &resource,
+                ::percent_encoding::NON_ALPHANUMERIC
+            )
+        );
+        let (status, body) = call(
+            &router,
+            "POST",
+            &statements_uri,
+            Some(json!({
+                "statementId": "readTheResource",
+                "effect": "Allow",
+                "principal": [{ "arn": role_arn() }],
+                "action": [action.clone()],
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the grant must be recorded, got {status} {body:?}"
+        );
+        let granted = call_as(&router, SESSION_KEY_ID, under.method, &under.uri, None).await;
+        assert_not_refused(case, &under, &granted);
+
+        // The delete that releases the policy: the resource it is attached to goes.
+        let (status, body) = match released_by {
+            ReleasedBy::TheBotsDelete => {
+                call(&router, "DELETE", &format!("/bots/{bot_id}"), None).await
+            }
+            ReleasedBy::TheAliasesDelete => {
+                call(
+                    &router,
+                    "DELETE",
+                    &format!("/bots/{bot_id}/botaliases/{bot_alias_id}"),
+                    None,
+                )
+                .await
+            }
+        };
+        assert!(
+            (200..300).contains(&status),
+            "case {case:?}: the delete must be served, got {status} {body:?}"
+        );
+
+        // The grant went with the resource: the session is back to IAM's default deny for
+        // the same request, rather than being carried by a policy nothing holds a resource
+        // for any more.
+        let after = call_as(&router, SESSION_KEY_ID, under.method, &under.uri, None).await;
+        assert_refused(case, &under, &after, &default_deny(&action));
+    }
+}
+
 #[tokio::test]
 async fn a_refused_write_changes_nothing() {
     let (router, engine) = emulator_with_identity();
