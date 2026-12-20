@@ -191,7 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_at: view.created_at,
             updated_at: view.updated_at,
             description: view.description,
-            extension_defaults: view.extension_defaults,
+            extension_defaults: Some(view.extension_defaults),
         })
     }
 }

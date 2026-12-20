@@ -20,7 +20,7 @@ use super::{
 };
 
 /// Everything a read reports about one profile: its stored members, plus the `entryCount`
-/// derived from the entries it holds.
+/// derived from the entries it holds and the extension defaults in force for it.
 ///
 /// One struct for every profile-shaped output the service has (`CreateProfile`,
 /// `GetProfile`, and the `ProfileSummary` of a listing), each of which copies the members
@@ -41,8 +41,10 @@ pub struct ProfileView {
     pub updated_at: ::aws_smithy_types::DateTime,
     /// The profile's description.
     pub description: Option<String>,
-    /// "Default values used by the extensions in this profile."
-    pub extension_defaults: Option<ExtensionDefaults>,
+    /// "Default values used by the extensions in this profile": the defaults in FORCE for
+    /// it, which is why this is not an `Option` — a profile that set none still runs its
+    /// entries under the service's own ([`resolved_extension_defaults`]).
+    pub extension_defaults: ExtensionDefaults,
 }
 
 impl ProfileView {
@@ -70,7 +72,10 @@ pub fn profile_view(profile: &Profile) -> ProfileView {
         created_at: super::timestamp(profile.created_at_millis),
         updated_at: super::timestamp(profile.updated_at_millis),
         description: profile.description.clone(),
-        extension_defaults: profile.extension_defaults.clone(),
+        // The defaults in force for the profile, not the `Option` it stored: what a
+        // request submitted is what the profile SET, and a read reports what its entries
+        // actually inherit.
+        extension_defaults: resolved_extension_defaults(profile),
     }
 }
 
@@ -203,21 +208,25 @@ pub fn entry_view(
                 })
                 .collect()
         }),
-        inherited: Some(inherited_defaults(profile)),
+        inherited: Some(resolved_extension_defaults(profile)),
         interfaces: served_interfaces(entry, resolved),
     }
 }
 
-/// The defaults the entries of `profile` inherit, as a read reports them: "The profile's
-/// extension defaults", filled out — the profile's own value for every default it sets, and
-/// the service's own default where it sets none.
+/// The extension defaults in FORCE for `profile`, filled out — the profile's own value for
+/// every default it sets, and the service's own default where it sets none.
 ///
-/// Reported in FULL rather than as the profile stored it, because an entry inherits a value
-/// for each default whether or not the profile named one: where the profile states no http
-/// interface default, the credentials in force for the extension are the Cloud Extensions
-/// Runtime's own, so that is the default the entry reports inheriting. (What the PROFILE
-/// reports is what was set on it, which is a different question and a different member.)
-fn inherited_defaults(profile: &Profile) -> ExtensionDefaults {
+/// Reported in FULL rather than as the profile stored it, because a default is in force
+/// whether or not the profile named one: where the profile states no http interface
+/// default, the credentials in force for an extension interface are the Cloud Extensions
+/// Runtime's own, so that is the default in effect. What a request submitted is what the
+/// profile SET; what a read reports is what the profile's entries run under, so this is the
+/// ONE tree behind both the profile's own `extensionDefaults` and the `inherited` member of
+/// each of its entries — neither can report defaults the other does not.
+///
+/// A structure with no set member inside it stays a member of the tree, serialized as `{}`:
+/// an empty modelled structure is a present value, not an absent one.
+fn resolved_extension_defaults(profile: &Profile) -> ExtensionDefaults {
     let defaults = profile.extension_defaults.as_ref();
     let http = defaults
         .and_then(|defaults| defaults.interface_defaults.as_ref())

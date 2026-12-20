@@ -279,6 +279,6 @@ fn created(view: &crate::state::ProfileView) -> CreateProfileOutput {
         created_at: view.created_at,
         updated_at: view.updated_at,
         description: view.description.clone(),
-        extension_defaults: view.extension_defaults.clone(),
+        extension_defaults: Some(view.extension_defaults.clone()),
     }
 }
