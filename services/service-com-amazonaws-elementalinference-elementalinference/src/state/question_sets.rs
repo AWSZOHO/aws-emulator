@@ -85,6 +85,11 @@ impl QuestionSetContent {
     }
 }
 
+/// What a version with no question in any of the three lists is refused with: the
+/// requirement alone ("You must specify at least one question"), stated as one sentence
+/// with no variable part.
+pub const EMPTY_QUESTION_SET_MESSAGE: &str = "A question set must have at least one question.";
+
 /// The refusal a version's content earns, or `None` when it satisfies every rule a
 /// version is held to.
 ///
@@ -95,18 +100,14 @@ impl QuestionSetContent {
 /// disagree about which content a stored version may hold.
 pub fn invalid_question_set_message(content: &QuestionSetContent) -> Option<String> {
     if content.is_empty() {
-        return Some(
-            "A question set must contain at least one question. Specify at least one of yesNo, \
-             yesNoPerOption, and chooseOne, and try again."
-                .to_string(),
-        );
+        return Some(EMPTY_QUESTION_SET_MESSAGE.to_string());
     }
     let names = content.question_names();
     let mut seen = BTreeSet::new();
     if let Some(duplicate) = names.iter().find(|name| !seen.insert(**name)) {
         return Some(format!(
-            "The question name {duplicate} is used more than once. The name of each question \
-             must be unique across all three types."
+            "Question name {duplicate} is used more than once. Question names must be unique \
+             within a question set."
         ));
     }
     let items = content.scored_items();
@@ -374,12 +375,12 @@ pub fn question_set_referenced_message(reference_count: usize) -> String {
 /// (`GetQuestionSetResponse$sha256`), so a request that states one is asking to publish
 /// the DRAFT it last read: a DRAFT that has moved on since is not that content, and
 /// publishing it would publish something the caller never saw.
-pub fn question_set_sha256_mismatch_message(expected: &str) -> String {
-    format!(
-        "The DRAFT version of this question set has the SHA-256 hash {expected}. Read the \
-         question set again and retry with the hash of the DRAFT you want to publish."
-    )
-}
+///
+/// The sentence states only that DRAFT moved on and what to do about it, so it has no
+/// variable part: no hash, and so no server-side state, is echoed into the refusal.
+pub const QUESTION_SET_SHA256_MISMATCH_MESSAGE: &str =
+    "The question set's DRAFT has changed since you read it, so its sha256 no longer matches. \
+     Get the question set and try again.";
 
 /// The refusal `CreateQuestionSetVersion` answers once a question set holds the most
 /// versions one may hold.

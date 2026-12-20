@@ -440,8 +440,8 @@ async fn a_stale_publish_precondition_is_refused() {
         "a stale precondition is refused, got {status} with {refused}"
     );
     assert!(
-        message_of(&refused).contains(&current),
-        "the refusal names the hash DRAFT really has, got {}",
+        !message_of(&refused).contains(&current) && !message_of(&refused).contains(&stale),
+        "the refusal states no hash at all, got {}",
         message_of(&refused)
     );
     // Nothing was published.

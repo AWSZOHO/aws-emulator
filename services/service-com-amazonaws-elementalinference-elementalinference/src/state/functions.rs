@@ -174,9 +174,11 @@ pub fn conflicting_media_context_message(context_types: &[String]) -> Option<Str
 pub fn passthrough_frames_message(target: &FunctionTarget, context_types: &[String]) -> Option<String> {
     let references_frames = context_types.iter().any(|context_type| context_type == "FRAMES");
     match target {
-        FunctionTarget::Passthrough(_) if references_frames => {
-            Some("A passthrough function can't reference media.frames.".to_string())
-        }
+        FunctionTarget::Passthrough(_) if references_frames => Some(
+            "A passthrough function invokes no model, so its request expression can't reference \
+             media.frames. Remove it, or use a Bedrock target."
+                .to_string(),
+        ),
         FunctionTarget::Passthrough(_) | FunctionTarget::Bedrock(_) => None,
     }
 }
@@ -237,8 +239,9 @@ fn referenced_property_message(property: &str) -> String {
 /// store — and names none of them, so it discloses no other caller's resource.
 pub fn function_referenced_message(reference_count: usize) -> String {
     format!(
-        "This function is referenced by {reference_count} feed(s). Remove the function output \
-         from each feed that references it, or delete those feeds, and try again."
+        "Cannot delete function because it is referenced by {reference_count} feed(s). Remove \
+         the function output from those feeds, or delete the feeds, then try again. A disabled \
+         output still references the function. GetFunction lists the feeds in references."
     )
 }
 

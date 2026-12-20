@@ -184,7 +184,8 @@ async fn an_expression_outside_the_media_context_rules_is_refused() {
             "a passthrough function referencing frames",
             passthrough_target(),
             "{\"f\": media.frames}",
-            "A passthrough function can't reference media.frames.",
+            "A passthrough function invokes no model, so its request expression can't \
+             reference media.frames. Remove it, or use a Bedrock target.",
         ),
     ];
 

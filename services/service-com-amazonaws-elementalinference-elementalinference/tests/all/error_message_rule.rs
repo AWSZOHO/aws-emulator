@@ -21,7 +21,12 @@
 //!   rather than the dates they carried;
 //! * a refusal decided from ONE value the caller supplied — an identifier that resolved
 //!   to nothing — is BUILT FROM THE REQUEST and names that identifier (`GetFixture` on
-//!   a `fixtureId` the data source does not have).
+//!   a `fixtureId` the data source does not have), as a duplicated question name is
+//!   (`CreateQuestionSet` and `UpdateQuestionSet` on a name used twice);
+//! * and a refusal of a rule about the request AS A WHOLE (a question set with no
+//!   question, a passthrough function whose request expression reads frames, a publish
+//!   whose stated hash DRAFT has moved on from) carries that rule's whole sentence and
+//!   nothing of the request or the store.
 //!
 //! Every case below is a TABLE: the rows differ along what the rule generalises over
 //! (the resource names, the feed's status, how many outputs are held and added, how many
@@ -31,7 +36,7 @@
 //! that differ where the rule says they must not — or answer rows alike where it says
 //! they must differ.
 
-use crate::harness::{call, output_config, router};
+use crate::harness::{call, create_function, function_output_config, output_config, poll_until, router};
 use serde_json::{json, Value};
 use service_com_amazonaws_elementalinference_elementalinference::state::{
     feed_not_associated_message, FeedStatus, END_DATE_BEFORE_START_DATE_MESSAGE,
@@ -606,5 +611,570 @@ async fn get_fixture_names_the_fixture_id_it_could_not_find() {
         distinct.len(),
         messages.len(),
         "each id earns its own message, got {messages:?}"
+    );
+}
+
+/// The sentence a question set with no question in any list is refused with. Entirely
+/// fixed: the rule it states ("You must specify at least one question") mentions no value
+/// the request carried.
+const EMPTY_QUESTION_SET: &str = "A question set must have at least one question.";
+
+/// The sentence a publish whose stated hash is no longer DRAFT's is refused with. It
+/// states that DRAFT moved on and what to do about it, and carries NO hash: the hash is
+/// server-side state, not information the refusal is about.
+const STALE_PUBLISH_PRECONDITION: &str =
+    "The question set's DRAFT has changed since you read it, so its sha256 no longer matches. \
+     Get the question set and try again.";
+
+/// The sentence a passthrough function's request expression that reads frames is refused
+/// with: the rule, its reason and its remedy, with no part of the expression in it.
+const PASSTHROUGH_FRAMES: &str =
+    "A passthrough function invokes no model, so its request expression can't reference \
+     media.frames. Remove it, or use a Bedrock target.";
+
+/// One `yesNo` question named `name` (`YesNoQuestion` requires `name` and `question`).
+fn yes_no(name: &str) -> Value {
+    json!({"name": name, "question": "Is this live action?"})
+}
+
+/// One `yesNoPerOption` question named `name`; its `options` list admits 1 to 50 entries
+/// (`smithy_query(query="shape",shape="YesNoPerOptionQuestion")`).
+fn yes_no_per_option(name: &str) -> Value {
+    json!({
+        "name": name,
+        "question": "Is this overlay visible?",
+        "options": [{"name": "scoreboard", "text": "Scoreboard"}]
+    })
+}
+
+/// One `chooseOne` question named `name`; its `options` list admits 2 to 26 entries
+/// (`smithy_query(query="shape",shape="ChooseOneQuestion")`).
+fn choose_one(name: &str) -> Value {
+    json!({
+        "name": name,
+        "question": "What kind of shot is this?",
+        "options": [{"name": "wide", "text": "Wide"}, {"name": "close", "text": "Close"}]
+    })
+}
+
+/// The three question lists with `name` placed in each list `placement` names — once per
+/// mention, so a list named twice carries the name twice.
+fn content_with(name: &str, placement: &[&str]) -> Value {
+    let mut lists: Vec<(&str, Vec<Value>)> = vec![
+        ("yesNo", Vec::new()),
+        ("yesNoPerOption", Vec::new()),
+        ("chooseOne", Vec::new()),
+    ];
+    for list in placement {
+        let question = match *list {
+            "yesNo" => yes_no(name),
+            "yesNoPerOption" => yes_no_per_option(name),
+            "chooseOne" => choose_one(name),
+            other => panic!("no such question list: {other}"),
+        };
+        lists
+            .iter_mut()
+            .find(|(declared, _)| declared == list)
+            .unwrap_or_else(|| panic!("no such question list: {list}"))
+            .1
+            .push(question);
+    }
+    Value::Object(
+        lists
+            .into_iter()
+            .filter(|(_, questions)| !questions.is_empty())
+            .map(|(declared, questions)| (declared.to_string(), Value::Array(questions)))
+            .collect(),
+    )
+}
+
+/// `body` with the question set's `name` member added — what `CreateQuestionSet`
+/// requires on top of the questions.
+fn named(name: &str, body: &Value) -> Value {
+    let mut created = body.clone();
+    created
+        .as_object_mut()
+        .expect("a question set body is an object")
+        .insert("name".to_string(), json!(name));
+    created
+}
+
+/// Create one question set holding a single `yesNo` question and return its id — the
+/// record an update row patches.
+async fn question_set_holding_one_question(router: &MultiServiceRouter, name: &str) -> String {
+    let (status, created) = call(
+        router,
+        "POST",
+        "/v1/question-set",
+        Some(named(name, &content_with("held_question", &["yesNo"]))),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {name:?}: CreateQuestionSet answers 200, got {status} with {created}"
+    );
+    created["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {name:?}: a created question set carries an id, got {created}"))
+        .to_string()
+}
+
+/// A question name used twice is a rule about THAT name, so the refusal states the
+/// duplicated name the request carried and nothing else of the request — the same
+/// sentence from `CreateQuestionSet` and from `UpdateQuestionSet`, which is held to the
+/// same content rules.
+#[tokio::test]
+async fn a_duplicated_question_name_states_the_name_it_was_used_twice() {
+    let router = router();
+
+    // The rows differ along which lists the name collides across (every pair of the three
+    // types, one list against itself, all three at once) and along the form of the name
+    // itself (`QuestionName`'s pattern is `^[A-Za-z_][A-Za-z0-9_]{0,63}$`, so the rows
+    // span the shortest name, a leading underscore, mixed case with digits and the
+    // modelled maximum length).
+    let longest = format!("q{}", "x".repeat(63));
+    let rows: Vec<(&str, String, Vec<&str>)> = vec![
+        (
+            "yesNo and chooseOne",
+            "closing_titles".to_string(),
+            vec!["yesNo", "chooseOne"],
+        ),
+        (
+            "yesNo and yesNoPerOption",
+            "Crowd_Shot_2".to_string(),
+            vec!["yesNo", "yesNoPerOption"],
+        ),
+        (
+            "yesNoPerOption and chooseOne",
+            "_scene_mood".to_string(),
+            vec!["yesNoPerOption", "chooseOne"],
+        ),
+        ("yesNo twice over", "a".to_string(), vec!["yesNo", "yesNo"]),
+        (
+            "all three types at once",
+            "shot".to_string(),
+            vec!["yesNo", "yesNoPerOption", "chooseOne"],
+        ),
+        (
+            "the longest name a question may carry",
+            longest,
+            vec!["chooseOne", "chooseOne"],
+        ),
+    ];
+
+    let mut messages: Vec<String> = Vec::new();
+    for (index, (label, name, placement)) in rows.iter().enumerate() {
+        let expected = format!(
+            "Question name {name} is used more than once. Question names must be unique within \
+             a question set."
+        );
+        let content = content_with(name, placement);
+
+        let created = refusal(
+            label,
+            call(
+                &router,
+                "POST",
+                "/v1/question-set",
+                Some(named(&format!("qsdup{index}"), &content)),
+            )
+            .await,
+            400,
+            "ValidationException",
+        );
+        assert_eq!(
+            created, expected,
+            "case {label:?}: CreateQuestionSet states the duplicated name, expected \
+             {expected:?}, got {created:?}"
+        );
+
+        let id = question_set_holding_one_question(&router, &format!("qsdupup{index}")).await;
+        let patched = refusal(
+            label,
+            call(
+                &router,
+                "PATCH",
+                &format!("/v1/question-set/{id}"),
+                Some(content.clone()),
+            )
+            .await,
+            400,
+            "ValidationException",
+        );
+        assert_eq!(
+            patched, expected,
+            "case {label:?}: UpdateQuestionSet is held to the same rule and words it the same \
+             way, expected {expected:?}, got {patched:?}"
+        );
+        messages.push(created);
+    }
+
+    // Built from the request's duplicated name, so two different names earn two
+    // different sentences.
+    let mut distinct = messages.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        messages.len(),
+        "each duplicated name earns its own sentence, got {messages:?}"
+    );
+}
+
+/// A version with no question at all breaks a rule about the content as a whole, so the
+/// refusal is ONE sentence with nothing of the request in it — however the request
+/// managed to carry no question.
+#[tokio::test]
+async fn a_question_set_with_no_questions_answers_one_invariant_sentence() {
+    let router = router();
+
+    // The rows differ along HOW the request arrives with no question: every list omitted,
+    // every list supplied and empty, and each mixture of the two.
+    let rows: Vec<(&str, Value)> = vec![
+        ("every list omitted", json!({})),
+        (
+            "every list supplied and empty",
+            json!({"yesNo": [], "yesNoPerOption": [], "chooseOne": []}),
+        ),
+        ("one empty list, two omitted", json!({"yesNo": []})),
+        (
+            "two empty lists, one omitted",
+            json!({"yesNoPerOption": [], "chooseOne": []}),
+        ),
+    ];
+
+    let mut seen: Vec<String> = Vec::new();
+    for (index, (label, content)) in rows.iter().enumerate() {
+        let message = refusal(
+            label,
+            call(
+                &router,
+                "POST",
+                "/v1/question-set",
+                Some(named(&format!("qsempty{index}"), content)),
+            )
+            .await,
+            400,
+            "ValidationException",
+        );
+        assert_eq!(
+            message, EMPTY_QUESTION_SET,
+            "case {label:?}: expected the invariant sentence {EMPTY_QUESTION_SET:?}, got \
+             {message:?}"
+        );
+        seen.push(message);
+    }
+
+    // An update that empties the one list DRAFT holds is judged on the same outcome, so
+    // it answers the same sentence.
+    let id = question_set_holding_one_question(&router, "qsemptied").await;
+    let message = refusal(
+        "an update that empties DRAFT",
+        call(
+            &router,
+            "PATCH",
+            &format!("/v1/question-set/{id}"),
+            Some(json!({"yesNo": []})),
+        )
+        .await,
+        400,
+        "ValidationException",
+    );
+    assert_eq!(
+        message, EMPTY_QUESTION_SET,
+        "case \"an update that empties DRAFT\": expected the invariant sentence \
+         {EMPTY_QUESTION_SET:?}, got {message:?}"
+    );
+    seen.push(message);
+
+    seen.dedup();
+    assert_eq!(
+        seen.len(),
+        1,
+        "the sentence is invariant across every row, got {seen:?}"
+    );
+}
+
+/// `CreateQuestionSetVersion` with a `sha256` DRAFT has moved on from: the refusal states
+/// that DRAFT changed, and states NO hash — neither the one the request carried nor the
+/// one DRAFT now has.
+#[tokio::test]
+async fn a_stale_publish_precondition_answers_one_sentence_carrying_no_hash() {
+    let router = router();
+
+    // The rows differ along WHAT moved DRAFT on since the caller read its hash: the
+    // questions, the name, both at once, and two updates in a row (the hash covers the
+    // name and the questions alike).
+    let rows: Vec<(&str, Vec<Value>)> = vec![
+        (
+            "the questions changed",
+            vec![json!({"yesNo": [yes_no("is_replay")]})],
+        ),
+        ("the name changed", vec![json!({"name": "qsrenamed"})]),
+        (
+            "the name and the questions changed",
+            vec![json!({"name": "qsboth", "chooseOne": [choose_one("shot_type")]})],
+        ),
+        (
+            "two updates in a row",
+            vec![
+                json!({"yesNo": [yes_no("is_replay")]}),
+                json!({"yesNoPerOption": [yes_no_per_option("overlay")]}),
+            ],
+        ),
+    ];
+
+    let mut seen: Vec<String> = Vec::new();
+    for (index, (label, patches)) in rows.iter().enumerate() {
+        let (status, created) = call(
+            &router,
+            "POST",
+            "/v1/question-set",
+            Some(named(
+                &format!("qsstale{index}"),
+                &content_with("is_live", &["yesNo"]),
+            )),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: CreateQuestionSet answers 200, got {status} with {created}"
+        );
+        let id = created["id"].as_str().unwrap_or_default().to_string();
+        let stale = created["sha256"].as_str().unwrap_or_default().to_string();
+
+        let mut current = stale.clone();
+        for patch in patches {
+            let (status, patched) = call(
+                &router,
+                "PATCH",
+                &format!("/v1/question-set/{id}"),
+                Some(patch.clone()),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: the update is accepted, got {status} with {patched}"
+            );
+            current = patched["sha256"].as_str().unwrap_or_default().to_string();
+        }
+        assert_ne!(
+            current, stale,
+            "case {label:?}: the update moved DRAFT's hash on, got {current:?}"
+        );
+
+        let message = refusal(
+            label,
+            call(
+                &router,
+                "POST",
+                &format!("/v1/question-set/{id}/versions"),
+                Some(json!({"sha256": stale})),
+            )
+            .await,
+            409,
+            "ConflictException",
+        );
+        assert_eq!(
+            message, STALE_PUBLISH_PRECONDITION,
+            "case {label:?}: expected the invariant sentence {STALE_PUBLISH_PRECONDITION:?}, \
+             got {message:?}"
+        );
+        assert!(
+            !message.contains(stale.as_str()) && !message.contains(current.as_str()),
+            "case {label:?}: the refusal states no hash, got {message:?}"
+        );
+        seen.push(message);
+    }
+
+    seen.dedup();
+    assert_eq!(
+        seen.len(),
+        1,
+        "the sentence is invariant across every row, got {seen:?}"
+    );
+}
+
+/// One feed named `name` carrying a single output, at `status`, whose function config
+/// names `function_arn`.
+async fn feed_referencing(
+    router: &MultiServiceRouter,
+    name: &str,
+    function_arn: &str,
+    status: &str,
+) -> String {
+    let (code, created) = call(
+        router,
+        "POST",
+        "/v1/feed",
+        Some(json!({
+            "name": name,
+            "outputs": [{
+                "name": "fn1",
+                "outputConfig": function_output_config(function_arn),
+                "status": status
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(
+        code, 202,
+        "case {name:?}: CreateFeed answers 202, got {code} with {created}"
+    );
+    created["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {name:?}: a created feed carries an id, got {created}"))
+        .to_string()
+}
+
+/// `DeleteFunction` while feeds reference the function: the refusal REPORTS how many
+/// feeds hold it back — the count `GetFunction` lists in `references` — and carries the
+/// whole rule, including that a disabled output references the function too.
+#[tokio::test]
+async fn delete_function_states_how_many_feeds_hold_it_back() {
+    let router = router();
+
+    // The rows differ along how many feeds reference the function and along the STATUS of
+    // the output that references it: "A disabled function output still references the
+    // function" (`DeleteFunction`), so a DISABLED output counts exactly as an ENABLED one
+    // does.
+    let rows: [(&str, usize, &str); 4] = [
+        ("one enabled output", 1, "ENABLED"),
+        ("one disabled output", 1, "DISABLED"),
+        ("two feeds", 2, "ENABLED"),
+        ("three disabled outputs", 3, "DISABLED"),
+    ];
+
+    for (index, (label, feeds, output_status)) in rows.iter().enumerate() {
+        let (function_id, function_arn) =
+            create_function(&router, &format!("heldfunction{index}")).await;
+        for feed in 0..*feeds {
+            feed_referencing(
+                &router,
+                &format!("fnfeed{index}x{feed}"),
+                &function_arn,
+                output_status,
+            )
+            .await;
+        }
+
+        // Read the function back once the clock has settled its creation: the references
+        // the refusal is decided from are the ones the read reports.
+        let function = poll_until(
+            &router,
+            &format!("/v1/function/{function_id}"),
+            label,
+            |status, function| status == 200 && function["status"] != json!("CREATING"),
+        )
+        .await
+        .1;
+        assert_eq!(
+            (
+                function["status"].clone(),
+                function["references"].as_array().map(Vec::len)
+            ),
+            (json!("REFERENCED"), Some(*feeds)),
+            "case {label:?}: the function reports the feeds that reference it, got {function}"
+        );
+
+        let expected = format!(
+            "Cannot delete function because it is referenced by {feeds} feed(s). Remove the \
+             function output from those feeds, or delete the feeds, then try again. A disabled \
+             output still references the function. GetFunction lists the feeds in references."
+        );
+        let message = refusal(
+            label,
+            call(&router, "DELETE", &format!("/v1/function/{function_id}"), None).await,
+            409,
+            "ConflictException",
+        );
+        assert_eq!(
+            message, expected,
+            "case {label:?}: expected {expected:?}, got {message:?}"
+        );
+        assert!(
+            !message.contains(function_id.as_str()),
+            "case {label:?}: the refusal names no resource, got {message:?}"
+        );
+    }
+}
+
+/// A passthrough target with a request expression that reads frames: the refusal carries
+/// the rule, its reason and its remedy, the same sentence from `CreateFunction` and from
+/// `UpdateFunction`, and quotes no part of the expression.
+#[tokio::test]
+async fn a_passthrough_expression_reading_frames_answers_one_invariant_sentence() {
+    let router = router();
+
+    // The rows differ along the FORM of the reference to `media.frames`: a bare read, a
+    // function over the list, an indexed element, a read beside another media path, and
+    // one spelled with spaces around the `.` (insignificant in the expression language).
+    let expressions: [(&str, &str); 5] = [
+        ("a bare reference", "{\"frames\": media.frames}"),
+        ("a function over frames", "{\"images\": $count(media.frames)}"),
+        ("an indexed frame", "{\"first\": media.frames[0]}"),
+        (
+            "frames beside a clip reference",
+            "{\"f\": media.frames, \"c\": media.clip}",
+        ),
+        ("a spaced path", "{\"n\": $count(media . frames)}"),
+    ];
+
+    let mut seen: Vec<String> = Vec::new();
+    for (index, (label, expression)) in expressions.iter().enumerate() {
+        let created = refusal(
+            label,
+            call(
+                &router,
+                "POST",
+                "/v1/function",
+                Some(json!({
+                    "name": format!("framesfn{index}"),
+                    "target": {"passthrough": {}},
+                    "requestExpression": expression
+                })),
+            )
+            .await,
+            400,
+            "ValidationException",
+        );
+        assert_eq!(
+            created, PASSTHROUGH_FRAMES,
+            "case {label:?}: CreateFunction expects the invariant sentence \
+             {PASSTHROUGH_FRAMES:?}, got {created:?}"
+        );
+
+        // The same expression, reached by an UPDATE of a passthrough function that read
+        // no frames: the rule is about the outcome, so it answers the same sentence.
+        let (function_id, _arn) = create_function(&router, &format!("patchedfn{index}")).await;
+        let patched = refusal(
+            label,
+            call(
+                &router,
+                "PATCH",
+                &format!("/v1/function/{function_id}"),
+                Some(json!({"requestExpression": expression})),
+            )
+            .await,
+            400,
+            "ValidationException",
+        );
+        assert_eq!(
+            patched, PASSTHROUGH_FRAMES,
+            "case {label:?}: UpdateFunction expects the invariant sentence \
+             {PASSTHROUGH_FRAMES:?}, got {patched:?}"
+        );
+        assert!(
+            !patched.contains("$count") && !patched.contains('{'),
+            "case {label:?}: the refusal quotes no part of the expression, got {patched:?}"
+        );
+        seen.push(patched);
+    }
+
+    seen.dedup();
+    assert_eq!(
+        seen.len(),
+        1,
+        "the sentence is invariant across every form of the reference, got {seen:?}"
     );
 }

@@ -261,7 +261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(CreateQuestionSetVersionErrorModeled::ConflictException(
                 ConflictException {
-                    message: crate::state::question_set_sha256_mismatch_message(&draft_sha256),
+                    message: crate::state::QUESTION_SET_SHA256_MISMATCH_MESSAGE.to_string(),
                 },
             )
             .into());
