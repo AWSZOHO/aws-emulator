@@ -74,9 +74,12 @@ fn cursor_cipher() -> &'static ::aes_gcm::Aes256Gcm {
 /// (`A-Za-z0-9-_`) with its `=` padding.
 ///
 /// URL-safe rather than standard, because a `NextToken` travels in the query string of the
-/// reads that bind it there and a `+` in a query component decodes to a space; every
-/// character of this alphabet, the padding included, is inside `NextToken`'s own
-/// `@pattern(^[A-Za-z0-9+\/=_-]+$)`.
+/// reads that bind it there: a `+`, which the standard alphabet spells one character in
+/// sixty-four with, is form-decoded to a space in a query component, and a space is outside
+/// `NextToken`'s own pattern — so a caller returning such a token as it was handed out
+/// would have its continuation refused at the boundary. Every character of this alphabet,
+/// the padding included, is inside that `@pattern(^[A-Za-z0-9+\/=_-]+$)`, and none of them
+/// is rewritten anywhere a token travels.
 fn cursor_coder() -> &'static ::base64::engine::general_purpose::GeneralPurpose {
     &::base64::engine::general_purpose::URL_SAFE
 }
