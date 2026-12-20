@@ -40,7 +40,16 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
-use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service, Violation};
+/// This front door's AUDIT leg, in `service/management_events.rs`: every call this
+/// service serves — served and refused alike — is a management event of
+/// `kafka.amazonaws.com`, recorded in the account's event history where CloudTrail's
+/// `LookupEvents` reads it. It is wired in where the entry is built below, so every
+/// request that resolves a modelled operation is served through it.
+pub mod management_events;
+
+use smithy_server_runtime::{
+    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service, Violation,
+};
 use std::sync::Arc;
 
 /// The error code this service answers an input-constraint violation with.
@@ -149,7 +158,13 @@ fn refusal_message(violations: &[Violation]) -> Option<String> {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, behind the AUDIT wrapper: identity, protocol and every
+    /// framework-level error renderer are the generated ones untouched, and the routing
+    /// table is the audited one, whose keys are the same modelled operation names
+    /// ([`management_events`]) — so every layer that resolves an operation for a request
+    /// reaches the audited operation, [`BodyMemberEndpoint`] included, since it dispatches
+    /// through this definition's own table.
+    entry: management_events::AuditedDefinition<crate::ServiceDefinition<Eng>>,
     /// The operations served through [`BodyMemberEndpoint`], one per
     /// [`BODY_MEMBER_ENDPOINTS`] entry, each holding the shared engine: the
     /// endpoint's enum gate reads the CALLING identity, which is resolved from the
@@ -179,7 +194,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                     engine: Arc::clone(&engine),
                 })
                 .collect(),
-            entry: crate::ServiceDefinition::new(engine),
+            // Every modelled operation is served through this service's own
+            // management-event recorder (see [`management_events`]), so each call it
+            // serves is recorded in the account's event history.
+            entry: management_events::AuditedDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+                management_events::audited_table(&engine),
+            ),
         }
     }
 }

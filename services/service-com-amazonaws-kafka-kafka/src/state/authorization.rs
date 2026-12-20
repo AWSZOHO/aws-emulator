@@ -267,7 +267,11 @@ const LABEL_UNRESERVED: &::percent_encoding::AsciiSet = &::percent_encoding::NON
 /// `value` as the request's URI carried it in one non-greedy `@httpLabel` path
 /// segment: percent-encoded over [`LABEL_UNRESERVED`], through the crate that owns
 /// that encoding rather than a second encoder of this tree's own.
-fn http_label(value: &str) -> String {
+///
+/// Reached from outside this module by the audit leg, which records a member the
+/// model binds to a path label in the form the request carried it
+/// (`crate::service::management_events`), so both read one encoding.
+pub(crate) fn http_label(value: &str) -> String {
     ::percent_encoding::utf8_percent_encode(value, LABEL_UNRESERVED).to_string()
 }
 
