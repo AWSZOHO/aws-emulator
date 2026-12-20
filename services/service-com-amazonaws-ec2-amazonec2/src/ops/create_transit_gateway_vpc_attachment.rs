@@ -20,7 +20,11 @@
 //! Every parent the attachment needs has to be there: a subnet this account does not hold —
 //! or one of another VPC, which this attachment cannot reach — is refused with the subnet's
 //! own `NotFound` code, as are a VPC and a transit gateway the store holds none of, and a
-//! second attachment of one VPC to one gateway is refused rather than stored.
+//! second attachment of one VPC to one gateway is refused rather than stored. The ids are
+//! RESOLVED first — the subnets, then the gateway — and only then is what they say about one
+//! another judged (each subnet sitting in the VPC being attached, one subnet per Availability
+//! Zone), so a request naming a gateway that is gone is told THAT rather than told about its
+//! subnet list.
 //!
 //! Each id the request names is read as an id of its kind BEFORE anything is resolved, so a
 //! value outside the form EC2 prints one in is refused as malformed rather than reported
@@ -257,44 +261,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The IDs of one or more subnets. You can specify only one subnet per Availability
         // Zone" (`SubnetIds`): the transit gateway "uses one IP address from each specified
-        // subnet", so each subnet has to be a subnet of the VPC being attached — a subnet this
-        // account does not hold, or one of another VPC, is refused with the subnet's own
-        // `NotFound` code, the way every other operation of this crate resolves a subnet
-        // inside a VPC. A subnet named twice asks for ONE address in it, so the list is
-        // reduced to the subnets it names, in the order it names them.
+        // subnet", so each subnet has to be a subnet of the VPC being attached. The ids are
+        // RESOLVED here — a subnet this account holds none of is refused with the subnet's own
+        // `NotFound` code, the way every other operation of this crate resolves a subnet — and
+        // what the resolved subnets say about the request (which VPC each sits in, which zone)
+        // is judged further down, once the other parent has resolved too. A subnet named twice
+        // asks for ONE address in it, so the list is reduced to the subnets it names, in the
+        // order it names them.
         let mut subnet_ids: Vec<String> = Vec::with_capacity(input.subnet_ids.len());
         let mut zones: Vec<String> = Vec::with_capacity(input.subnet_ids.len());
         for subnet_id in &input.subnet_ids {
-            // A subnet id the store holds NO subnet under and one that names a subnet of
-            // ANOTHER VPC are two different facts about the request, and this operation words
-            // them apart: an id naming nothing at all gets the sentence every VPC-facing
-            // operation of this service answers an unknown subnet with, while a subnet that
-            // exists but is not in the VPC being attached gets the transit gateway family's
-            // own sentence — that subnet is not one this attachment can reach.
+            // An id naming nothing at all gets the sentence every VPC-facing operation of this
+            // service answers an unknown subnet with.
             let Some(subnet) = store.subnets.get(subnet_id) else {
                 return Err(state::invalid_subnet_id_not_found(subnet_id));
             };
-            if subnet.vpc_id.as_deref() != Some(input.vpc_id.as_str()) {
-                return Err(state::transit_gateway_subnet_deleted_or_absent(subnet_id));
-            }
             if subnet_ids.iter().any(|named| named == subnet_id) {
                 continue;
             }
-            let zone = subnet.availability_zone.clone().unwrap_or_default();
-            if zones.contains(&zone) {
-                return Err(state::duplicate_transit_gateway_attachment_subnet_zone());
-            }
-            zones.push(zone);
+            zones.push(subnet.availability_zone.clone().unwrap_or_default());
             subnet_ids.push(subnet_id.clone());
         }
 
         // "The ID of the transit gateway" (`TransitGatewayId`) the VPC is attached to, resolved
-        // AFTER the subnets the attachment would place its interfaces in: EC2 resolves this
-        // action's SUBNET references before the gateway reference, so a request that names
-        // neither a subnet nor a gateway this account holds is refused about the subnet. An id
-        // this account holds no gateway for — one it never held, and one whose own delete has
-        // finished — has nothing to attach the VPC to, which is the fault a caller is told
-        // about once the placement the request asked for resolves.
+        // AFTER each subnet id the request names has been looked up — EC2 reads this action's
+        // subnet references before the gateway reference, so a request that names neither a
+        // subnet nor a gateway this account holds is refused about the subnet — and BEFORE
+        // anything the resolved resources say about one another. An id this account holds no
+        // gateway for — one it never held, and one whose own delete has finished — names
+        // nothing to attach the VPC to, and a reference to a resource that is NOT THERE is
+        // reported before a request all of whose references resolve is judged against a rule
+        // relating them: a caller pointed at a gateway that was deleted has to fix that id, not
+        // the subnet list it sent beside it.
         let Some(transit_gateway) = store.transit_gateway_in_service(&input.transit_gateway_id)
         else {
             return Err(state::invalid_transit_gateway_id_not_found(
@@ -302,6 +300,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         let gateway_options = transit_gateway.options.clone();
+
+        // What the resolved subnets say about the request, now that both parents the attachment
+        // joins are there. First, each subnet has to be one of the VPC being attached: a subnet
+        // that EXISTS but sits in another VPC is no subnet this attachment can reach, which the
+        // transit gateway family words its own way — a fact about the PAIR the request names
+        // rather than about either id on its own, so it is asked after both have resolved.
+        for subnet_id in &subnet_ids {
+            if store
+                .subnets
+                .get(subnet_id)
+                .and_then(|subnet| subnet.vpc_id.as_deref())
+                != Some(input.vpc_id.as_str())
+            {
+                return Err(state::transit_gateway_subnet_deleted_or_absent(subnet_id));
+            }
+        }
+
+        // And "you can specify only one subnet per Availability Zone" (`SubnetIds`): a rule
+        // about the SET of values this one member carries rather than about any resource it
+        // names. The zones are the ones the STORED subnets sit in, read in the loop above.
+        let mut zones_taken: Vec<&String> = Vec::with_capacity(zones.len());
+        for zone in &zones {
+            if zones_taken.contains(&zone) {
+                return Err(state::duplicate_transit_gateway_attachment_subnet_zone());
+            }
+            zones_taken.push(zone);
+        }
 
         // "The ID of the VPC" (`VpcId`), and "the ID of the Amazon Web Services account that
         // owns the VPC" (`TransitGatewayVpcAttachment$VpcOwnerId`), which is read off the

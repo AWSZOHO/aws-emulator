@@ -28,6 +28,11 @@
 //!   that is not an id of that kind at all, so there is nothing to look up; and, for the
 //!   instance, a LONG-FORM id this service never issued, which it cannot decode back to any
 //!   instance ([`crate::state::require_decoded_instance_record`]).
+//! * `InvalidInstanceID.NotFound` (400) — besides a well-formed id the account holds no
+//!   instance for, a value in the instance id's own alphabet at a width EC2 never printed
+//!   (an id clipped or pasted a digit too long): it carries no identifier to decode, so it
+//!   is looked up rather than refused as unreadable
+//!   ([`crate::state::instance_id_is_abbreviated`]).
 //! * `InvalidParameterValue` (400) — a negative `DeviceIndex` or `NetworkCardIndex`: a
 //!   position cannot be below zero, and neither needs the store to be read. A device index
 //!   below zero is no network device index at all, which is the sentence that refusal carries
@@ -40,11 +45,12 @@
 //!   holds is refused.
 //! * `InvalidParameterCombination` (400) — an interface in another Availability Zone than
 //!   the instance: two parameters that are each valid on their own but may not be combined.
+//! * `InvalidParameterValue` (400) — a device index the instance already has an interface
+//!   attached at, asked BEFORE the type's own limit: the position the request named is the
+//!   parameter the caller has to change, so a taken index is reported as such rather than as
+//!   the interface count that index would also have exceeded.
 //! * `AttachmentLimitExceeded` (400) — the attach would take the instance past the network
 //!   interfaces its instance type can hold, which a device index outside that range does too.
-//! * `InvalidParameterValue` (400) — a device index the instance already has an interface
-//!   attached at, asked after the type's own limit so a request outside that limit is told
-//!   about the limit rather than about which indexes are taken.
 //! * `DryRunOperation` (412) — a request that would have succeeded, with `DryRun` set.
 //!
 //! ## Shape of an operation
@@ -207,7 +213,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 network_interface_id,
             ));
         }
-        if !state::instance_id_is_well_formed(instance_id) {
+        // "The ID of the instance" (`InstanceId`) read the way this operation is recorded
+        // reading one: a value outside EC2's instance id ALPHABET — a name, an id of another
+        // kind, upper-case digits — is no instance id at all and is refused here, with nothing
+        // looked up, while a value IN that alphabet at a width EC2 never printed carries no
+        // identifier to decode ([`state::instance_id_is_abbreviated`], where that reading and
+        // its recorded evidence live) and so is resolved below like any other readable id and
+        // reported absent.
+        let abbreviated_instance_id = state::instance_id_is_abbreviated(instance_id);
+        if !abbreviated_instance_id && !state::instance_id_is_well_formed(instance_id) {
             return Err(Scaffolded::invalid_instance_id_malformed(instance_id));
         }
         // "The index of the device for the network interface attachment" (`DeviceIndex`) and
@@ -251,7 +265,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // short-form id (which carries no identifier to decode) and one the mint did hand out
         // are looked up and reported absent — in the Region this request was signed for, an
         // instance of another Region being as absent here as an id nothing was launched under.
-        let instance = state::require_decoded_instance_record(&store, &region, instance_id)?;
+        //
+        // A value at a width EC2 never printed has no identifier to decode either, so it takes
+        // the LOOKUP: the store is asked for it in this Region and answers the absent half for
+        // an id it holds nothing under, which is every such value — the mint draws the long
+        // form alone.
+        let instance = if abbreviated_instance_id {
+            state::instance_record_in_region(&store, &region, instance_id)
+                .ok_or_else(|| Scaffolded::invalid_instance_id_not_found(instance_id))?
+        } else {
+            state::require_decoded_instance_record(&store, &region, instance_id)?
+        };
         let instance_zone = instance.placement_az.clone();
         let instance_type = instance.instance_type.clone();
         let instance_state = instance.state;
@@ -288,30 +312,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // What the instance's TYPE can hold, read off the one derivation of a type's facts
-        // (`network_interface_limit`), so the limit an attach is refused by is the one
-        // `DescribeInstanceTypes` publishes. A device index is a POSITION, so an attach at
-        // index N gives the instance N+1 interfaces: the index and the interfaces the instance
-        // already holds are two readings of the same count, and the larger decides. Both
-        // readings answer the quota code rather than a parameter one — what is wrong is the
-        // number of interfaces the instance would then hold, which is what the message names;
-        // no recorded refusal of this operation distinguishes the two, so they are not worded
-        // two ways.
+        // The interfaces the instance ALREADY holds, which both refusals below are read off.
         let held = store.instance_network_interfaces(instance_id);
-        if let Some(limit) = state::network_interface_limit(&instance_type) {
-            let after_this_attach = i32::try_from(held.len())
-                .unwrap_or(i32::MAX)
-                .saturating_add(1)
-                .max(input.device_index.saturating_add(1));
-            if after_this_attach > limit {
-                return Err(state::attachment_limit_exceeded(format!(
-                    "Interface count {after_this_attach} exceeds the limit for {instance_type}"
-                )));
-            }
-        }
         // "The primary network interface is attached at device index 0" and every other
         // interface at an index of its own: an index the instance already has an interface at
         // cannot take a second one.
+        //
+        // Asked BEFORE the instance type's own quota, which is the order every attach of this
+        // service reads the two in ([`crate::ops::attach_volume`] asks the same pair about a
+        // volume's attachment point): the position the request NAMED conflicting with what the
+        // instance already holds there is a fact about that one parameter, and it is the
+        // parameter the caller has to change, so it is reported rather than the aggregate
+        // count a free index would also have reached — a caller told about the type's limit
+        // backs off or resizes the instance instead of picking a free index.
         //
         // The sentence is AWS's own for this class, on its own: the instance the request
         // named and the index it asked for, both single-quoted, and the terminating full
@@ -329,6 +342,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                  index '{}'.",
                 input.device_index
             )));
+        }
+        // What the instance's TYPE can hold, read off the one derivation of a type's facts
+        // (`network_interface_limit`), so the limit an attach is refused by is the one
+        // `DescribeInstanceTypes` publishes. A device index is a POSITION, so an attach at
+        // index N gives the instance N+1 interfaces: the index and the interfaces the instance
+        // already holds are two readings of the same count, and the larger decides. Both
+        // readings answer the quota code rather than a parameter one — what is wrong is the
+        // number of interfaces the instance would then hold, which is what the message names;
+        // no recorded refusal of this operation distinguishes the two, so they are not worded
+        // two ways.
+        if let Some(limit) = state::network_interface_limit(&instance_type) {
+            let after_this_attach = i32::try_from(held.len())
+                .unwrap_or(i32::MAX)
+                .saturating_add(1)
+                .max(input.device_index.saturating_add(1));
+            if after_this_attach > limit {
+                return Err(state::attachment_limit_exceeded(format!(
+                    "Interface count {after_this_attach} exceeds the limit for {instance_type}"
+                )));
+            }
         }
 
         // The request is one that would have succeeded, so a dry run stops HERE: "If you have

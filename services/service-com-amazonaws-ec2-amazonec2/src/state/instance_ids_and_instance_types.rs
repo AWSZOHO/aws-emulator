@@ -347,6 +347,47 @@ pub fn instance_id_reads_as_one(id: &str) -> bool {
     prefixed_id_is_well_formed(INSTANCE_ID_PREFIX, id)
 }
 
+/// Whether `id` is an instance id value in EC2's own id ALPHABET at a width it never PRINTS:
+/// the instance prefix, a `-`, and nothing but lowercase hexadecimal digits, in neither
+/// [`SHORT_RESOURCE_ID_DIGITS`] nor [`LONG_RESOURCE_ID_DIGITS`] of them — the truncated
+/// `i-0a1b2c3` a caller sends when it clips an id it was given, and the value one digit too
+/// long it sends when it pastes one.
+///
+/// Such a value carries NO IDENTIFIER to decode: EC2's long id form is an obfuscated
+/// identifier of one fixed width ([`ComAmazonawsEc2Amazonec2State::id_was_issued`]), so a
+/// value of any other width has nothing for the service to unobfuscate and is simply LOOKED
+/// UP — and, nothing being held under it, reported `InvalidInstanceID.NotFound` naming the id
+/// the request sent, rather than refused as a value that is not an id at all. It is the same
+/// reading EC2 was recorded taking of an abbreviated SECURITY GROUP id, which
+/// `DescribeSecurityGroupReferences` answers `InvalidGroup.NotFound` for.
+///
+/// Beside [`instance_id_reads_as_one`] and [`instance_id_is_well_formed`], the two readings
+/// of the PUBLISHED widths: this is the question about a value at no published width at all,
+/// which neither of those two separates from a value outside the alphabet (a name, an id of
+/// another kind, upper-case digits). WHICH operations take this reading is a fact of those
+/// operations, recorded by their callers, exactly as the split on
+/// [`instance_id_reads_as_one`] is: `AttachNetworkInterface` is recorded answering
+/// `InvalidInstanceID.NotFound` for a clipped `i-` id (the wire unit
+/// `ec2-asgeni-traj-attach-placement-ids-and-teardown-order`), and
+/// `tests/all/refusal_order_resource_facts_before_rules.rs` pins it over a table of widths
+/// beside the values that stay malformed.
+pub fn instance_id_is_abbreviated(id: &str) -> bool {
+    let Some(digits) = id
+        .strip_prefix(INSTANCE_ID_PREFIX)
+        .and_then(|rest| rest.strip_prefix('-'))
+    else {
+        return false;
+    };
+    !digits.is_empty()
+        && digits
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        && !matches!(
+            digits.len(),
+            SHORT_RESOURCE_ID_DIGITS | LONG_RESOURCE_ID_DIGITS
+        )
+}
+
 /// The identifier a LONG-form EC2 resource id carries, or `None` for a value in any other
 /// form.
 ///
