@@ -498,15 +498,16 @@ async fn a_name_is_unique_per_region() {
         );
         assert_eq!(
             again.error.as_deref(),
-            Some("ValidationException"),
-            "case {name:?}: a name another router holds is refused as the input it is, got \
+            Some("ConflictException"),
+            "case {name:?}: a name another router holds collides with that router, got \
              {:?}",
             again.error
         );
-        // The refusal states the name the request asked for, its one variable part.
+        // The refusal states the name the request asked for and the id of the router that
+        // holds it, its two variable parts.
         let expected = format!(
-            "Failed to create the resource because the prompt router with name {name} already \
-             exists."
+            "A router named {name} already exists: {}.",
+            held_by.rsplit_once('/').map_or(held_by.as_str(), |(_, id)| id)
         );
         let stated = again
             .body

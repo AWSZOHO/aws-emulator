@@ -30,7 +30,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
     page_token_malformed, CAPACITY_RESERVATION_PAGE_TOKEN_INVALID,
     DEFAULT_EFFECTIVE_ENGINE_VERSION, DEFAULT_WORK_GROUP, ENGINE_CATEGORY_PRESTO,
-    ENGINE_CATEGORY_SPARK, ENGINE_VERSION_AUTO, ERROR_CODE_INVALID_INPUT, PYSPARK_ENGINE_VERSION,
+    ENGINE_CATEGORY_SPARK, ENGINE_CATEGORY_SPARK_SQL, ENGINE_VERSION_AUTO,
+    ERROR_CODE_INVALID_INPUT, PYSPARK_ENGINE_VERSION,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -44,13 +45,14 @@ const LONGEST_DESCRIPTION: usize = 1024;
 /// itself.
 ///
 /// The versions are the ones `ListEngineVersions` publishes as selectable — Athena's SQL
-/// line and the Auto option that resolves into it, and Athena's Spark line — and the two
-/// families are the ones Athena runs them on. A version this table does not name is a
-/// version whose family nobody wrote down, which the caller must add here.
+/// line and the Auto option that resolves into it, Athena's Spark line, and its DuckDB
+/// line — and the families are the ones Athena runs them on. A version this table does not
+/// name is a version whose family nobody wrote down, which the caller must add here.
 fn published_family(version: &str) -> &'static str {
     match version {
         "AUTO" | "Athena engine version 2" | "Athena engine version 3" => ENGINE_CATEGORY_PRESTO,
         "PySpark engine version 3" | "Apache Spark version 3.5" => ENGINE_CATEGORY_SPARK,
+        "DuckDB" => ENGINE_CATEGORY_SPARK_SQL,
         other => panic!("case {other:?}: name this published version's engine family here"),
     }
 }

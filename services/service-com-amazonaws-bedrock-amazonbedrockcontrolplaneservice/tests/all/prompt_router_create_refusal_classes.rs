@@ -5,11 +5,12 @@
 //!
 //! RULE under test, asserted over a SET of refused creates rather than over one request: a
 //! refused create is answered 400 in the modelled error class the fault it SETTLED belongs to,
-//! with that fault's own sentence — a value the service cannot READ and a `promptRouterName`
-//! another LIVE router of the account and region already holds are both values this service
-//! cannot take, so both are reported as `ValidationException` (the taken name in the
-//! already-exists sentence naming the name the request asked for, a value fault in its own
-//! requirement), while a `tags` list longer than one resource may hold is the tag quota rather
+//! with that fault's own sentence — a value the service cannot READ is a value this service
+//! cannot take, so it is reported as `ValidationException` in its own requirement, while a
+//! `promptRouterName` another LIVE router of the account and region already holds collides
+//! with that router, so it is reported as `ConflictException` in the already-exists sentence
+//! naming the name the request asked for and the id of the router holding it, and a `tags`
+//! list longer than one resource may hold is the tag quota rather
 //! than a value, so it is reported as `TooManyTagsException` in this service's one sentence
 //! for a request list past that bound. A fault the service settles in the REQUEST is settled
 //! first — a request whose parameters the service cannot read or whose tag list no resource
@@ -22,8 +23,7 @@
 //! `ValidationException` ("Input validation failed. Check your request parameters and retry
 //! the request."), `ConflictException` ("Error occurred because of a conflict while
 //! performing an operation") and `TooManyTagsException` ("The request contains more tags than
-//! can be associated with a resource (50 tags per resource)") all with `@httpError 400`, and
-//! the recorded answer for a taken name is the validation class rather than the conflict one;
+//! can be associated with a resource (50 tags per resource)") all with `@httpError 400`;
 //! `promptRouterName` is documented "The name must be unique within your Amazon Web Services
 //! account in the current region"
 //! (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="promptRouterName")`),
@@ -101,13 +101,14 @@ enum Fault {
 
 impl Fault {
     /// The modelled error class this fault is settled in: the tag quota is the bound
-    /// `TooManyTagsException` itself documents, and a value this service cannot take — a
-    /// criteria it cannot read, a missing target model, a name another router holds — is the
-    /// validation class.
+    /// `TooManyTagsException` itself documents, a value this service cannot take — a criteria
+    /// it cannot read, a missing target model — is the validation class, and a name another
+    /// router holds is the resource-state conflict with that router.
     fn class(self) -> &'static str {
         match self {
             Fault::TagQuota => "TooManyTagsException",
-            Fault::QualityStep | Fault::EmptyModels | Fault::TakenName => "ValidationException",
+            Fault::TakenName => "ConflictException",
+            Fault::QualityStep | Fault::EmptyModels => "ValidationException",
         }
     }
 }
@@ -327,7 +328,7 @@ async fn each_refused_create_is_answered_in_the_class_and_sentence_its_fault_bel
             Fault::QualityStep => quality_step_message(),
             Fault::EmptyModels => EMPTY_MODELS_MESSAGE.to_string(),
             Fault::TagQuota => request_list_sentence(),
-            Fault::TakenName => already_exists(&name),
+            Fault::TakenName => already_exists(&name, &held_arn),
         };
         let stated = reply
             .body

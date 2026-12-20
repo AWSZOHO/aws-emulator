@@ -36,11 +36,19 @@ pub const PYSPARK_ENGINE_VERSION: &str = "PySpark engine version 3";
 /// publishes as selectable.
 pub const APACHE_SPARK_ENGINE_VERSION: &str = "Apache Spark version 3.5";
 
+/// The DuckDB engine version a request may select, the offer whose queries Athena serves
+/// results for out of its OWN storage ([`selects_duckdb_engine`]) rather than from an output
+/// location.
+///
+/// The name is the one Athena publishes the offer under, spelled as the catalog carries it.
+pub const DUCKDB_ENGINE_VERSION: &str = "DuckDB";
+
 /// Every engine version a request may select, in the order a listing reports them.
 ///
 /// One entry per offer Athena publishes: the Spark family's Apache Spark
 /// ([`APACHE_SPARK_ENGINE_VERSION`]) and PySpark ([`PYSPARK_ENGINE_VERSION`]) versions, the
-/// Athena SQL version ([`DEFAULT_EFFECTIVE_ENGINE_VERSION`]), and the Auto option
+/// Athena SQL version ([`DEFAULT_EFFECTIVE_ENGINE_VERSION`]), the DuckDB engine
+/// ([`DUCKDB_ENGINE_VERSION`]) and the Auto option
 /// ([`ENGINE_VERSION_AUTO`]) — `ListEngineVersions` documents its answer as "a list of
 /// engine versions that are available to choose from, including the Auto option", and
 /// `EngineVersion$SelectedEngineVersion` names the same set from the other side. The
@@ -52,6 +60,7 @@ pub const SELECTABLE_ENGINE_VERSIONS: &[&str] = &[
     APACHE_SPARK_ENGINE_VERSION,
     ENGINE_VERSION_AUTO,
     DEFAULT_EFFECTIVE_ENGINE_VERSION,
+    DUCKDB_ENGINE_VERSION,
     PYSPARK_ENGINE_VERSION,
 ];
 
@@ -83,6 +92,11 @@ pub fn selects_duckdb_engine(version: Option<&str>) -> bool {
 /// runs its sessions and notebooks on.
 pub const ENGINE_CATEGORY_SPARK: &str = "Spark";
 
+/// The engine family Athena publishes its DuckDB engine line under
+/// ([`DUCKDB_ENGINE_VERSION`]), the SQL dialect that line runs: a family of its own beside
+/// the Presto-derived Athena SQL line and the Spark one.
+pub const ENGINE_CATEGORY_SPARK_SQL: &str = "SparkSQL";
+
 /// What a version name carries when it names a member of the Spark family: Athena names
 /// every one of them after Spark (`PySpark engine version 3`, `Apache Spark version 3.5`)
 /// and no SQL version after anything but Athena's own engine line, so this one word is
@@ -91,8 +105,9 @@ pub const ENGINE_CATEGORY_SPARK: &str = "Spark";
 /// case, for the reason the catalog's other name comparisons are.
 const SPARK_FAMILY_MARKER: &str = "spark";
 
-/// The engine family `version` belongs to: [`ENGINE_CATEGORY_SPARK`] for a version naming
-/// Athena's Spark engine ([`SPARK_FAMILY_MARKER`]), and [`ENGINE_CATEGORY_PRESTO`] for
+/// The engine family `version` belongs to: [`ENGINE_CATEGORY_SPARK_SQL`] for a version naming
+/// Athena's DuckDB engine ([`DUCKDB_FAMILY_MARKER`]), [`ENGINE_CATEGORY_SPARK`] for a version
+/// naming Athena's Spark engine ([`SPARK_FAMILY_MARKER`]), and [`ENGINE_CATEGORY_PRESTO`] for
 /// every other one — the Athena SQL line and the Auto option, which resolves into it.
 ///
 /// The ONE place this service decides a family, so the family a listing publishes for a
@@ -100,7 +115,9 @@ const SPARK_FAMILY_MARKER: &str = "spark";
 /// same version, nor from the family that decides whether a workgroup holds notebooks
 /// ([`is_spark_enabled`]).
 pub fn engine_version_category(version: &str) -> &'static str {
-    if version.to_ascii_lowercase().contains(SPARK_FAMILY_MARKER) {
+    if selects_duckdb_engine(Some(version)) {
+        ENGINE_CATEGORY_SPARK_SQL
+    } else if version.to_ascii_lowercase().contains(SPARK_FAMILY_MARKER) {
         ENGINE_CATEGORY_SPARK
     } else {
         ENGINE_CATEGORY_PRESTO
@@ -183,5 +200,93 @@ impl ComAmazonawsAthenaAmazonathenaState {
     pub fn engine_versions_page_position(&self, token: &str) -> Option<usize> {
         let cursor = self.page_cursor(token)?;
         cursor_position(&cursor, "engineversions", ACCOUNT_SCOPE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every catalog row names the family of the engine line its version belongs to, and a
+    /// row of this catalog carries no resolved version.
+    ///
+    /// The rows span the families the catalog publishes — Athena's SQL line and the Auto
+    /// option that resolves into it, its Spark lines, and its DuckDB line — so a version
+    /// moved between families fails here.
+    #[test]
+    fn every_catalog_row_names_the_family_of_its_engine_line() {
+        let expected: &[(&str, &str)] = &[
+            (APACHE_SPARK_ENGINE_VERSION, ENGINE_CATEGORY_SPARK),
+            (ENGINE_VERSION_AUTO, ENGINE_CATEGORY_PRESTO),
+            (DEFAULT_EFFECTIVE_ENGINE_VERSION, ENGINE_CATEGORY_PRESTO),
+            (DUCKDB_ENGINE_VERSION, ENGINE_CATEGORY_SPARK_SQL),
+            (PYSPARK_ENGINE_VERSION, ENGINE_CATEGORY_SPARK),
+        ];
+
+        let published: Vec<(String, Option<String>, Option<String>)> =
+            selectable_engine_versions()
+                .into_iter()
+                .map(|entry| {
+                    (
+                        entry.selected_engine_version.unwrap_or_default(),
+                        entry.category,
+                        entry.effective_engine_version,
+                    )
+                })
+                .collect();
+        assert_eq!(
+            published.len(),
+            expected.len(),
+            "case the published catalog: expected {} offers, got {published:?}",
+            expected.len()
+        );
+        for (index, (version, family)) in expected.iter().enumerate() {
+            let (selected, category, effective) = &published[index];
+            assert_eq!(
+                selected, version,
+                "case offer {index}: expected the version {version:?}, got {selected:?}"
+            );
+            assert_eq!(
+                category.as_deref(),
+                Some(*family),
+                "case {version:?}: expected the family {family:?}, got {category:?}"
+            );
+            assert_eq!(
+                effective.as_deref(),
+                None,
+                "case {version:?}: a catalog row is an offer nobody selected, so it carries \
+                 no resolved version, got {effective:?}"
+            );
+        }
+    }
+
+    /// The family a version belongs to is read off the engine line its NAME identifies,
+    /// whichever spelling it arrives in — so a version outside the catalog lands in the
+    /// family of the line it names rather than in a family of its own.
+    #[test]
+    fn the_family_follows_the_engine_line_the_name_identifies() {
+        let cases: &[(&str, &str)] = &[
+            // The catalog's own rows.
+            (APACHE_SPARK_ENGINE_VERSION, ENGINE_CATEGORY_SPARK),
+            (PYSPARK_ENGINE_VERSION, ENGINE_CATEGORY_SPARK),
+            (DUCKDB_ENGINE_VERSION, ENGINE_CATEGORY_SPARK_SQL),
+            (DEFAULT_EFFECTIVE_ENGINE_VERSION, ENGINE_CATEGORY_PRESTO),
+            (ENGINE_VERSION_AUTO, ENGINE_CATEGORY_PRESTO),
+            // Other spellings of the same lines, and versions of a line beside the
+            // catalog's current offer.
+            ("duckdb", ENGINE_CATEGORY_SPARK_SQL),
+            ("DuckDB engine version 2", ENGINE_CATEGORY_SPARK_SQL),
+            ("PySpark engine version 4", ENGINE_CATEGORY_SPARK),
+            ("Athena engine version 2", ENGINE_CATEGORY_PRESTO),
+            ("auto", ENGINE_CATEGORY_PRESTO),
+        ];
+
+        for (version, family) in cases {
+            let actual = engine_version_category(version);
+            assert_eq!(
+                actual, *family,
+                "case {version:?}: expected the family {family:?}, got {actual:?}"
+            );
+        }
     }
 }

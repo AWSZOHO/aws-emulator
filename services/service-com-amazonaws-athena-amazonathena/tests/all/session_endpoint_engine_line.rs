@@ -29,9 +29,9 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
     APACHE_SPARK_ENGINE_VERSION, AUTH_TOKEN_QUERY_FIELD, CALCULATION_STATE_RUNNING,
-    DEFAULT_EFFECTIVE_ENGINE_VERSION, ENGINE_VERSION_AUTO, ERROR_CODE_INVALID_INPUT,
-    ERROR_CODE_UNAUTHORIZED, NOTEBOOK_ID_CONFIG, PYSPARK_ENGINE_VERSION,
-    SELECTABLE_ENGINE_VERSIONS, SESSION_NOT_FOUND, SESSION_STATE_IDLE,
+    DEFAULT_EFFECTIVE_ENGINE_VERSION, DUCKDB_ENGINE_VERSION, ENGINE_VERSION_AUTO,
+    ERROR_CODE_INVALID_INPUT, ERROR_CODE_UNAUTHORIZED, NOTEBOOK_ID_CONFIG,
+    PYSPARK_ENGINE_VERSION, SELECTABLE_ENGINE_VERSIONS, SESSION_NOT_FOUND, SESSION_STATE_IDLE,
     WORK_GROUP_ENGINE_VERSION_NOT_SPARK,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -356,6 +356,11 @@ async fn a_workgroup_outside_the_spark_family_starts_no_session() {
             DEFAULT_EFFECTIVE_ENGINE_VERSION,
         ),
         ("the Auto option", "engine-line-auto", ENGINE_VERSION_AUTO),
+        (
+            "Athena's DuckDB line",
+            "engine-line-duckdb",
+            DUCKDB_ENGINE_VERSION,
+        ),
     ];
     for (case, work_group, engine_version) in rows {
         let (status, created) = call(
@@ -393,12 +398,13 @@ async fn a_workgroup_outside_the_spark_family_starts_no_session() {
     }
 
     // Every version the catalog publishes is covered by this suite: the two Spark offers by the
-    // tests above, these two here.
+    // tests above, these three here.
     let measured = [
         APACHE_SPARK_ENGINE_VERSION,
         PYSPARK_ENGINE_VERSION,
         DEFAULT_EFFECTIVE_ENGINE_VERSION,
         ENGINE_VERSION_AUTO,
+        DUCKDB_ENGINE_VERSION,
     ];
     for selectable in SELECTABLE_ENGINE_VERSIONS {
         assert!(

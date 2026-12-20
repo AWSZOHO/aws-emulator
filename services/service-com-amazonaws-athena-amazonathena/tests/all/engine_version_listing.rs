@@ -24,8 +24,8 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
-    page_token_malformed, DEFAULT_EFFECTIVE_ENGINE_VERSION, ENGINE_VERSION_AUTO,
-    ERROR_CODE_INVALID_INPUT, SELECTABLE_ENGINE_VERSIONS,
+    page_token_malformed, DEFAULT_EFFECTIVE_ENGINE_VERSION, DUCKDB_ENGINE_VERSION,
+    ENGINE_VERSION_AUTO, ERROR_CODE_INVALID_INPUT, SELECTABLE_ENGINE_VERSIONS,
 };
 use service_common::page_tokens::AUTHENTICATOR_BYTES;
 use smithy_server_runtime::MultiServiceRouter;
@@ -84,6 +84,7 @@ const PUBLISHED_CATALOG: &[(&str, &str)] = &[
     ("Spark", "Apache Spark version 3.5"),
     ("Presto", ENGINE_VERSION_AUTO),
     ("Presto", DEFAULT_EFFECTIVE_ENGINE_VERSION),
+    ("SparkSQL", DUCKDB_ENGINE_VERSION),
     ("Spark", "PySpark engine version 3"),
 ];
 
