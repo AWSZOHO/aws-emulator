@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The addresses a CATALOG RECORD publishes its media at, end to end: the logo thumbnail of a
-//! listing or product, and the reviews page a review source keeps for a listing.
+//! listing or product.
 //!
 //! The rule under test: a URL this service hands a client to FETCH is an address THIS emulator
 //! serves — the address this process answers requests at, followed by a path minted from the
@@ -11,10 +11,10 @@
 //! * `logoThumbnailUrl` (required) is the listing's own logo address on this emulator's
 //!   endpoint, one per listing, carrying nothing of the text the listing is displayed by, and
 //!   a fetch of it is answered here with the image;
-//! * `ReviewSourceSummary$sourceUrl` (optional) is present wherever the listing's review
-//!   source holds reviews of it — `totalReviews` is how many it holds — is that listing's own
-//!   page, and a fetch of it is answered here with the page; for a source holding none, the
-//!   member is absent and the address it would have is served as nothing.
+//! * `ReviewSourceSummary$sourceUrl` (optional) is absent on every entry, because this catalog
+//!   holds no page of a listing's reviews at any review source's own site
+//!   ([`crate::review_summaries_state_what_each_source_reports`]), and nothing is served at an
+//!   address of the shape one would have had.
 //!
 //! Every suite drives real HTTP requests through the `MultiServiceRouter`, so the protocol, the
 //! routing table and the handlers are all exercised, and the published addresses are fetched
@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_marketplacediscovery_awsmarketplacediscovery::state::{
-    logo_url, reviews_page_url, LogoMedia, REVIEW_SOURCE,
+    logo_url, LogoMedia, REVIEW_SOURCE,
 };
 use service_com_amazonaws_marketplacediscovery_awsmarketplacediscovery::EmulatedService;
 
@@ -372,19 +372,22 @@ async fn a_listings_logo_address_is_the_same_one_every_operation_announces() {
     }
 }
 
-/// RULE: `sourceUrl` is announced wherever a listing's review source holds reviews of it, is
-/// THAT listing's own page on this emulator's endpoint, and a fetch of it is answered here
-/// with the page; where the source holds none, the member is absent and the address it would
-/// have serves nothing.
+/// RULE: a review source summary states what THAT source reports about the listing — the
+/// `sourceId`/`sourceName` pair the model declares for it, its own rating and its own count —
+/// and announces no address: `sourceUrl` names the page the SOURCE keeps for the listing on its
+/// own site, and this catalog holds no such page at any of those sites, so the optional member
+/// is absent however many reviews the entry reports.
 ///
-/// Rows: every summary of a whole catalog page, over each endpoint base.
+/// Rows: every entry of every summary of a whole catalog page (sources holding many reviews,
+/// one, and none at all), over each endpoint base — so no base this emulator can be reached at
+/// turns the member back on.
 #[tokio::test]
-async fn a_reviews_page_is_announced_wherever_the_source_holds_reviews() {
+async fn no_review_source_announces_an_address_on_any_endpoint() {
     let (source_id, source_name) = REVIEW_SOURCE;
+    let mut reporting = 0_usize;
+    let mut unreviewed = 0_usize;
     for base in ENDPOINT_BASES {
         let router = router_served_at(base);
-        let mut announced: BTreeSet<String> = BTreeSet::new();
-        let mut withheld = 0_usize;
         for summary in catalog_page(&router).await {
             let listing_id = text(&summary, "listingId");
             let (source, source_url) = review_source(&summary).unwrap_or_else(|| {
@@ -401,126 +404,75 @@ async fn a_reviews_page_is_announced_wherever_the_source_holds_reviews() {
                 source_name,
                 "case {base:?} {listing_id}: expected the source's name, got {source}"
             );
-
-            // The page this listing's reviews would be read at, whether or not the source holds
-            // reviews of it: the page that source keeps for THIS listing, addressed by the
-            // listing's own id.
-            let page_url = reviews_page_url(base, &listing_id, source_id);
             let reported = source
                 .get("totalReviews")
                 .and_then(Value::as_i64)
                 .unwrap_or_default();
-            assert_eq!(
-                source_url.is_some(),
-                reported > 0,
-                "case {base:?} {listing_id}: a source reporting {reported} reviews must announce \
-                 where they are read exactly where it holds some, got {source_url:?}"
+            if reported > 0 {
+                reporting += 1;
+            } else {
+                unreviewed += 1;
+            }
+            let entries = array(
+                summary.get("reviewSummary").unwrap_or(&Value::Null),
+                "reviewSourceSummaries",
             );
-            let Some(published) = source_url else {
-                let page = fetch(&router, "GET", &page_url).await;
+            for entry in entries {
+                let announced = entry
+                    .get("sourceUrl")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
                 assert_eq!(
-                    page.status, 404,
-                    "case {base:?} {listing_id}: a reviews page no record keeps must be served \
-                     as nothing, got {} ({:?})",
-                    page.status,
-                    page.as_text()
-                );
-                assert!(
-                    !page.as_text().contains(&listing_id),
-                    "case {base:?} {listing_id}: a page nothing stands behind must restate no \
-                     record, got {:?}",
-                    page.as_text()
-                );
-                withheld += 1;
-                continue;
-            };
-            assert_eq!(
-                published, page_url,
-                "case {base:?} {listing_id}: expected this listing's own reviews page on this \
-                 emulator's endpoint, got {published:?}"
-            );
-            for host in UNSERVED_HOSTS {
-                assert!(
-                    !published.contains(host),
-                    "case {base:?} {listing_id}: a published address must name no host this \
-                     emulator does not serve, got {published:?}"
+                    announced, None,
+                    "case {base:?} {listing_id} {}: a source whose reviews page this catalog \
+                     holds nowhere announces no address, got {announced:?}",
+                    text(&entry, "sourceId")
                 );
             }
-            assert!(
-                announced.insert(published.clone()),
-                "case {base:?} {listing_id}: a reviews page is one listing's, got {published:?} \
-                 announced for a second listing"
-            );
-
-            let page = fetch(&router, "GET", &published).await;
             assert_eq!(
-                page.status, 200,
-                "case {base:?} {listing_id}: expected {published:?} to be served here, got {} \
-                 ({:?})",
-                page.status,
-                page.as_text()
+                source_url, None,
+                "case {base:?} {listing_id}: expected no announced reviews address, got \
+                 {source_url:?}"
             );
-            assert!(
-                page.content_type.starts_with("text/html"),
-                "case {base:?} {listing_id}: expected a page a client can open, got content type \
-                 {:?}",
-                page.content_type
-            );
-            // The page restates the record the summary came from, so the two cannot disagree.
-            for stated in [
-                listing_id.clone(),
-                text(&summary, "listingName"),
-                text(&source, "averageRating"),
-                source
-                    .get("totalReviews")
-                    .map(ToString::to_string)
-                    .unwrap_or_default(),
-            ] {
-                assert!(
-                    page.as_text().contains(&stated),
-                    "case {base:?} {listing_id}: expected the page to restate {stated:?} off the \
-                     record, got {:?}",
-                    page.as_text()
-                );
-            }
         }
-
-        assert!(
-            !announced.is_empty() && withheld > 0,
-            "case {base:?}: the catalog holds listings its review source holds reviews of and \
-             listings nobody has reviewed yet, so a page must answer a summary that announces \
-             where its reviews are read and one that announces none, got {} announced and \
-             {withheld} withheld",
-            announced.len()
-        );
     }
+    assert!(
+        reporting > 0 && unreviewed > 0,
+        "case the catalog: the rule must be read over a source holding reviews of a listing and \
+         one holding none, got {reporting} reporting and {unreviewed} unreviewed"
+    );
 }
 
 /// RULE: a listing's reviews summary is one record, so `GetListing` and `SearchListings` report
-/// the same ratings and announce the same reviews page — present or absent alike.
+/// the same ratings and counts for it, neither announcing an address.
 #[tokio::test]
 async fn get_listing_and_search_listings_report_one_reviews_record() {
     let base = ENDPOINT_BASES[1];
     let router = router_served_at(base);
     let page = catalog_page(&router).await;
     // A sample of each kind the catalog holds — a listing its review source holds reviews of and
-    // one nobody has reviewed yet — so the two reads are compared on a record that announces a
-    // reviews page and on one that announces none.
+    // one nobody has reviewed yet — so the two reads are compared on both.
     let mut sampled: Vec<Value> = Vec::new();
-    for announcing in [true, false] {
+    for reviewed in [true, false] {
         sampled.extend(
             page.iter()
                 .filter(|summary| {
-                    review_source(summary)
-                        .is_some_and(|(_source, source_url)| source_url.is_some() == announcing)
+                    review_source(summary).is_some_and(|(source, _source_url)| {
+                        (source
+                            .get("totalReviews")
+                            .and_then(Value::as_i64)
+                            .unwrap_or_default()
+                            > 0)
+                            == reviewed
+                    })
                 })
                 .take(SAMPLED_LISTINGS)
                 .cloned(),
         );
     }
 
-    let mut with_page = 0_usize;
-    let mut without_page = 0_usize;
+    let mut with_reviews = 0_usize;
+    let mut without_reviews = 0_usize;
 
     for summary in sampled {
         let listing_id = text(&summary, "listingId");
@@ -538,27 +490,34 @@ async fn get_listing_and_search_listings_report_one_reviews_record() {
              against {read}"
         );
         assert_eq!(
-            searched_url, read_url,
-            "case {listing_id}: the two operations announce one reviews page, got \
+            (searched_url.clone(), read_url.clone()),
+            (None, None),
+            "case {listing_id}: neither operation announces a reviews address, got \
              {searched_url:?} against {read_url:?}"
         );
-        if read_url.is_some() {
-            with_page += 1;
+        if read
+            .get("totalReviews")
+            .and_then(Value::as_i64)
+            .unwrap_or_default()
+            > 0
+        {
+            with_reviews += 1;
         } else {
-            without_page += 1;
+            without_reviews += 1;
         }
     }
     assert!(
-        with_page > 0 && without_page > 0,
-        "case the sampled listings: the two operations must be compared on a listing that \
-         announces the page its reviews are read at and on one that announces none, got \
-         {with_page} with and {without_page} without"
+        with_reviews > 0 && without_reviews > 0,
+        "case the sampled listings: the two operations must be compared on a listing its review \
+         source holds reviews of and on one nobody has reviewed yet, got {with_reviews} with and \
+         {without_reviews} without"
     );
 }
 
-/// RULE: only an address this service PUBLISHED is served: a media id or reviews list this
-/// catalog holds nothing for, a path below one (an image and a page are each one document,
-/// not a path space) and a method other than a fetch are all answered as nothing.
+/// RULE: only an address this service PUBLISHES is served: a media id this catalog holds
+/// nothing for, an address of a plane this service no longer publishes anything under, a path
+/// below one (an image and a page are each one document, not a path space) and a method other
+/// than a fetch are all answered as nothing.
 #[tokio::test]
 async fn only_a_published_address_is_served() {
     let base = smithy_server_runtime::UNSERVED_URL_BASE;
@@ -575,12 +534,12 @@ async fn only_a_published_address_is_served() {
             logo_url(base, "00000000-0000-0000-0000-000000000000"),
         ),
         (
-            "a reviews page this catalog keeps for no listing",
-            reviews_page_url(base, "l-no-such-listing", REVIEW_SOURCE.0),
-        ),
-        (
-            "a reviews page addressed to another source",
-            reviews_page_url(base, &listing_id, "OTHER_SOURCE"),
+            "a reviews list, which no record of this catalog publishes an address for",
+            format!(
+                "{base}/_aws/marketplace-discovery-listing-reviews/reviews-list/{listing_id}/\
+                 {}/00000000",
+                REVIEW_SOURCE.0
+            ),
         ),
         (
             "a path below the image, which is one document",

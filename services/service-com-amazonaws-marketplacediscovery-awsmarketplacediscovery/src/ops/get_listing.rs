@@ -219,11 +219,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let state = store.lock();
 
-        // Where the addresses this response announces — the listing's logo thumbnail, the
-        // reviews page of each review source that keeps one, and every document and image the
-        // record publishes (its documentation and other resource links, its engagement forms,
-        // its promotional media and its integration guide) — are served: the address THIS
-        // process answers requests at, because this emulator serves those pages itself.
+        // Where the addresses this response announces — the listing's logo thumbnail and every
+        // document and image the record publishes (its documentation and other resource links,
+        // its engagement forms, its promotional media and its integration guide) — are served:
+        // the address THIS process answers requests at, because this emulator serves those
+        // pages itself.
         let announced = crate::state::announced_page_base(ctx);
 
         let preferred = crate::state::resolve_requested_locale(input.locale.as_deref())
@@ -310,10 +310,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             publisher: listing.publisher.clone(),
             resources: crate::state::announced_resources(&listing.resources, &announced),
-            review_summary: listing
-                .reviews
-                .as_ref()
-                .map(|reviews| reviews.announced(&announced)),
+            review_summary: listing.reviews.clone(),
             seller_engagements: crate::state::announced_engagements(
                 &listing.seller_engagements,
                 &announced,

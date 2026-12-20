@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The documents and images a catalog record publishes BESIDE its logo and its reviews page,
+//! The documents and images a catalog record publishes BESIDE its logo,
 //! and the addresses this emulator serves them at.
 //!
 //! A catalog record carries several members whose value is an address a client DEREFERENCES
@@ -16,8 +16,7 @@
 //! AWS serves those pages off the seller's, the marketplace's or a certifying body's own
 //! hosts, none of which this emulator owns or is reached on, so the one thing such an address
 //! can be here is one THIS PROCESS ANSWERS ON — exactly as a record's logo
-//! ([`super::listing_logo`]), the reviews page of a review source
-//! ([`super::listing_reviews`]) and the buyer-facing pages of a SaaS fulfillment option
+//! ([`super::listing_logo`]) and the buyer-facing pages of a SaaS fulfillment option
 //! ([`super::saas_fulfillment`]) already are. An address published on anything else is one a
 //! client can render but never fetch, whether it names a host nobody answers or a host some
 //! third party does.
@@ -51,7 +50,7 @@ pub const CATALOG_PAGE_PLANE_SEGMENT: &str = "marketplace-discovery-catalog-page
 
 /// The media type a catalog DOCUMENT is served as: a web page, from this emulator's own
 /// origin, exactly as the other pages of this service are
-/// ([`super::listing_reviews::REVIEWS_PAGE_MEDIA_TYPE`]).
+/// ([`super::saas_fulfillment::SAAS_PAGE_MEDIA_TYPE`]).
 pub const CATALOG_PAGE_MEDIA_TYPE: &str = "text/html; charset=utf-8";
 
 /// The media type a catalog IMAGE is served as, and the format the shared renderer writes

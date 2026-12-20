@@ -18,7 +18,7 @@
 //!   ([`ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState::listing_summary`],
 //!   [`ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState::purchase_options`]);
 //! * the addresses a record publishes for a client to FETCH — its logo thumbnail image
-//!   ([`listing_logo`]) and the reviews page of a review source ([`listing_reviews`]), beside
+//!   ([`listing_logo`]), beside
 //!   the buyer-facing pages of a SaaS fulfillment option ([`saas_fulfillment`]) and the
 //!   documents and images a record publishes elsewhere ([`catalog_pages`]) — each announced on
 //!   the address this process answers requests at ([`announced_page_base`]) and served by
@@ -49,7 +49,7 @@ mod taxonomy_features;
 mod saas_fulfillment;
 
 /// Where this emulator serves the documents and images a catalog record publishes beside its
-/// logo and its reviews page, and the addresses it announces them at.
+/// logo, and the addresses it announces them at.
 mod catalog_pages;
 
 /// The scheme and authority every address this service publishes for a client to FETCH is
@@ -60,8 +60,8 @@ mod announced_address;
 /// announces it at, and the image it serves there.
 mod listing_logo;
 
-/// What a listing's review sources hold for it, and where this emulator serves the reviews
-/// page a source keeps for one listing.
+/// What a listing's review sources report about it: the rating and the count each of them
+/// states over the reviews IT holds.
 mod listing_reviews;
 
 /// The sealed continuation token every `@paginated` read of this service hands out, and
@@ -138,11 +138,7 @@ pub use listing_logo::{
     logo_path, logo_route, logo_url, LogoMedia, LISTING_MEDIA_PLANE_SEGMENT, LOGO_MEDIA_TYPE,
 };
 
-pub use listing_reviews::{
-    review_source_name, reviews_page_not_found_page, reviews_page_path, reviews_page_route,
-    reviews_page_url, serves_the_reviews_of, ReviewRecord, LISTING_REVIEWS_PLANE_SEGMENT,
-    REVIEWS_PAGE_MEDIA_TYPE, REVIEW_SOURCE, REVIEW_SOURCES,
-};
+pub use listing_reviews::{review_source_name, REVIEW_SOURCE, REVIEW_SOURCES};
 
 use crate::ops::types::{
     AmazonMachineImageEbsVolume, AmazonMachineImageFulfillmentOption,
@@ -662,11 +658,12 @@ pub struct Listing {
     pub resources: Vec<Resource>,
     pub seller_engagements: Vec<SellerEngagement>,
     pub use_cases: Vec<UseCaseEntry>,
-    /// What this listing's review sources hold for it, and `None` for a listing no source
-    /// holds reviews of. The reviews page a source keeps for it — the `sourceUrl` a client
-    /// turns into a "read the reviews" link — is part of this record
-    /// ([`ReviewRecord::announced`]).
-    pub reviews: Option<ReviewRecord>,
+    /// What this listing's review sources report about it, and `None` for a listing no source
+    /// reports about at all ([`listing_reviews`]). Each entry states the rating and the count
+    /// of the reviews THAT source holds, and no address: this catalog holds no page of a
+    /// listing's reviews at any source's own site, so the optional `sourceUrl` a client turns
+    /// into a "read the reviews" link is absent.
+    pub reviews: Option<ReviewSummary>,
 }
 
 impl Listing {
@@ -674,14 +671,14 @@ impl Listing {
     /// sources hold for it ([`average_customer_rating`]). A listing no source holds reviews
     /// of rates 0.
     pub fn average_customer_rating(&self) -> f64 {
-        average_customer_rating(self.reviews.as_ref().map(ReviewRecord::stored))
+        average_customer_rating(self.reviews.as_ref())
     }
 
     /// How many customer reviews the catalog holds of this listing
     /// ([`total_customer_reviews`]): the standing a search ranks it by where the sort key the
     /// request named ranks it alike with another match.
     pub fn total_customer_reviews(&self) -> i64 {
-        total_customer_reviews(self.reviews.as_ref().map(ReviewRecord::stored))
+        total_customer_reviews(self.reviews.as_ref())
     }
 }
 
@@ -999,15 +996,14 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
     /// The listing summary `SearchListings` returns for `listing`, in `preferred` locale, as
     /// it is ANNOUNCED on `endpoint_base`.
     ///
-    /// `logoThumbnailUrl` and the `sourceUrl` of each review source are the two members a
-    /// client FETCHES rather than displays, so they have to lead back to this emulator: each
-    /// is composed here from the record's own stored media ([`LogoMedia::announced`]) and
-    /// reviews ([`ReviewRecord::announced`]) on the address this process answers requests at,
-    /// and
-    /// `sourceUrl` is absent for a source holding no reviews of the listing. The engagement
+    /// `logoThumbnailUrl` is the one member of a summary a client FETCHES rather than
+    /// displays, so it has to lead back to this emulator: it is composed here from the
+    /// record's own stored media ([`LogoMedia::announced`]) on the address this process
+    /// answers requests at. The engagement
     /// forms a summary carries and the addresses its trust center summary names are announced
     /// the same way ([`catalog_pages`]). Every other member is the stored record's, unchanged
-    /// ([`Self::listing_content`]).
+    /// ([`Self::listing_content`]) — the review summary included, which states what each
+    /// source reports about the listing and no address ([`listing_reviews`]).
     pub fn listing_summary(
         &self,
         listing: &Listing,
@@ -1016,11 +1012,7 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
     ) -> ListingSummary {
         ListingSummary {
             logo_thumbnail_url: listing.logo.announced(endpoint_base),
-            review_summary: listing
-                .reviews
-                .as_ref()
-                .map(|reviews| reviews.announced(endpoint_base))
-                .unwrap_or_default(),
+            review_summary: listing.reviews.clone().unwrap_or_default(),
             trust_center_summary: self
                 .listing_attributes(listing, listing.text.content_locale(preferred))
                 .announced(endpoint_base)
@@ -2614,16 +2606,12 @@ fn purchase_option_badge(badge_type: &str, display_name: &str) -> PurchaseOption
     }
 }
 
-/// What the catalog's review sources hold for the listing `listing_id`: the ratings each of
-/// them reports, and the reviews list the marketplace's own source keeps for THIS listing
-/// wherever it holds reviews of it, which is the page its `sourceUrl` announces.
+/// What the catalog's review sources report about a listing: the rating and the count each of
+/// them states over the reviews IT holds.
 ///
-/// `sourceUrl` is optional, and what decides it is which source the entry is and how many
-/// reviews it reports: the marketplace's own source states where the reviews it holds are
-/// read, because this emulator serves that page, and a source holding none of them — or one
-/// whose reviews are read at that source's own site — has no page of reviews to be read here
-/// at all ([`ReviewRecord::of_listing`]). The address itself is composed per read, because the
-/// page is served by this emulator ([`ReviewRecord::announced`]).
+/// `sourceUrl` is OPTIONAL and no entry carries one: it is "The URL where you can read the
+/// reviews at their source", the page the source itself keeps for that listing, and this
+/// catalog holds no such page at any source's site ([`listing_reviews`]).
 ///
 /// `also_reported_by` is what the OTHER sources of [`REVIEW_SOURCES`] report about the same
 /// listing, each as `(sourceId, averageRating, totalReviews)`: the catalog holds listings
@@ -2641,11 +2629,10 @@ fn purchase_option_badge(badge_type: &str, display_name: &str) -> PurchaseOption
 /// repeated. A source holding none of this listing's reviews averages nothing, and states the
 /// zero rating a listing nobody has reviewed states ([`UNREVIEWED`]).
 fn reviews(
-    listing_id: &str,
     average_rating: &str,
     total_reviews: i64,
     also_reported_by: &[(&str, &str, i64)],
-) -> Option<ReviewRecord> {
+) -> Option<ReviewSummary> {
     let (source_id, source_name) = REVIEW_SOURCE;
     let mut review_source_summaries = vec![ReviewSourceSummary {
         source_name: source_name.to_string(),
@@ -2666,12 +2653,9 @@ fn reviews(
             total_reviews: *total_reviews,
         });
     }
-    Some(ReviewRecord::of_listing(
-        listing_id,
-        ReviewSummary {
-            review_source_summaries,
-        },
-    ))
+    Some(ReviewSummary {
+        review_source_summaries,
+    })
 }
 
 fn text(name: &str, short_description: &str, long_description: &str) -> LocalizedText {
@@ -2942,14 +2926,12 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Operational reporting",
                 "Publish scheduled operational reports to business teams.",
             )],
-            // The marketplace's own source holds 120 reviews of this listing, so its summary
-            // announces the page they are read at: which entries announce one is read off the
-            // record's own source and `totalReviews` ([`ReviewRecord::of_listing`]), the member
-            // being optional because a source holding none of them, and one whose reviews are
-            // read at that source's own site, have no page of reviews to name here. This
-            // listing's reviews are aggregated from an outside source as well, which reports
-            // its own count and announces no address.
-            reviews: reviews("l-0001-analytics", "4.6", 120, &[("G2", "4.4", 46)]),
+            // The marketplace's own source holds 120 reviews of this listing and states the
+            // rating it averages over them; this listing's reviews are aggregated from an
+            // outside source as well, which reports a count and a rating of its own
+            // ([`reviews`]). Neither entry names an address: this catalog holds no page of
+            // this listing's reviews at either source's site.
+            reviews: reviews("4.6", 120, &[("G2", "4.4", 46)]),
         },
     );
     let mut analytics_product_text = Localized {
@@ -3164,7 +3146,6 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Filter inbound and outbound traffic at the VPC edge.",
             )],
             reviews: reviews(
-                "l-0002-firewall",
                 "4.1",
                 58,
                 &[("G2", "3.9", 31), ("PEERSPOT", "4.3", 12)],
@@ -3289,7 +3270,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Portfolio valuation",
                 "Value portfolios against end-of-day reference prices.",
             )],
-            reviews: reviews("l-0003-datafeed", "3.8", 11, &[("PEERSPOT", "0.0", 0)]),
+            reviews: reviews("3.8", 11, &[("PEERSPOT", "0.0", 0)]),
         },
     );
     state.products.insert(
@@ -3414,7 +3395,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                     "Spot defects on a production line from camera frames.",
                 ),
             ],
-            reviews: reviews("l-0004-mlkit", "4.9", 240, &[]),
+            reviews: reviews("4.9", 240, &[]),
         },
     );
     state.products.insert(
@@ -3561,7 +3542,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Release automation",
                 "Promote builds between environments with policy gates.",
             )],
-            reviews: reviews("l-0005-devtools", "4.3", 77, &[("PEERSPOT", "4.7", 25)]),
+            reviews: reviews("4.3", 77, &[("PEERSPOT", "4.7", 25)]),
         },
     );
     state.products.insert(
@@ -3672,7 +3653,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Backup reporting",
                 "Report on backup coverage and restore readiness.",
             )],
-            reviews: reviews("l-0006-backup", "4.0", 33, &[]),
+            reviews: reviews("4.0", 33, &[]),
         },
     );
     state.products.insert(
@@ -3836,22 +3817,20 @@ pub fn pricing_unit_display_name(unit_type: &str) -> String {
 ///
 /// A row of a derived tier takes one of [`BREADTH_REVIEWS`] in turn, so this type is what a
 /// tier states about a row's reviews and [`seed_rows`] is the one place that turns it into a
-/// stored [`ReviewRecord`].
+/// stored [`ReviewSummary`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ReviewSeed {
     /// `ReviewSourceSummary$averageRating`.
     pub average_rating: &'static str,
     /// `ReviewSourceSummary$totalReviews`: how many reviews of the row's listing the source
-    /// holds, which is also what decides whether its summary announces the page they are
-    /// read at ([`ReviewRecord::of_listing`]).
+    /// holds, which is what the listing-level standing a search ranks ties by is summed from
+    /// ([`total_customer_reviews`]).
     pub total_reviews: i64,
     /// The OTHER sources of [`REVIEW_SOURCES`] that report about the row's listing, each as
     /// `(sourceId, averageRating, totalReviews)`: a listing's reviews are aggregated from
     /// several sources ("Review summaries from different sources, such as AWS Marketplace, G2,
     /// and PeerSpot"), each averaging the reviews IT holds, so every source states a rating of
-    /// its own; and the reviews of a source whose own site this emulator is not are read there
-    /// rather than here, so such an entry announces no address however many it reports
-    /// ([`serves_the_reviews_of`]).
+    /// its own.
     pub also_reported_by: &'static [(&'static str, &'static str, i64)],
 }
 
@@ -3859,11 +3838,9 @@ pub(crate) struct ReviewSeed {
 /// source reports zero reviews of it, and no outside source reports about it at all.
 ///
 /// A catalog holds such listings — a record published too recently for a buyer to have
-/// reviewed it — and the source this emulator answers for then keeps no page of that listing's
-/// reviews, so its entry announces no `sourceUrl` ([`ReviewRecord::of_listing`]): the ABSENT
-/// member is what tells a client to render no "read the reviews" link. Without a row of this
-/// kind every entry the marketplace's own source answers would announce a page, and the absent
-/// member would be unreachable through the API however the rule reads.
+/// reviewed it — so a client reading a page of the catalog meets a summary reporting reviews
+/// beside one reporting none, and the rating and count it branches on are the record's own
+/// either way.
 pub(crate) const UNREVIEWED: ReviewSeed = ReviewSeed {
     average_rating: "0.0",
     total_reviews: 0,
@@ -4267,7 +4244,6 @@ fn seed_rows(
                     .map(|seed| use_case(seed.value, seed.display_name, seed.description))
                     .collect(),
                 reviews: reviews(
-                    &listing_id,
                     row.reviews.average_rating,
                     row.reviews.total_reviews,
                     row.reviews.also_reported_by,

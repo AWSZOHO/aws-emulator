@@ -6,11 +6,10 @@
 //!
 //! Three rules, all of them properties of the catalog's own records rather than of one query:
 //!
-//! * a review entry announces where its reviews are READ exactly where the source it names
-//!   keeps a page of THAT listing's reviews — the marketplace's own source, holding at least
-//!   one review of it — and announces nothing otherwise; and customer reviews are the
-//!   EXCEPTION in a catalog of this breadth, so most rows of a page carry no "read the reviews"
-//!   link at all, which is what the absent optional member tells a client
+//! * a review entry states what the source it names reports about THAT listing and announces no
+//!   address, because `sourceUrl` is the page the SOURCE keeps for the listing on its own site
+//!   and this catalog holds no such page; and customer reviews are the
+//!   EXCEPTION in a catalog of this breadth, so most rows of a page report no review at all
 //!   (`ReviewSourceSummary$sourceUrl`, "The URL where you can read the reviews at their
 //!   source", OPTIONAL beside the required `sourceName`, `sourceId`, `averageRating` and
 //!   `totalReviews` —
@@ -26,8 +25,8 @@
 //!   ordering — so a client that reads the first result, or pages the match set, is answered
 //!   from one stable ranking rather than from a fresh one per call.
 //!
-//! [`crate::review_source_entries_announce_served_pages`] pins the per-entry announcing rule
-//! over the authorities a client can state, and [`crate::refined_search_pagination`] pins that
+//! [`crate::review_summaries_state_what_each_source_reports`] pins the per-entry rule
+//! over the whole catalog, and [`crate::refined_search_pagination`] pins that
 //! a walk visits every match once; this suite adds what neither covers: the proportions of the
 //! catalog the first rule implies, the per-source ratings the second one is about, and the HEAD
 //! of page 1 the third one fixes.
@@ -38,9 +37,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_marketplacediscovery_awsmarketplacediscovery::state::{
-    serves_the_reviews_of, REVIEW_SOURCE,
-};
+use service_com_amazonaws_marketplacediscovery_awsmarketplacediscovery::state::REVIEW_SOURCE;
 
 use crate::catalog_drilldown::{array, average_rating, call, ids, ok, router, text};
 
@@ -100,41 +97,39 @@ async fn whole_catalog(router: &MultiServiceRouter) -> Vec<Value> {
     summaries
 }
 
-/// RULE: an entry announces where its reviews are read exactly where the source it names keeps
-/// a page of that listing's reviews, and a record no source holds reviews of announces nothing
-/// at all — and that is the ORDINARY row of a catalog this wide, so one page of results carries
-/// rows of both kinds with the unreviewed ones in the majority.
+/// RULE: an entry states what its source reports about the listing and announces no address at
+/// all, this catalog holding no page of a record's reviews at any source's own site — and a
+/// record no source holds reviews of is the ORDINARY row of a catalog this wide, so one page of
+/// results carries rows of both kinds with the unreviewed ones in the majority.
 ///
 /// Rows: every listing of the catalog, which spans what the rule generalises over — the source
 /// an entry names (the marketplace's own and each outside source the model declares), how many
 /// reviews it reports (many, few, none) and how many sources report about one record (none,
 /// one, two, three).
 #[tokio::test]
-async fn a_record_announces_a_reviews_page_only_where_a_source_holds_reviews_of_it() {
+async fn a_record_states_its_review_sources_and_announces_no_address() {
     let router = router();
     let summaries = whole_catalog(&router).await;
 
-    let mut with_a_page = 0_usize;
+    let mut with_reviews = 0_usize;
     let mut without_any_reviews = 0_usize;
     let mut outside_sources_reporting_reviews = 0_usize;
     for summary in &summaries {
         let listing_id = text(summary, "listingId");
         let entries = entries(summary);
         for entry in &entries {
-            let keeps_a_page =
-                serves_the_reviews_of(&entry.source_id) && entry.total_reviews > 0;
-            assert_eq!(
-                entry.announces_a_page, keeps_a_page,
-                "case {listing_id} {}: an entry reporting {} reviews announces where they are \
-                 read exactly where this origin keeps that page, got {entry:?}",
+            assert!(
+                !entry.announces_a_page,
+                "case {listing_id} {}: an entry reporting {} reviews announces no address, got \
+                 {entry:?}",
                 entry.source_id, entry.total_reviews
             );
-            if !serves_the_reviews_of(&entry.source_id) && entry.total_reviews > 0 {
+            if entry.source_id != REVIEW_SOURCE.0 && entry.total_reviews > 0 {
                 outside_sources_reporting_reviews += 1;
             }
         }
-        if entries.iter().any(|entry| entry.announces_a_page) {
-            with_a_page += 1;
+        if entries.iter().any(|entry| entry.total_reviews > 0) {
+            with_reviews += 1;
         }
         if entries.iter().all(|entry| entry.total_reviews == 0) {
             without_any_reviews += 1;
@@ -142,16 +137,16 @@ async fn a_record_announces_a_reviews_page_only_where_a_source_holds_reviews_of_
     }
 
     assert!(
-        with_a_page > 0 && outside_sources_reporting_reviews > 0,
-        "case the catalog: it must hold records whose reviews this origin keeps a page of, and \
-         entries of an outside source reporting reviews it keeps no page for, got {with_a_page} \
+        with_reviews > 0 && outside_sources_reporting_reviews > 0,
+        "case the catalog: it must hold records its own source holds reviews of, and entries of \
+         an outside source reporting reviews of one, got {with_reviews} \
          and {outside_sources_reporting_reviews} over {} listings",
         summaries.len()
     );
     assert!(
         without_any_reviews * 2 > summaries.len(),
         "case the catalog: customer reviews are the exception in a catalog this wide, so the \
-         records nobody has reviewed, which announce no reviews page, must be most of it, got \
+         records nobody has reviewed must be most of it, got \
          {without_any_reviews} of {} listings",
         summaries.len()
     );
@@ -182,7 +177,10 @@ async fn every_review_source_of_a_record_reports_its_own_rating() {
         else {
             continue;
         };
-        for entry in entries.iter().filter(|entry| !serves_the_reviews_of(&entry.source_id)) {
+        for entry in entries
+            .iter()
+            .filter(|entry| entry.source_id != REVIEW_SOURCE.0)
+        {
             assert!(
                 (0.0..=5.0).contains(&entry.average_rating),
                 "case {listing_id} {}: a rating is a value of the 0.0-5.0 range the \

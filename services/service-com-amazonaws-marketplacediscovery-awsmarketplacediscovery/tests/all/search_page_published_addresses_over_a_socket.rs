@@ -5,11 +5,12 @@
 //!
 //! The rule under test is the addressing's, not one operation's: every member of a response
 //! that carries an address a client DEREFERENCES — here `ListingSummary$logoThumbnailUrl`
-//! (`@required`, "The URL of the logo thumbnail image for the listing") and
+//! (`@required`, "The URL of the logo thumbnail image for the listing") — is published on the
+//! scheme and authority the ANSWERING REQUEST ARRIVED ON, and a
+//! fetch of it at the socket that answered serves THAT listing's logo image. A summary's
 //! `ReviewSourceSummary$sourceUrl` (optional, "The URL where you can read the reviews at their
-//! source") — is published on the scheme and authority the ANSWERING REQUEST ARRIVED ON, and a
-//! fetch of it at the socket that answered serves THAT listing's logo image, resp. THAT
-//! listing's reviews page. Which address the request arrived on is
+//! source") carries no address at all, this catalog holding no page of a listing's reviews at
+//! any source's own site. Which address the request arrived on is
 //!
 //! * the address a FRONT END states the client dialled it at, where a front end re-addressed
 //!   the request to this process, over the scheme that front end states;
@@ -22,8 +23,8 @@
 //! the pages a SaaS fulfillment option publishes and for `GetListing`'s logo. This suite adds
 //! the plane neither covers over a socket, and the response a RESULT PAGE is built from: the
 //! addresses of every row of a `SearchListings` page — its first page and the continuation page
-//! a token leads to — so a paginating client that dereferences every tile's image and turns
-//! every `sourceUrl` into a "read the reviews" link closes both round trips against a served
+//! a token leads to — so a paginating client that dereferences every tile's image closes that
+//! round trip against a served
 //! emulator rather than only against a router in the same process.
 
 use serde_json::{json, Value};
@@ -44,8 +45,8 @@ const PAGE_SIZE: u64 = 2;
 /// leads to, which is where a paginating client's two steps are.
 const PAGES: usize = 2;
 
-/// What one walk covered: how many published logos and reviews pages it fetched, and how many
-/// of its pages were reached through a continuation token.
+/// What one walk covered: how many published logos it fetched, how many review entries it read
+/// and how many of its pages were reached through a continuation token.
 #[derive(Debug, Default)]
 struct Covered {
     logos: usize,
@@ -81,8 +82,7 @@ fn review_sources(summary: &Value) -> Vec<(Value, Option<String>)> {
 }
 
 /// RULE, over one summary: its logo is published on `expected_base` and served as that
-/// listing's image at the socket that answered, and every review source that publishes where
-/// its reviews are read publishes it on the same base, served there as that listing's page.
+/// listing's image at the socket that answered, and no review source of it publishes an address.
 async fn assert_summary_publishes_served_addresses(
     port: u16,
     case: &str,
@@ -114,24 +114,9 @@ async fn assert_summary_publishes_served_addresses(
 
     for (source, url) in review_sources(summary) {
         let source_id = text(&source, "sourceId");
-        let Some(url) = url else {
-            continue;
-        };
-        assert_announced_on(&case, "sourceUrl", expected_base, &url);
-        let (authority, path) = split_announced(&url);
-        let page = fetched_over_the_socket(port, &path, &authority).await;
         assert_eq!(
-            page.status, 200,
-            "case {case} {source_id}: expected the reviews published at {url:?} to be read at \
-             the socket that answered, got {} ({:?})",
-            page.status,
-            page.as_text()
-        );
-        assert!(
-            page.as_text().contains(listing_id.as_str()),
-            "case {case} {source_id}: expected the page at {url:?} to restate the listing whose \
-             reviews it is, got {:?}",
-            page.as_text()
+            url, None,
+            "case {case} {source_id}: a review source announces no address, got {url:?}"
         );
         covered.reviews += 1;
     }
@@ -187,8 +172,8 @@ async fn assert_walk_publishes_served_addresses(
 
 /// RULE, end to end over a socket: every address a search page publishes is on the address the
 /// answering request arrived on, and the resource it names is served at the socket that
-/// answered — the logo as the image of that listing's media record, the reviews page as that
-/// listing's own.
+/// answered — the logo as the image of that listing's media record — while a review source of a
+/// row publishes no address at all.
 ///
 /// One served emulator, every row of [`ROWS`] — a client that dialled this socket by address
 /// and by its loopback name, one that resolves an AWS endpoint host, and four requests a front
@@ -225,7 +210,8 @@ async fn every_row_of_a_search_page_publishes_addresses_this_socket_serves() {
         covered.logos >= ROWS.len()
             && covered.reviews >= ROWS.len()
             && covered.continuation_pages > 0,
-        "case setup: every row must have fetched a logo and a reviews page it published, over a \
+        "case setup: every row must have fetched a logo it published and read the review entries \
+         of its summaries, over a \
          continuation page as well as a first one, got {covered:?} over {} rows",
         ROWS.len()
     );

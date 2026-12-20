@@ -5,11 +5,11 @@
 //!
 //! The rule under test: an address a response carries for a client to DEREFERENCE —
 //! `ListingSummary$logoThumbnailUrl` (`URL`, `@required`, `@length(1..2048)`,
-//! `@pattern ^https?://.*$`) and `ReviewSourceSummary$sourceUrl` (the same `URL`, optional) —
+//! `@pattern ^https?://.*$`) —
 //! is published on the scheme and authority the ANSWERING REQUEST arrived on where that
 //! authority can lead a fetch back to this process, and on the authority this process is
-//! SERVED at where it cannot; the record's own part of the address (the media id, the reviews
-//! list id) is a property of the record and moves with neither.
+//! SERVED at where it cannot; the record's own part of the address (the media id) is a property
+//! of the record and moves with neither.
 //!
 //! [`crate::announced_address_authority`] pins that rule over the authorities a client can
 //! state ([`DIALLED`], the crate's one table of them) on ONE page shape (a single whole-catalog
@@ -63,9 +63,9 @@ async fn search_page(router: &MultiServiceRouter, dialled: Dialled, input: &Valu
 }
 
 /// RULE, asserted over every summary of one answered page: each summary announces its own
-/// listing's logo address, and the reviews page of a source that keeps one, on the authority
+/// listing's logo address on the authority
 /// this request arrived on — and a fetch stating exactly that authority is answered here with
-/// the image resp. the page.
+/// the image — while its review sources announce no address at all.
 ///
 /// Returns the page's summaries, so a row cannot pass on an empty page and the caller can
 /// compare what one listing announces across rows.
@@ -146,8 +146,8 @@ fn continuation(page: &Value) -> Option<String> {
 ///
 /// The facet value is read off `SearchFacets` rather than written here, so the refinement is
 /// one the catalog actually offers. The rating-filtered shape is what makes the table span a row
-/// whose reviews page this origin serves: most of the catalog's records carry no customer
-/// reviews, so the head of an unfiltered page need not carry one that does.
+/// whose review source holds reviews of the listing: most of the catalog's records carry no
+/// customer reviews, so the head of an unfiltered page need not carry one that does.
 pub(crate) async fn query_shapes(router: &MultiServiceRouter) -> Vec<(String, Value)> {
     let (category, _count) = facet_values(router, "CATEGORY")
         .await
@@ -234,7 +234,7 @@ async fn every_search_page_shape_announces_its_addresses_on_the_authority_it_arr
     );
 }
 
-/// [`assert_record_path`] over every summary of one page, for both members that carry an
+/// [`assert_record_path`] over every summary of one page, for the member that carries an
 /// address.
 fn assert_record_paths(
     case: &str,
@@ -252,15 +252,11 @@ fn assert_record_paths(
             record_path(case, base, &logo),
             paths,
         );
-        if let Some(url) = review_source(summary).and_then(|(_source, url)| url) {
-            assert_record_path(
-                case,
-                "sourceUrl",
-                &listing_id,
-                record_path(case, base, &url),
-                paths,
-            );
-        }
+        let reviews = review_source(summary).and_then(|(_source, url)| url);
+        assert_eq!(
+            reviews, None,
+            "case {case} {listing_id}: a review source announces no address, got {reviews:?}"
+        );
     }
 }
 

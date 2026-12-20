@@ -71,14 +71,14 @@
 //! * [`catalog_media`] — the same for the media a CATALOG RECORD publishes: the logo
 //!   thumbnail image a listing or product announces in `logoThumbnailUrl`, the mark of a
 //!   certification its trust center names (`TrustCenterCertificationAttribute$logoUrl`), and
-//!   the reviews page a review source keeps for a listing
-//!   (`ReviewSourceSummary$sourceUrl`).
+//!   the documents and images a record publishes beside them.
 
 /// The per-request IAM decision every operation of this service takes before it reads any
 /// catalog record: `AccessDeniedException` is a service-common error of this model.
 pub mod authorization;
 /// The routes that answer at the addresses a catalog record publishes its media at: a
-/// listing's or product's logo thumbnail image, and the reviews page of a review source.
+/// listing's or product's logo thumbnail image, and the documents and images it publishes
+/// beside it.
 pub mod catalog_media;
 /// The route that answers at the buyer-facing addresses a SaaS fulfillment option
 /// publishes, which no modelled operation describes.
@@ -307,9 +307,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             return true;
         }
         // And a fetch of the media a catalog record publishes: the logo thumbnail image a
-        // listing or product announces, and the reviews page a review source keeps for a
-        // listing. Both are addresses this service minted under a plane segment of its own,
-        // both carry the authenticator that makes the path a capability, and both are opened
+        // listing or product announces, and the documents and images it publishes beside it.
+        // Each is an address this service minted under a plane segment of its own, each
+        // carries the authenticator that makes the path a capability, and each is opened
         // anonymously, exactly as the pages above are.
         catalog_media::claimed(parts)
     }
@@ -362,7 +362,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The addresses this service serves that no modelled operation describes: a
         // buyer-facing page of a stored SaaS fulfillment option, which `fulfillmentUrl` and
         // `launchUrl` publish for a buyer to follow, and the media a catalog record publishes
-        // — its logo thumbnail image and the reviews page of a review source. They are
+        // — its logo thumbnail image and the documents and images it publishes beside it. They
+        // are
         // answered here because the router consults this seam before it authenticates
         // anything, which is how AWS serves them: unauthenticated, and as an image or a web
         // page rather than a modelled API call. A fetch carries no caller identity, so what

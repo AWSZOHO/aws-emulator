@@ -2,10 +2,10 @@
 
 //! The scheme and authority this service PUBLISHES the planes it serves itself on.
 //!
-//! Four members of this service carry an address a client DEREFERENCES rather than displays —
-//! a record's `logoThumbnailUrl` ([`super::listing_logo`]), a review source's `sourceUrl`
-//! ([`super::listing_reviews`]) and a SaaS fulfillment option's `fulfillmentUrl` and
-//! `launchUrl` ([`super::saas_fulfillment`]) — and this emulator answers a fetch of all four
+//! Members of this service carry an address a client DEREFERENCES rather than displays —
+//! a record's `logoThumbnailUrl` ([`super::listing_logo`]), the documents and images a record
+//! publishes ([`super::catalog_pages`]) and a SaaS fulfillment option's `fulfillmentUrl` and
+//! `launchUrl` ([`super::saas_fulfillment`]) — and this emulator answers a fetch of each
 //! at its own front door (`crate::service`). So the one thing such an address has to be is
 //! one THIS PROCESS ANSWERS ON: an address published on anything else is one a client can
 //! render but never fetch, and the round trip then fails for what was announced rather than

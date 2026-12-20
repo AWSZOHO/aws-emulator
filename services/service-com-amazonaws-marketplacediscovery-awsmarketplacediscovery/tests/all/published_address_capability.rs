@@ -3,8 +3,8 @@
 //! Every address this service publishes for a client to FETCH is a capability, not a path
 //! shape.
 //!
-//! The three addresses this emulator serves itself — a catalog record's logo thumbnail, the
-//! reviews page a review source keeps for a listing, and the buyer-facing pages a SaaS
+//! The addresses this emulator serves itself — a catalog record's logo thumbnail and the
+//! buyer-facing pages a SaaS
 //! fulfillment option publishes — are opened with no credential of their own: that is how
 //! AWS serves them, and a fetch of one is answered ahead of anything that could resolve a
 //! caller. So the rule under test is that the ADDRESS stands in for the read that handed it
@@ -47,8 +47,12 @@ struct Published {
 }
 
 /// The addresses a client is handed to fetch, one per plane this emulator serves: a listing's
-/// logo thumbnail, the reviews page of a review source that keeps one, and the registration
+/// logo thumbnail and the registration
 /// page of a SaaS fulfillment option.
+///
+/// A review source summary hands out none: `sourceUrl` is the page the SOURCE keeps for the
+/// listing on its own site, which this catalog holds for no record, so the optional member is
+/// absent ([`crate::review_summaries_state_what_each_source_reports`]).
 async fn published_addresses(router: &MultiServiceRouter) -> Vec<Published> {
     let page = ok(
         router,
@@ -75,17 +79,11 @@ async fn published_addresses(router: &MultiServiceRouter) -> Vec<Published> {
             .get("reviewSummary")
             .map(|reviews| array(reviews, "reviewSourceSummaries"))
             .unwrap_or_default();
-        if let Some(source) = sources
-            .iter()
-            .find(|source| !text(source, "sourceUrl").is_empty())
-        {
-            addresses.push(Published {
-                plane: "the reviews page of a review source",
-                address: text(source, "sourceUrl"),
-                record: text(summary, "listingId"),
-                authenticator_from_end: 0,
-            });
-            break;
+        for source in &sources {
+            assert!(
+                source.get("sourceUrl").is_none(),
+                "case setup: a review source announces no address, got {source}"
+            );
         }
     }
 
@@ -128,7 +126,7 @@ async fn published_addresses(router: &MultiServiceRouter) -> Vec<Published> {
 
     assert_eq!(
         addresses.len(),
-        3,
+        2,
         "case setup: one address per served plane must be published, got {}",
         addresses.len()
     );

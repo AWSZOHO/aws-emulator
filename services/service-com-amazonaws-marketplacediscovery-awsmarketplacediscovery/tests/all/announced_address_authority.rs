@@ -4,8 +4,8 @@
 //!
 //! The rule under test: an address a response carries for a client to dereference —
 //! `ListingSummary$logoThumbnailUrl` and `GetListing`/`GetProduct`'s own
-//! (`URL`, `@required`, `@length(1..2048)`, `@pattern ^https?://.*$`),
-//! `ReviewSourceSummary$sourceUrl` (the same `URL`, optional) and a SaaS fulfillment option's
+//! (`URL`, `@required`, `@length(1..2048)`, `@pattern ^https?://.*$`) and a SaaS fulfillment
+//! option's
 //! `fulfillmentUrl` — is published on the authority the ANSWERING REQUEST ARRIVED ON, because
 //! that authority is one that demonstrably reaches this process:
 //!
@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_marketplacediscovery_awsmarketplacediscovery::state::{
-    logo_url, reviews_page_url, LogoMedia, REVIEW_SOURCE,
+    logo_url, LogoMedia,
 };
 
 use crate::catalog_drilldown::{array, text, AUTHORIZATION};
@@ -241,13 +241,11 @@ pub(crate) fn assert_announced_on(
 }
 
 /// RULE, over ONE summary of an answered page: the summary announces its own listing's logo
-/// address, and the reviews page of a review source that keeps one, on the authority the
+/// address on the authority the
 /// request arrived on, with the RECORD's own path after it — and, when `fetch_documents`, a
-/// fetch stating exactly the announced authority is answered HERE with the image resp. the
-/// page.
-///
-/// Returns whether the summary announced a reviews page, so a caller can require its table to
-/// have covered a summary that keeps one.
+/// fetch stating exactly the announced authority is answered HERE with the image. Its review
+/// summary announces no address at all, because this catalog holds no page of a listing's
+/// reviews at any review source's own site.
 ///
 /// The one reading of what a summary announces, shared with
 /// [`crate::search_page_announced_authority`]: both suites assert the same thing about a
@@ -259,8 +257,7 @@ pub(crate) async fn assert_summary_addresses(
     dialled: Option<&str>,
     summary: &Value,
     fetch_documents: bool,
-) -> bool {
-    let (source_id, _source_name) = REVIEW_SOURCE;
+) {
     let listing_id = text(summary, "listingId");
     let logo = text(summary, "logoThumbnailUrl");
     assert_announced_on(case, "logoThumbnailUrl", expected_base, dialled, &logo);
@@ -274,17 +271,12 @@ pub(crate) async fn assert_summary_addresses(
     );
 
     let reviews = review_source(summary).and_then(|(_source, url)| url);
-    if let Some(url) = &reviews {
-        assert_announced_on(case, "sourceUrl", expected_base, dialled, url);
-        assert_eq!(
-            *url,
-            reviews_page_url(expected_base, &listing_id, source_id),
-            "case {case}: expected this listing's own reviews page on {expected_base:?}, got \
-             {url:?}"
-        );
-    }
+    assert_eq!(
+        reviews, None,
+        "case {case}: a review source announces no address, got {reviews:?}"
+    );
     if !fetch_documents {
-        return reviews.is_some();
+        return;
     }
 
     // And the address announced is served at the authority it was announced on: the fetch
@@ -303,29 +295,11 @@ pub(crate) async fn assert_summary_addresses(
         image.body.len(),
         image.body.iter().take(8).collect::<Vec<_>>()
     );
-    let Some(url) = &reviews else {
-        return false;
-    };
-    let page = fetch(router, "GET", url).await;
-    assert_eq!(
-        page.status, 200,
-        "case {case}: expected the reviews page announced at {url:?} to be served on that \
-         authority, got {} ({:?})",
-        page.status,
-        page.as_text()
-    );
-    assert!(
-        page.as_text().contains(listing_id.as_str()),
-        "case {case}: expected the page to restate the listing it is the reviews of, got {:?}",
-        page.as_text()
-    );
-    true
 }
 
-/// RULE: the addresses a `SearchListings` page publishes — every summary's `logoThumbnailUrl`
-/// and the `sourceUrl` of every summary whose review source keeps a reviews page — are
-/// announced on the authority the request arrived on, carry the record's own path, and are
-/// served HERE on that same authority.
+/// RULE: the address a `SearchListings` page publishes — every summary's `logoThumbnailUrl` — is
+/// announced on the authority the request arrived on, carries the record's own path, and is
+/// served HERE on that same authority; no review source of a summary announces an address.
 ///
 /// Rows: every authority of [`DIALLED`], over every summary of a whole catalog page.
 #[tokio::test]
@@ -348,23 +322,27 @@ async fn a_search_page_publishes_its_addresses_on_the_authority_the_request_arri
             dialled.case
         );
         let mut fetched = 0_usize;
-        let mut fetched_pages = 0_usize;
-        let mut fetched_without_pages = 0_usize;
+        let mut fetched_reviewed = 0_usize;
+        let mut fetched_unreviewed = 0_usize;
 
         for summary in &summaries {
             let listing_id = text(summary, "listingId");
             let case = format!("dialled {:?} {listing_id}", dialled.case);
             // The documents are fetched for a bounded number of summaries of EACH kind the
-            // catalog holds — one whose review source keeps a reviews page and one whose
-            // source keeps none — because the rows a page opens with need be of neither.
-            let announces = review_source(summary)
-                .and_then(|(_source, url)| url)
-                .is_some();
-            let fetch_documents = match announces {
-                true => fetched_pages < FETCHED_PER_ROW,
-                false => fetched_without_pages < FETCHED_PER_ROW,
+            // catalog holds — one whose review source holds reviews of the listing and one whose
+            // source holds none — because the rows a page opens with need be of neither.
+            let reviewed = review_source(summary).is_some_and(|(source, _url)| {
+                source
+                    .get("totalReviews")
+                    .and_then(Value::as_i64)
+                    .unwrap_or_default()
+                    > 0
+            });
+            let fetch_documents = match reviewed {
+                true => fetched_reviewed < FETCHED_PER_ROW,
+                false => fetched_unreviewed < FETCHED_PER_ROW,
             };
-            let announced_reviews = assert_summary_addresses(
+            assert_summary_addresses(
                 &router,
                 &case,
                 dialled.expected_base,
@@ -375,18 +353,18 @@ async fn a_search_page_publishes_its_addresses_on_the_authority_the_request_arri
             .await;
             if fetch_documents {
                 fetched += 1;
-                if announced_reviews {
-                    fetched_pages += 1;
+                if reviewed {
+                    fetched_reviewed += 1;
                 } else {
-                    fetched_without_pages += 1;
+                    fetched_unreviewed += 1;
                 }
             }
         }
         assert!(
-            fetched > 0 && fetched_pages > 0 && fetched_without_pages > 0,
-            "case dialled {:?}: the row must have fetched a logo, a reviews page its source \
-             keeps, and the logo of a listing whose source keeps none, got {fetched} logos, \
-             {fetched_pages} pages and {fetched_without_pages} summaries without one",
+            fetched > 0 && fetched_reviewed > 0 && fetched_unreviewed > 0,
+            "case dialled {:?}: the row must have fetched the logo of a listing its review source \
+             holds reviews of and of one it holds none of, got {fetched} logos, \
+             {fetched_reviewed} reviewed and {fetched_unreviewed} unreviewed",
             dialled.case
         );
     }
@@ -462,15 +440,11 @@ async fn every_operation_publishes_its_addresses_on_that_same_authority() {
             text(&summary, "logoThumbnailUrl"),
             "case {case}: one record's logo is one address, whichever operation reports it"
         );
-        if let Some(url) = review_source(&listing).and_then(|(_source, url)| url) {
-            assert_announced_on(
-                &case,
-                "GetListing sourceUrl",
-                expected_base,
-                Some(dialled),
-                &url,
-            );
-        }
+        let announced_reviews = review_source(&listing).and_then(|(_source, url)| url);
+        assert_eq!(
+            announced_reviews, None,
+            "case {case}: GetListing announces no reviews address, got {announced_reviews:?}"
+        );
 
         let mut products = 0_usize;
         let mut options = 0_usize;

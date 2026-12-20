@@ -151,7 +151,7 @@ pub fn saas_page_route(uri: &str) -> Option<(&str, SaasPage)> {
 /// spells the same address.
 ///
 /// Shared with the catalog's other served planes ([`super::listing_logo`],
-/// [`super::listing_reviews`]), so every address this service publishes is read back out of a
+/// [`super::catalog_pages`]), so every address this service publishes is read back out of a
 /// request the same way.
 pub(super) fn request_target_path(uri: &str) -> &str {
     let path = uri.split(['?', '#']).next().unwrap_or(uri);
@@ -237,7 +237,7 @@ pub fn saas_page_not_found_page() -> String {
 
 /// `value` as text inside an HTML element, through the `html-escape` crate's own escaping.
 ///
-/// Shared with the catalog's other served pages ([`super::listing_reviews`]), so every
+/// Shared with the catalog's other served pages ([`super::catalog_pages`]), so every
 /// document this service writes escapes its stored values the same way.
 pub(super) fn escaped(value: &str) -> String {
     ::html_escape::encode_safe(value).into_owned()

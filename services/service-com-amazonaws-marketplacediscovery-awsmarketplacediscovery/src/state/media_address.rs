@@ -2,9 +2,9 @@
 
 //! The authenticator every address this service publishes for a client to FETCH carries.
 //!
-//! The three addresses this emulator serves itself — a catalog record's logo thumbnail
-//! ([`super::listing_logo`]), the reviews page a review source keeps for a listing
-//! ([`super::listing_reviews`]) and the buyer-facing pages of a SaaS fulfillment option
+//! The addresses this emulator serves itself — a catalog record's logo thumbnail
+//! ([`super::listing_logo`]), the documents and images a record publishes
+//! ([`super::catalog_pages`]) and the buyer-facing pages of a SaaS fulfillment option
 //! ([`super::saas_fulfillment`]) — are opened by whatever browser, probe or test holds the
 //! address, with no credential of their own: that is how AWS serves them, and a fetch of one
 //! therefore reaches `crate::service::override_routing_error` ahead of anything that could

@@ -10,11 +10,10 @@
 //! * `logoThumbnailUrl` (`@required`) is the address this emulator serves that listing's logo
 //!   media record at — one address per listing, naming no host this emulator is not reached
 //!   on — and a fetch of it is answered here with the image;
-//! * `ReviewSourceSummary$sourceUrl` (OPTIONAL) is announced wherever the listing's review
-//!   source HOLDS reviews of it — it reports how many in `totalReviews` and this emulator
-//!   serves the page they are read at — is then THAT listing's own page on this emulator's
-//!   endpoint, never one address shared by every summary, and a fetch of it is answered here
-//!   with the page.
+//! * `ReviewSourceSummary$sourceUrl` (OPTIONAL) is absent on every entry, because this catalog
+//!   holds no page of a listing's reviews at any review source's own site
+//!   ([`crate::review_summaries_state_what_each_source_reports`]) — whatever the summary's
+//!   source reports in `totalReviews`.
 //!
 //! [`crate::listing_media_addresses`] pins that rule on one page of the catalog and on the
 //! round trip through `GetListing`/`GetProduct`. This suite pins the dimensions a paginating
@@ -34,7 +33,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_marketplacediscovery_awsmarketplacediscovery::state::{
-    logo_url, reviews_page_url, LogoMedia, REVIEW_SOURCE,
+    logo_url, LogoMedia,
 };
 
 use crate::catalog_drilldown::{array, ok, text};
@@ -60,13 +59,12 @@ const REFINED_PAGE_SIZES: [u64; 2] = [1, 25];
 /// far fewer listings than this, so a token that never retires fails here instead of looping.
 const MAX_PAGES: usize = 1_000;
 
-/// The two addresses a listing summary announces for a client to FETCH.
+/// The addresses a listing summary announces for a client to FETCH.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Announced {
     /// `logoThumbnailUrl`, which is required of every summary.
     logo: String,
-    /// The `sourceUrl` of the summary's review source, absent for a source holding no
-    /// reviews of the listing.
+    /// The `sourceUrl` of the summary's review source, which no entry carries.
     reviews: Option<String>,
 }
 
@@ -177,11 +175,10 @@ async fn catalog_addresses(
     router: &MultiServiceRouter,
     base: &str,
 ) -> BTreeMap<String, Announced> {
-    let (source_id, _source_name) = REVIEW_SOURCE;
     let mut catalog: BTreeMap<String, Announced> = BTreeMap::new();
     let mut logos: BTreeSet<String> = BTreeSet::new();
-    let mut reviews: BTreeSet<String> = BTreeSet::new();
-    let mut withheld = 0_usize;
+    let mut reviewed = 0_usize;
+    let mut unreviewed = 0_usize;
 
     // The address of this emulator every announced URL has to begin with, whatever the record
     // part that follows it is.
@@ -233,60 +230,22 @@ async fn catalog_addresses(
             got.logo
         );
 
-        match &got.reviews {
-            Some(url) => {
-                assert_eq!(
-                    *url,
-                    reviews_page_url(base, &listing_id, source_id),
-                    "case {base:?} {listing_id}: expected this listing's own reviews page on \
-                     this emulator's endpoint, got {url:?}"
-                );
-                assert!(
-                    url.starts_with(endpoint),
-                    "case {base:?} {listing_id}: an announced address must begin with the \
-                     address this process answers requests at, got {url:?}"
-                );
-                // The record's own part of a reviews address is the LISTING whose reviews are
-                // read there and the SOURCE that keeps them, each by the identifier the same
-                // response reports it under (`listingId`, `sourceId`) — so the address
-                // identifies the record it serves rather than carrying a handle no response
-                // hands out.
-                let segments: Vec<&str> = url.split('/').collect();
-                for segment in [listing_id.as_str(), source_id] {
-                    assert!(
-                        segments.contains(&segment),
-                        "case {base:?} {listing_id}: expected the announced reviews address to \
-                         name the record it serves by {segment:?}, got {url:?}"
-                    );
-                }
-                for host in UNSERVED_HOSTS {
-                    assert!(
-                        !url.contains(host),
-                        "case {base:?} {listing_id}: a published address must name no host this \
-                         emulator does not serve, got {url:?}"
-                    );
-                }
-                assert!(
-                    reviews.insert(url.clone()),
-                    "case {base:?} {listing_id}: a reviews page is one listing's, got {url:?} \
-                     announced for a second listing"
-                );
-            }
-            None => withheld += 1,
-        }
-        // RULE: the source states in `totalReviews` how many reviews of this listing it
-        // holds, and this emulator serves the page they are read at, so the summary announces
-        // that page exactly where the source holds reviews.
+        // RULE: `sourceUrl` names the page the SOURCE keeps for the listing on its own site,
+        // and this catalog holds no such page, so no summary announces one — however many
+        // reviews the source reports in `totalReviews`.
+        assert_eq!(
+            got.reviews, None,
+            "case {base:?} {listing_id}: a review source announces no address, got {:?}",
+            got.reviews
+        );
         let reported = review_source(&summary)
             .and_then(|(source, _url)| source.get("totalReviews").and_then(Value::as_i64))
             .unwrap_or_default();
-        assert_eq!(
-            got.reviews.is_some(),
-            reported > 0,
-            "case {base:?} {listing_id}: a source reporting {reported} reviews must announce \
-             where they are read exactly where it holds some, got {:?}",
-            got.reviews
-        );
+        if reported > 0 {
+            reviewed += 1;
+        } else {
+            unreviewed += 1;
+        }
         assert!(
             catalog.insert(listing_id.clone(), got).is_none(),
             "case {base:?} {listing_id}: a listing is reported once by a walk of the catalog"
@@ -294,12 +253,10 @@ async fn catalog_addresses(
     }
 
     assert!(
-        !reviews.is_empty() && withheld > 0,
+        reviewed > 0 && unreviewed > 0,
         "case {base:?}: the catalog holds listings its review source holds reviews of and \
-         listings nobody has reviewed yet, so a walk must meet a summary that announces where \
-         its reviews are read and one that announces none, got {} announced and {withheld} \
-         withheld",
-        reviews.len()
+         listings nobody has reviewed yet, so a walk must meet both, got {reviewed} reviewed and \
+         {unreviewed} unreviewed"
     );
     catalog
 }
@@ -444,20 +401,17 @@ async fn a_refined_search_announces_the_addresses_of_the_listings_it_narrows_to(
 }
 
 /// RULE: an address a page announces is served HERE — so a client walking page after page can
-/// fetch the logo of every row it sees, and the reviews page of every row whose review source
-/// holds reviews of it.
+/// fetch the logo of every row it sees — and the row announces no other address, nothing being
+/// served where a reviews list of it would have been addressed.
 ///
 /// Rows: the whole catalog walked one listing per page, so every page but the first is reached
 /// through a continuation token, over each endpoint base this emulator can be reached at.
 #[tokio::test]
 async fn every_page_of_a_token_walk_announces_addresses_this_emulator_serves() {
-    let (source_id, _source_name) = REVIEW_SOURCE;
     for base in ENDPOINT_BASES {
         let router = router_served_at(base);
         let walked = walk(&router, "whole catalog", &json!({}), 1).await;
         let mut continuation_pages = 0_usize;
-        let mut announced_pages = 0_usize;
-        let mut withheld_pages = 0_usize;
 
         for (page_number, summary) in &walked {
             let listing_id = text(summary, "listingId");
@@ -494,59 +448,32 @@ async fn every_page_of_a_token_walk_announces_addresses_this_emulator_serves() {
                 image.body.iter().take(8).collect::<Vec<_>>()
             );
 
-            // The page this listing's reviews would be read at, whether or not its record
-            // keeps one.
-            let would_be = reviews_page_url(base, &listing_id, source_id);
-            let Some(published) = &got.reviews else {
-                let answered = fetch(&router, "GET", &would_be).await;
-                assert_ne!(
-                    answered.status, 200,
-                    "case {base:?} page {page_number} {listing_id}: a summary announcing no \
-                     sourceUrl must have no reviews page served at {would_be:?}, got {} ({:?})",
-                    answered.status,
-                    answered.as_text()
-                );
-                withheld_pages += 1;
-                continue;
-            };
+            // The address a reviews list of this listing would have had, for the plane this
+            // service publishes nothing under: nothing answers there.
+            let would_be = format!(
+                "{}/_aws/marketplace-discovery-listing-reviews/reviews-list/{listing_id}/\
+                 AWS_MARKETPLACE/00000000",
+                base.trim_end_matches('/')
+            );
             assert_eq!(
-                *published, would_be,
-                "case {base:?} page {page_number} {listing_id}: expected this listing's own \
-                 reviews page, got {published:?}"
+                got.reviews, None,
+                "case {base:?} page {page_number} {listing_id}: a review source announces no \
+                 address, got {:?}",
+                got.reviews
             );
-            let reviews = fetch(&router, "GET", published).await;
-            assert_eq!(
-                reviews.status, 200,
-                "case {base:?} page {page_number} {listing_id}: expected the reviews page \
-                 announced at {published:?} to be served here, got {} ({:?})",
-                reviews.status,
-                reviews.as_text()
+            let answered = fetch(&router, "GET", &would_be).await;
+            assert_ne!(
+                answered.status, 200,
+                "case {base:?} page {page_number} {listing_id}: nothing is served at \
+                 {would_be:?}, got {} ({:?})",
+                answered.status,
+                answered.as_text()
             );
-            assert!(
-                reviews.content_type.starts_with("text/html"),
-                "case {base:?} page {page_number} {listing_id}: expected a page a client can \
-                 open, got content type {:?}",
-                reviews.content_type
-            );
-            assert!(
-                reviews.as_text().contains(listing_id.as_str()),
-                "case {base:?} page {page_number} {listing_id}: expected the page to restate the \
-                 listing it is the reviews of, got {:?}",
-                reviews.as_text()
-            );
-            announced_pages += 1;
         }
 
         assert!(
-            continuation_pages > 1
-                && announced_pages > 0
-                && withheld_pages > 0
-                && announced_pages + withheld_pages == continuation_pages,
-            "case {base:?}: the walk must cross page boundaries and every row of it must either \
-             announce the reviews page its source keeps — the catalog holding reviewed listings \
-             and listings nobody has reviewed yet — or have nothing served where it announces \
-             none, got {continuation_pages} pages, {announced_pages} announcing and \
-             {withheld_pages} withholding"
+            continuation_pages > 1,
+            "case {base:?}: the walk must cross page boundaries, got {continuation_pages} pages"
         );
     }
 }

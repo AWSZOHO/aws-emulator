@@ -38,8 +38,8 @@
 //! or is reached on, so each is published here on the address this process answers requests
 //! at and served by `crate::service` from the record it belongs to — the one thing such an
 //! address can be is one a client can really dereference ([`catalog_pages`]), exactly as a
-//! record's logo thumbnail and the reviews page of a review source already are
-//! ([`listing_logo`], [`listing_reviews`]). The attributes below therefore hold each such
+//! record's logo thumbnail already is ([`listing_logo`]). The attributes below therefore hold
+//! each such
 //! member's PATH, and [`ListingAttributes::announced`] stamps the answering request's own
 //! authority on it.
 

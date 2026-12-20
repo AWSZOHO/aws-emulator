@@ -4,7 +4,7 @@
 //! answered them, for a client that reached it through a front door on another port.
 //!
 //! The rule under test: every member a response carries for a client to DEREFERENCE —
-//! `GetListing`/`GetProduct`'s `logoThumbnailUrl`, `ReviewSourceSummary$sourceUrl` and a SaaS
+//! `GetListing`/`GetProduct`'s `logoThumbnailUrl` and a SaaS
 //! fulfillment option's `fulfillmentUrl` and `launchUrl` — is published on the scheme and
 //! authority the ANSWERING REQUEST ARRIVED ON, which is the one authority known to reach this
 //! process: the client dialled it and got here, so a fetch it sends there arrives the same way,
@@ -105,8 +105,12 @@ struct Published {
 }
 
 /// Every address `body` publishes for a client to dereference, under `operation`: the record's
-/// logo, the reviews page of a review source that keeps one, and the two pages of every SaaS
-/// fulfillment option that names them.
+/// logo and the two pages of every SaaS fulfillment option that names them.
+///
+/// A review source summary publishes none: `sourceUrl` names the page the SOURCE keeps for the
+/// listing on its own site, which this catalog holds for no record, so the optional member is
+/// absent ([`crate::review_summaries_state_what_each_source_reports`]) — which this reading
+/// requires, so a reviews address can never come back unnoticed.
 fn published_addresses(operation: &str, body: &Value) -> Vec<Published> {
     let mut found: Vec<Published> = Vec::new();
     if let Some(logo) = body.get("logoThumbnailUrl").and_then(Value::as_str) {
@@ -115,12 +119,11 @@ fn published_addresses(operation: &str, body: &Value) -> Vec<Published> {
             url: logo.to_string(),
         });
     }
-    if let Some(url) = review_source(body).and_then(|(_source, url)| url) {
-        found.push(Published {
-            member: format!("{operation} reviewSummary.reviewSourceSummaries[0].sourceUrl"),
-            url,
-        });
-    }
+    let reviews = review_source(body).and_then(|(_source, url)| url);
+    assert_eq!(
+        reviews, None,
+        "case {operation}: a review source announces no address, got {reviews:?}"
+    );
     for option in array(body, "fulfillmentOptions") {
         let Some(saas) = option.get("saasFulfillmentOption") else {
             continue;

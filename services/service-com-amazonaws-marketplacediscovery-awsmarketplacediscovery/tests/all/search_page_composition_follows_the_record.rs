@@ -16,18 +16,18 @@
 //! * `ReviewSourceSummary$sourceUrl` is OPTIONAL — "The URL where you can read the reviews at
 //!   their source" — beside the `@required` `sourceName`, `sourceId`, `averageRating` and
 //!   `totalReviews` (`smithy_query(query="shape",shape="ReviewSourceSummary")`), so an entry
-//!   announces an address exactly where a page of THAT listing's reviews is kept, and the
-//!   address is published on the scheme and authority the ANSWERING request arrived on, where
-//!   this origin serves it.
+//!   states what its source reports about the listing and announces no address, because this
+//!   catalog holds no page of a listing's reviews at any source's own site.
 //!
 //! So one query answered at two authorities answers the same records, in the same order, with
-//! the same entries announcing a page and the same record path after the authority — the
+//! the same entries and the same record path after the authority — the
 //! authority alone differs. This suite pins that pairing, which is what a client refining and
 //! paging a search reads: [`crate::search_result_page_composition`] pins the head of the
-//! ordering and [`crate::unreviewed_listings_announce_no_reviews_page`] the presence rule, each
+//! ordering and [`crate::review_summaries_state_what_each_source_reports`] what a review summary
+//! states, each
 //! over one authority; [`crate::announced_address_authority`] pins the authority over one page
 //! shape. What none of them covers is that the two are INDEPENDENT of each other — that neither
-//! the ranking nor what a summary announces follows the request — which is this suite's rule.
+//! the ranking nor what a summary states follows the request — which is this suite's rule.
 //!
 //! Every request goes through the `MultiServiceRouter`, so the protocol, the routing table and
 //! the handlers are exercised end to end, and each published address is fetched the way a
@@ -42,7 +42,9 @@ use crate::announced_address_authority::{
 use crate::catalog_drilldown::{array, ids, text};
 use crate::listing_media_addresses::router_served_at;
 use crate::refined_search_pagination::facet_values;
-use crate::unreviewed_listings_announce_no_reviews_page::{assert_entry_follows_the_rule, entries};
+use crate::review_summaries_state_what_each_source_reports::{
+    assert_entry_follows_the_rule, entries,
+};
 
 /// The largest page `SearchListingsInput$maxResults` admits (`@range 1..100`), which is how the
 /// whole of a query's ordering is read in one call: the seeded catalog holds fewer listings than
@@ -220,27 +222,22 @@ async fn composed_summary(
         )],
     };
     for entry in entries(summary) {
-        let announces =
-            assert_entry_follows_the_rule(&case, row.expected_base, &listing_id, &entry);
-        if announces {
+        assert_entry_follows_the_rule(&case, &listing_id, &entry);
+        let reports = entry.total_reviews > 0;
+        if reports {
             *announcing += 1;
         } else {
             *silent += 1;
         }
-        if let Some(url) = &entry.source_url {
-            composed
-                .record_paths
-                .push(record_path(&case, row.expected_base, url));
-        }
         composed
             .entries
-            .push((entry.source_id, entry.total_reviews, announces));
+            .push((entry.source_id, entry.total_reviews, reports));
     }
     composed
 }
 
 /// RULE: the page a query composes is the catalog's own — the same records in the same order,
-/// the same entries announcing a page of reviews, and the same record path after the authority —
+/// the same review entries, and the same record path after the authority —
 /// whichever authority the client asked for it at; only the authority each published address
 /// names follows the request, and it is the one that request arrived on.
 ///
@@ -310,8 +307,9 @@ async fn one_query_composes_one_page_whatever_authority_asked_for_it() {
 
     assert!(
         announcing > 0 && silent > 0,
-        "case the query table: the rows must have met an entry that announces where its reviews \
-         are read and one that announces none, got {announcing} announcing and {silent} silent"
+        "case the query table: the rows must have met an entry whose source reports reviews of \
+         the listing and one whose source reports none, got {announcing} reporting and {silent} \
+         silent"
     );
     assert!(
         continued > 0,

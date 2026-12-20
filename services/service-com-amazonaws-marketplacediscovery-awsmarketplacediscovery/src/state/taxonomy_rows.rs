@@ -64,9 +64,8 @@ const SEQUENCE_BLOCK: usize = 201;
 /// majority of a marketplace's records carry none — and this is the tier the catalog's BULK
 /// lives in, seeded to make the catalog wider than a page rather than to state a record's
 /// reviews. The records whose reviews the catalog does hold are the ones the tiers above state
-/// row by row ([`BREADTH_REVIEWS`] and the hand-written records), so a page of this tier's rows
-/// carries no "read the reviews" link at all, which is what the ABSENT `sourceUrl` tells a
-/// client ([`UNREVIEWED`], [`ReviewRecord::of_listing`]), while a page spanning the catalog
+/// row by row ([`BREADTH_REVIEWS`] and the hand-written records), so a row of this tier reports
+/// a source holding no reviews of it at all ([`UNREVIEWED`]), while a page spanning the catalog
 /// carries both kinds.
 const TIER_REVIEWS: ReviewSeed = UNREVIEWED;
 
@@ -492,8 +491,7 @@ impl BuiltRow {
             pricing_model: self.pricing.0,
             pricing_unit: self.pricing.1,
             // What the catalog's review sources hold for the row's listing: nothing, so its
-            // marketplace entry reports no reviews and announces no reviews page
-            // ([`TIER_REVIEWS`]).
+            // marketplace entry reports no reviews at all ([`TIER_REVIEWS`]).
             reviews: TIER_REVIEWS,
             support_phone: &self.support_phone,
             // Every sixth row's offer belongs to an offer set, so this tier reaches
