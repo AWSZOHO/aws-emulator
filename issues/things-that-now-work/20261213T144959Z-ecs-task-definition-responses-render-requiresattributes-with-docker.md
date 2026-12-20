@@ -54,3 +54,21 @@ Status is 200 on both sides in every cluster; only the attribute list diverges.
 4. Read taskDefinition.requiresAttributes in the 200 response: it contains 'com.amazonaws.ecs.capability.docker-remote-api.1.21'; AWS's recorded response contains 'com.amazonaws.ecs.capability.docker-remote-api.1.18' and no 1.21 entry.
 5. Call DescribeTaskDefinition on the same revision (step task#7) — the same wrong list is served back.
 6. Repeat with the other seven fixture#step bindings listed in trace_ids to see the same attribute appear at other list positions.
+
+## Resolution
+
+The spurious entry came from the derivation treating the NETWORK MODE a task's containers are
+created with as a feature that needs the container runtime's API: a revision running in any
+mode but `awsvpc` required `com.amazonaws.ecs.capability.docker-remote-api.1.21` for the mode
+alone. The mode asks for no API version of its own, so the derivation now contributes nothing
+for it; the attributes a revision requires are the ones its containers' and its own features
+need, plus the EC2 network stack `host` and `awsvpc` attach a task to (the API floor, and the
+agent capability that allocates an `awsvpc` task its own elastic network interface). A feature
+that really does need that API version still requires it — a container's `extraHosts`, and a
+revision that accepts fault-injection requests.
+
+All four replay keys report `fixed` and all 50 steps of the six fixtures this issue names
+replay clean. The UNDER-emission of the same attribute for other definitions' features is a
+separate open issue
+(20261216T235015Z-ecs-task-definition-responses-omit-the-derived-requiresattributes.md), which
+owns which features derive it.
