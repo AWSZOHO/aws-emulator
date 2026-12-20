@@ -3,24 +3,23 @@
 //! End-to-end wire tests for the SENTENCE every HyperPod cluster lookup states when the
 //! identifier a request addresses the cluster by resolves to no cluster of the account.
 //!
-//! RULE: a refusal of a HyperPod cluster this account does not hold carries the service's own
-//! sentence for the lookup that answered, and NOTHING in front of it: no exception class, no
-//! error code and no other framing, because the class of
-//! the failure travels in the response's error code (`ResourceNotFound`, HTTP 400, the only
-//! error these operations model: smithy_query query="operation"
-//! operation="DescribeCluster,AttachClusterNodeVolume"). Which
-//! lookup answered is decided by the FORM the identifier arrived in: an ARN, which carries the
-//! minted cluster id rather than a name anyone chose, is echoed nowhere and is answered the
-//! condition alone, `Specified cluster not found`; a NAME is answered
-//! `Cluster with name <identifier> not found`, the identifier as the request sent it. That an
-//! account holding NO cluster at all is answered the very same sentences is the
+//! RULE: a refusal of a HyperPod cluster this account does not hold carries the sentence the
+//! lookup that answered words it in, under the modelled not-found code (`ResourceNotFound`,
+//! HTTP 400, the only error these operations model: smithy_query query="operation"
+//! operation="DescribeCluster,AttachClusterNodeVolume"). WHICH lookup answered is decided by
+//! the FORM the identifier arrived in: an ARN, which carries the minted cluster id rather than
+//! a name anyone chose, is resolved by the cluster lookup that states its own class in front
+//! of the condition — `ClusterNotExistsException: Specified cluster not found`, echoing the
+//! ARN nowhere; a NAME is resolved in the control plane's own directory, which answers
+//! `Cluster with name <identifier> not found`, the identifier as the request sent it and no
+//! class at all. Neither sentence varies with what else the account holds, which is the
 //! `cluster_directory_refusal_class` suite's table.
 //!
 //! Why it matters on the wire: SageMaker reuses the one code `ResourceNotFound` for every
 //! missing subject, so a client tells "no such cluster" from "no such node" by the MESSAGE. A
-//! sentence carrying a class name in front of it matches neither an equality nor a prefix test
-//! against the service's sentence, so such a client falls through to generic error handling,
-//! and the class name reaches user-facing error text where the bare sentence is expected.
+//! sentence framed differently from the one the service states matches neither an equality nor
+//! a prefix test, so such a client falls through to generic error handling, and the wrong text
+//! reaches user-facing error output.
 //!
 //! The rows span what the rule generalises over: the operation resolving the identifier (every
 //! implemented one whose subject is the cluster, plus the node-volume attachment, which is
@@ -45,8 +44,14 @@ const REGION: &str = "us-east-1";
 /// the identifier it carried and not about an empty store.
 const HELD: &str = "hyperpod-held";
 
-/// The sentence a cluster lookup handed an ARN states. Spelled out here rather than read off
-/// the crate under test, so the rows assert the wording AWS uses.
+/// The whole sentence a cluster lookup handed an ARN states: the lookup's own class, a colon
+/// and a space, then the condition. Spelled out here rather than read off the crate under
+/// test, so the rows assert the wording AWS uses.
+pub(crate) const ARN_CLUSTER_NOT_FOUND: &str =
+    "ClusterNotExistsException: Specified cluster not found";
+
+/// The condition alone, which is the whole message where the cluster is merely a request
+/// PARAMETER of an operation that models no not-found of its own.
 pub(crate) const CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
 
 /// The sentence the NODE lookup states, which the cluster sentence has to stay distinct from.
@@ -104,8 +109,8 @@ pub(crate) fn cluster_operations(identifier: &str) -> Vec<(&'static str, Value)>
 }
 
 /// Assert `operation` refused `body` with the modelled not-found carrying exactly `expected`,
-/// and that the sentence it carries is the service's own: no exception class, no error code
-/// and no other framing in front of it.
+/// and that the sentence never repeats the error CODE, which travels in the response's
+/// error-code field.
 pub(crate) async fn assert_refused(emulator: &Emulator, case: &str, operation: &str, body: &Value, expected: &str) {
     let (status, refused) = emulator.call(operation, body).await;
     assert_eq!(
@@ -119,8 +124,8 @@ pub(crate) async fn assert_refused(emulator: &Emulator, case: &str, operation: &
         "case {case}/{operation}: expected {expected:?}, got {reported:?}"
     );
     assert!(
-        !reported.contains("Exception") && !reported.contains("ResourceNotFound"),
-        "case {case}/{operation}: the sentence carries no error class or code, got {reported:?}"
+        !reported.contains("ResourceNotFound"),
+        "case {case}/{operation}: the sentence repeats no error code, got {reported:?}"
     );
     assert!(
         !reported.ends_with('.'),
@@ -130,9 +135,9 @@ pub(crate) async fn assert_refused(emulator: &Emulator, case: &str, operation: &
 
 /// THE RULE for the ARN form: whatever partition, Region, account or cluster id a well-formed
 /// `ClusterArn` carries, and whichever operation resolves it, a cluster this account does not
-/// hold is the modelled not-found carrying the condition's sentence ALONE.
+/// hold is the modelled not-found carrying the ARN lookup's own sentence.
 #[tokio::test]
-async fn an_arn_naming_no_cluster_is_refused_the_condition_alone() {
+async fn an_arn_naming_no_cluster_is_refused_the_arn_lookups_sentence() {
     let emulator = Emulator::new();
     let (held_arn, _nodes) = in_service_cluster(&emulator, HELD, &[("workers", "ml.m5.large", 1)]).await;
 
@@ -168,7 +173,7 @@ async fn an_arn_naming_no_cluster_is_refused_the_condition_alone() {
 
     for (case, identifier) in rows {
         for (operation, body) in cluster_operations(&identifier) {
-            assert_refused(&emulator, case, operation, &body, CLUSTER_NOT_FOUND).await;
+            assert_refused(&emulator, case, operation, &body, ARN_CLUSTER_NOT_FOUND).await;
         }
     }
 
@@ -216,9 +221,7 @@ async fn a_name_naming_no_cluster_is_refused_naming_the_requested_identifier() {
 }
 
 /// THE RULE's point: the cluster sentence and the node sentence are DIFFERENT, so one request
-/// of the node-volume attachment tells a caller which half of its reference was unresolvable —
-/// and neither sentence carries the class of the failure, which travels in the one code both
-/// refusals answer with.
+/// of the node-volume attachment tells a caller which half of its reference was unresolvable.
 #[tokio::test]
 async fn the_cluster_and_the_node_halves_are_told_apart_by_their_sentences() {
     let emulator = Emulator::new();
@@ -233,7 +236,7 @@ async fn the_cluster_and_the_node_halves_are_told_apart_by_their_sentences() {
         (
             "the cluster half",
             json!({ "ClusterArn": &absent_arn, "NodeId": &node.instance_id, "VolumeId": VOLUME }),
-            CLUSTER_NOT_FOUND,
+            ARN_CLUSTER_NOT_FOUND,
         ),
         (
             "the node half, a short instance id",
@@ -252,7 +255,7 @@ async fn the_cluster_and_the_node_halves_are_told_apart_by_their_sentences() {
     }
 
     assert_ne!(
-        CLUSTER_NOT_FOUND, CLUSTER_NODE_NOT_FOUND,
+        ARN_CLUSTER_NOT_FOUND, CLUSTER_NODE_NOT_FOUND,
         "case the two halves: a caller that cannot tell the sentences apart learns nothing"
     );
 

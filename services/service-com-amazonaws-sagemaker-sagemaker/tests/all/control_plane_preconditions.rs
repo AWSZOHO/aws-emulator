@@ -1372,17 +1372,16 @@ async fn batch_add_cluster_nodes_adds_what_it_can_and_reports_what_it_cannot() {
 /// not-found CODE either way, and neither sentence carries anything from the request, so a
 /// caller tells the two conditions apart by the text alone and no refusal reports an
 /// identifier it was never sent. An operation handed the cluster's own ARN answers that same
-/// cluster sentence, with no error class in front of it: the class travels in the code.
+/// cluster sentence, worded as the ARN lookup words it.
 #[tokio::test]
 async fn an_unknown_cluster_and_an_unknown_node_carry_their_own_fixed_refusals() {
     // The two sentences are the whole point of the rule, so the fixture starts by pinning
-    // them: each is the condition and nothing else — no identifier from the request and no
-    // exception class — and they differ, because a caller that cannot tell them apart learns
-    // nothing from either.
+    // them: each carries no identifier from the request, and they differ, because a caller
+    // that cannot tell them apart learns nothing from either.
     assert_eq!(
         (sm::CLUSTER_NOT_FOUND, sm::CLUSTER_NODE_NOT_FOUND),
         ("Specified cluster not found", "Specified cluster node not found"),
-        "each refusal is AWS's fixed sentence alone"
+        "each refusal states AWS's fixed condition"
     );
     assert_ne!(
         sm::CLUSTER_NOT_FOUND, sm::CLUSTER_NODE_NOT_FOUND,
@@ -1429,7 +1428,8 @@ async fn an_unknown_cluster_and_an_unknown_node_carry_their_own_fixed_refusals()
             "AttachClusterNodeVolume",
             json!({"ClusterArn": absent_arn, "NodeId": node, "VolumeId": volume}),
             "ResourceNotFound",
-            sm::CLUSTER_NOT_FOUND.to_string(),
+            // The ARN lookup answers with its own class in front of the condition.
+            format!("ClusterNotExistsException: {}", sm::CLUSTER_NOT_FOUND),
         ),
         (
             "describe: an unknown node of a cluster addressed by name",

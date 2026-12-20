@@ -562,8 +562,8 @@ async fn a_request_that_cannot_name_the_nodes_to_delete_is_refused() {
                 "NodeIds": [node.instance_id.clone()],
             }),
             "ResourceNotFound",
-            // The ARN names no cluster this account holds, so the refusal is the
-            // condition alone.
+            // The ARN names no cluster this account holds, so the ARN lookup's own
+            // sentence answers it.
             cluster_not_found(&missing_arn),
         ),
     ];

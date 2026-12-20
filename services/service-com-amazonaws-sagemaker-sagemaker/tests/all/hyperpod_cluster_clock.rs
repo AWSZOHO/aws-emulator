@@ -543,6 +543,8 @@ async fn a_delete_leaves_the_cluster_deleting_until_its_teardown_falls_due() {
                 );
                 assert_eq!(
                     message(&refused),
+                    // The cluster is addressed by name in one case and by ARN in the other,
+                    // and each lookup words its own refusal.
                     sm::cluster_not_found(&identifier),
                     "case {case:?} by_arn={by_arn} {target}: refusal message, got {refused}"
                 );
@@ -832,7 +834,6 @@ async fn the_whole_cluster_lifecycle_is_driveable_without_waiting() {
         );
         assert_eq!(
             message(&refused),
-            // The torn-down cluster was the only one this account held.
             sm::cluster_not_found(cluster),
             "case {target}: refusal message, got {refused}"
         );

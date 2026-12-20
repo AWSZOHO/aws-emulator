@@ -55,11 +55,13 @@ const NONE_EXIST: &str = "All provided nodes do not exist. Please check the inpu
 
 /// How SageMaker words a cluster this account does not hold, for an operation that
 /// addresses the cluster itself: the identifier the request carried when that identifier
-/// is a NAME, and the condition's fixed sentence when it is an ARN, which is echoed back
-/// nowhere (the `cluster_directory_refusal_class` suite is the table for both forms).
+/// is a NAME, and the ARN lookup's own class in front of the condition's fixed sentence when
+/// it is an ARN, which is echoed back nowhere (the `cluster_lookup_refusal_sentence` suite is
+/// the table for both forms). Spelled out here rather than read off the crate under test, so
+/// the rows assert the wording AWS uses.
 fn cluster_not_found(identifier: &str) -> String {
     if identifier.starts_with("arn:") {
-        return "Specified cluster not found".to_string();
+        return "ClusterNotExistsException: Specified cluster not found".to_string();
     }
     format!("Cluster with name {identifier} not found")
 }

@@ -4389,12 +4389,31 @@ pub fn tuning_job_not_stoppable(name: &str) -> String {
 /// never supplied or a name it can only match against its own input. Stated once here so
 /// every refusal of this fact words it the same way.
 ///
-/// It is the WHOLE message wherever a refusal states this condition without naming an
-/// identifier: the cluster as a request PARAMETER of an operation whose subject hangs off
-/// the cluster and that models no not-found of its own — a scheduling policy's create,
-/// refused 400 `ValidationException` — and the cluster as the ARN-addressed SUBJECT of an
-/// operation that answers the modelled not-found ([`cluster_not_found`]).
+/// It is the WHOLE message where a refusal states this condition about a cluster that is
+/// merely a request PARAMETER — an operation whose subject hangs off the cluster and that
+/// models no not-found of its own, so an unresolvable cluster fails its documented
+/// precondition and is refused 400 `ValidationException`. Where the cluster is the
+/// ARN-addressed SUBJECT instead, the lookup that answers states its own class in front of
+/// this sentence ([`arn_cluster_not_found`]).
 pub const CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
+
+/// The class the ARN-addressed HyperPod cluster lookup states in front of
+/// [`CLUSTER_NOT_FOUND`], as that lookup words its own refusal (`<class>: <condition>`).
+///
+/// The one place in this service's cluster wording where a class is part of the MESSAGE:
+/// everywhere else an error's class travels in the response's error-code field alone, which
+/// is why neither the by-name arm nor the node lookup's sentence carries one.
+const CLUSTER_NOT_EXISTS_CLASS: &str = "ClusterNotExistsException";
+
+/// How the ARN-addressed cluster lookup words a cluster this account does not hold: its own
+/// class, a colon and a space, then [`CLUSTER_NOT_FOUND`].
+///
+/// Fixed text end to end — the ARN is echoed nowhere, since a cluster's ARN carries the
+/// minted cluster id rather than a name anyone chose, so there is nothing in it to report
+/// back that the caller did not already send.
+pub fn arn_cluster_not_found() -> String {
+    format!("{CLUSTER_NOT_EXISTS_CLASS}: {CLUSTER_NOT_FOUND}")
+}
 
 /// How SageMaker words a HyperPod cluster this account does not hold, for the operations
 /// that address the cluster ITSELF.
@@ -4403,23 +4422,22 @@ pub const CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
 /// lookup answered, so it decides the sentence too:
 ///
 /// * a NAME is resolved in the control plane's own cluster directory, which states the
-///   identifier the request carried, unquoted, with no trailing period \u2014 echoed rather
+///   identifier the request carried, unquoted, with no trailing period — echoed rather
 ///   than resolved, because a cluster's ARN carries the minted cluster id rather than its
 ///   name, so resolving the name of a cluster that does not exist would report an
-///   identifier nobody supplied;
-/// * an ARN names no cluster this account holds, and the ARN is not echoed back, so the
-///   refusal is the condition alone \u2014 [`CLUSTER_NOT_FOUND`], the fixed sentence and
-///   nothing else, whatever the account's directory happens to hold.
+///   identifier nobody supplied, and carrying no class, which travels in the error code;
 ///
-/// Neither sentence names the class the refusal was raised under: an error's class travels
-/// in the response's error-code field, so no arm of this wording carries one.
+/// * an ARN is resolved by the cluster lookup that answers for a cluster addressed by the id
+///   it was minted with, and that lookup words its refusal with its own class in front of the
+///   condition ([`arn_cluster_not_found`]) — the same sentence whichever operation was
+///   handed the ARN, since every one of them resolves it through this one lookup.
 ///
 /// Stated once here so the cluster readers, the delete, the node-inventory, the node-batch
 /// and the node-volume operations cannot word the same fact differently; reached through
 /// [`ComAmazonawsSagemakerSagemakerState::cluster_not_found`].
 pub fn cluster_not_found(identifier: &str) -> String {
     if identifier.starts_with(ARN_PREFIX) {
-        return CLUSTER_NOT_FOUND.to_string();
+        return arn_cluster_not_found();
     }
     format!("Cluster with name {identifier} not found")
 }

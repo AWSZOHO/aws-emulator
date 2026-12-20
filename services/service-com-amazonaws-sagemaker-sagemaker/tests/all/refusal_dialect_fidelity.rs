@@ -31,11 +31,11 @@ use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emul
 const REGION: &str = "us-east-1";
 
 /// The sentence an operation handed a cluster ARN states for a cluster this account does not
-/// hold while it holds OTHER clusters for that ARN to be resolved against, which every case
-/// below sets up: the condition alone — the ARN is not echoed back, and no error class is
-/// prefixed onto it. The cluster readers and the volume-attachment path word it alike. (An
-/// account holding no cluster at all is the `cluster_directory_refusal_class` suite's table.)
-const BARE_CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
+/// hold: the ARN lookup's own class in front of the condition — the ARN is not echoed back, and
+/// the account's inventory is no part of it. The cluster readers and the volume-attachment path
+/// word it alike. (That an account holding no cluster at all is answered the same is the
+/// `cluster_directory_refusal_class` suite's table.)
+const ARN_CLUSTER_NOT_FOUND: &str = "ClusterNotExistsException: Specified cluster not found";
 
 /// The sentence the node lookup states for a `NodeId` naming no node of the cluster.
 const CLUSTER_NODE_NOT_FOUND: &str = "Specified cluster node not found";
@@ -291,9 +291,9 @@ async fn an_event_time_feature_of_an_unusable_type_is_refused_with_the_stores_se
 }
 
 /// RULE: an operation handed a cluster ARN answers a cluster this account does not hold with
-/// the operation's modelled `ResourceNotFound` carrying the condition's fixed sentence alone —
-/// no identifier echoed back and no error class in front of it — for the volume-attachment
-/// path and the cluster READER alike. A
+/// the operation's modelled `ResourceNotFound` carrying the ARN lookup's own fixed sentence —
+/// that lookup's class in front of the condition, with no identifier echoed back — for the
+/// volume-attachment path and the cluster READER alike. A
 /// node REFERENCE that resolves to no node is answered the node lookup's own sentence
 /// instead, by the attach and by the node reader alike, under that same modelled not-found
 /// code: a reference that resolves to no node is a resource the operation could not find,
@@ -319,7 +319,7 @@ async fn the_cluster_node_operations_state_their_cluster_sentence_and_validate_t
                 "VolumeId": volume,
             }),
             "ResourceNotFound",
-            BARE_CLUSTER_NOT_FOUND,
+            ARN_CLUSTER_NOT_FOUND,
         ),
         (
             "a cluster of another Region",
@@ -329,7 +329,7 @@ async fn the_cluster_node_operations_state_their_cluster_sentence_and_validate_t
                 "VolumeId": volume,
             }),
             "ResourceNotFound",
-            BARE_CLUSTER_NOT_FOUND,
+            ARN_CLUSTER_NOT_FOUND,
         ),
         (
             "a short node id the cluster does not own",
@@ -514,10 +514,10 @@ async fn an_unmodelled_search_resource_is_told_the_services_whole_value_set() {
 /// RULE: which lookup resolves a HyperPod cluster is decided by the FORM its identifier
 /// arrived in, so the refusal of an identifier this account holds no cluster under is
 /// decided by it too: a NAME is resolved in the control plane's directory, which names the
-/// identifier the request carried, while an ARN — which carries the id the cluster was
-/// minted with rather than a name anyone chose — is answered the condition's fixed sentence
-/// alone, naming no identifier and carrying no error class in front of it. Either way the
-/// code is the modelled not-found, and nothing the account holds is touched.
+/// identifier the request carried and no class, while an ARN — which carries the id the
+/// cluster was minted with rather than a name anyone chose — is answered by the ARN lookup,
+/// which names no identifier and states its own class in front of the condition. Either way
+/// the code is the modelled not-found, and nothing the account holds is touched.
 #[tokio::test]
 async fn an_unresolved_cluster_is_stated_by_the_lookup_its_identifier_form_selects() {
     let emulator = Emulator::new();
@@ -547,7 +547,7 @@ async fn an_unresolved_cluster_is_stated_by_the_lookup_its_identifier_form_selec
 
     for (case, identifier) in rows {
         let expected = if identifier.starts_with("arn:") {
-            BARE_CLUSTER_NOT_FOUND.to_string()
+            ARN_CLUSTER_NOT_FOUND.to_string()
         } else {
             format!("Cluster with name {identifier} not found")
         };

@@ -16,10 +16,10 @@
 //!    identifier the REQUEST carried; a CREATE resolving a reference of that family adds
 //!    ` for this account`, and a DELETE relays the inner service's rendering of it;
 //! 3. the cluster reader and delete say `Cluster with name <identifier> not found` for a
-//!    NAME — no quoting, no closing period — and the condition's bare fixed sentence
-//!    `Specified cluster not found` for an ARN, which is echoed nowhere, as long as the
-//!    account holds a cluster for that ARN to be resolved against (the
-//!    `cluster_directory_refusal_class` suite is the table for an account holding none);
+//!    NAME — no quoting, no closing period — and, for an ARN, the ARN lookup's own class in
+//!    front of the condition, `ClusterNotExistsException: Specified cluster not found`, which
+//!    echoes the identifier nowhere (the `cluster_lookup_refusal_sentence` suite is the table
+//!    for both forms);
 //! 4. the model-group policy read and delete say
 //!    `Cannot find resource policy for: <group arn>` — a bare ARN, no closing period.
 //!
@@ -651,10 +651,10 @@ async fn a_missing_cluster_is_reported_by_the_identifier_the_request_carried() {
             (400, "ResourceNotFound"),
             "case {case:?}: expected 400 ResourceNotFound, got {status} with {refused:?}"
         );
-        // The ARN form echoes no identifier back, so its refusal is the condition's fixed
-        // sentence alone.
+        // The ARN form echoes no identifier back: the ARN lookup answers with its own class
+        // in front of the condition's fixed sentence.
         let expected = if identifier.starts_with("arn:") {
-            "Specified cluster not found".to_string()
+            "ClusterNotExistsException: Specified cluster not found".to_string()
         } else {
             format!("Cluster with name {identifier} not found")
         };
