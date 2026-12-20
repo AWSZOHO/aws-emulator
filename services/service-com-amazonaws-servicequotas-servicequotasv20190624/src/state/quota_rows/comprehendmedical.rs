@@ -170,6 +170,11 @@ pub(in crate::state) fn comprehendmedical_quotas() -> Vec<QuotaRow> {
         transactions_per_second("L-5C7158CA", "StopEntitiesDetectionV2Job", 5.0),
         // The PHI detection job plane, published as adjustable.
         transactions_per_second("L-63264B74", "StartPHIDetectionJob", 5.0),
+        // The rate the operation that DESCRIBES a PHI-detection job is served at, 10 per
+        // second, the rate this service serves its job-reporting operations at — the same
+        // figure its entity-detection describer (`L-2E4FECDB`) and its RxNorm listing
+        // (`L-BC0855C2`) are published at, and like them adjustable.
+        transactions_per_second("L-6D2451A2", "DescribePHIDetectionJob", 10.0),
         // The RxNorm plane: the rate the job-stopping operation is served at, and the
         // TEXT rate of the synchronous inference operation of the same ontology.
         transactions_per_second("L-6E23E26F", "StopRxNormInferenceJob", 5.0),
@@ -216,6 +221,10 @@ pub(in crate::state) fn comprehendmedical_quotas() -> Vec<QuotaRow> {
         // The rate the operation that STARTS an entity-detection job is served at, the
         // rate this service serves its job-starting operations at, published as adjustable.
         transactions_per_second("L-CA412BC4", "StartEntitiesDetectionV2Job", 5.0),
+        // The rate the operation that LISTS entity-detection jobs is served at, 10 per
+        // second, the job-reporting rate this service publishes for its listings — the
+        // same figure as the RxNorm listing (`L-BC0855C2`), adjustable as that row is.
+        transactions_per_second("L-D2B25B86", "ListEntitiesDetectionV2Jobs", 10.0),
         // The ICD-10-CM plane's CALL rate, beside the TEXT rate published for the same
         // operation under `L-2D8DD360`: one operation carries a row of each measure, so
         // neither borrows the other's figure or adjustability.
@@ -229,6 +238,14 @@ pub(in crate::state) fn comprehendmedical_quotas() -> Vec<QuotaRow> {
             "Bytes",
             1.0,
         ),
+        // The CALL rate of the synchronous PHI-detection operation, 40 per second. This
+        // service publishes its synchronous per-call rates as HARD limits — every sourced
+        // row of that sub-class (`L-A7AB2FD9`, `L-144CE345`, `L-DCCE7022`) is published at
+        // 40 and not adjustable, while the characters-per-second row of the same operation
+        // family is the adjustable one — so the adjustability here is the sub-class's
+        // rather than this code's own published fact, and it is replaced the moment this
+        // row's own is sourced.
+        transactions_per_second("L-E5CDCBCE", "DetectPHI", 40.0).fixed(),
         characters_per_second("L-EBC89551", "InferRxNorm", 40000.0),
         // The job-wide ceiling published for a batch job of ANY family, beside the
         // ontology-linking family's own (`L-74A11988`): this name OPENS with the bound it

@@ -204,6 +204,42 @@ const ROWS: &[Row] = &[
         description: "The maximum transactions per second (TPS) for the ListRxNormInferenceJobs \
                       operation.",
     },
+    // The job-REPORTING rate of the other two families: the operation that describes a
+    // PHI-detection job and the one that lists entity-detection jobs, both published at the
+    // listing rate above under codes of their own, so the class spans three operation verbs
+    // at that one figure.
+    Row {
+        service_code: "comprehendmedical",
+        quota_code: "L-6D2451A2",
+        quota_name: "Transactions per second (TPS) for the DescribePHIDetectionJob operation",
+        value: 10.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum transactions per second (TPS) for the DescribePHIDetectionJob \
+                      operation.",
+    },
+    Row {
+        service_code: "comprehendmedical",
+        quota_code: "L-D2B25B86",
+        quota_name: "Transactions per second (TPS) for the ListEntitiesDetectionV2Jobs operation",
+        value: 10.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum transactions per second (TPS) for the ListEntitiesDetectionV2Jobs \
+                      operation.",
+    },
+    // The synchronous PHI-detection operation's call rate, published at the synchronous
+    // figure and as a hard limit, beside the document plane the same operation publishes
+    // under `L-067D6AC2`.
+    Row {
+        service_code: "comprehendmedical",
+        quota_code: "L-E5CDCBCE",
+        quota_name: "Transactions per second (TPS) for the DetectPHI operation",
+        value: 40.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum transactions per second (TPS) for the DetectPHI operation.",
+    },
     // The BATCH planes of this service, which it publishes per analysis family or per file
     // rather than per operation: the job-wide one measured in Gigabytes over every file of
     // one job, published with its own name — stated as a sentence — as its description.
