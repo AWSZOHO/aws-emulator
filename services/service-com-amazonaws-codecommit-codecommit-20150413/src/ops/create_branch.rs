@@ -190,8 +190,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `*RequiredException`) and so is a length or pattern violation (as
         // `InvalidBranchNameException` / `InvalidCommitIdException` /
         // `InvalidRepositoryNameException` — see `crate::service::refusal_for`). What
-        // reaches here is a name or an id whose SHAPE the model does not express.
-        if !crate::state::is_valid_branch_name(&input.branch_name) {
+        // reaches here is a name or an id whose SHAPE the model does not express: a
+        // branch name is a reference name a git host must be able to hold, which is
+        // `crate::state::is_valid_ref_name`'s rule — git's own `check-ref-format` plus
+        // the names a git server refuses to create at all — so this face of the service
+        // creates exactly the references a push can create.
+        if !crate::state::is_valid_ref_name(&input.branch_name) {
             return Err(CreateBranchErrorModeled::InvalidBranchNameException(
                 InvalidBranchNameException {
                     message: Some(format!(

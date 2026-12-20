@@ -187,14 +187,28 @@ impl Repository {
     /// may name, so every face of the service that drops a reference runs the triggers
     /// in scope for it. A name this repository does not hold removes nothing and owes
     /// nothing. The commits the reference led to are NOT deleted, only the reference to
-    /// them, so a commit it reached stays readable by id.
+    /// them, so a commit it reached stays readable by id: the tip is RETAINED
+    /// ([`Repository::retain_unreferenced`]), which roots its whole history against the
+    /// store's retention bound exactly as a reference did — so `GetCommit`, `GetFile`,
+    /// `GetFolder` and `GetDifferences` still answer for that commit id, and
+    /// `CreateBranch` at it brings the work back, which is the documented way to recover
+    /// a branch deleted by accident.
+    ///
+    /// Every OPEN pull request READING FROM the removed branch is CLOSED by the removal:
+    /// its source no longer exists, so there is nothing left to merge, and the pull
+    /// request records the close with its target unmerged — which is what tells a
+    /// consumer a pull request closed by a source-branch deletion from one closed by a
+    /// merge. A pull request that is no longer open is a record of what it was merged or
+    /// closed at, and one whose DESTINATION this branch is keeps standing, exactly as a
+    /// move of the reference leaves it.
     ///
     /// The record names the reference at the git object name a deleted reference's
     /// update carries ([`git_object::NULL_OBJECT_ID`]), which is what says the reference
     /// points at nothing now; the commit it held before the removal is what the
     /// operation's own answer reports, and what the published event names as the commit
     /// the reference pointed at before.
-    #[must_use = "removing a reference runs the repository's triggers"]
+    #[must_use = "removing a reference runs the repository's triggers and publishes the \
+                  event and the pull-request changes it recorded"]
     pub fn remove_branch_tip(
         &mut self,
         branch: &str,
@@ -202,6 +216,10 @@ impl Repository {
         actor: Option<&str>,
     ) -> Option<(Branch, ReferenceChange)> {
         let removed = self.branches.remove(branch)?;
+        // The reference was what kept its history rooted; the caller holds the commit
+        // id, so the commit stays readable by it.
+        self.retain_unreferenced(removed.commit_id.clone());
+        let pull_request_changes = self.close_pull_requests_reading_from(branch, at, actor);
         let trigger_notifications = self.reference_change_notifications(
             branch,
             git_object::NULL_OBJECT_ID,
@@ -221,9 +239,54 @@ impl Repository {
             removed,
             ReferenceChange {
                 repository_state_change,
-                pull_request_changes: Vec::new(),
+                pull_request_changes,
                 trigger_notifications,
             },
         ))
+    }
+
+    /// Close every OPEN pull request whose SOURCE reference is `branch`, answering the
+    /// changes those closes recorded.
+    ///
+    /// A pull request reads its changes from its source branch, so a branch that no
+    /// longer exists leaves nothing to review or merge: the pull request is closed, and
+    /// its target stays UNMERGED, because nothing was merged. The close is recorded on
+    /// the pull request's own event log through the one recorder every such change goes
+    /// through, so a reader of the log sees why it closed, and `actor` is the identity
+    /// whose call removed the reference, for a transport that carries one.
+    fn close_pull_requests_reading_from(
+        &mut self,
+        branch: &str,
+        at: SystemTime,
+        actor: Option<&str>,
+    ) -> Vec<pull_request_events::PullRequestStateChange> {
+        let reference = qualified_reference(branch);
+        let reading_from: Vec<u64> = self
+            .pull_requests
+            .iter()
+            .filter(|(_, pull_request)| {
+                pull_request.status == PULL_REQUEST_STATUS_OPEN
+                    && pull_request
+                        .targets
+                        .iter()
+                        .any(|target| target.source_reference == reference)
+            })
+            .map(|(pull_request_id, _)| *pull_request_id)
+            .collect();
+        let mut changes = Vec::new();
+        for pull_request_id in reading_from {
+            let Some(pull_request) = self.pull_requests.get_mut(&pull_request_id) else {
+                continue;
+            };
+            pull_request.status = PULL_REQUEST_STATUS_CLOSED.to_string();
+            let status = pull_request.status.clone();
+            pull_request.record_event(
+                at,
+                actor.map(str::to_string),
+                PullRequestEventDetail::StatusChanged { status },
+            );
+            changes.extend(self.pull_request_changes(pull_request_id, 1));
+        }
+        changes
     }
 }

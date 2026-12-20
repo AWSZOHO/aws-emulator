@@ -148,7 +148,11 @@ async fn git_as(
     }
 }
 
-async fn advertise(router: &MultiServiceRouter, clone_url: &str, service: &str) -> GitReply {
+pub(crate) async fn advertise(
+    router: &MultiServiceRouter,
+    clone_url: &str,
+    service: &str,
+) -> GitReply {
     git(
         router,
         "GET",
@@ -1633,7 +1637,7 @@ async fn a_branch_is_deleted_by_a_push_but_the_default_branch_is_kept() {
         "main is the branch a client checks out, so it is the default"
     );
     let cases: Vec<(&str, &str, &str)> = vec![
-        ("the default branch", "refs/heads/main", "ng refs/heads/main the default branch cannot be deleted\n"),
+        ("the default branch", "refs/heads/main", "ng refs/heads/main deletion of the current branch prohibited\n"),
         ("a non-default branch", "refs/heads/topic", "ok refs/heads/topic\n"),
         ("a branch that does not exist", "refs/heads/ghost", "ng refs/heads/ghost ref does not exist\n"),
     ];

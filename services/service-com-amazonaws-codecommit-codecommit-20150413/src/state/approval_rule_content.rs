@@ -23,6 +23,8 @@
 //! at line 1 column 3"), whose offsets belong to whichever deserializer this emulator
 //! links: the problem carries no text from the parser, so there is nothing to interpolate.
 
+use super::HEADS_PREFIX;
+
 /// The approval-rule content schema version CodeCommit publishes for the
 /// `approvalRuleTemplateContent` document (the `Version` member of every template body
 /// in the CodeCommit User Guide's approval rule template examples).
@@ -222,4 +224,178 @@ pub fn approval_rule_document_problem(content: &str) -> Option<ApprovalRuleDocum
 #[must_use]
 pub fn is_approval_rule_template_content(content: &str) -> bool {
     approval_rule_document_problem(content).is_none()
+}
+
+/// Does an approval rule template's content apply to a pull request whose
+/// destination is this fully qualified reference?
+///
+/// A template document may carry `DestinationReferences` (the member
+/// [`is_approval_rule_template_content`] accepts): CodeCommit's approval rule
+/// template schema uses it to scope the template to pull requests merging into
+/// those branches, so a template that lists any applies only to a destination it
+/// lists, and one that lists none applies to every pull request in the
+/// repositories it is associated with.
+///
+/// Each entry is a PATTERN over the reference, matched by
+/// [`destination_reference_matches`]: that is what lets one entry cover a whole family
+/// of release branches, which is how the branch filter of a template is written.
+#[must_use]
+pub fn template_applies_to_destination(content: &str, destination_reference: &str) -> bool {
+    let Ok(document) = ::serde_json::from_str::<::serde_json::Value>(content) else {
+        return false;
+    };
+    let Some(references) = document
+        .get("DestinationReferences")
+        .and_then(::serde_json::Value::as_array)
+    else {
+        return true;
+    };
+    if references.is_empty() {
+        return true;
+    }
+    references
+        .iter()
+        .filter_map(::serde_json::Value::as_str)
+        .any(|listed| destination_reference_matches(listed, destination_reference))
+}
+
+/// Does one `DestinationReferences` entry name the destination `reference`?
+///
+/// An entry names a branch, written in either spelling — the short branch name or the
+/// fully qualified `refs/heads/<branch>` — since the two name one branch; `reference` is
+/// the fully qualified form the pull request's target carries.
+///
+/// `*` in an entry stands for any run of characters, which is what makes one entry cover
+/// a family of branches (`refs/heads/release/*`). A reference name can carry neither `*`
+/// nor `?` at all (git's `check-ref-format`, [`super::is_valid_ref_name`]), so every one
+/// of them in an entry is a wildcard rather than a character to match — and the match
+/// itself is the tree's ONE wildcard walk
+/// ([`::service_common::iam_authorization::wildcard_match`]), compared
+/// case-sensitively, as git compares reference names.
+#[must_use]
+pub fn destination_reference_matches(listed: &str, reference: &str) -> bool {
+    let qualified = |name: &str| {
+        if name.starts_with(HEADS_PREFIX) {
+            name.to_string()
+        } else {
+            format!("{HEADS_PREFIX}{name}")
+        }
+    };
+    ::service_common::iam_authorization::wildcard_match(
+        &qualified(listed),
+        &qualified(reference),
+        true,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rows a template's branch filter generalises over: whether it carries the
+    /// member at all, which spelling each entry uses, and whether an entry is a pattern.
+    #[test]
+    fn a_template_applies_to_the_destinations_its_filter_names() {
+        let document = |references: Option<&[&str]>| {
+            let mut content = ::serde_json::json!({
+                "Version": APPROVAL_RULE_TEMPLATE_VERSION,
+                "Statements": [{
+                    "Type": APPROVAL_RULE_STATEMENT_TYPE,
+                    "NumberOfApprovalsNeeded": 1,
+                }],
+            });
+            if let Some(references) = references {
+                content["DestinationReferences"] = ::serde_json::json!(references);
+            }
+            content.to_string()
+        };
+        // (case, the filter the template carries, the destination, whether it applies)
+        let rows: &[(&str, Option<&[&str]>, &str, bool)] = &[
+            (
+                "a template carrying no filter applies to every destination",
+                None,
+                "refs/heads/anything",
+                true,
+            ),
+            (
+                "an empty filter applies to every destination",
+                Some(&[]),
+                "refs/heads/main",
+                true,
+            ),
+            (
+                "an entry naming the destination fully qualified",
+                Some(&["refs/heads/main"]),
+                "refs/heads/main",
+                true,
+            ),
+            (
+                "an entry naming the destination by its short name",
+                Some(&["main"]),
+                "refs/heads/main",
+                true,
+            ),
+            (
+                "an entry naming another branch",
+                Some(&["refs/heads/main"]),
+                "refs/heads/develop",
+                false,
+            ),
+            (
+                "a trailing wildcard covers the family it names",
+                Some(&["refs/heads/release/*"]),
+                "refs/heads/release/v1",
+                true,
+            ),
+            (
+                "a trailing wildcard covers a deeper name of the same family",
+                Some(&["refs/heads/release/*"]),
+                "refs/heads/release/v1/hotfix",
+                true,
+            ),
+            (
+                "a trailing wildcard does not cover a neighbouring prefix",
+                Some(&["refs/heads/release/*"]),
+                "refs/heads/releases",
+                false,
+            ),
+            (
+                "a wildcard without the separator covers the prefix it names",
+                Some(&["refs/heads/release*"]),
+                "refs/heads/releases",
+                true,
+            ),
+            (
+                "a list applies where any of its entries matches",
+                Some(&["refs/heads/main", "refs/heads/release/*"]),
+                "refs/heads/release/v2",
+                true,
+            ),
+            (
+                "a list applies to none of the destinations it does not name",
+                Some(&["refs/heads/main", "refs/heads/release/*"]),
+                "refs/heads/develop",
+                false,
+            ),
+            (
+                "an entry that is only a wildcard covers every destination",
+                Some(&["*"]),
+                "refs/heads/main",
+                true,
+            ),
+        ];
+        for (case, references, reference, expected) in rows {
+            let applies = template_applies_to_destination(&document(*references), reference);
+            assert_eq!(
+                applies, *expected,
+                "case {case:?}: expected the template to apply = {expected}, got {applies}"
+            );
+        }
+        // A document this service cannot read scopes nothing: it applies to no
+        // destination at all.
+        assert!(
+            !template_applies_to_destination("{", "refs/heads/main"),
+            "case \"a document that is not JSON\": expected it to apply to no destination"
+        );
+    }
 }

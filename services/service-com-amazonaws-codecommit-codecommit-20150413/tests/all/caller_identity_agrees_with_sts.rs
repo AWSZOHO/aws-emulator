@@ -143,7 +143,9 @@ async fn identity_arn_from_sts(
 }
 
 /// Record a role of the account assumable by any principal of it, as `iam:CreateRole`
-/// records one, and answer its ARN.
+/// records one, with the inline policy that lets its sessions call this service — every
+/// CodeCommit action is authorized against the caller's identity policy, so a role
+/// carrying none may call nothing. Answers its ARN.
 fn hold_role(engine: &engine::InMemoryEngine, role_name: &str) -> String {
     let account = engine::emulator_account_id();
     let arn = format!("arn:aws:iam::{account}:role/{role_name}");
@@ -153,7 +155,8 @@ fn hold_role(engine: &engine::InMemoryEngine, role_name: &str) -> String {
          \"Action\":[\"sts:AssumeRole\"]}}]}}"
     );
     let state = iam::service_state(engine).expect("the in-memory engine carries the IAM store");
-    state.lock().roles.insert(
+    let mut store = state.lock();
+    store.roles.insert(
         iam::name_key(role_name),
         Role {
             path: "/".to_string(),
@@ -171,6 +174,19 @@ fn hold_role(engine: &engine::InMemoryEngine, role_name: &str) -> String {
             source_role_template: None,
         },
     );
+    let mut granted = std::collections::BTreeMap::new();
+    granted.insert(
+        iam::name_key("codecommit-access"),
+        iam::InlinePolicy {
+            policy_name: "codecommit-access".to_string(),
+            policy_document:
+                r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"codecommit:*","Resource":"*"}]}"#
+                    .to_string(),
+        },
+    );
+    store
+        .role_inline_policies
+        .insert(iam::name_key(role_name), granted);
     arn
 }
 

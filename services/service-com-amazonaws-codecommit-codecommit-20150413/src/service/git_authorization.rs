@@ -101,20 +101,13 @@ pub const REFERENCES_KEY: &str = "codecommit:References";
 /// permit `codecommit:GitPush` for it: the sentence CodeCommit's receive-pack
 /// reports, which a git client prints as the reason beside
 /// `! [remote rejected] <ref>`.
+///
+/// The refusal of a whole REQUEST — the advertisement a fetch or a push begins with, and
+/// a fetch's own pack request — is an HTTP answer rather than a per-reference verdict,
+/// and carries IAM's own sentence in the AWS error document a CodeCommit client parses
+/// ([`crate::service::git_http`]).
 pub const NO_PERMISSION_TO_PUSH_REFERENCE: &str =
     "You don't have permission to push changes to this branch.";
-
-/// What a push STEP that is about no particular reference is refused with — the ref
-/// advertisement a push begins with. It is this transport's own wording: nothing is
-/// recorded for it, because a git client prints its own message for the status this
-/// refusal carries.
-pub const NO_PERMISSION_TO_PUSH: &str =
-    "You don't have permission to push changes to this repository.";
-
-/// What a fetch or clone is refused with when the policies in force do not permit
-/// `codecommit:GitPull`. This transport's own wording, for the same reason.
-pub const NO_PERMISSION_TO_PULL: &str =
-    "You don't have permission to read from this repository.";
 
 /// The separator the CodeCommit credential helper writes between the access key id
 /// and the session token of the credential it signs with, which is how a temporary
@@ -126,14 +119,15 @@ const SESSION_TOKEN_SEPARATOR: char = '%';
 /// `ServiceName` for CodeCommit git credentials.
 const GIT_CREDENTIAL_SERVICE: &str = "codecommit.amazonaws.com";
 
-/// The principal a git request speaks for, with everything its decision is made
-/// from: a snapshot, so the IAM store is read once per request and the per-reference
-/// steps are decided without reaching a store again.
+/// The identity-based policies in force on one principal, and what they decide.
+///
+/// A snapshot, so the IAM store is read once per request and every step decided for
+/// that request — each reference of a push, each repository of a batch — is decided
+/// without reaching a store again. It is shared with the API face of this service
+/// ([`crate::service::identity_authorization`]), so a signed call and a git request
+/// made by one principal are decided from one reading of its policies.
 #[derive(Debug, Clone, Default)]
-pub struct GitPrincipal {
-    /// The principal's ARN, as `sts:GetCallerIdentity` reports it for the credential
-    /// that was presented. Recorded on the audit line of a refusal.
-    pub arn: String,
+pub struct IdentityPolicies {
     /// The identity-based policy documents in force on the principal.
     documents: Vec<String>,
     /// The permissions boundary in force on it, when it carries one whose document
@@ -147,22 +141,173 @@ pub struct GitPrincipal {
     unbounded: bool,
 }
 
+impl IdentityPolicies {
+    /// The policies of a principal `documents` are the whole identity-based standing
+    /// of: nothing further bounds it and nothing lifts its default deny.
+    #[must_use]
+    pub fn of_documents(documents: Vec<String>) -> Self {
+        Self {
+            documents,
+            boundary: None,
+            unbounded: false,
+        }
+    }
+
+    /// The standing of a caller nothing identity-based bounds (see [`Self::unbounded`]).
+    #[must_use]
+    pub fn unbounded() -> Self {
+        Self {
+            unbounded: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether these policies permit `request`, and WHICH of IAM's rules refused it
+    /// when they do not — the one evaluation both faces of this service read.
+    ///
+    /// IAM's order: an explicit `Deny` in a document that CAN be read refuses the
+    /// request whatever else the principal carries; otherwise a grant is needed, which
+    /// a caller this gate does not bound has by definition; and a grant is capped by
+    /// the permissions boundary, since "a permissions boundary sets the maximum
+    /// permissions that an identity-based policy can grant".
+    ///
+    /// `action` is the request's own action, named in the refusal's reason clause.
+    pub fn decide(&self, action: &str, request: &iam::Request<'_>) -> Result<(), String> {
+        let said = iam::identity_decision(&self.documents, request);
+        if said == Decision::Denied {
+            return Err(iam::IDENTITY_POLICY_EXPLICIT_DENY.to_string());
+        }
+        if !(iam::is_allowed(said, Decision::NotStated) || self.unbounded) {
+            return Err(iam::no_identity_policy_allows(action));
+        }
+        match &self.boundary {
+            None => Ok(()),
+            Some(boundary) => {
+                match iam::identity_decision(::std::slice::from_ref(boundary), request) {
+                    Decision::Allowed => Ok(()),
+                    // An explicit deny is a fact about the boundary document, so the
+                    // refusal names it; a boundary that merely states nothing withheld
+                    // the grant the identity-based policies gave.
+                    Decision::Denied => Err(iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string()),
+                    Decision::NotStated => Err(iam::no_permissions_boundary_allows(action)),
+                }
+            }
+        }
+    }
+
+    /// Read what the IAM identity `identity_arn` names may do, through the IAM
+    /// service's OWN accessors: the documents in force on it, whether it carries an
+    /// attachment whose document this emulator cannot read, and the boundary that
+    /// caps it.
+    ///
+    /// `false` when the account holds no such identity at all, which is not the same as
+    /// an identity carrying no policy: there is nothing to read rather than nothing
+    /// granted (see [`policies_of_identity`]).
+    fn read_policies_of(
+        &mut self,
+        store: &iam_store::ComAmazonawsIamAwsidentitymanagementv20100508State,
+        identity_arn: &str,
+    ) -> bool {
+        let Some(policies) = store.principal_policies(identity_arn) else {
+            return false;
+        };
+        self.documents = policies.documents;
+        // An attachment the collection resolved no document for is an entry of
+        // AWS's own catalog this emulator does not carry: a grant it cannot
+        // read.
+        self.unbounded = self.unbounded || !policies.uncarried.is_empty();
+        self.boundary = store.permissions_boundary_document(identity_arn);
+        true
+    }
+}
+
+/// The policies in force on the identity `identity_arn` names, read from an IAM account
+/// this caller already holds the guard of.
+///
+/// Which IAM entity holds them is read through the tree's shared readings of a principal
+/// ARN: an assumed-role session's permissions are the ROLE's, held under the ARN the
+/// account holds the role by — which carries its PATH, where the session ARN does not —
+/// and an IAM user's are its own.
+///
+/// Nothing identity-based bounds a caller the account holds NO RECORD of: the account's
+/// own published credential, which names no IAM identity of the account, and a principal
+/// whose role or user record this emulator does not hold. That is the same reading as an
+/// attachment whose document cannot be read — this gate refuses on the evidence the
+/// account HOLDS, never on its absence — while an identity the account DOES hold is
+/// judged on its documents, so one carrying no policy at all falls to IAM's default
+/// deny.
+fn policies_of_identity(
+    store: &iam_store::ComAmazonawsIamAwsidentitymanagementv20100508State,
+    identity_arn: &str,
+) -> IdentityPolicies {
+    let held_under = if let Some(role_name) =
+        ::service_common::iam_role::assumed_role_session_role_name(identity_arn)
+    {
+        store
+            .roles
+            .get(&iam_store::name_key(role_name))
+            .map(|held| held.arn.clone())
+    } else if ::service_common::iam_role::user_name(identity_arn).is_some() {
+        Some(identity_arn.to_string())
+    } else {
+        None
+    };
+    let mut policies = IdentityPolicies::default();
+    match held_under {
+        Some(held_under) if policies.read_policies_of(store, &held_under) => policies,
+        _ => IdentityPolicies::unbounded(),
+    }
+}
+
+/// The policies in force on the IAM identity `identity_arn` names, read from the IAM
+/// store on `engine`: the one place this crate resolves a principal ARN to what it may
+/// do, so the API gate and the git transport cannot read one principal differently.
+pub fn policies_in_force_on<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    identity_arn: &str,
+) -> IdentityPolicies {
+    let Some(iam) = iam_store::service_state(engine) else {
+        // No IAM store on this engine: no principal of it could carry a policy, so
+        // nothing identity-based bounds this caller.
+        return IdentityPolicies::unbounded();
+    };
+    let store = iam.lock();
+    policies_of_identity(&store, identity_arn)
+}
+
+/// The principal a git request speaks for, with everything its decision is made
+/// from: a snapshot, so the IAM store is read once per request and the per-reference
+/// steps are decided without reaching a store again.
+#[derive(Debug, Clone, Default)]
+pub struct GitPrincipal {
+    /// The principal's ARN, as `sts:GetCallerIdentity` reports it for the credential
+    /// that was presented. Recorded on the audit line of a refusal.
+    pub arn: String,
+    /// What the policies in force on it decide.
+    policies: IdentityPolicies,
+}
+
 impl GitPrincipal {
     /// Whether the policies in force permit `action` on the repository `resource`
     /// for the authorization step about `reference` — `None` for a step that is
     /// about no particular reference.
-    ///
-    /// IAM's order: an explicit `Deny` in a document that CAN be read refuses the
-    /// step whatever else the principal carries; otherwise a grant is needed, which
-    /// a caller this gate does not bound has by definition; and a grant is capped by
-    /// the permissions boundary, since "a permissions boundary sets the maximum
-    /// permissions that an identity-based policy can grant".
+    pub fn permits(&self, action: &str, resource: &str, reference: Option<&str>) -> bool {
+        self.decide(action, resource, reference).is_ok()
+    }
+
+    /// The same decision with its reason: `Err` carries the clause naming which of
+    /// IAM's rules refused the step, which is what the refusal's sentence closes with.
     ///
     /// [`REFERENCES_KEY`] is declared as a key this request MODELS whether or not
     /// this step carries a value for it, which is what makes IAM's `IfExists` and
     /// `Null` readings of it decidable: absence means the step carries no reference,
     /// not that the key is unknown here.
-    pub fn permits(&self, action: &str, resource: &str, reference: Option<&str>) -> bool {
+    pub fn decide(
+        &self,
+        action: &str,
+        resource: &str,
+        reference: Option<&str>,
+    ) -> Result<(), String> {
         let context: Vec<(String, String)> = reference
             .map(|reference| vec![(REFERENCES_KEY.to_string(), reference.to_string())])
             .unwrap_or_default();
@@ -172,39 +317,7 @@ impl GitPrincipal {
         let request = iam::Request::new(action, resource, &[])
             .with_context(&context)
             .with_published_keys(&published);
-        let said = iam::identity_decision(&self.documents, &request);
-        if said == Decision::Denied {
-            return false;
-        }
-        if !(iam::is_allowed(said, Decision::NotStated) || self.unbounded) {
-            return false;
-        }
-        match &self.boundary {
-            None => true,
-            Some(boundary) => {
-                iam::identity_decision(::std::slice::from_ref(boundary), &request)
-                    == Decision::Allowed
-            }
-        }
-    }
-
-    /// Read what the IAM identity `identity_arn` names may do, through the IAM
-    /// service's OWN accessors: the documents in force on it, whether it carries an
-    /// attachment whose document this emulator cannot read, and the boundary that
-    /// caps it.
-    fn read_policies_of(
-        &mut self,
-        store: &iam_store::ComAmazonawsIamAwsidentitymanagementv20100508State,
-        identity_arn: &str,
-    ) {
-        if let Some(policies) = store.principal_policies(identity_arn) {
-            self.documents = policies.documents;
-            // An attachment the collection resolved no document for is an entry of
-            // AWS's own catalog this emulator does not carry: a grant it cannot
-            // read.
-            self.unbounded = self.unbounded || !policies.uncarried.is_empty();
-        }
-        self.boundary = store.permissions_boundary_document(identity_arn);
+        self.policies.decide(action, &request)
     }
 }
 
@@ -332,8 +445,7 @@ fn principal_of<Eng: Send + Sync + 'static>(
         // session the STS registry itself named speaks for anybody here.
         return session.map(|(arn, _)| GitPrincipal {
             arn,
-            unbounded: true,
-            ..GitPrincipal::default()
+            policies: IdentityPolicies::unbounded(),
         });
     };
     let store = iam.lock();
@@ -344,24 +456,9 @@ fn principal_of<Eng: Send + Sync + 'static>(
         },
         None => long_term_principal(&store, presented, now)?,
     };
-    // Which IAM identity the principal's policies are held under is read through the
-    // tree's shared readings of a principal ARN.
-    if let Some(role_name) = ::service_common::iam_role::assumed_role_session_role_name(&principal.arn)
-    {
-        // An assumed-role session's permissions are the ROLE's, and the role is
-        // addressed by the ARN the account holds it under — which carries its PATH,
-        // where the session ARN does not.
-        if let Some(role_arn) = store
-            .roles
-            .get(&iam_store::name_key(role_name))
-            .map(|held| held.arn.clone())
-        {
-            principal.read_policies_of(&store, &role_arn);
-        }
-    } else if ::service_common::iam_role::user_name(&principal.arn).is_some() {
-        let user_arn = principal.arn.clone();
-        principal.read_policies_of(&store, &user_arn);
-    }
+    // What the principal may do is read in the ONE place this crate reads it, so a git
+    // request and a signed call by the same principal are decided from one reading.
+    principal.policies = policies_of_identity(&store, &principal.arn);
     Some(principal)
 }
 
@@ -397,11 +494,11 @@ fn long_term_principal(
         });
     }
     if published_by_this_emulator(&presented.id) {
-        // The account's own published credential: no identity-based policy is in force
-        // on it, which is the position AWS account root credentials are in.
+        // The account's own published credential: the account holds that user, and what
+        // it may do is read with every other principal's — nothing identity-based
+        // restricts it, which is the position AWS account root credentials are in.
         return Some(GitPrincipal {
             arn: ::service_common::caller_principal::ambient_user_arn(),
-            unbounded: true,
             ..GitPrincipal::default()
         });
     }

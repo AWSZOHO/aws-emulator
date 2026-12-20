@@ -756,7 +756,8 @@ struct Refusal {
 #[derive(Debug, Clone, Copy)]
 enum Prepare {
     Nothing,
-    /// Delete the source branch, so its reference holds no tip to merge.
+    /// Delete the source branch, which CLOSES the pull request reading from it: the
+    /// reference holds no tip to merge, and the pull request is no longer open.
     DeleteSourceBranch,
     /// Delete the destination branch, so the merge has no reference to be applied
     /// to.
@@ -827,12 +828,12 @@ async fn a_squash_merge_that_names_no_mergeable_pull_request_is_refused_and_writ
             code: "TipOfSourceReferenceIsDifferentException",
         },
         Refusal {
-            case: "a source reference the repository no longer holds",
+            case: "a source branch the repository no longer holds, which closed the pull request",
             repository: None,
             pull_request_id: None,
             source_commit_id: SourceCommitId::Absent,
             prepare: Prepare::DeleteSourceBranch,
-            code: "TipOfSourceReferenceIsDifferentException",
+            code: "PullRequestAlreadyClosedException",
         },
         Refusal {
             case: "a destination reference the repository no longer holds",
@@ -953,13 +954,21 @@ async fn a_squash_merge_that_names_no_mergeable_pull_request_is_refused_and_writ
             refusal.code
         );
 
-        // Nothing was written: the pull request is still open and unmerged, and a
-        // destination branch that still exists is where it was.
+        // Nothing was written: the pull request stands as it did — unmerged, and open
+        // unless the row's own setup closed it — and a destination branch that still
+        // exists is where it was.
         let stored = stored_pull_request(&router, &created_id).await;
+        let expected_status = if matches!(refusal.prepare, Prepare::DeleteSourceBranch) {
+            // Deleting the source branch closed the pull request before the merge was
+            // ever asked for.
+            STATUS_CLOSED
+        } else {
+            STATUS_OPEN
+        };
         assert_eq!(
             stored.get("pullRequestStatus").and_then(Value::as_str),
-            Some(STATUS_OPEN),
-            "case {case:?}: a refused merge leaves the pull request OPEN, got {stored}"
+            Some(expected_status),
+            "case {case:?}: a refused merge leaves the pull request as it stood, got {stored}"
         );
         if !matches!(refusal.prepare, Prepare::DeleteDestinationBranch) {
             let tip = branch_tip(&router, repository, DESTINATION).await;

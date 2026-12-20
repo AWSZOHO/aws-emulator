@@ -52,6 +52,7 @@ pub mod conflict_resolution;
 pub mod git_authorization;
 pub mod git_http;
 pub mod git_pack;
+pub mod identity_authorization;
 
 /// The first label of the public CodeCommit git host
 /// (`git-codecommit.<region>.amazonaws.com`), which is what the framework
@@ -120,6 +121,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// [`absent_required_member`]. Held for the same reason, and carries no state
     /// either.
     absent_required_member: absent_required_member::AbsentRequiredMember<Eng>,
+    /// The IAM decision taken in FRONT of every operation this service serves
+    /// ([`identity_authorization`]): the same seam hands it back for every request the
+    /// generated routing table names an operation for, and it serves a permitted
+    /// request through that very table. Held on the service because that seam hands
+    /// the router a BORROW; it carries the shared engine, which is where the caller's
+    /// policies are read from.
+    identity_authorization: identity_authorization::IamAuthorized<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -129,10 +137,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
-            engine,
             unhonourable_conflict_resolution:
                 conflict_resolution::UnhonourableConflictResolution::new(),
             absent_required_member: absent_required_member::AbsentRequiredMember::new(),
+            identity_authorization: identity_authorization::IamAuthorized::new(Arc::clone(&engine)),
+            engine,
         }
     }
 }
@@ -883,6 +892,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // `None` for every other request.
             if absent_required_member::refusal_response_for::<Eng>(key, protocol, req).is_some() {
                 return Some(&self.absent_required_member);
+            }
+            // Every other request the routing table names an operation for is served
+            // THROUGH the IAM decision: the caller's identity policy decides the
+            // action it asked for before the operation runs, and a permitted request
+            // is served by the very operation that table names
+            // ([`identity_authorization`], which states why the gate sits here). The
+            // two refusals above are answered ahead of it because they are what the
+            // request is refused for whoever sent it.
+            if self.entry.routing_table().get(key).is_some() {
+                return Some(&self.identity_authorization);
             }
         }
         // Everything else resolves through the generated routing table.

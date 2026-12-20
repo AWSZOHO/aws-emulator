@@ -93,8 +93,7 @@
 use std::time::SystemTime;
 
 use super::git_authorization::{
-    GitPrincipal, GIT_PULL_ACTION, GIT_PUSH_ACTION, NO_PERMISSION_TO_PULL, NO_PERMISSION_TO_PUSH,
-    NO_PERMISSION_TO_PUSH_REFERENCE,
+    GitPrincipal, GIT_PULL_ACTION, GIT_PUSH_ACTION, NO_PERMISSION_TO_PUSH_REFERENCE,
 };
 use super::git_pack;
 use crate::state::git_object::{self, Kind, Object};
@@ -121,6 +120,16 @@ const MAX_REF_COMMANDS_PER_REQUEST: usize = 256;
 /// A flush packet: the end of a pkt-line stream or section.
 const FLUSH: &[u8] = b"0000";
 
+/// The capability a client negotiates to have the answer to its push MULTIPLEXED: the
+/// status report on one band and the server's own relayed lines on another, which is
+/// what lets a git client print the server's reason for a rejected reference.
+const SIDE_BAND_64K: &str = "side-band-64k";
+
+/// The band the status report travels on, and the band the server's relayed lines do —
+/// the one a git client prints prefixed with `remote: `.
+const DATA_BAND: u8 = 1;
+const PROGRESS_BAND: u8 = 2;
+
 /// The challenge a request that presented NO credential is answered with, which is
 /// what makes a git client ask its credential helper for one and send the request
 /// again: the scheme CodeCommit's git transport authenticates under (a git client
@@ -142,6 +151,30 @@ const NOT_AUTHORIZED_MESSAGE: &str = "SPNEGO token required";
 /// request did present something, and a client branches on that.
 const UNRECOGNIZED_CLIENT_CODE: &str = "UnrecognizedClientException";
 const UNRECOGNIZED_CLIENT_MESSAGE: &str = "The security token included in the request is invalid.";
+
+/// The error a request this transport AUTHENTICATED but whose caller's policies do not
+/// permit is refused with: the AWS-common authorization code, carrying IAM's own
+/// sentence about the principal, the action and the repository
+/// ([`::service_common::iam_authorization::not_authorized_by_identity_policy`], the same
+/// sentence a signed call of this service is refused with — see
+/// [`super::identity_authorization`]). A CodeCommit client parses this document to
+/// report which action on which resource was refused, where git itself prints only the
+/// status.
+const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
+
+/// The per-ref reason a push that would delete the repository's current default branch
+/// reports, and the line the server RELAYS for it.
+///
+/// CodeCommit keeps a repository's default branch: it cannot be deleted while it is the
+/// default. The reason is git's own vocabulary for that class, as the rest of this
+/// module's `ng` reasons are; the relayed line is the sentence the server sends over the
+/// sideband, which a git client prints prefixed with `remote: `.
+const DELETE_CURRENT_BRANCH_REASON: &str = "deletion of the current branch prohibited";
+
+/// The per-ref reason a push naming a reference no repository may hold reports — git's
+/// own `check-ref-format` verdict ([`crate::state::is_valid_ref_name`]) — and the lead of
+/// the line the server relays for it.
+const FUNNY_REFNAME_REASON: &str = "funny refname";
 
 /// Which of the two git services a request addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -240,7 +273,7 @@ impl Response {
         }
     }
 
-    /// A plain-text refusal, the form a git client prints as the server's reason.
+    /// A plain-text answer, the form a git client prints as the server's reason.
     pub fn text(status: u16, message: &str) -> Self {
         Self {
             status,
@@ -250,10 +283,10 @@ impl Response {
         }
     }
 
-    /// An AWS error document: the XML form this transport refuses an AUTHENTICATION
-    /// step in, whose root element is the error code and whose `Message` is that
-    /// code's own sentence. It is what a CodeCommit client parses a git-transport
-    /// refusal with, where git itself only prints the status.
+    /// An AWS error document: the XML form this transport refuses a request in, whose
+    /// root element is the error code and whose `Message` is that code's own sentence. It
+    /// is what a CodeCommit client parses a git-transport refusal with, where git itself
+    /// only prints the status.
     fn xml_error(status: u16, code: &str, message: &str) -> Self {
         Self {
             status,
@@ -467,20 +500,21 @@ pub fn serve(
 /// `reference` is the fully qualified name of the ref the step is about, and `None`
 /// for a step that is about none. The status is a `403`: the request identified a
 /// principal, and that principal may not take this step — which is what a git client
-/// prints as the server having refused it.
+/// prints as the server having refused it. The BODY is the AWS error document a
+/// CodeCommit client parses that refusal with ([`ACCESS_DENIED_CODE`]), carrying IAM's
+/// own sentence: who was refused, which git action, on which repository, and which of
+/// IAM's rules refused it — every part taken from the request and the stored policies.
 fn refusal_of(
     principal: &GitPrincipal,
     service: GitService,
     resource: &str,
     reference: Option<&str>,
 ) -> Option<Response> {
-    let (action, refused) = match service {
-        GitService::Upload => (GIT_PULL_ACTION, NO_PERMISSION_TO_PULL),
-        GitService::Receive => (GIT_PUSH_ACTION, NO_PERMISSION_TO_PUSH),
+    let action = match service {
+        GitService::Upload => GIT_PULL_ACTION,
+        GitService::Receive => GIT_PUSH_ACTION,
     };
-    if principal.permits(action, resource, reference) {
-        return None;
-    }
+    let reason = principal.decide(action, resource, reference).err()?;
     // Audit record for the refusal: the acting principal, what it asked for and the
     // decision. The policy documents themselves are not logged.
     ::tracing::info!(
@@ -492,7 +526,16 @@ fn refusal_of(
         reference = reference.unwrap_or_default(),
         "the policies in force on the caller do not permit this git request"
     );
-    Some(Response::text(403, refused))
+    Some(Response::xml_error(
+        403,
+        ACCESS_DENIED_CODE,
+        &::service_common::iam_authorization::not_authorized_by_identity_policy(
+            &principal.arn,
+            action,
+            resource,
+            &reason,
+        ),
+    ))
 }
 
 /// The request body with its `Content-Encoding` undone.
@@ -546,10 +589,13 @@ fn advertise(repository: &Repository, service: GitService) -> Response {
     let mut capabilities: Vec<String> = match service {
         // `ofs-delta` is what lets a client send the compact delta form, which
         // `git_pack::read_pack` resolves; `delete-refs` lets it push a deletion;
-        // `report-status` is what makes a per-ref verdict readable by the client.
+        // `report-status` is what makes a per-ref verdict readable by the client;
+        // `side-band-64k` is what lets the server relay its REASON for a rejected
+        // reference beside that verdict ([`multiplexed`]).
         GitService::Receive => vec![
             "report-status".to_string(),
             "delete-refs".to_string(),
+            SIDE_BAND_64K.to_string(),
             "ofs-delta".to_string(),
         ],
         // A fetch needs no capability from this list to complete: the response is
@@ -759,6 +805,56 @@ struct Command {
     name: String,
 }
 
+/// Why one ref update was refused: the reason its `ng` line reports, and the line the
+/// server RELAYS to the client for it.
+///
+/// A git host reports a refused ref twice — once as that ref's verdict in the status
+/// report, and once as a line sent over the sideband, which a git client prints prefixed
+/// with `remote: ` and which is where a user and any CI log scraper read WHY the push was
+/// rejected. Only the classes CodeCommit relays a sentence for carry one; the rest are
+/// reported by their verdict alone.
+#[derive(Debug, Clone)]
+struct Rejection {
+    reason: String,
+    relayed: Option<String>,
+}
+
+impl Rejection {
+    /// A refusal reported by its verdict alone.
+    fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            relayed: None,
+        }
+    }
+
+    /// A refusal whose reason is also relayed to the client, as the one line
+    /// `relayed` states.
+    fn relayed(reason: impl Into<String>, relayed: String) -> Self {
+        Self {
+            reason: reason.into(),
+            relayed: Some(relayed),
+        }
+    }
+}
+
+/// Lets `?` lift a reason that carries no relayed line — every refusal the state checks
+/// and the budget raise — into a rejection.
+impl From<String> for Rejection {
+    fn from(reason: String) -> Self {
+        Self::new(reason)
+    }
+}
+
+/// The refusal of a reference name no repository may hold: git's own verdict for that
+/// class, and the line the server relays naming the reference it would not create.
+fn funny_ref(name: &str) -> Rejection {
+    Rejection::relayed(
+        FUNNY_REFNAME_REASON,
+        format!("error: refusing to create funny ref '{name}' remotely."),
+    )
+}
+
 /// Serve a push: read the ref commands and the packfile, store what the pack
 /// carries, apply the updates the caller is authorized for and the repository's
 /// state allows, and report a verdict per ref.
@@ -772,17 +868,20 @@ fn receive_pack(repository: &mut Repository, body: &[u8], principal: &GitPrincip
 
     let mut commands: Vec<Command> = Vec::new();
     let mut report_status = false;
+    let mut sideband = false;
     for line in &lines {
         let text = String::from_utf8_lossy(line);
         let (update, capabilities) = text
             .split_once('\0')
             .map_or((text.as_ref(), ""), |(update, caps)| (update, caps));
-        if capabilities
-            .trim_end_matches('\n')
-            .split(' ')
-            .any(|capability| capability == "report-status")
-        {
-            report_status = true;
+        for capability in capabilities.trim_end_matches('\n').split(' ') {
+            match capability {
+                "report-status" => report_status = true,
+                // The client asked for the answer MULTIPLEXED, which is what lets the
+                // server relay its reasons beside the status report.
+                SIDE_BAND_64K => sideband = true,
+                _ => {}
+            }
         }
         let mut fields = update.trim_end_matches('\n').splitn(3, ' ');
         let (Some(old), Some(new), Some(name)) = (fields.next(), fields.next(), fields.next())
@@ -842,7 +941,7 @@ fn receive_pack(repository: &mut Repository, body: &[u8], principal: &GitPrincip
     // already walked is not walked again, so repeating a tip costs nothing.
     let mut projection = crate::state::ProjectionBudget::for_one_request();
     let mut verified: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut report: Vec<(String, Result<(), String>)> = Vec::new();
+    let mut report: Vec<(String, Result<(), Rejection>)> = Vec::new();
     let mut accepted = 0usize;
     // ONE instant for the whole push: every ref this request moves moved at the
     // same time, so the events a multi-ref push records are stamped together
@@ -854,7 +953,7 @@ fn receive_pack(repository: &mut Repository, body: &[u8], principal: &GitPrincip
     for command in commands {
         let verdict = match &unpacked {
             // git's own wording: the detail is on the `unpack` line above.
-            Err(_) => Err("unpacker error".to_string()),
+            Err(_) => Err(Rejection::new("unpacker error")),
             // ONE authorization step per ref update, decided with that ref as the
             // value of `codecommit:References` and BEFORE the repository's state is
             // consulted: a refused ref is refused for authorization, so it never
@@ -870,10 +969,10 @@ fn receive_pack(repository: &mut Repository, body: &[u8], principal: &GitPrincip
                     reference = %command.name,
                     "the policies in force on the caller do not permit this ref update"
                 );
-                Err(NO_PERMISSION_TO_PUSH_REFERENCE.to_string())
+                Err(Rejection::new(NO_PERMISSION_TO_PUSH_REFERENCE))
             }
             Ok(()) => judge(repository, &command, &mut projection, &mut verified)
-                .and_then(|()| project(repository, &command, &mut projection)),
+                .and_then(|()| project(repository, &command, &mut projection).map_err(Rejection::new)),
         };
         if verdict.is_ok() {
             recorded.push(apply(repository, &command, pushed_at));
@@ -896,6 +995,9 @@ fn receive_pack(repository: &mut Repository, body: &[u8], principal: &GitPrincip
             recorded,
         };
     }
+    // The status report: the verdict of the unpack, then one per reference, then the
+    // flush that ends it. It is a pkt-line stream of its own, which a MULTIPLEXED answer
+    // carries whole inside band 1 (see [`multiplexed`]).
     let mut out: Vec<u8> = Vec::new();
     match &unpacked {
         Ok(()) => write_pkt(&mut out, b"unpack ok\n"),
@@ -904,13 +1006,53 @@ fn receive_pack(repository: &mut Repository, body: &[u8], principal: &GitPrincip
     for (name, verdict) in &report {
         match verdict {
             Ok(()) => write_pkt(&mut out, format!("ok {name}\n").as_bytes()),
-            Err(reason) => write_pkt(&mut out, format!("ng {name} {reason}\n").as_bytes()),
+            Err(rejected) => {
+                write_pkt(&mut out, format!("ng {name} {}\n", rejected.reason).as_bytes());
+            }
         }
     }
     out.extend_from_slice(FLUSH);
+    // What the server RELAYS: the reason of every refused reference that carries one,
+    // in the order the references were judged. A client that negotiated the sideband
+    // prints each of them prefixed with `remote: `; one that did not reads the status
+    // report alone, so there is nowhere to send them and the answer is the report.
+    let relayed: Vec<&str> = report
+        .iter()
+        .filter_map(|(_, verdict)| verdict.as_ref().err()?.relayed.as_deref())
+        .collect();
+    let body = if sideband {
+        multiplexed(&out, &relayed)
+    } else {
+        out
+    };
     Served {
-        response: Response::git(200, content_type, out),
+        response: Response::git(200, content_type, body),
         recorded,
+    }
+}
+
+/// One answer with the status report and the lines the server relays multiplexed into
+/// it, as the `side-band-64k` capability the client negotiated asks for: the report
+/// whole in band 1, each relayed line in band 2 — the band a git client prints prefixed
+/// with `remote: ` — and a flush packet closing the multiplexed stream.
+fn multiplexed(report: &[u8], relayed: &[&str]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    for line in relayed {
+        write_band(&mut out, PROGRESS_BAND, format!("{line}\n").as_bytes());
+    }
+    write_band(&mut out, DATA_BAND, report);
+    out.extend_from_slice(FLUSH);
+    out
+}
+
+/// Append `data` on `band`, split into as many packets as its length needs: a pkt-line
+/// carries [`MAX_PKT_PAYLOAD`] bytes at most, one of which is the band itself.
+fn write_band(out: &mut Vec<u8>, band: u8, data: &[u8]) {
+    for chunk in data.chunks(MAX_PKT_PAYLOAD - 1) {
+        let mut payload: Vec<u8> = Vec::with_capacity(chunk.len() + 1);
+        payload.push(band);
+        payload.extend_from_slice(chunk);
+        write_pkt(out, &payload);
     }
 }
 
@@ -959,7 +1101,8 @@ enum Namespace {
 }
 
 /// Judge one ref update against the repository's state. `Err` carries the reason
-/// the `ng` line reports, which is the vocabulary git itself uses.
+/// the `ng` line reports, which is the vocabulary git itself uses, and the line the
+/// server relays for the classes CodeCommit relays one for ([`Rejection`]).
 ///
 /// The checks run CHEAPEST FIRST: everything decided by a lookup — the object
 /// names, the ref's namespace, the client's view of where the ref stands, what
@@ -974,44 +1117,61 @@ fn judge(
     command: &Command,
     budget: &mut crate::state::ProjectionBudget,
     verified: &mut std::collections::BTreeSet<String>,
-) -> Result<(), String> {
+) -> Result<(), Rejection> {
     if !git_object::is_object_id(&command.old) || !git_object::is_object_id(&command.new) {
-        return Err("invalid object name".to_string());
+        return Err(Rejection::new("invalid object name"));
     }
-    let (namespace, short) =
-        ref_namespace(&command.name).ok_or_else(|| "funny refname".to_string())?;
+    // A name no reference may carry — including one that is ambiguous with an object
+    // id, which is what `crate::state::is_valid_ref_name` refuses beside git's own
+    // `check-ref-format` rule — creates nothing, and the server relays which reference
+    // it would not create.
+    let (namespace, short) = ref_namespace(&command.name).ok_or_else(|| funny_ref(&command.name))?;
     let current = current_ref(repository, &command.name);
     let declared_old = (!git_object::is_null_object_id(&command.old)).then(|| command.old.clone());
     if current != declared_old {
         // The client's view of this ref is stale — another push moved it, or it
         // already exists where the client expected to create it. The ref is left
         // where it is; git's own wording for this is "fetch first".
-        return Err("fetch first".to_string());
+        return Err(Rejection::new("fetch first"));
     }
 
     if git_object::is_null_object_id(&command.new) {
         if current.is_none() {
-            return Err("ref does not exist".to_string());
+            return Err(Rejection::new("ref does not exist"));
         }
         if namespace == Namespace::Branch && repository.default_branch.as_deref() == Some(short) {
             // CodeCommit keeps a repository's default branch: it cannot be
-            // deleted while it is the default.
-            return Err("the default branch cannot be deleted".to_string());
+            // deleted while it is the default. The relayed line names the FULLY
+            // QUALIFIED reference of the branch that is currently the default.
+            return Err(Rejection::relayed(
+                DELETE_CURRENT_BRANCH_REASON,
+                format!(
+                    "error: refusing to delete the current default branch '{HEADS_PREFIX}{short}'."
+                ),
+            ));
         }
         return Ok(());
     }
 
     let object = repository
         .object(&command.new)
-        .ok_or_else(|| format!("missing necessary object {}", command.new))?;
+        .ok_or_else(|| Rejection::new(format!("missing necessary object {}", command.new)))?;
     // What kind of object a ref may point at: one lookup, so it is decided before
     // the closure walk at the end of this function.
     match (namespace, object.kind) {
         (Namespace::Branch, Kind::Commit) | (Namespace::Tag, Kind::Commit | Kind::Tag) => {}
         (Namespace::Branch, other) => {
-            return Err(format!("a branch cannot point at a {}", other.name()))
+            return Err(Rejection::new(format!(
+                "a branch cannot point at a {}",
+                other.name()
+            )))
         }
-        (Namespace::Tag, other) => return Err(format!("a tag cannot point at a {}", other.name())),
+        (Namespace::Tag, other) => {
+            return Err(Rejection::new(format!(
+                "a tag cannot point at a {}",
+                other.name()
+            )))
+        }
     }
     // A ref is a root of reachability, so it is never pruned: this is what bounds
     // how many a repository accumulates over any number of pushes. The bounds are
@@ -1032,9 +1192,9 @@ fn judge(
             ),
         };
         if held >= bound {
-            return Err(format!(
+            return Err(Rejection::new(format!(
                 "this repository already holds the {bound} {kind} this emulator keeps"
-            ));
+            )));
         }
     }
     // The whole closure has to be here, not just the tip: a ref whose history or
@@ -1049,16 +1209,18 @@ fn judge(
         if let Some(missing) =
             repository.first_missing_object_within(std::slice::from_ref(&command.new), budget)?
         {
-            return Err(format!("missing necessary objects: {missing}"));
+            return Err(Rejection::new(format!(
+                "missing necessary objects: {missing}"
+            )));
         }
         verified.insert(command.new.clone());
     }
     if namespace == Namespace::Tag {
         // A tag has to name a commit in the end, through at most the bounded
         // chain of tag objects `peel` follows.
-        repository
-            .peel(&command.new)
-            .ok_or_else(|| "the tag does not peel to a commit this repository holds".to_string())?;
+        repository.peel(&command.new).ok_or_else(|| {
+            Rejection::new("the tag does not peel to a commit this repository holds")
+        })?;
     }
     Ok(())
 }

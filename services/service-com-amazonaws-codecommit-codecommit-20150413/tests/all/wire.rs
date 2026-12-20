@@ -69,9 +69,10 @@ pub(crate) fn hold_long_term_key(engine: &engine::InMemoryEngine, access_key_id:
 }
 
 /// The ONE place these suites record "the account holds `access_key_id` for the IAM user
-/// `user_name`": the user record `iam:CreateUser` writes and the access-key record
-/// `iam:CreateAccessKey` writes, in the one shared engine the resolution reads them from.
-/// Answers that user's ARN.
+/// `user_name`": the user record `iam:CreateUser` writes, the access-key record
+/// `iam:CreateAccessKey` writes, and the inline policy `iam:PutUserPolicy` writes to let
+/// that user CALL this service ([`SERVICE_ACCESS_POLICY`]) — in the one shared engine the
+/// resolution reads them from. Answers that user's ARN.
 pub(crate) fn hold_long_term_key_for(
     engine: &engine::InMemoryEngine,
     user_name: &str,
@@ -104,8 +105,38 @@ pub(crate) fn hold_long_term_key_for(
             create_date: ::aws_smithy_types::DateTime::from_secs(0),
         },
     );
+    let mut granted = std::collections::BTreeMap::new();
+    granted.insert(
+        iam::name_key(SERVICE_ACCESS_POLICY),
+        iam::InlinePolicy {
+            policy_name: SERVICE_ACCESS_POLICY.to_string(),
+            policy_document: serde_json::json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Allow",
+                    "Action": "codecommit:*",
+                    "Resource": "*",
+                }],
+            })
+            .to_string(),
+        },
+    );
+    account
+        .user_inline_policies
+        .insert(iam::name_key(user_name), granted);
     arn
 }
+
+/// The name of the inline policy that lets a suite's caller perform this service's
+/// actions.
+///
+/// Every CodeCommit API action is authorized against the caller's identity policy, so a
+/// principal of the account carrying no policy at all may call nothing — the position
+/// IAM's default deny puts it in. A suite whose subject is NOT authorization therefore
+/// holds its caller the way the documented setup does: an IAM user with a policy granting
+/// the service's actions. A suite whose subject IS authorization replaces that policy
+/// with the one its row states.
+const SERVICE_ACCESS_POLICY: &str = "harness-codecommit-access";
 
 /// The shared harness's emulator, with a long-term key held for each caller in
 /// `access_key_ids` — so each of them is a principal of the account with an identity

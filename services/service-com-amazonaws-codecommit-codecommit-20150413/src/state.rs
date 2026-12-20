@@ -23,6 +23,9 @@
 pub mod approval_rule_content;
 /// The EventBridge envelope a change to an approval rule template is published as.
 pub mod approval_rule_template_events;
+/// Which repository a request addresses when it names none of its own: the lookups that
+/// resolve a pull request id or a comment id to the repository holding it.
+mod addressed_repository;
 /// The two clone URLs a repository's metadata announces, and the address this emulator
 /// composes both of them on.
 pub mod clone_urls;
@@ -3578,38 +3581,6 @@ fn approval_pool_includes(member: &str, identity: &str) -> bool {
     true
 }
 
-/// Does an approval rule template's content apply to a pull request whose
-/// destination is this fully qualified reference?
-///
-/// A template document may carry `DestinationReferences` (the member
-/// [`is_approval_rule_template_content`] accepts): CodeCommit's approval rule
-/// template schema uses it to scope the template to pull requests merging into
-/// those branches, so a template that lists any applies only to a destination it
-/// lists, and one that lists none applies to every pull request in the
-/// repositories it is associated with. A listed entry matches either spelling of
-/// the reference, since the two name the same branch.
-pub fn template_applies_to_destination(content: &str, destination_reference: &str) -> bool {
-    let Ok(document) = ::serde_json::from_str::<::serde_json::Value>(content) else {
-        return false;
-    };
-    let Some(references) = document
-        .get("DestinationReferences")
-        .and_then(::serde_json::Value::as_array)
-    else {
-        return true;
-    };
-    if references.is_empty() {
-        return true;
-    }
-    let branch = destination_reference
-        .strip_prefix(HEADS_PREFIX)
-        .unwrap_or(destination_reference);
-    references.iter().filter_map(::serde_json::Value::as_str).any(|listed| {
-        listed == destination_reference
-            || listed.strip_prefix(HEADS_PREFIX).unwrap_or(listed) == branch
-    })
-}
-
 /// Why a `pullRequestId` cannot name a pull request. Both outcomes are
 /// `InvalidPullRequestIdException` — a carried value that addresses no pull request
 /// is not valid, whether it is empty or of the wrong form — and they differ only in
@@ -4289,13 +4260,19 @@ pub fn is_valid_branch_name(name: &str) -> bool {
 /// namespace (`refs/heads/<name>`, `refs/tags/<name>`)?
 ///
 /// [`is_valid_branch_name`]'s rule — git's own `check-ref-format` — plus
-/// [`MAX_REF_NAME`]. One implementation for both faces of the service: a name a
-/// git push can create is exactly a name `CreateBranch` accepts, so the two
-/// cannot disagree about which references a repository may hold. Smithy counts a
-/// string's length in Unicode code points, as the boundary validator does for the
-/// modelled member.
+/// [`MAX_REF_NAME`], plus the one name a git HOST refuses beyond that rule: a
+/// component that has the FORM of a git object name ([`is_object_id`]), which is
+/// indistinguishable from one, so a reference carrying it could not be told apart from
+/// the commit id of the same text. A git server refuses to create such a "funny ref"
+/// rather than holding a reference every later lookup is ambiguous for. One
+/// implementation for both faces of the service: a name a git push can create is
+/// exactly a name `CreateBranch` accepts, so the two cannot disagree about which
+/// references a repository may hold. Smithy counts a string's length in Unicode code
+/// points, as the boundary validator does for the modelled member.
 pub fn is_valid_ref_name(name: &str) -> bool {
-    name.chars().count() <= MAX_REF_NAME && is_valid_branch_name(name)
+    name.chars().count() <= MAX_REF_NAME
+        && is_valid_branch_name(name)
+        && !name.split('/').any(is_object_id)
 }
 
 /// Why a reference a pull request target names cannot address a branch.
