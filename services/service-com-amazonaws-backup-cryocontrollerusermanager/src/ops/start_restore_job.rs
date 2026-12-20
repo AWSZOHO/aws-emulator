@@ -18,7 +18,12 @@
 //!   value that is not an ARN at all is refused the same class
 //!   ([`crate::state::rejected_arn`]); nothing is stored either way;
 //!   not-yet-finished and already-gone are one condition, as they are for every
-//!   call that resolves a stored point;
+//!   call that resolves a stored point; WHICH of the two value conditions
+//!   applies is decided by the KIND of resource the ARN names, ahead of the
+//!   lookup: an ARN of a resource type AWS Backup does not protect is refused as
+//!   that type ([`crate::state::rejected_restore_resource_type_kind`]), since no
+//!   recovery point of such a type could ever be taken, while the not-found
+//!   condition is reserved for an ARN of a supported type;
 //! * the restore job is a RESOURCE, so a `RestoreJobId` naming none is reported
 //!   absent by the reads ([`crate::state::restore_job_not_found`]) — a client
 //!   can therefore tell a bad recovery-point reference from a bad restore-job
@@ -360,6 +365,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartRestoreJob<E
         region: &str,
         now: ::std::time::SystemTime,
     ) -> Result<Started, StartRestoreJobError> {
+        // WHAT THE RESTORE IS OF, settled before the recovery point it reads is
+        // resolved: a restore is started "for one of the following resources",
+        // so a `ResourceType` outside the catalog this service supports names no
+        // resource Backup could restore and is refused as that type — rather
+        // than reported as a recovery point the store happens not to hold
+        // (`crate::state::rejected_restore_resource_type`).
+        if let Some(refusal) =
+            crate::state::rejected_restore_resource_type(input.resource_type.as_deref())
+        {
+            return Err(
+                StartRestoreJobErrorModeled::InvalidParameterValueException(refusal).into(),
+            );
+        }
         // The recovery point is an INPUT to the restore, and a value that COULD name
         // one is resolved before the restore's own members are judged: a value that
         // resolves to no stored point is refused as that member's value, with no job
@@ -389,7 +407,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartRestoreJob<E
         }
         // And the point the restore reads has to be one there is something to
         // restore FROM: a value naming none, and a point whose backup is still
-        // running, are the same refusal of that member.
+        // running, are the same refusal of that member. WHICH refusal depends on
+        // the KIND of resource the ARN names, decided ahead of the lookup: an ARN
+        // of a resource type AWS Backup does not protect is refused as that type
+        // rather than reported as a point the store happens not to hold
+        // (`crate::state::rejected_restore_resource_type_kind`).
+        if let Some(refusal) =
+            crate::state::rejected_restore_resource_type_kind(&input.recovery_point_arn)
+        {
+            return Err(
+                StartRestoreJobErrorModeled::InvalidParameterValueException(refusal).into(),
+            );
+        }
         let Some(point) = store.restorable_recovery_point(&input.recovery_point_arn) else {
             return Err(StartRestoreJobErrorModeled::InvalidParameterValueException(
                 crate::state::recovery_point_not_found_value(),

@@ -61,6 +61,14 @@ const ROLE_IS_NULL_MESSAGE: &str = "IAM Role is null";
 const POINT_NOT_FOUND_CODE: &str = "ERROR_3806";
 const POINT_NOT_FOUND_MESSAGE: &str = "Cannot find recovery point";
 
+/// The `Code` and sentence of "the restore is of a resource type AWS Backup does not support",
+/// which is what an ARN naming the LIVE protected resource rather than a backup of it earns:
+/// the kind of resource the ARN names is settled ahead of the lookup, so the not-found
+/// condition above is reserved for an ARN that could name a recovery point at all
+/// (`crate::state`'s `rejected_restore_resource_type_kind`).
+const UNSUPPORTED_TYPE_CODE: &str = "ERROR_3807";
+const UNSUPPORTED_TYPE_MESSAGE: &str = "Invalid resource type. The resource type is not supported";
+
 /// The service principal a backup role admits for AWS Backup to assume it. SOURCE: AWS
 /// Backup's service principal, as the trust policy of its service role carries it.
 const SERVICE_PRINCIPAL: &str = "backup.amazonaws.com";
@@ -334,9 +342,10 @@ async fn a_restore_reports_the_member_it_was_refused_for() {
 
     // (case, the RecoveryPointArn, the IamRoleArn when the start names one, the expected
     // (Code, Message)) — the rows span the two classes and what separates them: a value this
-    // endpoint resolves against its stored points, and a value naming no recovery point of
-    // this endpoint at all (another Region's, another partition's, another service's
-    // resource).
+    // endpoint resolves against its stored points, a value naming no recovery point of this
+    // endpoint at all (another Region's, another partition's), and a value naming the LIVE
+    // protected resource rather than any backup of it, whose KIND is refused ahead of the
+    // lookup.
     struct Row<'a> {
         case: &'a str,
         recovery_point: &'a String,
@@ -384,7 +393,7 @@ async fn a_restore_reports_the_member_it_was_refused_for() {
             "a protected resource rather than a point, with a role",
             &table,
             Some(&role),
-            (POINT_NOT_FOUND_CODE, POINT_NOT_FOUND_MESSAGE),
+            (UNSUPPORTED_TYPE_CODE, UNSUPPORTED_TYPE_MESSAGE),
         ),
     ];
     for case in rows {

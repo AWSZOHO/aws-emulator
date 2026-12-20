@@ -203,6 +203,14 @@ impl<Eng> StartBackupJob<Eng> {
 /// `StartBackupJobInput$IamRoleArn` by.
 const IAM_ROLE_ARN_PATH: &str = "iamRoleArn";
 
+/// The same for `StartBackupJobInput$Index`, the one member of this input whose VALUE the
+/// model constrains to a set ([`crate::state::rejected_index_value`]).
+const INDEX_PATH: &str = "index";
+
+/// The wire error code the index refusal below carries (`__type` / `x-amzn-errortype`): the
+/// error shape's own Smithy name, which is what the framework names a modelled error by.
+const INVALID_PARAMETER_VALUE_EXCEPTION: &str = "InvalidParameterValueException";
+
 /// What `StartBackupJob` answers the violations that refuse a request before its handler
 /// runs, asked BEFORE the framework's boundary answers them (`crate::service::pre_handler`).
 ///
@@ -223,7 +231,12 @@ const IAM_ROLE_ARN_PATH: &str = "iamRoleArn";
 /// Every other refusal is left to the boundary: an absent `BackupVaultName` or `ResourceArn`
 /// is a parameter the request is missing, which this service words as
 /// `MissingParameterValueException` (`crate::service`), and a value outside a modelled
-/// constraint is that member's value.
+/// constraint is that member's value — except `Index`, whose value AWS Backup states its own
+/// numbered condition for ([`crate::state::rejected_index_value`]): the model lists the set
+/// that member admits, so the boundary refuses a value outside it before any handler runs and
+/// serializes the constraint report, which carries neither the `Code` a client branches on nor
+/// the `Message` this condition is worded in. It is answered here instead, in this service's
+/// own parameter-value shape.
 pub fn refused_at_the_boundary(
     violations: &[::aws_smithy_schema_server::constraints::Violation],
 ) -> Option<crate::service::pre_handler::Answer> {
@@ -233,6 +246,19 @@ pub fn refused_at_the_boundary(
                 == ::aws_smithy_schema_server::constraints::ViolationKind::MissingRequiredMember
     });
     if !names_no_role {
+        // A request that names a role is still judged on the one member of this input whose
+        // value the model constrains to a set.
+        if violations
+            .iter()
+            .any(|violation| violation.path == INDEX_PATH)
+        {
+            return Some(crate::service::pre_handler::Answer {
+                body: Box::new(crate::state::rejected_index_value()),
+                schema: &SCHEMA_INVALID_PARAMETER_VALUE_EXCEPTION,
+                code: INVALID_PARAMETER_VALUE_EXCEPTION,
+                status: crate::service::pre_handler::REFUSAL_STATUS,
+            });
+        }
         return None;
     }
     Some(crate::service::pre_handler::Answer {
@@ -509,6 +535,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
                     StartBackupJobErrorModeled::InvalidParameterValueException(refusal).into(),
                 );
             }
+        }
+        // And the two windows against EACH OTHER: both are measured from the
+        // instant the backup was scheduled, so a completion window that does not
+        // reach past the start window by the span the condition states leaves a
+        // job no time to run in and is refused before anything is minted
+        // (`crate::state::rejected_complete_window_minutes`).
+        if let Some(refusal) = crate::state::rejected_complete_window_minutes(
+            input.start_window_minutes,
+            input.complete_window_minutes,
+        ) {
+            return Err(StartBackupJobErrorModeled::InvalidParameterValueException(refusal).into());
         }
 
         // The lifecycle this job's recovery point would be kept under keeps the

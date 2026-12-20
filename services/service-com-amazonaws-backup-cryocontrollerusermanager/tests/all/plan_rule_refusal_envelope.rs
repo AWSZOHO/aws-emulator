@@ -71,8 +71,16 @@ const NOT_A_VAULT_ARN: &str = "arn:aws:s3:::not-a-backup-vault";
 
 /// The reason a backup window outside the span the model documents for it states
 /// (`crate::state`'s `rejected_window_minutes`, over `MIN_START_WINDOW_MINUTES`
-/// and `MAX_WINDOW_MINUTES`).
-const START_WINDOW_REASON: &str = "StartWindowMinutes must be between 60 and 52560000 minutes";
+/// and `MAX_WINDOW_MINUTES`). A window BELOW its floor is the condition AWS
+/// Backup numbers and words for that member (`rejected_window_below_minimum`),
+/// which names the member and the minimum it was judged against and carries that
+/// minimum in `Context`; a window past the documented ceiling keeps the span
+/// sentence.
+const START_WINDOW_BELOW_MINIMUM_REASON: &str = "StartWindowMinutes parameter is below minimum \
+                                                value. StartWindowMinutes minimum value is: 60 \
+                                                minutes";
+const WINDOW_BELOW_MINIMUM_CODE: &str = "ERROR_3006";
+const START_WINDOW_MINIMUM: &str = "60";
 const COMPLETION_WINDOW_REASON: &str =
     "CompletionWindowMinutes must be between 0 and 52560000 minutes";
 
@@ -221,9 +229,9 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a start window below the documented floor",
             rules: || json!([rule(json!({"StartWindowMinutes": 59}))]),
-            reason: START_WINDOW_REASON,
-            code: UNSET,
-            context: UNSET,
+            reason: START_WINDOW_BELOW_MINIMUM_REASON,
+            code: WINDOW_BELOW_MINIMUM_CODE,
+            context: START_WINDOW_MINIMUM,
             enveloped: true,
         },
         Row {

@@ -250,6 +250,11 @@ mod local_backup_vault;
 mod copy_job_start;
 pub use copy_job_start::*;
 
+/// The same for the conditions that refuse a BACKUP-JOB START over the windows
+/// and the index it asks for. Re-exported for the reason given on `events`.
+mod backup_job_start;
+pub use backup_job_start::*;
+
 /// Unit coverage for [`modelled_timestamp`]: the arithmetic it does, and the
 /// branches of it no request can reach.
 #[cfg(test)]
@@ -2547,6 +2552,12 @@ fn framework_controls_refusal(controls: &[FrameworkControl]) -> Option<String> {
 /// or in wording. `minimum` is the member's own documented floor
 /// ([`MIN_START_WINDOW_MINUTES`] for a start window); the ceiling is
 /// [`MAX_WINDOW_MINUTES`], which the model documents for both.
+///
+/// The two ends are not one condition: a window BELOW its floor is the condition
+/// AWS Backup numbers and words for that member
+/// ([`rejected_window_below_minimum`]), carrying the violated minimum in
+/// `Context`, while a window past the documented ceiling keeps the span sentence
+/// this service states for it — one reading for every window either way.
 pub fn rejected_window_minutes(
     member: &str,
     minutes: Option<i64>,
@@ -2555,6 +2566,9 @@ pub fn rejected_window_minutes(
     let value = minutes?;
     if (minimum..=MAX_WINDOW_MINUTES).contains(&value) {
         return None;
+    }
+    if value < minimum {
+        return Some(rejected_window_below_minimum(member, minimum));
     }
     Some(InvalidParameterValueException {
         message: Some(format!(
@@ -3145,6 +3159,18 @@ pub const SUPPORTED_RESOURCE_TYPES: &[&str] = &[
 /// that family apart from the native types inside
 /// [`SUPPORTED_RESOURCE_TYPES`].
 pub const BACKUP_EXTERNAL_RESOURCE_TYPE_PREFIX: &str = "BackupExternal-";
+
+/// Whether `resource_type` is one of the types this service supports
+/// ([`SUPPORTED_RESOURCE_TYPES`]).
+///
+/// The comparison is exact — a resource type is named by its spelling, so a
+/// differently-spelled one names no type Backup protects — and it is the ONE
+/// reading of that catalog every operation that answers for a resource type
+/// shares, as [`is_supported_framework_control`] is for the control catalog.
+#[must_use]
+pub fn is_supported_resource_type(resource_type: &str) -> bool {
+    SUPPORTED_RESOURCE_TYPES.contains(&resource_type)
+}
 
 /// A backup vault: the logical container `CreateBackupVault` inserts.
 #[derive(Debug, Clone)]

@@ -30,7 +30,10 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
-use super::{ComAmazonawsBackupCryocontrollerusermanagerState, MissingParameterValueException, RecoveryPoint};
+use super::{
+    ComAmazonawsBackupCryocontrollerusermanagerState, InvalidParameterValueException,
+    MissingParameterValueException, RecoveryPoint,
+};
 
 /// `RestoreJobStatus` of a restore job that has just been started (model enum
 /// `RestoreJobStatus`: `PENDING | RUNNING | COMPLETED | ABORTED | FAILED`).
@@ -136,6 +139,130 @@ pub fn rejected_null_restore_role(
         message: Some(MESSAGE_RESTORE_ROLE_IS_NULL.to_string()),
         ..Default::default()
     })
+}
+
+/// `Code` for "the restore is of a resource type AWS Backup does not support" — the
+/// parameter-value token on the members that state the type, numbered beside the one the
+/// not-found condition carries ([`super::ERROR_CODE_RESTORE_RECOVERY_POINT_NOT_FOUND`]).
+pub const ERROR_CODE_RESTORE_RESOURCE_TYPE_UNSUPPORTED: &str = "ERROR_3807";
+
+/// The sentence AWS states for that condition — FIXED text: it names neither the type it
+/// refused nor the member that carried it, as this service words its other value conditions
+/// ([`super::MESSAGE_BACKUP_VAULT_ARN_INVALID`]).
+pub const MESSAGE_RESTORE_RESOURCE_TYPE_UNSUPPORTED: &str =
+    "Invalid resource type. The resource type is not supported";
+
+/// The modelled refusal for that condition — see [`MESSAGE_RESTORE_RESOURCE_TYPE_UNSUPPORTED`],
+/// with its own token. `Context` is unset: AWS states nothing there for it.
+///
+/// ONE refusal for the condition however the type was stated — named by the request's own
+/// `ResourceType` ([`rejected_restore_resource_type`]) or read off the ARN of the recovery
+/// point the restore would read ([`rejected_restore_resource_type_kind`]) — because the
+/// condition is one: there is no resource of that type for Backup to restore.
+#[must_use]
+pub fn restore_resource_type_unsupported() -> InvalidParameterValueException {
+    InvalidParameterValueException {
+        code: Some(ERROR_CODE_RESTORE_RESOURCE_TYPE_UNSUPPORTED.to_string()),
+        message: Some(MESSAGE_RESTORE_RESOURCE_TYPE_UNSUPPORTED.to_string()),
+        ..Default::default()
+    }
+}
+
+/// The modelled refusal for a restore whose `ResourceType` is not one AWS Backup supports, or
+/// `None` when the request names one it does (including a request that names none).
+///
+/// "Starts a job to restore a recovery point for one of the following resources" (the model's
+/// own doc for the operation, which enumerates them), so the type the restore is OF has to be
+/// one of those: a type outside the catalog this service publishes
+/// ([`super::SUPPORTED_RESOURCE_TYPES`], which is what `GetSupportedResourceTypes` reports)
+/// names no resource Backup could restore, whatever the recovery point holds. It is settled
+/// BEFORE the recovery point is resolved, because the two conditions are remediated
+/// differently: an unsupported type is a permanent, request-shaped error, while a point that is
+/// simply not there is a state a caller can reach by taking the backup or waiting for it.
+///
+/// A request that names NO type is not this condition: the type is then the one the resolved
+/// recovery point was taken of, which the point itself carries.
+#[must_use]
+pub fn rejected_restore_resource_type(
+    resource_type: Option<&str>,
+) -> Option<InvalidParameterValueException> {
+    let named = resource_type?;
+    (!super::is_supported_resource_type(named)).then(restore_resource_type_unsupported)
+}
+
+/// The resource-type segments an ARN that names a BACKUP COPY of a resource carries, rather
+/// than the live resource itself.
+///
+/// AWS Backup addresses a recovery point either under its own namespace
+/// ([`super::recovery_point_arn`], whose resource type is the first entry) or, for the services
+/// that hold their own point-in-time copies, under that service's namespace by the ARN of the
+/// copy — an EBS snapshot (`snapshot`), an Amazon RDS or Aurora snapshot (`snapshot`,
+/// `cluster-snapshot`), a DynamoDB table backup (`backup`, inside the table's own path) or a
+/// machine image (`image`). An ARN that names the live resource instead — a table, a bucket, a
+/// file system, an instance — names no recovery point at all, whichever service owns it.
+const RECOVERY_POINT_COPY_SEGMENTS: [&str; 5] = [
+    "recovery-point",
+    "snapshot",
+    "cluster-snapshot",
+    "backup",
+    "image",
+];
+
+/// The modelled refusal for a `RecoveryPointArn` naming a kind of resource AWS Backup does not
+/// restore, or `None` when the ARN names one it does.
+///
+/// WHAT KIND of resource the ARN names is decided BEFORE the point is looked up, for the reason
+/// given on [`rejected_restore_resource_type`]: the not-found condition
+/// ([`super::recovery_point_not_found_value`]) is reserved for an ARN that could name a
+/// recovery point at all.
+///
+/// A recovery point is addressed one of two ways, and the ARN has to be one of them:
+///
+/// * under Backup's OWN namespace, as the points this service mints are
+///   ([`super::recovery_point_arn`]) — and then the ARN has to address a RECOVERY POINT rather
+///   than one of the control-plane resources that namespace also addresses (a vault, a plan, a
+///   legal hold), none of which a restore reads anything from. The resource type is read off an
+///   ARN this service MINTS rather than against a literal, as [`names_a_recovery_point`] reads
+///   the rest of that form, so the reading and the minting cannot drift apart; the partition
+///   and the Region are deliberately not part of this question, since an ARN of another
+///   partition still names the right KIND of resource and is a point this account does not
+///   hold;
+/// * under the namespace of the service that owns the protected resource, and then BOTH that
+///   service's Backup resource type has to be one this service supports — read through this
+///   service's one derivation of it ([`super::resource_type_of`]) and measured against the same
+///   catalog, so nothing here carries a list of its own — and the ARN has to name a backup COPY
+///   of a resource of that type rather than the live resource
+///   ([`RECOVERY_POINT_COPY_SEGMENTS`]).
+///
+/// A value that is not an ARN at all names no resource kind to judge, and is refused as the
+/// member's value before this is asked ([`super::rejected_arn`]).
+#[must_use]
+pub fn rejected_restore_resource_type_kind(
+    recovery_point_arn: &str,
+) -> Option<InvalidParameterValueException> {
+    let names_a_restorable_kind = match ::service_common::arn::parse(recovery_point_arn) {
+        None => true,
+        Some(named) if named.vendor == super::ARN_NAMESPACE => {
+            named.resource_type() == recovery_point_resource_type()
+        }
+        Some(named) => {
+            super::resource_type_of(recovery_point_arn)
+                .is_some_and(|resource_type| super::is_supported_resource_type(&resource_type))
+                && named
+                    .resource
+                    .split(['/', ':'])
+                    .any(|segment| RECOVERY_POINT_COPY_SEGMENTS.contains(&segment))
+        }
+    };
+    (!names_a_restorable_kind).then(restore_resource_type_unsupported)
+}
+
+/// The resource type the ARN of a recovery point carries, read off an ARN this service mints
+/// ([`super::recovery_point_arn`]) rather than spelled again here.
+fn recovery_point_resource_type() -> String {
+    let minted = super::recovery_point_arn(super::DEFAULT_REGION, "id");
+    ::service_common::arn::parse(&minted)
+        .map_or_else(String::new, |named| named.resource_type().to_string())
 }
 
 /// `PercentDone` of a restore job the clock has ended.
