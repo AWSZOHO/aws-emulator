@@ -33,12 +33,12 @@ use serde_json::{json, Value};
 // constants rather than being restated here, so the boundary rows cannot drift from the
 // bounds the handlers enforce.
 use service_com_amazonaws_mediapackage_mediapackage::state::{
-    CHANNEL_KIND, MAX_TAGS, MAX_TAG_KEY_CHARS, MAX_TAG_VALUE_CHARS, ORIGIN_ENDPOINT_KIND,
-    RESERVED_TAG_KEY_PREFIX,
+    MAX_TAGS, MAX_TAG_KEY_CHARS, MAX_TAG_VALUE_CHARS, RESERVED_TAG_KEY_PREFIX,
+    TAGGED_RESOURCE_NOT_FOUND,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::channel_lifecycle::{call, create_channel, emulator, error_code};
+use crate::channel_lifecycle::{arn_of, call, create_channel, emulator, error_code};
 use crate::resource_tags::{
     create_with_tags, described_tags, list_tags, one_tag, tags_path, untag_query, Kind,
     PARENT_CHANNEL,
@@ -192,9 +192,9 @@ fn assert_member_refusal(case: &str, status: u16, body: &Value, member: &str, na
     }
 }
 
-/// Assert `(status, body)` is this service's 404 for a resource it does not hold, keyed by
-/// the resource type and naming the id the ARN spelled.
-fn assert_not_found(case: &str, status: u16, body: &Value, kind: &str, id: &str) {
+/// Assert `(status, body)` is the tagging surface's 404 for a `ResourceArn` that names no
+/// resource of this account and Region: the fixed sentence, against no key.
+fn assert_not_found(case: &str, status: u16, body: &Value) {
     assert_eq!(
         status, 404,
         "case {case:?}: expected 404, got {status} {body:?}"
@@ -205,9 +205,14 @@ fn assert_not_found(case: &str, status: u16, body: &Value, kind: &str, id: &str)
         "case {case:?}: expected NotFoundException, got {body:?}"
     );
     assert_eq!(
-        body.pointer(&format!("/errors/{kind}")),
-        Some(&json!([format!("with id={id} not found")])),
-        "case {case:?}: expected errors.{kind} to report the absent id {id:?}, got {body:?}"
+        body.get("message").and_then(Value::as_str),
+        Some(TAGGED_RESOURCE_NOT_FOUND),
+        "case {case:?}: expected the not-found sentence, got {body:?}"
+    );
+    assert_eq!(
+        body.get("errors"),
+        None,
+        "case {case:?}: the not-found sentence is about no key, got {body:?}"
     );
 }
 
@@ -230,7 +235,7 @@ async fn assert_tags_unchanged(
     id: &str,
     expected: &Value,
 ) {
-    let arn = kind.arn(id);
+    let arn = kind.stored_arn(router, id).await;
     let (status, listed) = list_tags(router, &arn).await;
     assert_eq!(
         status, 200,
@@ -253,15 +258,6 @@ fn absent_id(kind: &Kind) -> String {
     format!("absent-{}-never-created", kind.label().replace(' ', "-"))
 }
 
-/// How an error body keys a refusal about a resource of `kind` — the resource type, taken
-/// from the service's own constants rather than restated here.
-fn kind_key(kind: &Kind) -> &'static str {
-    match kind {
-        Kind::Channel => CHANNEL_KIND,
-        Kind::OriginEndpoint => ORIGIN_ENDPOINT_KIND,
-    }
-}
-
 #[tokio::test]
 async fn tag_resource_refuses_what_the_request_says_whether_or_not_the_resource_resolves() {
     let router = emulator();
@@ -269,14 +265,19 @@ async fn tag_resource_refuses_what_the_request_says_whether_or_not_the_resource_
 
     for kind in [Kind::Channel, Kind::OriginEndpoint] {
         let stored = format!("judged-first-{}", kind.label().replace(' ', "-"));
-        create_with_tags(&router, &kind, &stored, &baseline_tags()).await;
+        let created = create_with_tags(&router, &kind, &stored, &baseline_tags()).await;
+        let stored_resource_arn = arn_of(&created);
         let absent = absent_id(&kind);
+        let absent_arn = kind.unheld_arn(&absent);
 
         for row in refused_tag_cases() {
             // The SAME request against a resource this service holds and against one it
             // does not: the tag rules are decided from the request, so both answers are
             // the one 422 keyed by `tags`.
-            for (target, id) in [("the stored", &stored), ("an absent", &absent)] {
+            for (target, arn) in [
+                ("the stored", &stored_resource_arn),
+                ("an absent", &absent_arn),
+            ] {
                 let case = format!(
                     "tagging {target} {} with {}",
                     kind.label(),
@@ -284,7 +285,7 @@ async fn tag_resource_refuses_what_the_request_says_whether_or_not_the_resource_
                 );
                 let body = json!({ "tags": row.tags });
                 let (status, answered) =
-                    call(&router, "POST", &tags_path(&kind.arn(id)), Some(&body)).await;
+                    call(&router, "POST", &tags_path(arn), Some(&body)).await;
                 assert_member_refusal(&case, status, &answered, "tags", &row.must_name);
             }
 
@@ -301,20 +302,25 @@ async fn untag_resource_refuses_what_the_request_says_whether_or_not_the_resourc
 
     for kind in [Kind::Channel, Kind::OriginEndpoint] {
         let stored = format!("untag-judged-first-{}", kind.label().replace(' ', "-"));
-        create_with_tags(&router, &kind, &stored, &baseline_tags()).await;
+        let created = create_with_tags(&router, &kind, &stored, &baseline_tags()).await;
+        let stored_resource_arn = arn_of(&created);
         let absent = absent_id(&kind);
+        let absent_arn = kind.unheld_arn(&absent);
 
         for row in refused_tag_cases() {
             let Some(key) = row.untaggable_key.as_deref() else {
                 continue;
             };
-            for (target, id) in [("the stored", &stored), ("an absent", &absent)] {
+            for (target, arn) in [
+                ("the stored", &stored_resource_arn),
+                ("an absent", &absent_arn),
+            ] {
                 let case = format!(
                     "untagging {target} {} by {}",
                     kind.label(),
                     row.case
                 );
-                let uri = untag_query(&kind.arn(id), &[key]);
+                let uri = untag_query(arn, &[key]);
                 let (status, answered) = call(&router, "DELETE", &uri, None).await;
                 assert_member_refusal(&case, status, &answered, "tagKeys", &row.must_name);
             }
@@ -362,14 +368,14 @@ async fn every_tag_door_answers_one_refusal_for_the_same_tag_content() {
             (
                 "TagResource",
                 "POST",
-                tags_path(&Kind::Channel.arn(&absent_channel)),
+                tags_path(&Kind::Channel.unheld_arn(&absent_channel)),
                 Some(json!({ "tags": row.tags })),
                 "tags",
             ),
             (
                 "UntagResource",
                 "DELETE",
-                untag_query(&Kind::OriginEndpoint.arn(&absent_endpoint), &[&key]),
+                untag_query(&Kind::OriginEndpoint.unheld_arn(&absent_endpoint), &[&key]),
                 None,
                 "tagKeys",
             ),
@@ -390,10 +396,10 @@ async fn the_lookup_decides_only_what_the_request_cannot() {
 
     for kind in [Kind::Channel, Kind::OriginEndpoint] {
         let absent = absent_id(&kind);
-        let arn = kind.arn(&absent);
+        let arn = kind.unheld_arn(&absent);
 
         // A request whose tags are acceptable: the absent resource is what fails, so the
-        // answer is the 404 keyed by the resource type.
+        // answer is the tagging surface's not-found sentence.
         for (case, tags) in [
             ("one acceptable tag", one_tag("team", "video")),
             ("no tags at all", json!({})),
@@ -402,15 +408,15 @@ async fn the_lookup_decides_only_what_the_request_cannot() {
             let case = format!("tagging an absent {} with {case}", kind.label());
             let body = json!({ "tags": tags });
             let (status, answered) = call(&router, "POST", &tags_path(&arn), Some(&body)).await;
-            assert_not_found(&case, status, &answered, kind_key(&kind), &absent);
+            assert_not_found(&case, status, &answered);
         }
 
         // The ceiling is the one tag rule the request cannot decide alone: it is about the
         // set the resource is LEFT holding, so it is answered only once the resource
         // resolves — the very same one-tag request is a 404 against the ARN above.
         let full = format!("ceiling-{}", kind.label().replace(' ', "-"));
-        create_with_tags(&router, &kind, &full, &many_tags(MAX_TAGS)).await;
-        let full_arn = kind.arn(&full);
+        let created = create_with_tags(&router, &kind, &full, &many_tags(MAX_TAGS)).await;
+        let full_arn = arn_of(&created);
 
         let case = format!("tagging a full {} with one more distinct tag", kind.label());
         let body = json!({ "tags": one_tag("one-too-many", "v") });

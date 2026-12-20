@@ -206,9 +206,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
             &input.id,
         );
+        // The ARN this channel is identified by OUTSIDE its own REST routes: its resource
+        // segment is minted here, once, and persisted on the record, so it is a
+        // service-generated opaque id rather than the caller's `Id` and every later read of
+        // this channel answers exactly the ARN this create did. See
+        // `ComAmazonawsMediapackageMediapackageState::mint_resource_arn`.
+        let arn = state.mint_resource_arn(crate::state::CHANNEL_COLLECTION, &region);
         let record = crate::state::ChannelRecord {
             region: region.clone(),
-            arn: crate::state::channel_arn(&region, &input.id),
+            arn,
             description: input.description.clone(),
             created_at: crate::state::now_iso8601(),
             ingest_endpoints,

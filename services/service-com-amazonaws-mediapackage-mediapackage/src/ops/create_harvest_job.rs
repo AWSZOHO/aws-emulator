@@ -370,7 +370,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let record = crate::state::HarvestJobRecord {
             id: input.id.clone(),
             region: region.clone(),
-            arn: crate::state::harvest_job_arn(&region, &input.id),
+            // Minted once, from the service's own generator rather than from the caller's
+            // `Id`, and persisted, so every later read of this job answers the ARN this
+            // submission did (`…State::mint_resource_arn`).
+            arn: state.mint_resource_arn(crate::state::HARVEST_JOB_COLLECTION, &region),
             channel_id,
             origin_endpoint_id: input.origin_endpoint_id.clone(),
             s3_destination: input.s3_destination.clone(),

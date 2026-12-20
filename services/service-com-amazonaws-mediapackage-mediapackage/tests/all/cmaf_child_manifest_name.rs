@@ -299,7 +299,6 @@ async fn an_updated_cmaf_child_manifest_inherits_the_endpoint_manifest_name() {
         );
 
         let mut request = json!({
-            "id": id,
             "cmafPackage": { "hlsManifests": case.children }
         });
         if let Some(name) = case.endpoint_manifest_name {

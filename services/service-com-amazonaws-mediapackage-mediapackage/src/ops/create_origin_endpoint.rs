@@ -369,9 +369,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `crate::state::ingest_addressing`.
         let playback_origin =
             crate::state::announced_media_origin(ctx.parts(), ctx.endpoint().as_str(), &region);
+        // The ARN this endpoint is identified by outside its own REST routes: minted once,
+        // from the service's own generator rather than from the caller's `Id`, and
+        // persisted, so every later read answers the ARN this create did
+        // (`ComAmazonawsMediapackageMediapackageState::mint_resource_arn`).
+        let arn = state.mint_resource_arn(crate::state::ORIGIN_ENDPOINT_COLLECTION, &region);
         let mut record = crate::state::OriginEndpointRecord {
             region: region.clone(),
-            arn: crate::state::origin_endpoint_arn(&region, &input.id),
+            arn,
             channel_id: input.channel_id.clone(),
             description: input.description.clone(),
             url: crate::state::playback_url(

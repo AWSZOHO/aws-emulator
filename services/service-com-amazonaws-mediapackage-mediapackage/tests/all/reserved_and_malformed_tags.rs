@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 // here, so the rows below cannot drift from the rule the handlers enforce.
 use service_com_amazonaws_mediapackage_mediapackage::state::RESERVED_TAG_KEY_PREFIX;
 
-use crate::channel_lifecycle::{call, create_channel, emulator, error_code};
+use crate::channel_lifecycle::{arn_of, call, create_channel, emulator, error_code};
 use crate::resource_tags::{
     create_with_tags, described_tags, list_tags, one_tag, tags_path, untag_query, Kind,
     PARENT_CHANNEL,
@@ -234,8 +234,8 @@ async fn tag_resource_refuses_a_tag_the_caller_may_not_store_and_leaves_the_set_
 
     for kind in [Kind::Channel, Kind::OriginEndpoint] {
         let id = format!("refused-tag-{}", kind.label().replace(' ', "-"));
-        create_with_tags(&router, &kind, &id, &baseline_tags()).await;
-        let arn = kind.arn(&id);
+        let created = create_with_tags(&router, &kind, &id, &baseline_tags()).await;
+        let arn = arn_of(&created);
 
         for row in refused_tag_cases() {
             let case = format!("tagging a {} with {}", kind.label(), row.case);
@@ -293,8 +293,8 @@ async fn untag_resource_refuses_a_key_the_caller_may_not_name_and_removes_nothin
 
     for kind in [Kind::Channel, Kind::OriginEndpoint] {
         let id = format!("refused-untag-{}", kind.label().replace(' ', "-"));
-        create_with_tags(&router, &kind, &id, &baseline_tags()).await;
-        let arn = kind.arn(&id);
+        let created = create_with_tags(&router, &kind, &id, &baseline_tags()).await;
+        let arn = arn_of(&created);
 
         for row in refused_tag_cases().into_iter().filter(|row| row.key_at_fault) {
             let case = format!("untagging a {} by {}", kind.label(), row.case);
@@ -385,8 +385,8 @@ async fn a_tag_within_the_published_set_is_stored_by_a_create_and_by_tag_resourc
             // `TagResource`: the same tag added to an already-stored resource.
             let case = format!("{} tagged with {name}", kind.label());
             let id = format!("accepted-tag-{label}-{index}");
-            create_with_tags(&router, &kind, &id, &json!({})).await;
-            let arn = kind.arn(&id);
+            let stored = create_with_tags(&router, &kind, &id, &json!({})).await;
+            let arn = arn_of(&stored);
             let body = json!({ "tags": tags });
             let (status, answered) = call(&router, "POST", &tags_path(&arn), Some(&body)).await;
             assert_eq!(

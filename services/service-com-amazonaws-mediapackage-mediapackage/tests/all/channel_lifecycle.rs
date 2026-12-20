@@ -17,7 +17,7 @@
 
 use bytes::Bytes;
 use serde_json::{json, Value};
-use service_com_amazonaws_mediapackage_mediapackage::EmulatedService;
+use service_com_amazonaws_mediapackage_mediapackage::{state, EmulatedService};
 use smithy_server_runtime::MultiServiceRouter;
 use std::sync::Arc;
 
@@ -152,6 +152,96 @@ pub(crate) fn error_code(body: &Value) -> String {
         .to_string()
 }
 
+// ---------------------------------------------------------------------------
+// The ARN a resource is identified by
+//
+// Every MediaPackage resource ARN is
+// `arn:aws:mediapackage:<region>:<account>:<collection>/<resource-id>` whose resource id
+// the SERVICE generates — 32 lowercase-hex characters — rather than the caller-chosen `Id`
+// the REST routes address the resource by (`state::…::mint_resource_arn`). So a suite that
+// needs a resource's own ARN reads it back from the service ([`stored_arn`]) and asserts
+// its FORM ([`assert_generated_arn`]); only an ARN that must name no resource at all is
+// written out, and then with a resource id of that same generated form
+// ([`unheld_arn`]).
+// ---------------------------------------------------------------------------
+
+/// How many characters the generated resource id of an ARN is: the width
+/// `state::ARN_RESOURCE_ID_BYTES` renders as lowercase hex.
+pub(crate) const ARN_RESOURCE_ID_CHARS: usize =
+    2 * service_com_amazonaws_mediapackage_mediapackage::state::ARN_RESOURCE_ID_BYTES;
+
+/// Assert `arn` is the ARN MediaPackage answers for a resource of `collection` created in
+/// `region`: this account's ARN prefix for that collection, then a service-generated
+/// resource id of [`ARN_RESOURCE_ID_CHARS`] lowercase-hex characters — never the resource's
+/// own `Id`, whatever that is.
+pub(crate) fn assert_generated_arn(case: &str, collection: &str, region: &str, arn: Option<&str>) {
+    let prefix = format!("arn:aws:mediapackage:{region}:{ACCOUNT}:{collection}/");
+    let arn = arn.unwrap_or_default();
+    let resource_id = match arn.strip_prefix(&prefix) {
+        Some(resource_id) => resource_id,
+        None => panic!("case {case:?}: expected an ARN under {prefix:?}, got {arn:?}"),
+    };
+    assert_eq!(
+        resource_id.len(),
+        ARN_RESOURCE_ID_CHARS,
+        "case {case:?}: expected a {ARN_RESOURCE_ID_CHARS}-character generated resource id, \
+         got {arn:?}"
+    );
+    assert!(
+        resource_id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "case {case:?}: the generated resource id must be lowercase hex, got {arn:?}"
+    );
+}
+
+/// The ARN the service minted for the resource `record` renders — the `arn` member of any
+/// create or read response.
+pub(crate) fn arn_of(record: &Value) -> String {
+    record
+        .get("arn")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("the record must report an arn: {record:?}"))
+        .to_string()
+}
+
+/// The ARN the service minted for the resource `describe_path` reads, taken from that
+/// resource's own read — the only place a caller can learn it.
+pub(crate) async fn stored_arn(router: &MultiServiceRouter, describe_path: &str) -> String {
+    stored_arn_in(router, REGION, describe_path).await
+}
+
+/// [`stored_arn`] for a resource held by `region`; see [`dispatch_in`].
+pub(crate) async fn stored_arn_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    describe_path: &str,
+) -> String {
+    let (status, described) = call_in(router, region, "GET", describe_path, None).await;
+    assert_eq!(
+        status, 200,
+        "reading {describe_path:?} in {region} for its ARN expected 200, got {status} {described:?}"
+    );
+    arn_of(&described)
+}
+
+/// A well-formed MediaPackage ARN of `collection`, in `region`, naming a resource this
+/// service holds NOTHING for: the generated form of a resource id
+/// ([`ARN_RESOURCE_ID_CHARS`] lowercase-hex characters), derived from `label` so each
+/// caller gets its own and the same label always renders the same ARN.
+pub(crate) fn unheld_arn(collection: &str, region: &str, label: &str) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(label.as_bytes());
+    let resource_id: String = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()
+        .chars()
+        .take(ARN_RESOURCE_ID_CHARS)
+        .collect();
+    format!("arn:aws:mediapackage:{region}:{ACCOUNT}:{collection}/{resource_id}")
+}
+
 /// `true` when `text` is an ISO-8601 instant of the form `YYYY-MM-DDThh:mm:ssZ`
 /// (optionally with a fractional part), which is what `CreatedAt` reports.
 fn looks_iso8601(text: &str) -> bool {
@@ -256,10 +346,16 @@ async fn a_created_channel_is_read_back_from_state_unchanged() {
             "case {case:?}: expected id {id:?}, got {created:?}"
         );
         let expected_arn = format!("arn:aws:mediapackage:{REGION}:{ACCOUNT}:channels/{id}");
-        assert_eq!(
+        assert_ne!(
             created.get("arn").and_then(Value::as_str),
             Some(expected_arn.as_str()),
-            "case {case:?}: expected arn {expected_arn:?}, got {created:?}"
+            "case {case:?}: the ARN must not embed the caller's id, got {created:?}"
+        );
+        assert_generated_arn(
+            &case,
+            state::CHANNEL_COLLECTION,
+            REGION,
+            created.get("arn").and_then(Value::as_str),
         );
         let created_at = created
             .get("createdAt")
@@ -612,12 +708,11 @@ async fn a_created_origin_endpoint_stores_every_supplied_setting_and_a_derived_u
                 "case {case:?}: expected 200, got {status} {created:?}"
             );
 
-            let expected_arn =
-                format!("arn:aws:mediapackage:{REGION}:{ACCOUNT}:origin_endpoints/{id}");
-            assert_eq!(
+            assert_generated_arn(
+                &case,
+                state::ORIGIN_ENDPOINT_COLLECTION,
+                REGION,
                 created.get("arn").and_then(Value::as_str),
-                Some(expected_arn.as_str()),
-                "case {case:?}: expected arn {expected_arn:?}, got {created:?}"
             );
             assert_eq!(
                 created.get("channelId").and_then(Value::as_str),
@@ -1359,5 +1454,310 @@ async fn paging_a_listing_yields_every_matching_item_exactly_once() {
             "seed {seed}, page size {page_size}: paging channels must yield each exactly once \
              in key order, got {walked:?}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The ARN a resource is identified by
+//
+// The rule: a MediaPackage resource ARN is
+// `arn:aws:mediapackage:<region>:<account>:<collection>/<resource-id>` whose resource id
+// the SERVICE generates once, at create time, and persists — 32 lowercase-hex characters,
+// independent of the caller-chosen `Id` the REST routes address the resource by. Every
+// projection of the resource answers that one stored ARN, and every operation that takes a
+// `ResourceArn` resolves the resource through it.
+// ---------------------------------------------------------------------------
+
+/// One resource type and the create that stores one, so the rule is asserted on every
+/// resource this service mints an ARN for.
+struct Minted {
+    collection: &'static str,
+    /// The resource's own read path, given its `Id`.
+    describe_path: fn(&str) -> String,
+    /// The create request that stores the resource under `Id`: the collection URI and the
+    /// body. A harvest job hangs off the endpoint and the endpoint off the channel, which
+    /// [`arn_fixtures`] creates first.
+    create: fn(&str) -> (&'static str, Value),
+}
+
+/// The channel and endpoint the endpoint and harvest-job rows hang off.
+const ARN_FIXTURE_CHANNEL: &str = "arn-form-channel";
+const ARN_FIXTURE_ENDPOINT: &str = "arn-form-endpoint";
+
+fn minted_resources() -> Vec<Minted> {
+    vec![
+        Minted {
+            collection: state::CHANNEL_COLLECTION,
+            describe_path: |id| format!("/channels/{id}"),
+            create: |id| ("/channels", json!({ "id": id })),
+        },
+        Minted {
+            collection: state::ORIGIN_ENDPOINT_COLLECTION,
+            describe_path: |id| format!("/origin_endpoints/{id}"),
+            create: |id| {
+                (
+                    "/origin_endpoints",
+                    json!({
+                        "channelId": ARN_FIXTURE_CHANNEL,
+                        "id": id,
+                        "hlsPackage": {}
+                    }),
+                )
+            },
+        },
+        Minted {
+            collection: state::HARVEST_JOB_COLLECTION,
+            describe_path: |id| format!("/harvest_jobs/{id}"),
+            create: |id| {
+                (
+                    "/harvest_jobs",
+                    json!({
+                        "id": id,
+                        "originEndpointId": ARN_FIXTURE_ENDPOINT,
+                        "startTime": "2026-01-01T00:00:00Z",
+                        "endTime": "2026-01-01T01:00:00Z",
+                        "s3Destination": {
+                            "bucketName": "arn-form-bucket",
+                            "manifestKey": "index.m3u8",
+                            "roleArn": CROSS_ACCOUNT_HARVEST_ROLE
+                        }
+                    }),
+                )
+            },
+        },
+    ]
+}
+
+/// The ids each row is created under: one per class the rule generalises over — the
+/// shortest id there is, a digits-only id, a mixed-case one, one carrying each punctuation
+/// character of the identifier alphabet, and a long one — so an ARN that embedded the id
+/// would vary in length and content between them.
+fn arn_id_cases() -> Vec<String> {
+    vec![
+        "a".to_string(),
+        "7".to_string(),
+        "Mixed_Case-9".to_string(),
+        "_-_".to_string(),
+        format!("{}-tail", "x".repeat(60)),
+    ]
+}
+
+/// Create the channel and origin endpoint the endpoint and harvest-job rows reference.
+async fn arn_fixtures(router: &MultiServiceRouter, region: &str) {
+    let (status, created) = call_in(
+        router,
+        region,
+        "POST",
+        "/channels",
+        Some(&json!({ "id": ARN_FIXTURE_CHANNEL })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the fixture channel in {region} expected 200, got {status} {created:?}"
+    );
+    let (status, created) = call_in(
+        router,
+        region,
+        "POST",
+        "/origin_endpoints",
+        Some(&json!({
+            "channelId": ARN_FIXTURE_CHANNEL,
+            "id": ARN_FIXTURE_ENDPOINT,
+            "hlsPackage": {},
+            // A harvest exports what a startover window retains, so the job rows have a
+            // source to name.
+            "startoverWindowSeconds": 3_600
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the fixture endpoint in {region} expected 200, got {status} {created:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_resource_arn_carries_a_generated_resource_id_rather_than_the_callers_id() {
+    // Two Regions, so the same `Id` created in each is asserted to hold ARNs with nothing
+    // in common beyond the prefix.
+    for region in [REGION, "us-east-1"] {
+        let router = emulator();
+        arn_fixtures(&router, region).await;
+
+        for resource in minted_resources() {
+            let mut arns: Vec<String> = Vec::new();
+            let mut lengths: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+            for id in arn_id_cases() {
+                let case = format!("{} {id:?} in {region}", resource.collection);
+                let (path, body) = (resource.create)(&id);
+                let (status, created) = call_in(&router, region, "POST", path, Some(&body)).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the create expected 200, got {status} {created:?}"
+                );
+
+                // The form: this account's ARN prefix for the collection, then 32 lowercase
+                // hex characters the service generated.
+                let arn = arn_of(&created);
+                assert_generated_arn(&case, resource.collection, region, Some(arn.as_str()));
+                // And so NOT the caller's id: the ARN's resource segment is the generated
+                // id, which the id the create sent is not.
+                assert_ne!(
+                    crate::resource_tags::arn_resource_id(&arn),
+                    id,
+                    "case {case:?}: the ARN's resource id must not be the caller's id, got \
+                     {arn:?}"
+                );
+
+                // Every projection of the resource answers that one stored ARN: the create,
+                // each read, and the listing entry.
+                let describe_path = (resource.describe_path)(&id);
+                let (status, described) = call_in(&router, region, "GET", &describe_path, None).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the read expected 200, got {status} {described:?}"
+                );
+                assert_eq!(
+                    arn_of(&described),
+                    arn,
+                    "case {case:?}: the read must answer the ARN the create minted"
+                );
+                let (_, again) = call_in(&router, region, "GET", &describe_path, None).await;
+                assert_eq!(
+                    arn_of(&again),
+                    arn,
+                    "case {case:?}: a repeated read must answer the same ARN"
+                );
+
+                lengths.insert(arn.len());
+                arns.push(arn);
+            }
+
+            // The ARN's length is a property of the Region and the account alone: it does
+            // not track the id's length, which is what an id-derived ARN would do.
+            assert_eq!(
+                lengths.len(),
+                1,
+                "{} in {region}: every ARN must be the same length whatever the id, got {lengths:?}",
+                resource.collection
+            );
+            // One resource, one ARN: no two resources share one.
+            let distinct: std::collections::BTreeSet<&String> = arns.iter().collect();
+            assert_eq!(
+                distinct.len(),
+                arns.len(),
+                "{} in {region}: each resource must carry its own ARN, got {arns:?}",
+                resource.collection
+            );
+        }
+
+        // A listing renders the same stored ARNs as the reads.
+        let (status, listed) = call_in(&router, region, "GET", "/channels", None).await;
+        assert_eq!(
+            status, 200,
+            "ListChannels in {region} expected 200, got {status} {listed:?}"
+        );
+        for entry in listed
+            .get("channels")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+        {
+            let id = entry.get("id").and_then(Value::as_str).unwrap_or_default();
+            let described = stored_arn_in(&router, region, &format!("/channels/{id}")).await;
+            assert_eq!(
+                arn_of(&entry),
+                described,
+                "the listed channel {id:?} in {region} must carry the ARN its own read \
+                 answers, got {entry:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_tagging_operations_resolve_a_resource_through_its_generated_arn() {
+    let router = emulator();
+    arn_fixtures(&router, REGION).await;
+
+    for (index, id) in arn_id_cases().into_iter().enumerate() {
+        for collection in [
+            state::CHANNEL_COLLECTION,
+            state::ORIGIN_ENDPOINT_COLLECTION,
+        ] {
+            let case = format!("{collection} {id:?}");
+            let id = format!("tagged-{index}-{id}");
+            let (path, body) = if collection == state::CHANNEL_COLLECTION {
+                ("/channels", json!({ "id": id }))
+            } else {
+                (
+                    "/origin_endpoints",
+                    json!({
+                        "channelId": ARN_FIXTURE_CHANNEL,
+                        "id": id,
+                        "hlsPackage": {}
+                    }),
+                )
+            };
+            let (status, created) = call(&router, "POST", path, Some(&body)).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the create expected 200, got {status} {created:?}"
+            );
+            let arn = arn_of(&created);
+
+            // The ARN the service minted is the handle the tagging operations resolve.
+            let (status, tagged) = call(
+                &router,
+                "POST",
+                &crate::resource_tags::tags_path(&arn),
+                Some(&json!({ "tags": { "team": "video" } })),
+            )
+            .await;
+            assert_eq!(
+                status, 204,
+                "case {case:?}: TagResource on the stored ARN expected 204, got {status} \
+                 {tagged:?}"
+            );
+            let (status, listed) = call(
+                &router,
+                "GET",
+                &crate::resource_tags::tags_path(&arn),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: ListTagsForResource expected 200, got {status} {listed:?}"
+            );
+            assert_eq!(
+                listed.get("tags"),
+                Some(&json!({ "team": "video" })),
+                "case {case:?}: the tag written through the stored ARN must be reported, \
+                 got {listed:?}"
+            );
+
+            // And an ARN whose resource segment is the caller's `Id` is an ARN this service
+            // minted for nothing, so it resolves to nothing.
+            let id_shaped = format!("arn:aws:mediapackage:{REGION}:{ACCOUNT}:{collection}/{id}");
+            let (status, refused) = call(
+                &router,
+                "GET",
+                &crate::resource_tags::tags_path(&id_shaped),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: an ARN naming the caller's id must resolve to nothing, got \
+                 {status} {refused:?}"
+            );
+            assert_eq!(
+                error_code(&refused),
+                "NotFoundException",
+                "case {case:?}: expected NotFoundException, got {refused:?}"
+            );
+        }
     }
 }

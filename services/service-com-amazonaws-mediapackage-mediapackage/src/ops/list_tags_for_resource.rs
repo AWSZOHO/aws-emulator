@@ -172,7 +172,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not-found rather than this Region's resource of the same id.
         let state = state.lock();
         let Some(tags) = state.tags(&region, &input.resource_arn, &target) else {
-            return Err(crate::state::resource_not_found(target.kind(), target.id()).into());
+            return Err(crate::state::tagged_resource_not_found().into());
         };
 
         // The whole stored tag set, rendered the one way every MediaPackage read renders

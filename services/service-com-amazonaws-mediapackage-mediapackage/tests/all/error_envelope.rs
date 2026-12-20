@@ -39,7 +39,7 @@
 
 use bytes::Bytes;
 use serde_json::{json, Value};
-use service_com_amazonaws_mediapackage_mediapackage::EmulatedService;
+use service_com_amazonaws_mediapackage_mediapackage::{state, EmulatedService};
 use smithy_server_runtime::MultiServiceRouter;
 use std::sync::Arc;
 
@@ -320,6 +320,9 @@ async fn addressing_a_resource_the_service_does_not_hold_is_a_keyed_404() {
             reported: Reported::Reasons,
             reason: missing_channel.clone(),
         });
+        // The tagging operations address a resource by ARN, whose resource id the SERVICE
+        // generated: there is no caller-chosen id to report back, so that surface words its
+        // not-found as one fixed sentence against no key.
         rows.push(Refusal {
             case: "TagResource on a channel ARN",
             method: "POST",
@@ -328,8 +331,8 @@ async fn addressing_a_resource_the_service_does_not_hold_is_a_keyed_404() {
             status: 404,
             code: "NotFoundException",
             key: "channel",
-            reported: Reported::Reasons,
-            reason: missing_channel.clone(),
+            reported: Reported::Sentence,
+            reason: state::TAGGED_RESOURCE_NOT_FOUND.to_string(),
         });
 
         let missing_endpoint = format!("with id={id} not found");
@@ -371,8 +374,8 @@ async fn addressing_a_resource_the_service_does_not_hold_is_a_keyed_404() {
             status: 404,
             code: "NotFoundException",
             key: "originEndpoint",
-            reported: Reported::Reasons,
-            reason: missing_endpoint.clone(),
+            reported: Reported::Sentence,
+            reason: state::TAGGED_RESOURCE_NOT_FOUND.to_string(),
         });
     }
     for row in &rows {

@@ -24,21 +24,28 @@ use serde_json::{json, Value};
 // validator enforces: at most `MAX_TAGS` tags per resource, a key of at most
 // `MAX_TAG_KEY_CHARS` characters and a value of at most `MAX_TAG_VALUE_CHARS`.
 use service_com_amazonaws_mediapackage_mediapackage::state::{
-    MAX_TAGS, MAX_TAG_KEY_CHARS, MAX_TAG_VALUE_CHARS,
+    CHANNEL_COLLECTION, MAX_TAGS, MAX_TAG_KEY_CHARS, MAX_TAG_VALUE_CHARS,
+    ORIGIN_ENDPOINT_COLLECTION, TAGGED_RESOURCE_NOT_FOUND,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 // The crate's shared test client, defined once in `tests/all/channel_lifecycle.rs`.
-use crate::channel_lifecycle::{call, create_channel, emulator, error_code, ACCOUNT, REGION};
+use crate::channel_lifecycle::{
+    arn_of, call, create_channel, emulator, error_code, stored_arn, unheld_arn, ACCOUNT, REGION,
+};
 
-/// `arn:aws:mediapackage:<region>:<account>:channels/<id>`, as this service mints it.
-pub(crate) fn channel_arn(id: &str) -> String {
-    format!("arn:aws:mediapackage:{REGION}:{ACCOUNT}:channels/{id}")
+/// A well-formed `channels/<generated id>` ARN this service holds NOTHING for, named by
+/// `label` — the ARN of a channel the service never minted, which is what a lookup that
+/// must resolve to nothing is given. A resource it DOES hold is addressed by the ARN the
+/// service answered for it ([`arn_of`], [`stored_arn`]), because the ARN's resource id is
+/// service-generated and so cannot be written out here.
+pub(crate) fn unheld_channel_arn(label: &str) -> String {
+    unheld_arn(CHANNEL_COLLECTION, REGION, label)
 }
 
-/// `arn:aws:mediapackage:<region>:<account>:origin_endpoints/<id>`.
-pub(crate) fn origin_endpoint_arn(id: &str) -> String {
-    format!("arn:aws:mediapackage:{REGION}:{ACCOUNT}:origin_endpoints/{id}")
+/// [`unheld_channel_arn`] for an origin endpoint.
+pub(crate) fn unheld_origin_endpoint_arn(label: &str) -> String {
+    unheld_arn(ORIGIN_ENDPOINT_COLLECTION, REGION, label)
 }
 
 /// The URI the tagging operations bind. `ResourceArn` is a NON-greedy `@httpLabel`
@@ -89,6 +96,12 @@ pub(crate) fn untag_query(arn: &str, keys: &[&str]) -> String {
     format!("{}?{query}", tags_path(arn))
 }
 
+/// The resource id an ARN's last segment spells — the service-generated id a MediaPackage
+/// ARN carries, which is what a refusal about an unresolvable ARN names.
+pub(crate) fn arn_resource_id(arn: &str) -> &str {
+    arn.rsplit('/').next().unwrap_or_default()
+}
+
 /// A one-entry tag map. Built rather than written as a literal, because the suites below
 /// key it by a value computed from a table row or from one of the service's constants.
 pub(crate) fn one_tag(key: &str, value: &str) -> Value {
@@ -114,10 +127,28 @@ impl Kind {
         }
     }
 
-    pub(crate) fn arn(&self, id: &str) -> String {
+    pub(crate) fn unheld_arn(&self, label: &str) -> String {
         match self {
-            Self::Channel => channel_arn(id),
-            Self::OriginEndpoint => origin_endpoint_arn(id),
+            Self::Channel => unheld_channel_arn(label),
+            Self::OriginEndpoint => unheld_origin_endpoint_arn(label),
+        }
+    }
+
+    /// The ARN this service minted for the stored resource `id` of this kind, read back
+    /// through the resource's own `Describe*`.
+    ///
+    /// A resource's ARN carries a SERVICE-generated resource id rather than its `Id`, so
+    /// this — or the `arn` of the create response ([`arn_of`]) — is the only way a caller
+    /// learns the ARN the tagging operations resolve.
+    pub(crate) async fn stored_arn(&self, router: &MultiServiceRouter, id: &str) -> String {
+        stored_arn(router, &self.describe_path(id)).await
+    }
+
+    /// The collection this kind's ARN names it in.
+    pub(crate) fn collection(&self) -> &'static str {
+        match self {
+            Self::Channel => CHANNEL_COLLECTION,
+            Self::OriginEndpoint => ORIGIN_ENDPOINT_COLLECTION,
         }
     }
 
@@ -248,7 +279,9 @@ async fn list_tags_for_resource_reports_the_tag_set_the_create_stored() {
             let case = format!("{} created with {name}", kind.label());
             let id = format!("tagged-{}-{index}", kind.label().replace(' ', "-"));
             let created = create_with_tags(&router, &kind, &id, &tags).await;
-            let arn = kind.arn(&id);
+            // The ARN the create answered: the handle every tagging request addresses this
+            // resource by, which is the service's own and not derived from `id`.
+            let arn = arn_of(&created);
 
             // The RAW body, before any normalisation: `Tags` is always present as an
             // object, so a resource carrying no tags reports an EMPTY map rather than an
@@ -398,8 +431,8 @@ async fn list_tags_for_resource_reports_what_tag_and_untag_left_behind() {
         {
             let case = format!("{}: {name}", kind.label());
             let id = format!("seq-{}-{index}", kind.label().replace(' ', "-"));
-            create_with_tags(&router, &kind, &id, &created_tags).await;
-            let arn = kind.arn(&id);
+            let created = create_with_tags(&router, &kind, &id, &created_tags).await;
+            let arn = arn_of(&created);
 
             if !added.as_object().expect("an object of tags").is_empty() {
                 let (status, body) =
@@ -450,13 +483,13 @@ fn unresolvable_arn_cases() -> Vec<(&'static str, String, u16, &'static str)> {
     vec![
         (
             "a channel ARN naming no stored channel",
-            channel_arn("no-such-channel"),
+            unheld_channel_arn("no-such-channel"),
             404,
             "NotFoundException",
         ),
         (
             "an origin-endpoint ARN naming no stored endpoint",
-            origin_endpoint_arn("no-such-endpoint"),
+            unheld_origin_endpoint_arn("no-such-endpoint"),
             404,
             "NotFoundException",
         ),
@@ -491,10 +524,11 @@ fn unresolvable_arn_cases() -> Vec<(&'static str, String, u16, &'static str)> {
 async fn listing_the_tags_of_an_arn_this_service_cannot_resolve_is_refused() {
     let router = emulator();
     create_channel(&router, PARENT_CHANNEL).await;
+    let parent_arn = stored_arn(&router, &format!("/channels/{PARENT_CHANNEL}")).await;
     let (status, tagged) = call(
         &router,
         "POST",
-        &tags_path(&channel_arn(PARENT_CHANNEL)),
+        &tags_path(&parent_arn),
         Some(&json!({ "tags": { "team": "video" } })),
     )
     .await;
@@ -515,23 +549,39 @@ async fn listing_the_tags_of_an_arn_this_service_cannot_resolve_is_refused() {
             "case {case:?}: expected {expected_code}, got {error:?}"
         );
 
-        // A refusal carries this service's whole envelope: the sentence and the `errors`
-        // map keyed by the thing that was wrong.
+        // A refusal carries the whole wording the service answers its class with: a
+        // malformed `ResourceArn` is keyed by that member in the `errors` map, while an ARN
+        // that is well formed but names nothing is the tagging surface's own fixed sentence
+        // against no key (`state::TAGGED_RESOURCE_NOT_FOUND`).
+        let message = error.get("message").and_then(Value::as_str);
         assert!(
-            error.get("message").and_then(Value::as_str).is_some(),
+            message.is_some(),
             "case {case:?}: expected a message, got {error:?}"
         );
-        assert!(
-            error
-                .get("errors")
-                .and_then(Value::as_object)
-                .is_some_and(|errors| !errors.is_empty()),
-            "case {case:?}: expected a non-empty errors map, got {error:?}"
-        );
+        if expected_status == 404 {
+            assert_eq!(
+                message,
+                Some(TAGGED_RESOURCE_NOT_FOUND),
+                "case {case:?}: expected the not-found sentence, got {error:?}"
+            );
+            assert_eq!(
+                error.get("errors"),
+                None,
+                "case {case:?}: the not-found sentence is about no key, got {error:?}"
+            );
+        } else {
+            assert!(
+                error
+                    .get("errors")
+                    .and_then(Value::as_object)
+                    .is_some_and(|errors| !errors.is_empty()),
+                "case {case:?}: expected a non-empty errors map, got {error:?}"
+            );
+        }
 
         // And it writes nothing: the tag set of the resource this service DOES hold is
         // untouched by a refused read of another ARN.
-        let (status, listed) = list_tags(&router, &channel_arn(PARENT_CHANNEL)).await;
+        let (status, listed) = list_tags(&router, &parent_arn).await;
         assert_eq!(
             status, 200,
             "case {case:?}: the held resource expected 200, got {status} {listed:?}"
@@ -552,8 +602,8 @@ async fn a_deleted_resource_has_no_tag_set_to_report() {
     for (index, kind) in [Kind::Channel, Kind::OriginEndpoint].into_iter().enumerate() {
         let case = format!("a deleted {}", kind.label());
         let id = format!("deleted-{index}");
-        create_with_tags(&router, &kind, &id, &json!({ "team": "video" })).await;
-        let arn = kind.arn(&id);
+        let created = create_with_tags(&router, &kind, &id, &json!({ "team": "video" })).await;
+        let arn = arn_of(&created);
 
         let (status, listed) = list_tags(&router, &arn).await;
         assert_eq!(
@@ -578,5 +628,97 @@ async fn a_deleted_resource_has_no_tag_set_to_report() {
             "NotFoundException",
             "case {case:?}: expected NotFoundException, got {error:?}"
         );
+    }
+}
+
+/// One `ResourceArn` that resolves to no resource of this account and Region, for the rule
+/// below: a well-formed MediaPackage ARN the service minted for nothing.
+struct Unresolvable {
+    case: String,
+    arn: String,
+}
+
+/// Every way a well-formed `ResourceArn` can resolve to nothing, for both resource types:
+/// an ARN the service never minted, the ARN of a resource it minted and then DELETED, and a
+/// resource's own ARN with another account or another partition in it.
+async fn unresolvable_arns(router: &MultiServiceRouter) -> Vec<Unresolvable> {
+    let mut rows = Vec::new();
+    for (index, kind) in [Kind::Channel, Kind::OriginEndpoint].into_iter().enumerate() {
+        rows.push(Unresolvable {
+            case: format!("a {} ARN this service never minted", kind.label()),
+            arn: kind.unheld_arn(&format!("never-minted-{index}")),
+        });
+
+        let id = format!("sentence-deleted-{index}");
+        let created = create_with_tags(router, &kind, &id, &json!({ "team": "video" })).await;
+        let arn = arn_of(&created);
+        let (status, body) = call(router, "DELETE", &kind.describe_path(&id), None).await;
+        assert_eq!(
+            status, 202,
+            "deleting the {} fixture expected 202, got {status} {body:?}",
+            kind.label()
+        );
+        rows.push(Unresolvable {
+            case: format!("the ARN of a deleted {}", kind.label()),
+            arn: arn.clone(),
+        });
+
+        let id = format!("sentence-live-{index}");
+        let created = create_with_tags(router, &kind, &id, &json!({ "team": "video" })).await;
+        let live = arn_of(&created);
+        rows.push(Unresolvable {
+            case: format!("a live {}'s ARN with another account", kind.label()),
+            arn: live.replace(ACCOUNT, "210987654321"),
+        });
+        rows.push(Unresolvable {
+            case: format!("a live {}'s ARN in another partition", kind.label()),
+            arn: live.replacen("arn:aws:", "arn:aws-cn:", 1),
+        });
+    }
+    rows
+}
+
+#[tokio::test]
+async fn an_arn_that_resolves_to_nothing_is_the_tagging_surfaces_own_sentence() {
+    let router = emulator();
+    create_channel(&router, PARENT_CHANNEL).await;
+
+    for row in unresolvable_arns(&router).await {
+        // All three operations that take a `ResourceArn` answer one class of failure one
+        // way: the modelled `NotFoundException`, stating the fixed sentence against no key —
+        // the ARN carries a service-generated resource id, so there is no caller-chosen id
+        // to report back.
+        for (operation, method, uri) in [
+            ("ListTagsForResource", "GET", tags_path(&row.arn)),
+            ("TagResource", "POST", tags_path(&row.arn)),
+            (
+                "UntagResource",
+                "DELETE",
+                untag_query(&row.arn, &["team"]),
+            ),
+        ] {
+            let case = format!("{operation} on {}", row.case);
+            let body = (method == "POST").then(|| json!({ "tags": { "owner": "ops" } }));
+            let (status, answered) = call(&router, method, &uri, body.as_ref()).await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: expected 404, got {status} {answered:?}"
+            );
+            assert_eq!(
+                error_code(&answered),
+                "NotFoundException",
+                "case {case:?}: expected NotFoundException, got {answered:?}"
+            );
+            assert_eq!(
+                answered.get("message").and_then(Value::as_str),
+                Some(TAGGED_RESOURCE_NOT_FOUND),
+                "case {case:?}: expected the not-found sentence, got {answered:?}"
+            );
+            assert_eq!(
+                answered.get("errors"),
+                None,
+                "case {case:?}: the sentence is about no key, got {answered:?}"
+            );
+        }
     }
 }

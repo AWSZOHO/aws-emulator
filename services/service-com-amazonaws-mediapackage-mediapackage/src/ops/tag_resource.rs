@@ -204,9 +204,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not-found instead of tagging this Region's resource of the same id.
         let mut state = state.lock();
         let Some(tags) = state.tags_mut(&region, &input.resource_arn, &target) else {
-            return Err(
-                crate::state::resource_not_found(target.kind(), target.id()).into(),
-            );
+            return Err(crate::state::tagged_resource_not_found().into());
         };
 
         // The only half of the tag rules the request cannot decide on its own is the

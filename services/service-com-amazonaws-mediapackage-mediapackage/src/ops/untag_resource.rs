@@ -198,9 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not-found instead of untagging this Region's resource of the same id.
         let mut state = state.lock();
         let Some(tags) = state.tags_mut(&region, &input.resource_arn, &target) else {
-            return Err(
-                crate::state::resource_not_found(target.kind(), target.id()).into(),
-            );
+            return Err(crate::state::tagged_resource_not_found().into());
         };
 
         // The request's effect is that the named keys are gone, so a key the resource

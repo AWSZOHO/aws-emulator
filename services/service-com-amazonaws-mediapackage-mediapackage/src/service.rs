@@ -65,7 +65,11 @@
 //! 2. the framework's OWN constraint walk
 //!    (`aws_smithy_schema_server::constraints::validate`, the same call the centralized
 //!    sequence makes), so the declared rules enforced are exactly the model's and nothing
-//!    about a constraint is restated here.
+//!    about a constraint is restated here;
+//! 3. whether the request's JSON body carries a member the operation's input shape does
+//!    not declare, which MediaPackage refuses rather than discards (see
+//!    [`undeclared_body_member`]) — asked last, so a member the model DOES declare is
+//!    judged by the model's own rules first.
 //!
 //! Either way the answer is this service's own envelope — 422
 //! `UnprocessableEntityException` with `message` and the per-member `errors` map, built by
@@ -469,9 +473,12 @@ fn refuse_invalid_input<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Op
     // The service's own page-size bound first: it is narrower than the modelled range, so
     // the wider modelled one would otherwise answer for the values between them with a
     // bound this service does not apply.
-    let error = page_size_violation::<Op>(req).or_else(|| {
-        first_violation::<Op>(protocol, req).map(|violation| crate::state::member_violation(&violation))
-    })?;
+    let error = page_size_violation::<Op>(req)
+        .or_else(|| {
+            first_violation::<Op>(protocol, req)
+                .map(|violation| crate::state::member_violation(&violation))
+        })
+        .or_else(|| undeclared_body_member::<Op>(req))?;
     protocol
         .serialize_error(
             &error,
@@ -518,6 +525,56 @@ fn binds_page_size<Op: Operation>() -> bool {
         }
     }
     false
+}
+
+/// `Some(error)` when the request's JSON body carries a member `Op`'s INPUT SHAPE does not
+/// accept in the body — the first such member, in the order the body spells them.
+///
+/// MediaPackage does not discard a member it does not know: a body naming one is refused
+/// with the service's own 422 keyed by that member
+/// ([`crate::state::member_not_permitted`]), and nothing of the request is applied. A
+/// client that round-trips a `Describe*` response straight back into the matching update
+/// sends exactly such a body — an `OriginEndpoint`'s `channelId` is an OUTPUT member that
+/// no update declares, because the endpoint is bound for life to the channel it was created
+/// on — and it has to learn that the write did NOT happen.
+///
+/// Which members are accepted is read off the operation's own input schema
+/// ([`permitted_body_member`]), so the model decides this for every operation and no member
+/// list is written here.
+///
+/// Only the body's TOP-LEVEL members are judged, and only for a body that is a JSON object:
+/// a body that is not readable as one at all is a protocol failure the framework words, and
+/// a request with no body (every `GET` and `DELETE` route here) carries no member to judge.
+fn undeclared_body_member<Op: Operation>(
+    req: &RtRequest,
+) -> Option<crate::scaffolded::ServiceError> {
+    let document: serde_json::Value = serde_json::from_slice(req.body().bytes()?).ok()?;
+    let undeclared = document
+        .as_object()?
+        .keys()
+        .find(|member| !permitted_body_member::<Op>(member))?;
+    Some(crate::state::member_not_permitted(undeclared))
+}
+
+/// Whether `wire_name` names a member `Op` carries in the request BODY.
+///
+/// Two model-derived questions, each answered by the shared implementation of it: the
+/// member a JSON key names is resolved by the same wire-name lookup the JSON codec itself
+/// performs (`service_common::json_wire_values::member_by_wire_name`, which reads a
+/// member's `@jsonName` and falls back to its Smithy member name), and whether that member
+/// travels in the body at all is read off its HTTP binding traits
+/// (`service_common::front_door::binds_to_body`). So a member bound to the URI — the `{Id}`
+/// label every `/channels/{Id}` and `/origin_endpoints/{Id}` route carries, or a `List*`
+/// query parameter — is no more a body member than one the model does not declare.
+fn permitted_body_member<Op: Operation>(wire_name: &str) -> bool {
+    ::service_common::json_wire_values::member_by_wire_name(Op::INPUT_SCHEMA, wire_name)
+        .and_then(::aws_smithy_schema::Schema::member_name)
+        .is_some_and(|name| {
+            ::service_common::front_door::binds_to_body(
+                Op::INPUT_SCHEMA,
+                &::aws_smithy_schema_server::constraints::path::member(name),
+            )
+        })
 }
 
 /// The first constraint `Op`'s input violates, as the framework's own walk reports it.

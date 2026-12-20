@@ -26,21 +26,18 @@ use serde_json::{json, Value};
 // The crate's shared test client. `call_in` is the region-parameterised round trip, which
 // this suite needs because the Region a request is served in is half of the rule.
 use crate::channel_lifecycle::{
-    call_in, create_channel, emulator, error_code, ACCOUNT, OTHER_ACCOUNT, REGION,
+    arn_of, call_in, create_channel, emulator, error_code, ACCOUNT, OTHER_ACCOUNT, REGION,
 };
 // The tagging request forms (the percent-encoded ARN path segment, the `tagKeys` query)
 // and the per-resource-type fixtures live once, in the tagging suite.
 use crate::resource_tags::{
-    create_with_tags, described_tags, tags_path, untag_query, Kind, PARENT_CHANNEL,
+    arn_resource_id, create_with_tags, described_tags, tags_path, untag_query, Kind, PARENT_CHANNEL,
 };
 
-/// The ARN resource-type segment of each type this service tags, as `state::channel_arn`
-/// and `state::origin_endpoint_arn` mint it.
+/// The ARN collection segment of each type this service tags, as `state::resource_arn`
+/// mints it.
 fn resource_type_of(kind: &Kind) -> &'static str {
-    match kind {
-        Kind::Channel => "channels",
-        Kind::OriginEndpoint => "origin_endpoints",
-    }
+    kind.collection()
 }
 
 /// One resolution case: the ARN the tagging operations are addressed with, the Region the
@@ -56,7 +53,8 @@ struct Resolution {
     account: &'static str,
     /// The ARN's resource type, or `None` for the type of the resource under test.
     resource_type: Option<&'static str>,
-    /// Appended to the stored resource's id, so `""` is the resource's own id.
+    /// Appended to the stored resource's own generated ARN resource id, so `""` is that
+    /// resource id itself.
     id_suffix: &'static str,
     /// The Region the REQUEST is served in (its SigV4 credential scope).
     serving_region: &'static str,
@@ -116,13 +114,13 @@ fn resolution_cases() -> Vec<Resolution> {
             ..OWN
         },
         Resolution {
-            case: "an ARN naming an id this service does not hold",
+            case: "an ARN naming a resource id this service does not hold",
             id_suffix: "-no-such-resource",
             resolves: false,
             ..OWN
         },
         Resolution {
-            case: "an ARN whose id merely has the stored id as a prefix",
+            case: "an ARN whose resource id merely has the stored one as a prefix",
             id_suffix: "x",
             resolves: false,
             ..OWN
@@ -149,10 +147,11 @@ fn resolution_cases() -> Vec<Resolution> {
     ]
 }
 
-/// The ARN a row addresses, for the resource `id` of `kind`. `Some("other")` as the row's
-/// resource type means "the other type this service tags", which is how a row asks whether
-/// the type segment is part of the resolution.
-fn arn_under_test(kind: &Kind, row: &Resolution, id: &str) -> String {
+/// The ARN a row addresses, built from the fields of the resource's OWN ARN `stored_arn` —
+/// whose resource id the service generated, so it is read off that ARN rather than written
+/// out here. `Some("other")` as the row's resource type means "the other type this service
+/// tags", which is how a row asks whether the type segment is part of the resolution.
+fn arn_under_test(kind: &Kind, row: &Resolution, stored_arn: &str) -> String {
     let own_type = resource_type_of(kind);
     let resource_type = match row.resource_type {
         None => own_type,
@@ -162,8 +161,9 @@ fn arn_under_test(kind: &Kind, row: &Resolution, id: &str) -> String {
         },
         Some(explicit) => explicit,
     };
+    let resource_id = arn_resource_id(stored_arn);
     format!(
-        "arn:{}:mediapackage:{}:{}:{resource_type}/{id}{}",
+        "arn:{}:mediapackage:{}:{}:{resource_type}/{resource_id}{}",
         row.partition, row.arn_region, row.account, row.id_suffix
     )
 }
@@ -192,14 +192,15 @@ async fn an_arn_resolves_the_same_way_for_the_reporting_and_the_writing_path() {
         for (index, row) in resolution_cases().into_iter().enumerate() {
             let case = format!("{}: {}", kind.label(), row.case);
             let id = format!("probe-{}-{index}", kind.label().replace(' ', "-"));
-            create_with_tags(
+            let created = create_with_tags(
                 &router,
                 &kind,
                 &id,
                 &json!({ STORED_KEY: STORED_VALUE }),
             )
             .await;
-            let arn = arn_under_test(&kind, &row, &id);
+            let own_arn = arn_of(&created);
+            let arn = arn_under_test(&kind, &row, &own_arn);
 
             // The REPORTING path: the former read-only copy of the resolution.
             let (read_status, read_body) =
@@ -298,7 +299,7 @@ async fn an_arn_resolves_the_same_way_for_the_reporting_and_the_writing_path() {
                 &router,
                 REGION,
                 "GET",
-                &tags_path(&arn_under_test(&kind, &OWN, &id)),
+                &tags_path(&arn_under_test(&kind, &OWN, &own_arn)),
                 None,
             )
             .await;

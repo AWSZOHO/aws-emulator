@@ -364,8 +364,7 @@ async fn an_updated_endpoint_re_derives_its_cmaf_child_manifest_names() {
             case.name
         );
 
-        let mut request = case.update.clone();
-        request["id"] = json!(id);
+        let request = case.update.clone();
         let (status, updated) = call(
             &router,
             "PUT",
@@ -452,7 +451,7 @@ async fn an_endpoint_repackaged_away_from_cmaf_keeps_no_child_manifests() {
         &router,
         "PUT",
         &format!("/origin_endpoints/{id}"),
-        Some(&json!({ "id": id, "manifestName": "mid", "hlsPackage": {} })),
+        Some(&json!({ "manifestName": "mid", "hlsPackage": {} })),
     )
     .await;
     assert_eq!(
@@ -470,7 +469,7 @@ async fn an_endpoint_repackaged_away_from_cmaf_keeps_no_child_manifests() {
         &router,
         "PUT",
         &format!("/origin_endpoints/{id}"),
-        Some(&json!({ "id": id, "manifestName": "after", "hlsPackage": {} })),
+        Some(&json!({ "manifestName": "after", "hlsPackage": {} })),
     )
     .await;
     assert_eq!(status, 200, "renaming expected 200, got {status} {renamed}");

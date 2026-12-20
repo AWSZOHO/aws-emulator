@@ -353,6 +353,20 @@ impl ServiceError {
         )
     }
 
+    /// `NotFoundException` (404) stating `sentence` — the whole wording this service answers
+    /// one class of not-found with, reported against no key.
+    ///
+    /// The 404 counterpart of [`Self::unprocessable_sentence`], for a not-found the service
+    /// words as its own fixed sentence rather than as reasons under the resource type.
+    pub fn not_found_sentence(sentence: impl Into<String>) -> Self {
+        Self {
+            code: NOT_FOUND_CODE,
+            status: NOT_FOUND_STATUS,
+            sentence: Some(sentence.into()),
+            errors: std::collections::BTreeMap::new(),
+        }
+    }
+
     /// `UnprocessableEntityException` (422) for something decided against STATE: an id
     /// already in use, children blocking a delete, a reference that cannot be resolved.
     /// Reports a LIST of reasons for `key` — see [`Reasons`].

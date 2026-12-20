@@ -235,9 +235,8 @@ const ROLE_REQUESTS: &[RoleRequest] = &[
         path: "hlsPackage.encryption.spekeKeyProvider.roleArn",
         method: "PUT",
         uri: |id| format!("/origin_endpoints/{id}"),
-        body: |id, role| {
+        body: |_id, role| {
             json!({
-                "id": id,
                 "hlsPackage": { "encryption": { "spekeKeyProvider": speke(role) } }
             })
         },

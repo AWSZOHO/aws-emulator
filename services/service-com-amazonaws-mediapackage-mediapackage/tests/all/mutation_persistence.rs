@@ -27,16 +27,23 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 // The crate's shared test client, defined once in `tests/all/channel_lifecycle.rs`.
-use crate::channel_lifecycle::{call, create_channel, emulator, error_code, ACCOUNT, REGION};
+use crate::channel_lifecycle::{
+    arn_of, call, create_channel, emulator, error_code, unheld_arn, ACCOUNT, REGION,
+};
+use service_com_amazonaws_mediapackage_mediapackage::state::{
+    CHANNEL_COLLECTION, ORIGIN_ENDPOINT_COLLECTION,
+};
 
-/// `arn:aws:mediapackage:<region>:<account>:channels/<id>`, as this service mints it.
-fn channel_arn(id: &str) -> String {
-    format!("arn:aws:mediapackage:{REGION}:{ACCOUNT}:channels/{id}")
+/// A well-formed `channels/<generated id>` ARN this service holds nothing for: the ARN of a
+/// channel it never minted. A channel it DOES hold is addressed by the ARN the service
+/// answered for it ([`arn_of`]), whose resource id is service-generated.
+fn unheld_channel_arn(label: &str) -> String {
+    unheld_arn(CHANNEL_COLLECTION, REGION, label)
 }
 
-/// `arn:aws:mediapackage:<region>:<account>:origin_endpoints/<id>`.
-fn origin_endpoint_arn(id: &str) -> String {
-    format!("arn:aws:mediapackage:{REGION}:{ACCOUNT}:origin_endpoints/{id}")
+/// [`unheld_channel_arn`] for an origin endpoint.
+fn unheld_origin_endpoint_arn(label: &str) -> String {
+    unheld_arn(ORIGIN_ENDPOINT_COLLECTION, REGION, label)
 }
 
 /// The URI the tagging operations bind. `ResourceArn` is a NON-greedy `@httpLabel`
@@ -168,7 +175,7 @@ async fn update_channel_writes_the_description_into_the_stored_channel() {
             &router,
             "PUT",
             &format!("/channels/{id}"),
-            Some(&with_id(&update, &id)),
+            Some(&update_body(&update)),
         )
         .await;
         assert_eq!(
@@ -207,12 +214,13 @@ async fn update_channel_writes_the_description_into_the_stored_channel() {
     }
 }
 
-/// The update body with the path's id added, which is how the schema server fills the
-/// `@httpLabel` member.
-fn with_id(body: &Value, id: &str) -> Value {
-    let mut body = body.clone();
-    body["id"] = json!(id);
-    body
+/// The update body as the caller sends it.
+///
+/// The `{Id}` the route carries is an `@httpLabel`, and MediaPackage accepts in the BODY
+/// only the members the operation declares there: a body naming `id` beside them is refused
+/// 422 (`state::member_not_permitted`), so the id travels in the URI alone.
+fn update_body(body: &Value) -> Value {
+    body.clone()
 }
 
 // ---------------------------------------------------------------------------
@@ -292,7 +300,6 @@ async fn configure_logs_writes_the_log_subscription_into_the_stored_channel() {
         // Every case starts from both directions subscribed, so a row that leaves one out
         // is asserted to UNSUBSCRIBE it rather than to leave a stale value in place.
         let seed = json!({
-            "id": id,
             "ingressAccessLogs": { "logGroupName": "/aws/MediaPackage/seed-ingress" },
             "egressAccessLogs": { "logGroupName": "/aws/MediaPackage/seed-egress" }
         });
@@ -318,7 +325,7 @@ async fn configure_logs_writes_the_log_subscription_into_the_stored_channel() {
             &router,
             "PUT",
             &format!("/channels/{id}/configure_logs"),
-            Some(&with_id(&request, &id)),
+            Some(&update_body(&request)),
         )
         .await;
         assert_eq!(
@@ -436,12 +443,12 @@ async fn tagging_writes_the_tags_into_the_stored_channel_or_origin_endpoint() {
             let id = format!("tagging-{kind}-{index}");
             let (arn, read_path, created) = if kind == "channel" {
                 let created = create_described_channel(&router, &id).await;
-                (channel_arn(&id), format!("/channels/{id}"), created)
+                (arn_of(&created), format!("/channels/{id}"), created)
             } else {
                 let created = create_origin_endpoint(&router, "tagged-channel", &id, &json!({}))
                     .await;
                 (
-                    origin_endpoint_arn(&id),
+                    arn_of(&created),
                     format!("/origin_endpoints/{id}"),
                     created,
                 )
@@ -520,13 +527,13 @@ async fn tagging_an_arn_this_service_does_not_hold_writes_nothing() {
     let cases: Vec<(&str, String, u16, &str)> = vec![
         (
             "a channel ARN naming no stored channel",
-            channel_arn("no-such-channel"),
+            unheld_channel_arn("no-such-channel"),
             404,
             "NotFoundException",
         ),
         (
             "an origin-endpoint ARN naming no stored endpoint",
-            origin_endpoint_arn("no-such-endpoint"),
+            unheld_origin_endpoint_arn("no-such-endpoint"),
             404,
             "NotFoundException",
         ),
@@ -774,7 +781,7 @@ async fn update_origin_endpoint_writes_every_member_it_binds_into_the_stored_end
             &router,
             "PUT",
             &format!("/origin_endpoints/{id}"),
-            Some(&with_id(&update, &id)),
+            Some(&update_body(&update)),
         )
         .await;
         assert_eq!(
@@ -861,7 +868,6 @@ async fn an_update_naming_several_packaging_configurations_is_refused_and_writes
         "PUT",
         "/origin_endpoints/refused",
         Some(&json!({
-            "id": "refused",
             "description": "two packagings",
             "hlsPackage": { "segmentDurationSeconds": 6 },
             "dashPackage": { "segmentDurationSeconds": 2 }
@@ -896,14 +902,13 @@ async fn a_mutation_of_a_resource_the_service_does_not_hold_is_not_found() {
             "UpdateChannel",
             "PUT",
             "/channels/missing",
-            json!({ "id": "missing", "description": "no such channel" }),
+            json!({ "description": "no such channel" }),
         ),
         (
             "ConfigureLogs",
             "PUT",
             "/channels/missing/configure_logs",
             json!({
-                "id": "missing",
                 "ingressAccessLogs": { "logGroupName": "/aws/MediaPackage/missing" }
             }),
         ),
@@ -912,7 +917,6 @@ async fn a_mutation_of_a_resource_the_service_does_not_hold_is_not_found() {
             "PUT",
             "/origin_endpoints/missing",
             json!({
-                "id": "missing",
                 "hlsPackage": { "segmentDurationSeconds": 6 }
             }),
         ),
@@ -923,7 +927,6 @@ async fn a_mutation_of_a_resource_the_service_does_not_hold_is_not_found() {
             "PUT",
             "/origin_endpoints/missing",
             json!({
-                "id": "missing",
                 "hlsPackage": { "segmentDurationSeconds": 6 },
                 "dashPackage": { "segmentDurationSeconds": 2 }
             }),
@@ -989,4 +992,202 @@ async fn create_origin_endpoint(
         "creating the fixture endpoint {id:?} expected 200, got {status} {created:?}"
     );
     created
+}
+
+// ---------------------------------------------------------------------------
+// A body member the operation does not accept
+//
+// The rule: MediaPackage judges a request body against the members the operation declares
+// IN THE BODY and refuses one carrying any other with `UnprocessableEntityException` (422)
+// stating `<member> is not permitted`, applying nothing. The members that are not body
+// members include every `@httpLabel` the route carries (the `{Id}` of `/channels/{Id}` and
+// `/origin_endpoints/{Id}`) and every member the model declares only in the OUTPUT — an
+// origin endpoint's `channelId` among them, because an endpoint is bound for life to the
+// channel it was created on, so no update accepts one.
+// ---------------------------------------------------------------------------
+
+/// One request carrying a member its operation does not accept in the body: the operation,
+/// the request it is sent as, and the member the refusal must name.
+struct Unaccepted {
+    case: &'static str,
+    method: &'static str,
+    /// The URI, given the fixture ids this suite creates.
+    uri: fn(&str, &str) -> String,
+    /// The body: the members the operation DOES accept, plus the one it does not.
+    body: fn(&str) -> Value,
+    /// The member the 422 is keyed by, as the request spelled it.
+    member: &'static str,
+}
+
+/// Every class the rule generalises over, on every operation of this service that takes a
+/// body: an OUTPUT-only member sent back into an update (the read-modify-write a client
+/// writes by mistake), the route's own `@httpLabel`, a member of ANOTHER operation's input,
+/// and a member the model declares nowhere.
+const UNACCEPTED_REQUESTS: &[Unaccepted] = &[
+    Unaccepted {
+        case: "UpdateOriginEndpoint carrying the endpoint's channelId",
+        method: "PUT",
+        uri: |_, endpoint| format!("/origin_endpoints/{endpoint}"),
+        body: |other_channel| {
+            json!({
+                "description": "moved",
+                "hlsPackage": {},
+                "channelId": other_channel
+            })
+        },
+        member: "channelId",
+    },
+    Unaccepted {
+        case: "UpdateOriginEndpoint carrying the id from its own path",
+        method: "PUT",
+        uri: |_, endpoint| format!("/origin_endpoints/{endpoint}"),
+        body: |_| json!({ "description": "renamed", "id": "bound-endpoint" }),
+        member: "id",
+    },
+    Unaccepted {
+        case: "UpdateOriginEndpoint carrying a member the model declares nowhere",
+        method: "PUT",
+        uri: |_, endpoint| format!("/origin_endpoints/{endpoint}"),
+        body: |_| json!({ "description": "renamed", "notAMember": true }),
+        member: "notAMember",
+    },
+    Unaccepted {
+        case: "UpdateChannel carrying the channel's own arn",
+        method: "PUT",
+        uri: |channel, _| format!("/channels/{channel}"),
+        body: |_| {
+            json!({
+                "description": "described",
+                "arn": "arn:aws:mediapackage:eu-west-1:000000000000:channels/0123456789abcdef0123456789abcdef"
+            })
+        },
+        member: "arn",
+    },
+    Unaccepted {
+        case: "ConfigureLogs carrying a member of another operation's input",
+        method: "PUT",
+        uri: |channel, _| format!("/channels/{channel}/configure_logs"),
+        body: |_| {
+            json!({
+                "ingressAccessLogs": { "logGroupName": "/aws/MediaPackage/probe" },
+                "startoverWindowSeconds": 60
+            })
+        },
+        member: "startoverWindowSeconds",
+    },
+    Unaccepted {
+        case: "CreateChannel carrying a member the service itself mints",
+        method: "POST",
+        uri: |_, _| "/channels".to_string(),
+        body: |_| json!({ "id": "minted-by-the-caller", "createdAt": "2026-01-01T00:00:00Z" }),
+        member: "createdAt",
+    },
+    Unaccepted {
+        case: "CreateOriginEndpoint carrying the playback url",
+        method: "POST",
+        uri: |_, _| "/origin_endpoints".to_string(),
+        body: |channel| {
+            json!({
+                "channelId": channel,
+                "id": "url-by-the-caller",
+                "hlsPackage": {},
+                "url": "https://example.com/out/v1/index.m3u8"
+            })
+        },
+        member: "url",
+    },
+];
+
+#[tokio::test]
+async fn a_body_member_the_operation_does_not_accept_is_refused_and_applies_nothing() {
+    let router = emulator();
+    let home = "bound-channel";
+    let other = "other-channel";
+    let endpoint = "bound-endpoint";
+    create_channel(&router, home).await;
+    create_channel(&router, other).await;
+    create_origin_endpoint(&router, home, endpoint, &json!({})).await;
+
+    for row in UNACCEPTED_REQUESTS {
+        // What the two resources this suite holds look like before the request.
+        let (_, channel_before) = call(&router, "GET", &format!("/channels/{home}"), None).await;
+        let (_, endpoint_before) =
+            call(&router, "GET", &format!("/origin_endpoints/{endpoint}"), None).await;
+
+        let body = (row.body)(other);
+        let (status, refused) = call(
+            &router,
+            row.method,
+            &(row.uri)(home, endpoint),
+            Some(&body),
+        )
+        .await;
+        assert_eq!(
+            status, 422,
+            "case {:?}: expected 422, got {status} {refused:?}",
+            row.case
+        );
+        assert_eq!(
+            error_code(&refused),
+            "UnprocessableEntityException",
+            "case {:?}: expected UnprocessableEntityException, got {refused:?}",
+            row.case
+        );
+        // The sentence is the member the request carried and the requirement it failed,
+        // and the `errors` map says the same thing under that member.
+        assert_eq!(
+            refused.get("message").and_then(Value::as_str),
+            Some(format!("{} is not permitted", row.member).as_str()),
+            "case {:?}: expected the sentence to name {:?}, got {refused:?}",
+            row.case,
+            row.member
+        );
+        assert_eq!(
+            refused.pointer(&format!("/errors/{}", row.member)),
+            Some(&json!("is not permitted")),
+            "case {:?}: expected errors.{} to state the requirement, got {refused:?}",
+            row.case,
+            row.member
+        );
+
+        // Nothing of the request was applied: neither the member at fault nor the members
+        // the operation does accept beside it.
+        let (_, channel_after) = call(&router, "GET", &format!("/channels/{home}"), None).await;
+        assert_eq!(
+            channel_after, channel_before,
+            "case {:?}: the channel must be untouched",
+            row.case
+        );
+        let (_, endpoint_after) =
+            call(&router, "GET", &format!("/origin_endpoints/{endpoint}"), None).await;
+        assert_eq!(
+            endpoint_after, endpoint_before,
+            "case {:?}: the endpoint must be untouched",
+            row.case
+        );
+    }
+
+    // The control: the very same update WITHOUT the member the operation does not accept is
+    // applied, so the refusals above are about that member and not about the request.
+    let (status, updated) = call(
+        &router,
+        "PUT",
+        &format!("/origin_endpoints/{endpoint}"),
+        Some(&json!({ "description": "moved", "hlsPackage": {} })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the control update expected 200, got {status} {updated:?}"
+    );
+    assert_eq!(
+        updated.get("description").and_then(Value::as_str),
+        Some("moved"),
+        "the control update must apply the description, got {updated:?}"
+    );
+    assert_eq!(
+        updated.get("channelId").and_then(Value::as_str),
+        Some(home),
+        "an endpoint stays on the channel it was created on, got {updated:?}"
+    );
 }

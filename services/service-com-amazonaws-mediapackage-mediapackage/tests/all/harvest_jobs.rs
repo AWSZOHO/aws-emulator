@@ -45,7 +45,7 @@ use smithy_server_runtime::MultiServiceRouter;
 /// transition the clock owes, and hold it open or bring it forward, so the transient
 /// window is deterministic instead of raced against the wall clock.
 use crate::channel_lifecycle::{
-    call, create_channel, emulator_with_engine as fixture, error_code, ACCOUNT,
+    assert_generated_arn, call, create_channel, emulator_with_engine as fixture, error_code,
     CROSS_ACCOUNT_HARVEST_ROLE, OTHER_ACCOUNT, REGION,
 };
 
@@ -330,13 +330,14 @@ async fn a_submitted_harvest_job_is_read_back_from_state_unchanged() {
         );
         hold_transitions_open(&engine);
 
-        // What the service itself minted: the ARN for this region and account, an
-        // ISO-8601 CreatedAt, and the submitted job's transient status.
-        let expected_arn = format!("arn:aws:mediapackage:{REGION}:{ACCOUNT}:harvest_jobs/{}", row.id);
-        assert_eq!(
+        // What the service itself minted: the ARN for this region and account, whose
+        // resource id the service generates, an ISO-8601 CreatedAt, and the submitted job's
+        // transient status.
+        assert_generated_arn(
+            case,
+            state::HARVEST_JOB_COLLECTION,
+            REGION,
             created.get("arn").and_then(Value::as_str),
-            Some(expected_arn.as_str()),
-            "case {case:?}: expected arn {expected_arn:?}, got {created:?}"
         );
         let created_at = created
             .get("createdAt")

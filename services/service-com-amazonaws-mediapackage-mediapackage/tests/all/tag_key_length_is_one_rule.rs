@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_mediapackage_mediapackage::state::MAX_TAG_KEY_CHARS;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::channel_lifecycle::{call, create_channel, emulator, error_code};
+use crate::channel_lifecycle::{arn_of, call, create_channel, emulator, error_code};
 use crate::resource_tags::{
     create_with_tags, described_tags, list_tags, one_tag, tags_path, untag_query, Kind,
     PARENT_CHANNEL,
@@ -174,7 +174,7 @@ async fn assert_tags(
     id: &str,
     expected: &Value,
 ) {
-    let arn = kind.arn(id);
+    let arn = kind.stored_arn(router, id).await;
     let (status, listed) = list_tags(router, &arn).await;
     assert_eq!(
         status, 200,
@@ -200,8 +200,8 @@ async fn tag_and_untag_judge_a_key_by_the_one_length_bound() {
     for kind in [Kind::Channel, Kind::OriginEndpoint] {
         for (index, row) in key_length_cases().into_iter().enumerate() {
             let id = format!("key-length-{}-{index}", kind.label().replace(' ', "-"));
-            create_with_tags(&router, &kind, &id, &baseline_tags()).await;
-            let arn = kind.arn(&id);
+            let created = create_with_tags(&router, &kind, &id, &baseline_tags()).await;
+            let arn = arn_of(&created);
 
             let tag_case = format!("tagging a {} with {}", kind.label(), row.case);
             let untag_case = format!("untagging a {} by {}", kind.label(), row.case);
@@ -256,8 +256,8 @@ async fn every_door_that_names_a_tag_key_refuses_one_past_the_length_bound() {
 
     // The ARNs no create ever stored, so a refusal cannot have come from the lookup: the
     // length of the key is decided from the request alone.
-    let absent_channel = Kind::Channel.arn("length-never-created-channel");
-    let absent_endpoint = Kind::OriginEndpoint.arn("length-never-created-endpoint");
+    let absent_channel = Kind::Channel.unheld_arn("length-never-created-channel");
+    let absent_endpoint = Kind::OriginEndpoint.unheld_arn("length-never-created-endpoint");
 
     for (index, row) in key_length_cases()
         .into_iter()
@@ -330,8 +330,8 @@ async fn an_untag_naming_an_over_long_key_beside_a_removable_one_removes_neither
 
     for kind in [Kind::Channel, Kind::OriginEndpoint] {
         let id = format!("length-whole-{}", kind.label().replace(' ', "-"));
-        create_with_tags(&router, &kind, &id, &baseline_tags()).await;
-        let arn = kind.arn(&id);
+        let created = create_with_tags(&router, &kind, &id, &baseline_tags()).await;
+        let arn = arn_of(&created);
 
         let over_long = key_of("k", MAX_TAG_KEY_CHARS + 1);
         let case = format!(

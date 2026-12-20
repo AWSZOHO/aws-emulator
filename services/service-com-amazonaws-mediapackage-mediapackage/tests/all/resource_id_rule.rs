@@ -35,7 +35,7 @@ use service_com_amazonaws_mediapackage_mediapackage::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::{
-    call, create_channel, emulator, error_code, SeededGenerator, ACCOUNT,
+    assert_generated_arn, call, create_channel, emulator, error_code, SeededGenerator, ACCOUNT,
     CROSS_ACCOUNT_HARVEST_ROLE, REGION,
 };
 
@@ -81,18 +81,18 @@ impl Created {
         }
     }
 
-    /// The ARN segment this service mints an id of this kind into.
+    /// The ARN collection segment this service mints a resource of this kind into.
     fn arn_type(self) -> &'static str {
         match self {
-            Self::Channel => "channels",
-            Self::OriginEndpoint => "origin_endpoints",
-            Self::HarvestJob => "harvest_jobs",
+            Self::Channel => state::CHANNEL_COLLECTION,
+            Self::OriginEndpoint => state::ORIGIN_ENDPOINT_COLLECTION,
+            Self::HarvestJob => state::HARVEST_JOB_COLLECTION,
         }
     }
 
     /// Whether a read of this resource renders exactly what its create answered. A harvest
     /// job's status is moved by the CLOCK after it is submitted, so only its identity —
-    /// its id and the ARN minted from it — is stable across reads.
+    /// its id and the ARN the service minted for it — is stable across reads.
     fn renders_create_response(self) -> bool {
         self != Self::HarvestJob
     }
@@ -122,12 +122,16 @@ impl Created {
     }
 }
 
-/// `arn:aws:mediapackage:<region>:<account>:<type>/<id>`, as this service mints it.
-fn expected_arn(kind: Created, id: &str) -> String {
-    format!(
-        "arn:aws:mediapackage:{REGION}:{ACCOUNT}:{}/{id}",
-        kind.arn_type()
-    )
+/// The ARN form `arn:aws:mediapackage:<region>:<account>:<collection>/<generated id>` a
+/// resource of `kind` carries, as this service mints it: the resource id is the service's
+/// own and is NEVER the caller's `Id`, so this asserts the form rather than a value.
+fn assert_minted_arn(case: &str, kind: Created, created: &Value) {
+    assert_generated_arn(
+        case,
+        kind.arn_type(),
+        REGION,
+        created.get("arn").and_then(Value::as_str),
+    );
 }
 
 /// Ids a resource can be addressed by, so this service must store resources under them.
@@ -299,11 +303,7 @@ async fn assert_created_and_addressable(
         Some(id),
         "case {case:?}: the create must report the id it stored, got {created:?}"
     );
-    assert_eq!(
-        created.get("arn").and_then(Value::as_str),
-        Some(expected_arn(kind, id).as_str()),
-        "case {case:?}: the ARN's last segment must be the id, got {created:?}"
-    );
+    assert_minted_arn(case, kind, &created);
 
     // The id is the `{Id}` label of this resource's own read, so the stored record is
     // reachable by it.

@@ -27,7 +27,9 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::channel_lifecycle::{call, create_channel, dispatch, emulator, ACCOUNT, REGION};
+use crate::channel_lifecycle::{
+    arn_of, call, create_channel, dispatch, emulator, stored_arn, REGION,
+};
 use crate::resource_tags::urlencode;
 
 /// The length a response with no body states.
@@ -51,17 +53,10 @@ impl Kind {
         }
     }
 
-    /// The ARN this service mints for a resource of this kind.
-    fn arn(self, id: &str) -> String {
-        let resource = match self {
-            Self::Channel => "channels",
-            Self::OriginEndpoint => "origin_endpoints",
-        };
-        format!("arn:aws:mediapackage:{REGION}:{ACCOUNT}:{resource}/{id}")
-    }
-
-    /// Create a resource of this kind, carrying `tags`.
-    async fn create(self, router: &MultiServiceRouter, id: &str, tags: &Value) {
+    /// Create a resource of this kind, carrying `tags`, and answer the ARN the service
+    /// minted for it — the handle every tagging request addresses it by, which carries a
+    /// SERVICE-generated resource id rather than `id`.
+    async fn create(self, router: &MultiServiceRouter, id: &str, tags: &Value) -> String {
         let (path, body) = match self {
             Self::Channel => ("/channels", json!({ "id": id, "tags": tags })),
             Self::OriginEndpoint => (
@@ -81,6 +76,7 @@ impl Kind {
             "creating the fixture {} {id:?} expected 200, got {status} {created:?}",
             self.label()
         );
+        arn_of(&created)
     }
 }
 
@@ -186,8 +182,7 @@ async fn an_answer_with_no_body_states_its_length() {
         for (index, row) in rows().into_iter().enumerate() {
             let case = format!("{}: {}", kind.label(), row.case);
             let id = format!("framing-{}-{index}", kind.label().replace(' ', "-"));
-            kind.create(&router, &id, &row.created).await;
-            let arn = kind.arn(&id);
+            let arn = kind.create(&router, &id, &row.created).await;
 
             let tagged = dispatch(
                 &router,
@@ -264,6 +259,7 @@ async fn a_bodyless_answer_on_the_wire_carries_the_status_and_no_body() {
     let router = emulator();
     let channel = "framing-wire-channel";
     create_channel(&router, channel).await;
+    let channel_arn = stored_arn(&router, &format!("/channels/{channel}")).await;
 
     // The same router, serving the same store, on a loopback port.
     let (endpoint, _served) = emulator_server::serve_on_ephemeral_port(router.clone()).await;
@@ -273,7 +269,7 @@ async fn a_bodyless_answer_on_the_wire_carries_the_status_and_no_body() {
         .and_then(|port| port.parse().ok())
         .unwrap_or_else(|| panic!("an endpoint with a port, got {endpoint:?}"));
 
-    let path = tags_path(&Kind::Channel.arn(channel));
+    let path = tags_path(&channel_arn);
     let answer = tokio::task::spawn_blocking(move || {
         raw_request(port, "POST", &path, r#"{"tags":{"team":"video"}}"#)
     })
@@ -297,7 +293,7 @@ async fn a_bodyless_answer_on_the_wire_carries_the_status_and_no_body() {
 
     // And the tag really was written, so the 204 reported a tagging rather than being an
     // empty answer to nothing.
-    let (status, listed) = call(&router, "GET", &tags_path(&Kind::Channel.arn(channel)), None).await;
+    let (status, listed) = call(&router, "GET", &tags_path(&channel_arn), None).await;
     assert_eq!(
         status, 200,
         "ListTagsForResource expected 200, got {status} {listed:?}"
@@ -357,6 +353,7 @@ async fn an_answer_with_a_body_is_framed_from_the_body_it_carries() {
         Some(&json!({ "id": channel, "tags": { "team": "video" } })),
     )
     .await;
+    let channel_arn = stored_arn(&router, &format!("/channels/{channel}")).await;
 
     // Rows: a create (200), a read (200), a listing (200), a tag listing (200), a read of
     // a resource this service does not hold (404) and a refused request (422) — a body on
@@ -370,7 +367,7 @@ async fn an_answer_with_a_body_is_framed_from_the_body_it_carries() {
         ("ListChannels", dispatch(&router, "GET", "/channels", None).await),
         (
             "ListTagsForResource",
-            dispatch(&router, "GET", &tags_path(&Kind::Channel.arn(channel)), None).await,
+            dispatch(&router, "GET", &tags_path(&channel_arn), None).await,
         ),
         (
             "DescribeChannel of a channel that does not exist",

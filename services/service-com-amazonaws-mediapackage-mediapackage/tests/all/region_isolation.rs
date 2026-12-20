@@ -23,10 +23,16 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The crate's shared test client. `call_in` is the region-parameterised round trip, which
 // this suite needs because the Region a request is served in is its subject.
-use crate::channel_lifecycle::{call_in, emulator, error_code, ACCOUNT, CROSS_ACCOUNT_HARVEST_ROLE};
+use crate::channel_lifecycle::{
+    assert_generated_arn, call_in, emulator, error_code, stored_arn_in, unheld_arn,
+    CROSS_ACCOUNT_HARVEST_ROLE,
+};
 // The tagging operations address a resource by ARN inside one percent-encoded path
 // segment; the escaping lives once, in the tagging suite.
 use crate::resource_tags::{tags_path, urlencode};
+use service_com_amazonaws_mediapackage_mediapackage::state::{
+    CHANNEL_COLLECTION, HARVEST_JOB_COLLECTION, ORIGIN_ENDPOINT_COLLECTION,
+};
 
 /// The Region pairs every suite below is driven over: the Region a resource is created in
 /// ("home"), and a second Region that must not see it ("foreign").
@@ -42,9 +48,15 @@ const REGION_PAIRS: &[(&str, &str)] = &[
     ("ap-southeast-2", "eu-central-1"),
 ];
 
-/// `arn:aws:mediapackage:<region>:<account>:<type>/<id>`, as this service mints it.
-fn resource_arn(region: &str, resource_type: &str, id: &str) -> String {
-    format!("arn:aws:mediapackage:{region}:{ACCOUNT}:{resource_type}/{id}")
+/// `arn:aws:mediapackage:<region>:<account>:<collection>/<generated id>` for a resource
+/// this service holds NOTHING for in `region` — a well-formed ARN of that Region whose
+/// generated resource id names nothing.
+///
+/// The ARN of a resource the service DOES hold carries the resource id that service
+/// generated, so it is read back from the service ([`stored_arn_in`]) rather than written
+/// out here.
+fn unheld_resource_arn(region: &str, collection: &str, label: &str) -> String {
+    unheld_arn(collection, region, label)
 }
 
 /// The `channels` array of a `ListChannels` body, as ids.
@@ -166,12 +178,8 @@ async fn a_channel_resolves_and_lists_only_in_the_region_it_was_created_in() {
         let router = emulator();
 
         let created = create_channel_in(&router, home, ID, &json!({ "id": ID })).await;
-        let home_arn = resource_arn(home, "channels", ID);
-        assert_eq!(
-            arn_of(&created),
-            home_arn,
-            "case {case:?}: the create must mint the home Region's ARN, got {created:?}"
-        );
+        let home_arn = arn_of(&created).to_string();
+        assert_generated_arn(&case, CHANNEL_COLLECTION, home, Some(home_arn.as_str()));
 
         // The Region that holds it answers the record.
         let (status, described) =
@@ -221,10 +229,11 @@ async fn an_endpoint_and_a_harvest_job_resolve_only_in_their_own_region() {
 
         create_channel_in(&router, home, CHANNEL, &json!({ "id": CHANNEL })).await;
         let endpoint = create_endpoint_in(&router, home, ENDPOINT, CHANNEL).await;
-        assert_eq!(
-            arn_of(&endpoint),
-            resource_arn(home, "origin_endpoints", ENDPOINT),
-            "case {case:?}: the create must mint the home Region's ARN, got {endpoint:?}"
+        assert_generated_arn(
+            &case,
+            ORIGIN_ENDPOINT_COLLECTION,
+            home,
+            Some(arn_of(&endpoint)),
         );
         let url = endpoint
             .get("url")
@@ -246,11 +255,7 @@ async fn an_endpoint_and_a_harvest_job_resolve_only_in_their_own_region() {
             status, 200,
             "case {case:?}: CreateHarvestJob in {home} expected 200, got {status} {job:?}"
         );
-        assert_eq!(
-            arn_of(&job),
-            resource_arn(home, "harvest_jobs", JOB),
-            "case {case:?}: the job's ARN must name {home}, got {job:?}"
-        );
+        assert_generated_arn(&case, HARVEST_JOB_COLLECTION, home, Some(arn_of(&job)));
 
         // Neither resource exists in any other Region, and neither is listed there.
         let (status, body) = call_in(
@@ -340,30 +345,26 @@ async fn the_same_id_names_an_independent_resource_in_each_region() {
                 status, 200,
                 "case {case:?}: DescribeChannel in {region} expected 200, got {status} {described:?}"
             );
-            assert_eq!(
-                arn_of(&described),
-                resource_arn(region, "channels", CHANNEL),
-                "case {case:?}: the channel of {region} must carry its own ARN, got {described:?}"
-            );
+            assert_generated_arn(&case, CHANNEL_COLLECTION, region, Some(arn_of(&described)));
             assert_eq!(
                 described.get("description").and_then(Value::as_str),
                 Some(description),
                 "case {case:?}: the channel of {region} must keep its own description, got {described:?}"
             );
-            for (resource_type, id, path) in [
-                ("origin_endpoints", ENDPOINT, format!("/origin_endpoints/{ENDPOINT}")),
-                ("harvest_jobs", JOB, format!("/harvest_jobs/{JOB}")),
+            for (collection, id, path) in [
+                (
+                    ORIGIN_ENDPOINT_COLLECTION,
+                    ENDPOINT,
+                    format!("/origin_endpoints/{ENDPOINT}"),
+                ),
+                (HARVEST_JOB_COLLECTION, JOB, format!("/harvest_jobs/{JOB}")),
             ] {
                 let (status, described) = call_in(&router, region, "GET", &path, None).await;
                 assert_eq!(
                     status, 200,
                     "case {case:?}: a read of {id:?} in {region} expected 200, got {status} {described:?}"
                 );
-                assert_eq!(
-                    arn_of(&described),
-                    resource_arn(region, resource_type, id),
-                    "case {case:?}: {id:?} in {region} must carry its own ARN, got {described:?}"
-                );
+                assert_generated_arn(&case, collection, region, Some(arn_of(&described)));
             }
         }
 
@@ -670,8 +671,12 @@ async fn a_tagging_request_resolves_an_arn_only_in_its_own_region() {
             &json!({ "id": CHANNEL, "tags": { "copy": "foreign" } }),
         )
         .await;
-        let home_arn = resource_arn(home, "channels", CHANNEL);
-        let foreign_arn = resource_arn(foreign, "channels", CHANNEL);
+        let home_arn = stored_arn_in(&router, home, &format!("/channels/{CHANNEL}")).await;
+        let foreign_arn = stored_arn_in(&router, foreign, &format!("/channels/{CHANNEL}")).await;
+        assert_ne!(
+            home_arn, foreign_arn,
+            "case {case:?}: two Regions holding the same channel id must hold different ARNs"
+        );
 
         // Each Region reports the tags of its OWN copy, for its own ARN.
         for (region, arn, expected) in [
@@ -763,7 +768,7 @@ async fn an_arn_of_a_region_that_holds_no_such_resource_is_not_found() {
 
         // Well-formed, and this very request's Region — but that Region holds no channel
         // under the id, so there is no tag set to report and none to write.
-        let foreign_arn = resource_arn(foreign, "channels", CHANNEL);
+        let foreign_arn = unheld_resource_arn(foreign, CHANNEL_COLLECTION, "single-region-channel");
         let (status, body) = call_in(&router, foreign, "GET", &tags_path(&foreign_arn), None).await;
         assert_not_found(&case, status, &body);
         let (status, body) = call_in(
@@ -777,7 +782,7 @@ async fn an_arn_of_a_region_that_holds_no_such_resource_is_not_found() {
         assert_not_found(&case, status, &body);
 
         // And the home Region's own ARN still resolves there.
-        let home_arn = resource_arn(home, "channels", CHANNEL);
+        let home_arn = stored_arn_in(&router, home, &format!("/channels/{CHANNEL}")).await;
         let (status, listed) = call_in(&router, home, "GET", &tags_path(&home_arn), None).await;
         assert_eq!(
             status, 200,

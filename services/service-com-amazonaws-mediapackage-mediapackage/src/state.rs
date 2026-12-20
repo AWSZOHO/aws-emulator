@@ -70,6 +70,20 @@ pub const INGEST_ENDPOINT_COUNT: usize = 2;
 /// the same generator and width.
 pub const INGEST_GENERATED_BYTES: usize = 16;
 
+/// Width, in BYTES, of the resource id MediaPackage generates for a resource's ARN,
+/// rendered as lowercase hex, so the ARN's resource segment is
+/// `2 * ARN_RESOURCE_ID_BYTES` = 32 characters.
+///
+/// `Channel$Arn`, `OriginEndpoint$Arn` and `HarvestJob$Arn` are all modelled as plain
+/// `__string` with no form at all
+/// (`smithy_query(query="shape",shape="com.amazonaws.mediapackage#Channel",model_path="services/service-com-amazonaws-mediapackage-mediapackage/smithy-model/com-amazonaws-mediapackage-mediapackage.json")`
+/// reports `arn` as `__string`), so the width is the one recorded MediaPackage responses
+/// show: the resource segment of an answered ARN is a 32-character lowercase-hexadecimal
+/// token the SERVICE generates, never the caller-chosen `Id` the REST routes address the
+/// resource by. One constant, because every resource type of this service is minted with
+/// the same generator and width ([`ComAmazonawsMediapackageMediapackageState::mint_resource_arn`]).
+pub const ARN_RESOURCE_ID_BYTES: usize = 16;
+
 /// The largest page MediaPackage serves, and the largest `MaxResults` it accepts.
 ///
 /// NARROWER than the modelled `MaxResults` range (`@range` min 1 max 1000 — see
@@ -247,6 +261,24 @@ pub fn harvest_job_not_found(id: &str) -> ServiceError {
     resource_not_found(HARVEST_JOB_KIND, id)
 }
 
+/// `NotFoundException` (404) for a tagging operation's `ResourceArn` that names no resource
+/// of this account and Region.
+///
+/// MediaPackage's tagging surface words this refusal as ONE fixed sentence against no key,
+/// rather than as reasons under the resource type the way the operations that address a
+/// resource BY ID do ([`resource_not_found`]): a `ResourceArn` carries a service-generated
+/// resource id ([`ARN_RESOURCE_ID_BYTES`]), so there is no caller-chosen id to report back,
+/// and the sentence states only that the resource the ARN names was not found. The same
+/// answer for all three tagging operations, so the reporting path and the writing path
+/// cannot word one failure two ways.
+pub fn tagged_resource_not_found() -> ServiceError {
+    ServiceError::not_found_sentence(TAGGED_RESOURCE_NOT_FOUND)
+}
+
+/// The sentence [`tagged_resource_not_found`] states, which is the whole message — it takes
+/// no value from the request or the store.
+pub const TAGGED_RESOURCE_NOT_FOUND: &str = "Resource was not found";
+
 /// `NotFoundException` (404) for a CHILD resource the request addressed INSIDE its
 /// parent's path, when the parent resolved but holds no such child.
 ///
@@ -315,6 +347,20 @@ pub fn resource_invalid(kind: &str, reason: impl Into<String>) -> ServiceError {
 /// `member` failed, reported as that member's single requirement.
 pub fn member_invalid(member: &str, requirement: impl Into<String>) -> ServiceError {
     ServiceError::unprocessable_member(member, requirement)
+}
+
+/// `UnprocessableEntityException` (422) for a body member the operation's input shape does
+/// NOT declare.
+///
+/// MediaPackage judges a request body against the members the operation declares and
+/// refuses one carrying any other: the refused member is a value the caller has to take out
+/// of the request, so it is keyed by that member like every other member refusal, and the
+/// requirement states that the member is not one this operation accepts. The member name is
+/// the one the REQUEST spelled, so the sentence names what the caller actually sent — a
+/// member the model declares for another operation (an output-only member such as an
+/// endpoint's `channelId`, which no update accepts) reaches this with that name.
+pub fn member_not_permitted(member: &str) -> ServiceError {
+    member_invalid(member, "is not permitted")
 }
 
 /// [`member_invalid`] for one constraint the model declares and the request violated, as
@@ -2277,6 +2323,22 @@ fn region_slice<'map, V>(
         .map(|(_, record)| record)
 }
 
+/// The records of ONE Region, in id order, for an operation that writes one of them.
+///
+/// The same range [`region_slice`] walks, over the mutable borrow: a write that resolves
+/// its record by something other than the store's key (a tagging `ResourceArn`, which
+/// names the resource by the ARN the record carries) has to scan that Region's records,
+/// and both borrow kinds must scan exactly the same ones.
+fn region_slice_mut<'map, V>(
+    map: &'map mut BTreeMap<ResourceKey, V>,
+    region: &str,
+) -> impl Iterator<Item = &'map mut V> {
+    let region = region.to_string();
+    map.range_mut(resource_key(&region, "")..)
+        .take_while(move |((stored_region, _), _)| *stored_region == region)
+        .map(|(_, record)| record)
+}
+
 /// A Channel, exactly as `CreateChannel` stored it.
 #[derive(Debug, Clone, Default)]
 pub struct ChannelRecord {
@@ -2572,13 +2634,18 @@ pub struct ComAmazonawsMediapackageMediapackageState {
 /// [`ComAmazonawsMediapackageMediapackageState::tags`] and
 /// [`ComAmazonawsMediapackageMediapackageState::tags_mut`] are this one rule read-only and
 /// read-write: each expands it with the record accessors of its own borrow kind
-/// (`channel`/`origin_endpoint` against `channel_mut`/`origin_endpoint_mut`) and with the
-/// projection of such a borrow to the record's `tags`. So which resource types a
-/// `ResourceArn` can name, and the condition under which one resolves — the record is held
-/// by the request's own Region AND carries exactly the ARN the caller sent — are stated in
-/// this single place: a third taggable resource type, or a change to the ARN-match rule, is
-/// one edit here, and the reporting path and the writing path cannot come to disagree about
-/// which resource an ARN resolves to.
+/// (`channel_by_arn`/`origin_endpoint_by_arn` against
+/// `channel_by_arn_mut`/`origin_endpoint_by_arn_mut`) and with the projection of such a
+/// borrow to the record's `tags`. So which resource types a `ResourceArn` can name, and the
+/// condition under which one resolves — the record is held by the request's own Region AND
+/// carries exactly the ARN the caller sent — are stated in this single place: a third
+/// taggable resource type, or a change to the ARN-match rule, is one edit here, and the
+/// reporting path and the writing path cannot come to disagree about which resource an ARN
+/// resolves to.
+///
+/// The resolution is by the stored ARN rather than by the ARN's resource id, because that
+/// id is SERVICE-generated ([`ARN_RESOURCE_ID_BYTES`]) and is not what the store is keyed
+/// by: only the record this service minted that ARN for carries it.
 macro_rules! resolve_tag_map {
     (
         $state:expr, $region:expr, $arn:expr, $target:expr,
@@ -2587,14 +2654,8 @@ macro_rules! resolve_tag_map {
         tags = $tags:expr
     ) => {
         match $target {
-            TaggedResource::Channel(id) => $state
-                .$channel($region, id)
-                .filter(|record| record.arn == $arn)
-                .map($tags),
-            TaggedResource::OriginEndpoint(id) => $state
-                .$origin_endpoint($region, id)
-                .filter(|record| record.arn == $arn)
-                .map($tags),
+            TaggedResource::Channel(_) => $state.$channel($region, $arn).map($tags),
+            TaggedResource::OriginEndpoint(_) => $state.$origin_endpoint($region, $arn).map($tags),
         }
     };
 }
@@ -2631,6 +2692,24 @@ impl ComAmazonawsMediapackageMediapackageState {
     /// Every Channel stored in `region`, in id order.
     pub fn channels_in(&self, region: &str) -> impl Iterator<Item = &ChannelRecord> {
         region_slice(&self.channels, region)
+    }
+
+    /// The Channel OF `region` whose own ARN is `arn`, for a reporting operation that
+    /// addresses a resource by ARN (`ListTagsForResource`).
+    ///
+    /// The ARN carries a service-generated resource id rather than the channel's `Id`
+    /// ([`Self::mint_resource_arn`]), so the record is the one that CARRIES that ARN: an
+    /// ARN naming another Region, another account or another partition is well-formed and
+    /// resolves to nothing, rather than to this Region's channel of any id.
+    pub fn channel_by_arn(&self, region: &str, arn: &str) -> Option<&ChannelRecord> {
+        self.channels_in(region).find(|record| record.arn == arn)
+    }
+
+    /// The Channel OF `region` whose own ARN is `arn`, for an operation the spec says
+    /// mutates it (`TagResource`, `UntagResource`). Resolved exactly as
+    /// [`Self::channel_by_arn`] does.
+    pub fn channel_by_arn_mut(&mut self, region: &str, arn: &str) -> Option<&mut ChannelRecord> {
+        region_slice_mut(&mut self.channels, region).find(|record| record.arn == arn)
     }
 
     /// The OriginEndpoint `id` names in `region`.
@@ -2672,6 +2751,27 @@ impl ComAmazonawsMediapackageMediapackageState {
         region_slice(&self.origin_endpoints, region)
     }
 
+    /// The OriginEndpoint OF `region` whose own ARN is `arn`, for a reporting operation
+    /// that addresses a resource by ARN. Resolved exactly as [`Self::channel_by_arn`] is.
+    pub fn origin_endpoint_by_arn(
+        &self,
+        region: &str,
+        arn: &str,
+    ) -> Option<&OriginEndpointRecord> {
+        self.origin_endpoints_in(region)
+            .find(|record| record.arn == arn)
+    }
+
+    /// The OriginEndpoint OF `region` whose own ARN is `arn`, for an operation that writes
+    /// it. Resolved exactly as [`Self::origin_endpoint_by_arn`] does.
+    pub fn origin_endpoint_by_arn_mut(
+        &mut self,
+        region: &str,
+        arn: &str,
+    ) -> Option<&mut OriginEndpointRecord> {
+        region_slice_mut(&mut self.origin_endpoints, region).find(|record| record.arn == arn)
+    }
+
     /// The HarvestJob `id` names in `region`.
     pub fn harvest_job(&self, region: &str, id: &str) -> Option<&HarvestJobRecord> {
         self.harvest_jobs.get(&resource_key(region, id))
@@ -2707,6 +2807,25 @@ impl ComAmazonawsMediapackageMediapackageState {
         let seed = format!("{label}|{}|{}|{nanos}", self.minted, std::process::id());
         let digest = sha2::Sha256::digest(seed.as_bytes());
         hex::encode(&digest[..bytes.min(digest.len())])
+    }
+
+    /// The ARN MediaPackage assigns a resource of `collection` created in `region`.
+    ///
+    /// The ARN's resource segment is a SERVICE-generated id, minted here once per resource
+    /// at create time with this service's generated width ([`ARN_RESOURCE_ID_BYTES`], i.e.
+    /// 32 lowercase-hex characters) and persisted on the record, so every later read of
+    /// that resource — and every `ResourceArn` the tagging operations resolve — carries
+    /// exactly the ARN the create answered. It is minted through [`Self::mint_hex`], so it
+    /// is independent of the caller-chosen `Id` the REST routes address the resource by:
+    /// nothing about the request can be recovered from an ARN, two Regions or accounts
+    /// reusing one `Id` hold ARNs that have nothing in common, and the ARN's length is
+    /// fixed whatever the `Id`.
+    ///
+    /// The one place a resource ARN is minted, so the three creates cannot come to mint
+    /// three different forms.
+    pub fn mint_resource_arn(&mut self, collection: &str, region: &str) -> String {
+        let resource_id = self.mint_hex(collection, ARN_RESOURCE_ID_BYTES);
+        resource_arn(collection, region, &resource_id)
     }
 
     /// The redundant pair of ingest endpoints MediaPackage provisions for a new Channel.
@@ -2787,8 +2906,8 @@ impl ComAmazonawsMediapackageMediapackageState {
             region,
             arn,
             target,
-            channel = channel,
-            origin_endpoint = origin_endpoint,
+            channel = channel_by_arn,
+            origin_endpoint = origin_endpoint_by_arn,
             tags = |record| &record.tags
         )
     }
@@ -2811,8 +2930,8 @@ impl ComAmazonawsMediapackageMediapackageState {
             region,
             arn,
             target,
-            channel = channel_mut,
-            origin_endpoint = origin_endpoint_mut,
+            channel = channel_by_arn_mut,
+            origin_endpoint = origin_endpoint_by_arn_mut,
             tags = |record| &mut record.tags
         )
     }
@@ -3236,17 +3355,17 @@ impl TaggedResource {
 /// The resource `arn` names, for a `ResourceArn` this service can tag.
 ///
 /// A MediaPackage resource ARN is
-/// `arn:<partition>:mediapackage:<region>:<account>:<type>/<id>` with `<type>` either
-/// `channels` or `origin_endpoints` — the two forms [`channel_arn`] and
-/// [`origin_endpoint_arn`] mint, and the only resources this service holds. `None` for
+/// `arn:<partition>:mediapackage:<region>:<account>:<collection>/<resource-id>` with
+/// `<collection>` either [`CHANNEL_COLLECTION`] or [`ORIGIN_ENDPOINT_COLLECTION`] — the
+/// two taggable resources this service holds, minted by [`resource_arn`]. `None` for
 /// anything else: that is a malformed request, which is a different failure from an ARN
 /// naming a resource the service does not hold.
 ///
-/// This decides the resource TYPE and the id the ARN spells, and nothing else: whether
-/// the ARN's partition, region and account name a resource this request can reach is
-/// decided against the stored record by
-/// [`ComAmazonawsMediapackageMediapackageState::tags`], because an ARN whose fields name
-/// another Region or account is well-formed but resolves to nothing.
+/// This decides the resource TYPE and the resource id the ARN spells, and nothing else:
+/// whether the ARN names a resource this request can reach is decided against the stored
+/// record by [`ComAmazonawsMediapackageMediapackageState::tags`], which resolves it
+/// through the ARN the record itself carries — the resource id here is
+/// service-generated and opaque, so it is no lookup key of its own.
 pub fn parse_tag_arn(arn: &str) -> Option<TaggedResource> {
     let mut fields = arn.splitn(6, ':');
     if fields.next()? != "arn" {
@@ -3258,33 +3377,36 @@ pub fn parse_tag_arn(arn: &str) -> Option<TaggedResource> {
     }
     let _region = fields.next()?;
     let _account = fields.next()?;
-    let (resource_type, id) = fields.next()?.split_once('/')?;
-    if id.is_empty() {
+    let (collection, resource_id) = fields.next()?.split_once('/')?;
+    if resource_id.is_empty() {
         return None;
     }
-    match resource_type {
-        "channels" => Some(TaggedResource::Channel(id.to_string())),
-        "origin_endpoints" => Some(TaggedResource::OriginEndpoint(id.to_string())),
+    match collection {
+        CHANNEL_COLLECTION => Some(TaggedResource::Channel(resource_id.to_string())),
+        ORIGIN_ENDPOINT_COLLECTION => Some(TaggedResource::OriginEndpoint(resource_id.to_string())),
         _ => None,
     }
 }
 
-/// `arn:aws:mediapackage:<region>:<account>:channels/<id>`.
-pub fn channel_arn(region: &str, id: &str) -> String {
-    ::emulator_server::emulator_arn(SERVICE_NAME, region, &format!("channels/{id}"))
-}
+/// The collection a Channel's ARN names it in — the operation's own URI collection
+/// (`smithy_query(query="operation",operation="CreateChannel",…)` binds `POST /channels`).
+pub const CHANNEL_COLLECTION: &str = "channels";
 
-/// `arn:aws:mediapackage:<region>:<account>:origin_endpoints/<id>`.
-pub fn origin_endpoint_arn(region: &str, id: &str) -> String {
-    ::emulator_server::emulator_arn(SERVICE_NAME, region, &format!("origin_endpoints/{id}"))
-}
+/// The collection an OriginEndpoint's ARN names it in (`POST /origin_endpoints`).
+pub const ORIGIN_ENDPOINT_COLLECTION: &str = "origin_endpoints";
 
-/// `arn:aws:mediapackage:<region>:<account>:harvest_jobs/<id>` — the ARN form
-/// MediaPackage assigns a HarvestJob, whose resource segment is the operation's own URI
-/// collection (`smithy_query(query="operation",operation="CreateHarvestJob",…)` binds
-/// `POST /harvest_jobs`), as `channels` and `origin_endpoints` are above.
-pub fn harvest_job_arn(region: &str, id: &str) -> String {
-    ::emulator_server::emulator_arn(SERVICE_NAME, region, &format!("harvest_jobs/{id}"))
+/// The collection a HarvestJob's ARN names it in (`POST /harvest_jobs`).
+pub const HARVEST_JOB_COLLECTION: &str = "harvest_jobs";
+
+/// `arn:aws:mediapackage:<region>:<account>:<collection>/<resource-id>` — the ARN form
+/// every resource of this service carries.
+///
+/// `resource_id` is the SERVICE-generated resource id the ARN is minted with
+/// ([`ComAmazonawsMediapackageMediapackageState::mint_resource_arn`]), not the
+/// caller-chosen `Id` the REST routes address the resource by: the two are independent,
+/// which is why this is never called with a value out of the request.
+pub fn resource_arn(collection: &str, region: &str, resource_id: &str) -> String {
+    ::emulator_server::emulator_arn(SERVICE_NAME, region, &format!("{collection}/{resource_id}"))
 }
 
 /// A stable, opaque 32-hex-character label derived from `parts`, used for the
