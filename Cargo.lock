@@ -12058,6 +12058,7 @@ dependencies = [
  "service-com-amazonaws-eventbridge-awsevents",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-kms-trentservice",
+ "service-com-amazonaws-lambda-awsgirapiservice",
  "service-com-amazonaws-rds-amazonrdsv19",
  "service-com-amazonaws-rdsdata-rdsdataservice",
  "service-com-amazonaws-secretsmanager-secretsmanager",
@@ -12080,6 +12081,7 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots",
+ "zip",
 ]
 
 [[package]]

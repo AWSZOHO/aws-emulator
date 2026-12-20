@@ -278,6 +278,15 @@ service-com-amazonaws-dynamodb-dynamodb-20120810 = { workspace = true }
 # written with is one too.)
 service-com-amazonaws-eventbridge-awsevents = { workspace = true }
 service-com-amazonaws-sqs-amazonsqs = { workspace = true }
+# The service that OWNS the function an `AWS_LAMBDA` data source names, mounted beside this one
+# in the suite that drives an Event API channel namespace whose `onPublish` handler is a DIRECT
+# integration with such a data source: the events a publish broadcasts are the ones that
+# function RETURNED, so the function is created through that service's own API and run by it.
+service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
+# Writes the .zip deployment package that function is created from, in memory, the way a caller
+# uploads one — `FunctionCode$ZipFile` carries an archive, so the suite builds a real one with
+# the same maintained writer the tree's other suites use rather than by hand.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # The service that OWNS the model an `AMAZON_BEDROCK_RUNTIME` data source runs its inference
 # on, mounted beside this one in the Bedrock Runtime data-source suite: the model inventory,
 # each family's own request and response envelope and the guardrail this account enforces are

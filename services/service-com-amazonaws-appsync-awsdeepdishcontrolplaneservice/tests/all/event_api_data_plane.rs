@@ -531,6 +531,33 @@ pub(crate) async fn publish(
 /// The `payload` of the next `expected` `data` frames, in order, stopping at the first
 /// deadline that passes with nothing on the socket.
 pub(crate) async fn delivered(case: &str, socket: &mut ClientSocket, expected: usize) -> Vec<Value> {
+    delivered_frames(case, socket, None, expected).await
+}
+
+/// The same, having also insisted each frame was ADDRESSED by `subscription_id` — which is
+/// what a subscriber matches a delivery to the subscription it made.
+///
+/// Shared with the suite that drives a namespace whose `onPublish` is an integration with a
+/// Lambda data source ([`crate::event_api_direct_lambda_broadcast`]), so one reading of a
+/// delivered frame serves both.
+pub(crate) async fn delivered_to(
+    case: &str,
+    socket: &mut ClientSocket,
+    subscription_id: &str,
+    expected: usize,
+) -> Vec<Value> {
+    delivered_frames(case, socket, Some(subscription_id), expected).await
+}
+
+/// The body of both: each frame has to be a `data` frame — addressed by `subscription_id`
+/// where the caller named one — and the event it carries travels as the JSON string it was
+/// published as.
+async fn delivered_frames(
+    case: &str,
+    socket: &mut ClientSocket,
+    subscription_id: Option<&str>,
+    expected: usize,
+) -> Vec<Value> {
     let mut events = Vec::new();
     for _ in 0..expected {
         let Some(frame) = next_frame(case, socket).await else {
@@ -540,6 +567,13 @@ pub(crate) async fn delivered(case: &str, socket: &mut ClientSocket, expected: u
             frame["type"], json!("data"),
             "case {case:?}: expected a data frame, got {frame}"
         );
+        if let Some(subscription_id) = subscription_id {
+            assert_eq!(
+                frame["id"].as_str(),
+                Some(subscription_id),
+                "case {case:?}: expected the frame addressed by the subscription's id, got {frame}"
+            );
+        }
         let event = frame["event"].as_str().unwrap_or_default().to_string();
         events.push(
             serde_json::from_str(&event)
