@@ -46,8 +46,13 @@
 //!    and Amazon EVS creates neither, so a host that names one names a resource the
 //!    account already holds ([`crate::state::ec2_resources::host_placement_failures`]) —
 //!    the rule `CreateEnvironment` already applies to an environment's `vpcId` and
-//!    `serviceAccessSubnetId`. A host that names BOTH mechanisms is refused by rule 3
-//!    alone, so neither reference is resolved for it.
+//!    `serviceAccessSubnetId`. The placement group it holds is one the host can be
+//!    launched into as well: "You can use the `placementGroupId` parameter to specify a
+//!    cluster or partition placement group to launch EC2 instances into" (this operation's
+//!    doc) is the DOMAIN of the member, so a group of any other strategy is refused
+//!    ([`crate::state::ec2_resources::HOST_PLACEMENT_GROUP_STRATEGIES`]). A host that
+//!    names BOTH mechanisms is refused by rule 3 alone, so neither reference is resolved
+//!    for it.
 //! 7. An `esxVersion` the request names is one of the versions Amazon EVS offers for the
 //!    environment's VCF version: "To find the available ESX versions for a particular VCF
 //!    version, use the GetVersions action", so the catalogue that action reports

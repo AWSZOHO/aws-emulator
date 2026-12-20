@@ -38,7 +38,10 @@
 //! `placementGroupId` is "the unique ID of the placement group where the host is placed"
 //! and a `dedicatedHostId` "the unique ID of the Amazon EC2 Dedicated Host", and Amazon
 //! EVS creates neither of them, so whether the account holds them is EC2's fact to state
-//! and is asked of the same store ([`host_placement_failures`]). The SSH key pair a host
+//! and is asked of the same store ([`host_placement_failures`]) — and so is WHAT the group
+//! it holds is, since the operations state which placement groups the member takes and a
+//! group's strategy is a fact of that same store ([`HOST_PLACEMENT_GROUP_STRATEGIES`]).
+//! The SSH key pair a host
 //! is reached with is one more such resource — a host entry supplies the "EC2 SSH keypair
 //! name" (`CreateEnvironment$hosts` doc) and Amazon EC2 is where a key pair is created —
 //! so the name is resolved in that same store, by name, the way EC2 itself resolves one
@@ -448,8 +451,14 @@ pub fn network_acl_failures<Eng: Send + Sync + 'static>(
         .collect()
 }
 
-/// The clause stated for a `placementGroupId` the account's own Amazon EC2 store holds no
-/// placement group for.
+/// The clause stated for a `placementGroupId` that names no placement group a host can be
+/// placed in: the account's own Amazon EC2 store holds none under that id, or the group it
+/// holds is of a strategy outside [`HOST_PLACEMENT_GROUP_STRATEGIES`].
+///
+/// ONE clause for both, because the sentence Amazon EVS states this refusal with states
+/// both halves of the precondition — the id is "not valid OR does not exist" — and a group
+/// of a strategy the parameter does not take is the first half: an id that exists and is
+/// not valid for the member that named it.
 ///
 /// `member` is the PATH of the member that named it, so one clause serves every operation
 /// that accepts a host: `CreateEnvironmentHost`'s single `host` and `CreateEnvironment`'s
@@ -466,6 +475,38 @@ pub fn invalid_placement_group_clause(
              Please verify the placement group id exists and is valid."
         ),
     )
+}
+
+/// The `PlacementStrategy` members a host may be placed in a placement group OF.
+///
+/// "You can use the `placementGroupId` parameter to specify a cluster or partition
+/// placement group to launch EC2 instances into" (`CreateEnvironmentHost` doc): the two
+/// strategies that sentence names are the DOMAIN of the member, where its modelled
+/// `^pg-[a-f0-9]{8}([a-f0-9]{9})?$` states only the SHAPE of a placement group id — the
+/// reading every documented domain of this service gets over and above the modelled shape.
+/// So a group of any OTHER strategy Amazon EC2 mints is no group this host could be
+/// launched into, whatever its id looks like, and the list is an ALLOW-list for that
+/// reason: a strategy EC2 adds later is outside the two the sentence names until the
+/// sentence says otherwise.
+///
+/// The words are Amazon EC2's own catalog members, read from EC2's state module rather
+/// than written here, so what Amazon EVS admits cannot drift from what a group is created
+/// with.
+pub const HOST_PLACEMENT_GROUP_STRATEGIES: [&str; 2] = [
+    ec2::PLACEMENT_STRATEGY_CLUSTER,
+    ec2::PLACEMENT_STRATEGY_PARTITION,
+];
+
+/// Whether `group` is a placement group a host may be PLACED in: one whose strategy is one
+/// of [`HOST_PLACEMENT_GROUP_STRATEGIES`].
+///
+/// A group whose strategy the store states nothing about is not one of them: the record
+/// then says nothing that admits the placement.
+fn placeable_placement_group(group: &ec2_types::PlacementGroup) -> bool {
+    group
+        .strategy
+        .as_deref()
+        .is_some_and(|strategy| HOST_PLACEMENT_GROUP_STRATEGIES.contains(&strategy))
 }
 
 /// The clause stated for a `dedicatedHostId` the account's own Amazon EC2 store holds no
@@ -500,8 +541,8 @@ pub struct HostPlacementReferences<'a> {
 }
 
 /// Every failure of the precondition that the EC2 resources a requested host is PLACED on
-/// exist in the account's own Amazon EC2 store: the placement group it names, and the
-/// Dedicated Host it names.
+/// are resources of the account's own Amazon EC2 store that the host CAN be placed on: the
+/// placement group it names, and the Dedicated Host it names.
 ///
 /// An Amazon EVS host IS an EC2 bare metal instance (`Host` doc), so a host that names a
 /// placement group ("The unique ID of the placement group where the host is placed",
@@ -510,6 +551,13 @@ pub struct HostPlacementReferences<'a> {
 /// creates neither — exactly as `vpcId` and `serviceAccessSubnetId` do for an environment
 /// ([`network_failures`]). Both stores are read through EC2's own accessor, under one lock
 /// for the whole batch, so the four hosts of a `CreateEnvironment` cost one acquisition.
+///
+/// Holding the group is not the whole precondition: the operation states WHICH placement
+/// groups the member takes — "a cluster or partition placement group"
+/// ([`HOST_PLACEMENT_GROUP_STRATEGIES`]) — and the strategy of a group is a fact of the
+/// same store, so it is read there in the same pass. A group of any other strategy draws
+/// the clause an id that resolves to no placeable group draws
+/// ([`invalid_placement_group_clause`]).
 ///
 /// An unreadable EC2 store reports no failure at all, the "evidence of nothing" answer
 /// every function here gives for it.
@@ -523,10 +571,12 @@ pub fn host_placement_failures<Eng: Send + Sync + 'static>(
     let store = state.lock();
     let mut failures = Vec::new();
     for host in hosts {
-        if let Some(placement_group_id) = host
-            .placement_group_id
-            .filter(|id| !store.placement_groups.contains_key(*id))
-        {
+        if let Some(placement_group_id) = host.placement_group_id.filter(|id| {
+            store
+                .placement_groups
+                .get(*id)
+                .is_none_or(|group| !placeable_placement_group(group))
+        }) {
             failures.push(invalid_placement_group_clause(
                 &format!("{}.placementGroupId", host.member_prefix),
                 placement_group_id,

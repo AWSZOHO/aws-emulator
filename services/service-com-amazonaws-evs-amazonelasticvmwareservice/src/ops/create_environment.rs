@@ -69,7 +69,10 @@
 //! 9. A `placementGroupId` or `dedicatedHostId` an entry of `hosts` names resolves in
 //!    that same EC2 store: a host is PLACED on those resources and Amazon EVS creates
 //!    neither, so they are the caller's own, judged exactly as rule 7 judges the
-//!    network ([`crate::state::ec2_resources::host_placement_failures`]). An entry
+//!    network ([`crate::state::ec2_resources::host_placement_failures`]) — and a
+//!    `placementGroupId` names a group a host can be launched into, which is a cluster or
+//!    a partition placement group
+//!    ([`crate::state::ec2_resources::HOST_PLACEMENT_GROUP_STRATEGIES`]). An entry
 //!    refused by rule 1 names both mechanisms, so neither of its references is resolved.
 //!    The `keyName` of every entry resolves there too: it is the "EC2 SSH keypair name"
 //!    the member doc below asks each host for, so it names an Amazon EC2 key pair of the
