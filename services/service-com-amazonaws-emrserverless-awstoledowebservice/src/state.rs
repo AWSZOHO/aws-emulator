@@ -2761,6 +2761,194 @@ mod tests {
         );
     }
 
+    /// A stored application in `STARTED` holding no job runs: the record an application
+    /// lifecycle precondition is judged against.
+    fn started_application(now: SystemTime) -> ApplicationRecord {
+        let at = now_timestamp(now);
+        let arn = application_arn(DEFAULT_REGION, "0a1b2c3d4e5f6a7b");
+        ApplicationRecord {
+            application: Application {
+                application_id: "0a1b2c3d4e5f6a7b".to_string(),
+                name: None,
+                arn,
+                release_label: "emr-7.0.0".to_string(),
+                r#type: "SPARK".to_string(),
+                state: "STARTED".to_string(),
+                state_details: None,
+                initial_capacity: None,
+                maximum_capacity: None,
+                created_at: at,
+                updated_at: at,
+                tags: None,
+                auto_start_configuration: None,
+                auto_stop_configuration: None,
+                network_configuration: None,
+                architecture: None,
+                image_configuration: None,
+                worker_type_specifications: None,
+                runtime_configuration: None,
+                monitoring_configuration: None,
+                disk_encryption_configuration: None,
+                interactive_configuration: None,
+                scheduler_configuration: None,
+                identity_center_configuration: None,
+                job_level_cost_allocation_configuration: None,
+            },
+            pending: None,
+            job_runs: BTreeMap::new(),
+            job_run_tokens: HashMap::new(),
+            next_job_run_seq: 0,
+            sessions: BTreeMap::new(),
+            session_tokens: HashMap::new(),
+            last_activity_at: now,
+        }
+    }
+
+    /// One stored job run of `application`, carrying the `JobRunState` it is given and
+    /// owing no further transition, so what it holds open is read off that state alone.
+    fn job_run_in_state(
+        application: &ApplicationRecord,
+        job_run_id: &str,
+        state: &str,
+        now: SystemTime,
+    ) -> JobRunRecord {
+        let at = now_timestamp(now);
+        JobRunRecord {
+            job_run: JobRun {
+                application_id: application.application.application_id.clone(),
+                job_run_id: job_run_id.to_string(),
+                name: None,
+                arn: job_run_arn(&application.application.arn, job_run_id),
+                created_by: application.application.arn.clone(),
+                created_at: at,
+                updated_at: at,
+                execution_role: "arn:aws:iam::000000000000:role/EMRServerlessJobRole".to_string(),
+                execution_iam_policy: None,
+                state: state.to_string(),
+                state_details: String::new(),
+                release_label: application.application.release_label.clone(),
+                configuration_overrides: None,
+                job_driver: JobDriver::sparkSubmit(crate::ops::types::SparkSubmit {
+                    entry_point: "s3://bucket/app.py".to_string(),
+                    ..Default::default()
+                }),
+                tags: None,
+                total_resource_utilization: None,
+                network_configuration: None,
+                total_execution_duration_seconds: None,
+                execution_timeout_minutes: None,
+                billed_resource_utilization: None,
+                mode: None,
+                retry_policy: None,
+                attempt: Some(1),
+                attempt_created_at: Some(at),
+                attempt_updated_at: Some(at),
+                started_at: None,
+                ended_at: None,
+                queued_duration_milliseconds: None,
+                image_configuration: None,
+                worker_type_specifications: None,
+                flex_execution: None,
+            },
+            job_run_type: application.application.r#type.clone(),
+            pending: VecDeque::new(),
+            dashboard: None,
+            dashboard_grants: 0,
+            log_destination: None,
+            cloud_watch_destination: None,
+            log_events: Vec::new(),
+            driver_output: Vec::new(),
+            log_publication_due: false,
+            workload_owed: false,
+            workload_claimed: false,
+            queued_since: None,
+        }
+    }
+
+    /// Every `JobRunState` the model enumerates, paired with whether a run carrying it
+    /// still holds open the lifecycle precondition "All scheduled and running jobs must be
+    /// completed or cancelled before stopping an application".
+    ///
+    /// Source: the `JobRunState` enum
+    /// (`smithy_query(query="shape",shape="JobRunState")`), every value of which is a row
+    /// here, so a value the model adds has to be answered here too. A run is clear of the
+    /// precondition once it has FINISHED (`SUCCESS`, `FAILED`, `CANCELLED`) and from the
+    /// moment its cancellation was ACCEPTED, which is the in-flight `CANCELLING` the enum
+    /// lists ahead of the terminal `CANCELLED`.
+    const JOB_RUN_STATE_CATALOG: &[(&str, bool)] = &[
+        ("SUBMITTED", true),
+        ("PENDING", true),
+        ("SCHEDULED", true),
+        ("RUNNING", true),
+        ("QUEUED", true),
+        ("SUCCESS", false),
+        ("FAILED", false),
+        ("CANCELLING", false),
+        ("CANCELLED", false),
+    ];
+
+    /// RULE: a job run holds open the lifecycle precondition that every job be completed
+    /// or cancelled exactly while it has neither finished nor had its cancellation
+    /// accepted — so a run whose cancel was accepted stops holding it open at once, and
+    /// the application reports exactly the runs that still do.
+    #[test]
+    fn a_run_holds_the_lifecycle_open_until_it_finishes_or_its_cancel_is_accepted() {
+        for (state, holds_open) in JOB_RUN_STATE_CATALOG {
+            let clear = is_completed_or_cancelled_job_run_state(state);
+            assert_eq!(
+                clear, !holds_open,
+                "case {state:?}: expected completed-or-cancelled to be {}, got {clear}",
+                !holds_open
+            );
+        }
+    }
+
+    /// RULE, at the record the precondition is really judged against: an application
+    /// reports as awaiting completion or cancellation exactly those of its job runs that
+    /// have neither finished nor had their cancellation accepted, whatever states the
+    /// others carry.
+    #[test]
+    fn an_application_reports_exactly_the_runs_that_are_neither_completed_nor_cancelled() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mut record = started_application(now);
+        let owner = record.clone();
+        // One run per `JobRunState`, so the reported set is read out of a record holding
+        // every state at once and not only the two a cancel-then-stop flow produces.
+        let mut expected: Vec<String> = Vec::new();
+        for (index, (state, holds_open)) in JOB_RUN_STATE_CATALOG.iter().enumerate() {
+            let job_run_id = format!("{:0width$x}", index + 1, width = RESOURCE_ID_CHARS);
+            record.job_runs.insert(
+                job_run_id.clone(),
+                job_run_in_state(&owner, &job_run_id, state, now),
+            );
+            if *holds_open {
+                expected.push(job_run_id);
+            }
+        }
+        expected.sort();
+
+        let actual = record.job_run_ids_awaiting_completion_or_cancellation();
+        assert_eq!(
+            actual, expected,
+            "case all states at once: expected the runs {expected:?} to be awaiting \
+             completion or cancellation, got {actual:?}"
+        );
+
+        // With every remaining run cancelled, the application holds nothing open: the
+        // accepted cancel is what clears it, not the terminal state still owed.
+        for job_run_id in &expected {
+            if let Some(run) = record.job_runs.get_mut(job_run_id) {
+                run.job_run.state = CANCELLING_JOB_RUN_STATE.to_string();
+            }
+        }
+        let actual = record.job_run_ids_awaiting_completion_or_cancellation();
+        assert!(
+            actual.is_empty(),
+            "case every run cancelled: expected no run to be awaiting completion or \
+             cancellation, got {actual:?}"
+        );
+    }
+
     /// RULE: a span the clock owes keeps its whole length through the conversion, so a
     /// transition due a fixed span after a call is reported exactly that far after it.
     #[test]
