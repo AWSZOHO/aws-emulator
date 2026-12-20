@@ -120,6 +120,12 @@ const PROGRAM_THAT_ENDS: [&str; 3] = ["sh", "-c", "exit 0"];
 /// fixed part of such a `stoppedReason`.
 const CANNOT_PULL: &str = "CannotPullContainerError";
 
+/// That class as the LEADING token of the reason: every wording in it opens with the
+/// classifier and its colon, and everything after that is the runtime's variable detail
+/// about the reference it could not resolve — so a client that reads the class off the
+/// front of a reason reads it off every failed fetch, whatever the registry answered.
+const CANNOT_PULL_CLASSIFIER: &str = "CannotPullContainerError: ";
+
 /// A Docker image manifest V2 schema 2 referencing no blob: what is under test is who may
 /// pull an image and whether the registry holds one, not which blobs an image is built
 /// from.
@@ -992,6 +998,13 @@ fn assert_failed_fetch(row: &ServiceRow, task: &Value, failing: &str) {
             "case {case:?}: expected the stoppedReason to carry {expected:?}, got {reason:?}"
         );
     }
+    // The class is the reason's LEADING token, not a clause buried in it: a client reads the
+    // failure class off the front of what the runtime reported.
+    assert!(
+        reason.starts_with(CANNOT_PULL_CLASSIFIER),
+        "case {case:?}: expected the stoppedReason to open with {CANNOT_PULL_CLASSIFIER:?}, got \
+         {reason:?}"
+    );
     assert!(
         task["startedAt"].is_null(),
         "case {case:?}: expected no startedAt on a task that never ran, got {task}"
@@ -1014,6 +1027,11 @@ fn assert_failed_fetch(row: &ServiceRow, task: &Value, failing: &str) {
                      {carried:?}"
                 );
             }
+            assert!(
+                carried.starts_with(CANNOT_PULL_CLASSIFIER),
+                "case {case:?}: expected the reason of {name:?} to open with \
+                 {CANNOT_PULL_CLASSIFIER:?}, got {carried:?}"
+            );
         } else {
             assert_eq!(
                 carried, None,
@@ -1064,6 +1082,18 @@ async fn a_service_whose_image_the_registry_resolves_to_nothing_stops_a_task_tha
             "a tag the repository never held",
             "missingtagservice",
             format!("{held}:does-not-exist"),
+            true,
+        ),
+        // The SAME repository and the same unheld tag, written in the registry host spelling
+        // the Amazon ECR User Guide publishes a pull reference in
+        // (`<account>.dkr.ecr.<region>.<suffix>/<repository>:<tag>`) rather than in the
+        // `Repository$repositoryUri` this registry announced: both address one registry, so
+        // what the launch turns on is what that registry resolves rather than which of its two
+        // spellings the container definition carries.
+        one(
+            "the registry's published host spelling of that same unheld tag",
+            "registryhostservice",
+            ecr_image(&format!("{HELD_REPOSITORY}:does-not-exist")),
             true,
         ),
         // A reference that names no tag at all asks for the registry's default tag, which
