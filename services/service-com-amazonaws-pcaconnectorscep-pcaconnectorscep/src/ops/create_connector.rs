@@ -9,17 +9,19 @@
 //! ([`crate::service::private_ca`]). That service is asked only about a CA this endpoint and
 //! principal resolve at all — one the ARN places in this connector's own partition, Region and
 //! account ([`crate::state::private_ca_failure_reason`]) — and then a CA it reports it does not
-//! hold is the modelled 404 `ResourceNotFoundException` over that reference, while a CA it
-//! holds in any status other than `ACTIVE` is the modelled 400 `ValidationException` — the CA
-//! must be in service for the connector to issue its certificate from it, which is a
-//! precondition of this call — with no record created either way. A CA the ARN places outside
-//! that reach is refused by neither: it is reported on the connector instead, below.
+//! hold is the modelled 404 `ResourceNotFoundException` over that reference, with no record
+//! created: a reference that resolves to nothing leaves no resource to report an outcome
+//! about. A CA that service HOLDS is a reference that resolved, whatever status it is in, so
+//! the status it reports — like every other answer about a resource this connector has to be
+//! linked to — is reported ON the connector instead, below. A CA the ARN places outside that
+//! reach is likewise reported there.
 //!
 //! The connector then starts `CREATING`; the clock owes it the status its creation lands in
 //! (see [`crate::state::TRANSITION_SPAN`]) — `ACTIVE`, or `FAILED` with the reason it failed
 //! for when the private CA it names is one this endpoint and principal do not resolve
-//! ([`crate::state::private_ca_failure_reason`]), when the permissions in force on the
-//! principal that created it do not allow a certificate to be issued from that CA
+//! ([`crate::state::private_ca_failure_reason`]), when Private CA reports that CA in a status
+//! it cannot be used from ([`crate::service::private_ca`]), when the permissions in force on
+//! the principal that created it do not allow a certificate to be issued from that CA
 //! ([`crate::service::provisioning_authorization`]), or when the
 //! `VpcEndpointId` it names is not an endpoint Amazon EC2 holds a resolvable address for
 //! ([`crate::service::vpc_endpoint`]).
@@ -233,29 +235,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::private_ca_failure_reason`): a CA that sits in another partition,
         // Region or account is not one this endpoint and principal resolve, which is reported
         // on the connector rather than refused here (see below). That reading comes FIRST and
-        // governs BOTH synchronous refusals below, because it decides whether the CA this
-        // request names is one a read of this endpoint reaches at all: a mis-placed ARN names
-        // an unreachable CA whatever any service holds under it, so what a reachable endpoint
-        // answers about it is the answer to a different question.
-        let private_ca_failure =
+        // governs the lookup below, because it decides whether the CA this request names is
+        // one a read of this endpoint reaches at all: a mis-placed ARN names an unreachable CA
+        // whatever any service holds under it, so what a reachable endpoint answers about it is
+        // the answer to a different question.
+        let mut private_ca_failure =
             crate::state::private_ca_failure_reason(&region, &input.certificate_authority_arn);
 
         // `CertificateAuthorityArn` references a resource Amazon Web Services Private CA
         // owns, so for a CA this endpoint and principal DO resolve — one placed in this
         // connector's own partition, Region and account — whether that CA exists and what
-        // status that service reports it in is that service's own read to answer, and the
-        // reference is resolved BEFORE a connector is admitted. Both answers are preconditions
-        // of the call rather than outcomes of provisioning, so the call is refused
-        // synchronously and no connector record is left behind either way:
+        // status that service reports it in is that service's own read to answer, and it is
+        // read BEFORE a connector is admitted. The two answers are of different kinds, and
+        // the model says which is which:
         //
-        // * a CA that service reports it does not hold is this operation's modelled
-        //   `ResourceNotFoundException` over the ARN that referenced it — the thing that was
-        //   not found is the CA the caller's parameter named, not the connector this call
-        //   creates;
-        // * a CA it holds in any status other than ACTIVE is the modelled
-        //   `ValidationException`: a CA on its way into service cannot issue the connector's
-        //   certificate yet and one taken out of service never will. The same request succeeds
-        //   once that same CA reaches ACTIVE.
+        // * a CA that service reports it does not hold is a reference that resolves to
+        //   NOTHING, so there is no resource to report an outcome about: that is this
+        //   operation's modelled `ResourceNotFoundException` over the ARN that referenced it
+        //   — the thing that was not found is the CA the caller's parameter named, not the
+        //   connector this call creates — and no record is left behind;
+        // * a CA it HOLDS but reports in a status it cannot be used from is a resolved
+        //   reference the connector then cannot be linked to, which is an outcome of
+        //   provisioning: `ConnectorStatusReason` declares a value for exactly that condition
+        //   and `StatusReason` is documented as "Information about why connector creation
+        //   failed, if status is FAILED", so the call is ACCEPTED and the connector reports
+        //   it, below, as it does for every other reference it could not be linked to.
         //
         // The lookup is made with no lock held and writes nothing, and it is made on EVERY
         // call, a `ClientToken` retry included: the reference is part of the request, so a
@@ -271,22 +275,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             }
             if private_ca.is_not_active() {
-                return Err(certificate_authority_not_active(
-                    &input.certificate_authority_arn,
-                ));
+                private_ca_failure = Some(crate::state::REASON_PRIVATECA_INVALID_STATE);
             }
         }
 
         // Why the connector's creation does not come up, if it does not: every resource this
-        // call REFERENCES is resolved against the service that owns it, and a reference this
-        // connector cannot be linked to for a reason that is not a precondition of the call
-        // is reported on the connector rather than refused here — the status reason's own doc
-        // is "Information about why connector creation failed, if status is FAILED", so the
-        // values it carries are observable only on a connector that was created and then
-        // failed. The private CA is asked about first, it being the resource a connector
-        // exists to link:
+        // call REFERENCES is resolved against the service that owns it, and a reference that
+        // resolved to a resource this connector cannot be linked to is reported on the
+        // connector rather than refused here — the status reason's own doc is "Information
+        // about why connector creation failed, if status is FAILED", so the values it carries
+        // are observable only on a connector that was created and then failed. The private CA
+        // is asked about first, it being the resource a connector exists to link:
         //
-        // * where the ARN places the CA, from the reading above;
+        // * where the ARN places the CA, and the status Private CA reports it in, from the
+        //   readings above;
         // * whether the principal that created it may have the connector's own certificate
         //   issued from that CA — a connector issues it with that principal's permissions, so
         //   a principal whose policies do not allow it has a connector that cannot come up
@@ -533,24 +535,6 @@ fn certificate_authority_not_found(certificate_authority_arn: &str) -> CreateCon
     CreateConnectorErrorModeled::ResourceNotFoundException(
         crate::state::certificate_authority_not_found(certificate_authority_arn),
     )
-    .into()
-}
-
-/// Amazon Web Services Private CA holds the certificate authority the request named and
-/// reports it in a status other than `ACTIVE` — HTTP 400 `ValidationException`, which this
-/// operation models, carrying the sentence this service words a not-active reference with
-/// ([`crate::state::resources_not_active_message`]) over the ARN the request supplied.
-///
-/// A precondition of the call, not an outcome of provisioning: nothing is created, and the
-/// same request succeeds once that CA reaches `ACTIVE`.
-fn certificate_authority_not_active(certificate_authority_arn: &str) -> CreateConnectorError {
-    CreateConnectorErrorModeled::ValidationException(ValidationException {
-        message: crate::state::resources_not_active_message(certificate_authority_arn),
-        // "The service doesn't return a reason for every validation exception" (`Reason`'s
-        // own doc), and `ValidationExceptionReason` carries no value for a REFERENCED
-        // resource's status: `INVALID_STATE` is about the connector a call names.
-        reason: None,
-    })
     .into()
 }
 

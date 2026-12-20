@@ -17,12 +17,12 @@
 //! shape=ConnectorStatusReason) — values only a connector that was created and then failed can
 //! report.
 //!
-//! The two questions answered BEFORE a record exists are the call's PRECONDITIONS on the CA it
-//! links: a `CertificateAuthorityArn` Private CA holds nothing under, which is that call's
-//! modelled 404 (covered by `missing_resource_status_class`), and one it holds in any status
-//! other than `ACTIVE`, which is its modelled 400 — a CA that is not in service cannot issue
-//! the connector's certificate, now or later, so the rows naming such a CA expect the refusal
-//! and no record at all (the rule itself is `connector_ca_active_precondition`'s).
+//! The one question answered BEFORE a record exists is whether the `CertificateAuthorityArn`
+//! resolves to a CA AT ALL: an ARN Private CA holds nothing under is that call's modelled 404
+//! (covered by `missing_resource_status_class`), because a reference that resolves to nothing
+//! leaves no resource to report an outcome about. Every answer ABOUT a CA that service holds —
+//! the status it reports it in included — is an outcome of provisioning and is reported on the
+//! connector (the CA-status rows' own rule is `connector_ca_status_outcome`'s).
 //!
 //! So this suite mounts Private CA and EC2 beside this service on ONE engine — what the
 //! assembled emulator does — and builds every CA and every VPC endpoint through those
@@ -305,26 +305,16 @@ struct Row {
     name: &'static str,
     certificate_authority_arn: String,
     vpc_endpoint_id: Option<String>,
-    expected: Expected,
-}
-
-/// What a row expects of the create.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Expected {
-    /// The create is ACCEPTED and the connector settles carrying this
-    /// `ConnectorStatusReason` — `None` where every reference resolved, which settles it
-    /// `ACTIVE` with no reason at all.
-    Settles(Option<&'static str>),
-    /// The create is REFUSED at the call: the private CA it names is one Private CA does not
-    /// report in service, which is a precondition of this call rather than an outcome of
-    /// provisioning, so no connector is created at all.
-    RefusedNotActive,
+    /// The `ConnectorStatusReason` the connector this create mints settles carrying — `None`
+    /// where every reference resolved to something servable, which settles it `ACTIVE` with
+    /// no reason at all. Every row is ACCEPTED: the outcome of linking a reference is what
+    /// the connector's own `Status` and `StatusReason` report.
+    expected: Option<&'static str>,
 }
 
 /// Drive one row: create the connector its references describe, and check what the creation
-/// lands in through both readers once the transition has come due — or, for a row whose
-/// precondition the create refuses, that it was refused and left nothing behind. Answers the
-/// connector's ARN, so a case that needs the record afterwards does not create a second one.
+/// lands in through both readers once the transition has come due. Answers the connector's
+/// ARN, so a case that needs the record afterwards does not create a second one.
 async fn assert_row(emulator: &Emulator, row: &Row) -> String {
     let case = row.name;
     let mut request = json!({ "CertificateAuthorityArn": row.certificate_authority_arn });
@@ -332,46 +322,7 @@ async fn assert_row(emulator: &Emulator, row: &Row) -> String {
         request["VpcEndpointId"] = json!(vpc_endpoint_id);
     }
 
-    let reason = match row.expected {
-        Expected::RefusedNotActive => {
-            let refused = emulator.create_connector(request).await;
-            assert_eq!(
-                (refused.status, refused.error_type.as_str()),
-                (400, "ValidationException"),
-                "case {case:?}: a CA Private CA does not report in service is a precondition \
-                 of the call, so expected 400 ValidationException, got {} / {:?}",
-                refused.status,
-                refused.body
-            );
-            assert_eq!(
-                refused.message(),
-                format!(
-                    "Validation error detected: Resource(s) are not active: {}.",
-                    row.certificate_authority_arn
-                ),
-                "case {case:?}: expected the sentence a not-active reference is refused with, \
-                 got {:?}",
-                refused.message()
-            );
-            let listed = harness::call(&emulator.router, REGION, "GET", "/connectors", None).await;
-            let for_this_ca = listed.body["Connectors"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|entry| {
-                    entry["CertificateAuthorityArn"] == json!(row.certificate_authority_arn)
-                })
-                .count();
-            assert_eq!(
-                for_this_ca, 0,
-                "case {case:?}: the refused create must register no connector for that CA, got \
-                 {:?}",
-                listed.body
-            );
-            return String::new();
-        }
-        Expected::Settles(reason) => reason,
-    };
+    let reason = row.expected;
 
     let expected_status = if reason.is_some() {
         STATUS_FAILED
@@ -542,39 +493,37 @@ async fn a_connector_settles_by_what_the_services_that_own_its_references_report
             name: "a CA on its way into service, reachable over the public internet",
             certificate_authority_arn: pending.clone(),
             vpc_endpoint_id: None,
-            expected: Expected::RefusedNotActive,
+            expected: Some(scep::state::REASON_PRIVATECA_INVALID_STATE),
         },
         Row {
             name: "a CA in service, reachable over the public internet",
             certificate_authority_arn: active.clone(),
             vpc_endpoint_id: None,
-            expected: Expected::Settles(None),
+            expected: None,
         },
         Row {
             name: "a CA its account disabled",
             certificate_authority_arn: disabled.clone(),
             vpc_endpoint_id: None,
-            expected: Expected::RefusedNotActive,
+            expected: Some(scep::state::REASON_PRIVATECA_INVALID_STATE),
         },
         Row {
             name: "a CA inside the restoration period of its delete",
             certificate_authority_arn: deleted.clone(),
             vpc_endpoint_id: None,
-            expected: Expected::RefusedNotActive,
+            expected: Some(scep::state::REASON_PRIVATECA_INVALID_STATE),
         },
         Row {
             name: "a CA in service, restricted to a VPC endpoint EC2 holds",
             certificate_authority_arn: active.clone(),
             vpc_endpoint_id: Some(interface.clone()),
-            expected: Expected::Settles(None),
+            expected: None,
         },
         Row {
             name: "a VPC endpoint EC2 holds that publishes no DNS entry",
             certificate_authority_arn: active.clone(),
             vpc_endpoint_id: Some(gateway.clone()),
-            expected: Expected::Settles(Some(
-                scep::state::REASON_VPC_ENDPOINT_DNS_ENTRIES_NOT_FOUND,
-            )),
+            expected: Some(scep::state::REASON_VPC_ENDPOINT_DNS_ENTRIES_NOT_FOUND),
         },
         Row {
             // The short form the member's pattern allows: `vpce-` and eight hexadecimal
@@ -582,7 +531,7 @@ async fn a_connector_settles_by_what_the_services_that_own_its_references_report
             name: "a short-form VPC endpoint id EC2 holds nothing under",
             certificate_authority_arn: active.clone(),
             vpc_endpoint_id: Some("vpce-0123abcd".to_string()),
-            expected: Expected::Settles(Some(scep::state::REASON_VPC_ENDPOINT_RESOURCE_NOT_FOUND)),
+            expected: Some(scep::state::REASON_VPC_ENDPOINT_RESOURCE_NOT_FOUND),
         },
         Row {
             // The long form of the same pattern: seventeen hexadecimal digits, which is what
@@ -590,7 +539,7 @@ async fn a_connector_settles_by_what_the_services_that_own_its_references_report
             name: "a long-form VPC endpoint id EC2 holds nothing under",
             certificate_authority_arn: active.clone(),
             vpc_endpoint_id: Some("vpce-00112233445566778".to_string()),
-            expected: Expected::Settles(Some(scep::state::REASON_VPC_ENDPOINT_RESOURCE_NOT_FOUND)),
+            expected: Some(scep::state::REASON_VPC_ENDPOINT_RESOURCE_NOT_FOUND),
         },
         Row {
             // Two references, one of them unservable: where the ARN PLACES the CA is decided
@@ -600,15 +549,15 @@ async fn a_connector_settles_by_what_the_services_that_own_its_references_report
             name: "a CA of another Region beside a VPC endpoint EC2 holds",
             certificate_authority_arn: elsewhere.clone(),
             vpc_endpoint_id: Some(interface.clone()),
-            expected: Expected::Settles(Some(scep::state::REASON_PRIVATECA_RESOURCE_NOT_FOUND)),
+            expected: Some(scep::state::REASON_PRIVATECA_RESOURCE_NOT_FOUND),
         },
         Row {
-            // The CA's own status is a precondition of the call, so it is refused whatever
-            // else the request references.
+            // Two references, neither servable: the private CA is the resource a connector
+            // exists to link, so the reason the connector reports is the one about it.
             name: "a disabled CA beside a VPC endpoint id EC2 holds nothing under",
             certificate_authority_arn: disabled.clone(),
             vpc_endpoint_id: Some("vpce-aaaaaaaa".to_string()),
-            expected: Expected::RefusedNotActive,
+            expected: Some(scep::state::REASON_PRIVATECA_INVALID_STATE),
         },
     ];
 
@@ -639,7 +588,7 @@ async fn the_vpc_endpoint_outcome_follows_what_ec2_holds_when_the_create_is_made
         name: "created while EC2 holds the endpoint",
         certificate_authority_arn: ca.clone(),
         vpc_endpoint_id: Some(endpoint.clone()),
-        expected: Expected::Settles(None),
+        expected: None,
     };
     let came_up = assert_row(&emulator, &while_held).await;
 
@@ -649,7 +598,7 @@ async fn the_vpc_endpoint_outcome_follows_what_ec2_holds_when_the_create_is_made
         name: "created once EC2 no longer holds the endpoint",
         certificate_authority_arn: ca.clone(),
         vpc_endpoint_id: Some(endpoint.clone()),
-        expected: Expected::Settles(Some(scep::state::REASON_VPC_ENDPOINT_RESOURCE_NOT_FOUND)),
+        expected: Some(scep::state::REASON_VPC_ENDPOINT_RESOURCE_NOT_FOUND),
     };
     assert_row(&emulator, &once_gone).await;
 

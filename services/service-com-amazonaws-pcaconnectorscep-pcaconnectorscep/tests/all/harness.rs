@@ -394,8 +394,8 @@ pub async fn pending_certificate_private_ca(
 /// A private CA of `region` driven all the way to `ACTIVE` through Private CA's own documented
 /// procedure, answering its ARN and the PEM certificate that service then HOLDS for it.
 ///
-/// `CreateConnector` admits only a CA that service reports `ACTIVE`, so this is the fixture a
-/// case that needs a connector at all starts from.
+/// A connector only comes up when that service reports its CA `ACTIVE`, so this is the fixture
+/// a case that needs a connector in service starts from.
 pub async fn active_private_ca(
     router: &MultiServiceRouter,
     engine: &engine::InMemoryEngine,
@@ -411,8 +411,8 @@ pub async fn active_private_ca(
 /// the certificate is imported back, which is Private CA's own documented procedure for a root
 /// CA. Answers the PEM certificate that service then holds for it.
 ///
-/// Separate from [`active_private_ca`] because the precondition a create applies is about the
-/// status at the instant of the call: a case shows that by making the same call before and
+/// Separate from [`active_private_ca`] because the outcome a create lands in is decided from
+/// the status at the instant of the call: a case shows that by making the same call before and
 /// after this.
 pub async fn activate_private_ca(
     router: &MultiServiceRouter,
@@ -508,8 +508,8 @@ pub async fn reported_private_ca_status(
 /// move — after which that service holds nothing under the ARN and answers no certificate for
 /// it.
 ///
-/// For a case about a connector whose CA is no longer there: `CreateConnector` admits only a
-/// CA that service reports `ACTIVE`, so a connector linking an unreadable CA is one whose CA
+/// For a case about a connector whose CA is no longer there: a connector that CAME UP links a
+/// CA that service reported `ACTIVE`, so a connector linking an unreadable CA is one whose CA
 /// went away after it was created.
 pub async fn permanently_delete_private_ca(
     router: &MultiServiceRouter,
