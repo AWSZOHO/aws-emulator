@@ -132,6 +132,7 @@ impl ::aws_smithy_schema::serde::SerializableStruct for AddTagsToResourceOutput 
     "com.amazonaws.rds#AddTagsToResource",
     extra_errors = [
         "CustomDBEngineVersionNotFoundFault",
+        "DBClusterEndpointNotFoundFault",
         "DBClusterParameterGroupNotFoundFault",
         "DBClusterSnapshotNotFoundFault",
         "DBParameterGroupNotFoundFault",
@@ -148,6 +149,7 @@ pub enum AddTagsToResourceErrorModeled {
     BranchNotFoundFault(BranchNotFoundFault),
     CustomDBEngineVersionNotFoundFault(CustomDBEngineVersionNotFoundFault),
     DBCapacityReservationNotFoundFault(DBCapacityReservationNotFoundFault),
+    DBClusterEndpointNotFoundFault(DBClusterEndpointNotFoundFault),
     DBClusterGroupAutomatedBackupNotFoundFault(DBClusterGroupAutomatedBackupNotFoundFault),
     DBClusterGroupNotFoundFault(DBClusterGroupNotFoundFault),
     DBClusterGroupSnapshotNotFoundFault(DBClusterGroupSnapshotNotFoundFault),

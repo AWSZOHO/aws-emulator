@@ -7,8 +7,9 @@
 //! The type's properties are `CreateDBClusterEndpoint`'s own members
 //! ([`CREATE_CLUSTER_ENDPOINT_MEMBERS`]) — the cluster the endpoint belongs to, the kind of
 //! endpoint it is and the members it routes to or leaves out — under the identifier
-//! CloudFormation decides, which is this resource's physical id and what the type's `Ref`
-//! returns.
+//! CloudFormation decides, which is the identifier Amazon RDS holds the endpoint under. What
+//! the type's `Ref` returns is the endpoint's ARN, so that is the resource's physical id
+//! ([`RDS_DB_CLUSTER_ENDPOINT`]).
 //!
 //! The endpoint is created in the service that OWNS it, which is the whole point of
 //! provisioning it: the ADDRESS a custom endpoint serves on is Amazon RDS's to assign, so a
@@ -24,10 +25,12 @@
 
 use super::*;
 
-/// `AWS::RDS::DBClusterEndpoint`: "Ref returns the `DBClusterEndpointIdentifier`", which is
-/// the identifier `DescribeDBClusterEndpoints`, `ModifyDBClusterEndpoint` and
-/// `DeleteDBClusterEndpoint` each address one by — so this resource's physical id needs no
-/// replacing by what the create answered.
+/// `AWS::RDS::DBClusterEndpoint`: the endpoint's own ARN is what this type's `Ref` returns, so
+/// the ARN Amazon RDS mints becomes this resource's physical id ([`create_cluster_endpoint`]),
+/// and the calls that address the endpoint afterwards read the identifier back out of it by the
+/// helper every ARN-identified family of this front door shares
+/// ([`super::addressed_identifier`]) — a cluster endpoint ARN is
+/// `arn:<partition>:rds:<region>:<account>:cluster-endpoint:<identifier>`.
 pub(crate) const RDS_DB_CLUSTER_ENDPOINT: &str = "AWS::RDS::DBClusterEndpoint";
 
 /// The `awsQueryError` code Amazon RDS answers for a cluster endpoint it does not hold:
@@ -44,7 +47,9 @@ const CLUSTER_ENDPOINT_NOT_FOUND: &str = "DBClusterEndpointNotFoundFault";
 /// This is the catalogue the declaration of an `AWS::RDS::DBClusterEndpoint` is walked
 /// against: the type's properties ARE these members, so a property whose name is one of them
 /// is passed through under it and one the catalogue does not carry is refused rather than
-/// dropped ([`query_members`]).
+/// dropped ([`query_members`]) — except the ones the arm pushes itself
+/// ([`CLUSTER_ENDPOINT_PROPERTIES_NOT_SENT`]), among them the kind of endpoint, which the type
+/// states under either of two names ([`CLUSTER_ENDPOINT_TYPE_PROPERTIES`]).
 pub(crate) const CREATE_CLUSTER_ENDPOINT_MEMBERS: &[(&str, QueryMember)] = &[
     ("DBClusterEndpointIdentifier", QueryMember::Scalar),
     ("DBClusterIdentifier", QueryMember::Scalar),
@@ -55,10 +60,27 @@ pub(crate) const CREATE_CLUSTER_ENDPOINT_MEMBERS: &[(&str, QueryMember)] = &[
 ];
 
 /// The properties the walk does NOT turn into a create member: the identifier CloudFormation
-/// decides, which is this resource's physical id, and the tag list it merges — the two this
-/// arm pushes itself.
-const CLUSTER_ENDPOINT_PROPERTIES_NOT_SENT: &[&str] =
-    &["DBClusterEndpointIdentifier", "Tags"];
+/// decides, which is this resource's physical id, the tag list it merges, and the kind of
+/// endpoint, which the type publishes under either of two property names
+/// ([`CLUSTER_ENDPOINT_TYPE_PROPERTIES`]) — the three this arm pushes itself.
+const CLUSTER_ENDPOINT_PROPERTIES_NOT_SENT: &[&str] = &[
+    "CustomEndpointType",
+    "DBClusterEndpointIdentifier",
+    "EndpointType",
+    "Tags",
+];
+
+/// The property names that state the KIND of custom endpoint a declaration asks for, in the
+/// order the arm reads them.
+///
+/// Both carry the value `CreateDBClusterEndpoint`'s `EndpointType` member takes — "The type of
+/// the endpoint, one of: READER, WRITER, ANY" (`smithy_query(query="operation",
+/// operation="CreateDBClusterEndpoint")`) — because that is the one input Amazon RDS has for
+/// it: the endpoint it creates from it is a CUSTOM one, which it then reports with
+/// `DBClusterEndpoint$EndpointType` `CUSTOM` and `DBClusterEndpoint$CustomEndpointType`
+/// carrying the asked-for kind. So the two spellings are one property of the type, and a
+/// declaration stating either reaches that service as the same request.
+const CLUSTER_ENDPOINT_TYPE_PROPERTIES: &[&str] = &["EndpointType", "CustomEndpointType"];
 
 /// The element one entry of `DBClusterEndpointMessage$DBClusterEndpoints` is reported under:
 /// `DBClusterEndpointList`'s member `@xmlName` (`smithy_query(query="shape",
@@ -92,7 +114,8 @@ const CLUSTER_ENDPOINT_PUBLISHED_MEMBERS: &[&str] = &[
 /// What the create ANSWERS replaces the values CloudFormation could not have computed: the
 /// ARN, the resource identifier Amazon RDS minted and the ADDRESS the endpoint serves on are
 /// that service's to assign, and the whole point of provisioning the endpoint is that the
-/// handle the stack publishes reaches the one RDS really holds.
+/// handle the stack publishes reaches the one RDS really holds. That ARN is also this type's
+/// identity, so it becomes the resource's physical id — the value its `Ref` resolves to.
 pub(crate) async fn create_cluster_endpoint(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -110,6 +133,9 @@ pub(crate) async fn create_cluster_endpoint(
         "DBClusterEndpointIdentifier".to_string(),
         resource.physical_resource_id.clone(),
     ));
+    if let Some(endpoint_type) = declared_endpoint_type(&resource.properties) {
+        parameters.push(("EndpointType".to_string(), endpoint_type));
+    }
     push_tag_list(
         &mut parameters,
         "Tags",
@@ -127,23 +153,45 @@ pub(crate) async fn create_cluster_endpoint(
     .await?;
 
     let mut attributes = BTreeMap::new();
-    if let Some(arn) =
-        xml_element(&answered, "DBClusterEndpointArn").filter(|arn| !arn.is_empty())
-    {
-        // The endpoint's own ARN, which is the resource's: every name the type publishes its
-        // ARN under is re-pointed at the one Amazon RDS reports
-        // ([`super::template::arn_attributes`]).
-        attributes.extend(super::template::arn_attributes(
-            RDS_DB_CLUSTER_ENDPOINT,
-            &arn,
-        ));
-    }
+    let Some(arn) = xml_element(&answered, "DBClusterEndpointArn").filter(|arn| !arn.is_empty())
+    else {
+        // The create answered 2xx without the ARN its output models. That ARN is this
+        // resource's identity, so this is reported as a failure rather than recorded as a
+        // resource identified by nothing.
+        return Err(Refusal {
+            code: UNIDENTIFIED_FAILURE.to_string(),
+            message: "Amazon RDS answered no DBClusterEndpointArn for the endpoint it created"
+                .to_string(),
+        });
+    };
+    // The endpoint's own ARN, which is the resource's: every name the type publishes its ARN
+    // under is re-pointed at the one Amazon RDS reports
+    // ([`super::template::arn_attributes`]).
+    attributes.extend(super::template::arn_attributes(
+        RDS_DB_CLUSTER_ENDPOINT,
+        &arn,
+    ));
     for member in CLUSTER_ENDPOINT_PUBLISHED_MEMBERS {
         if let Some(value) = xml_element(&answered, member).filter(|value| !value.is_empty()) {
             attributes.insert((*member).to_string(), value);
         }
     }
-    Ok(Created::attributes(attributes))
+    Ok(Created {
+        physical_resource_id: Some(arn),
+        attributes,
+    })
+}
+
+/// The kind of custom endpoint the declaration states, under whichever of the type's two
+/// property names it states it ([`CLUSTER_ENDPOINT_TYPE_PROPERTIES`]).
+///
+/// A declaration stating neither names no kind at all, and the create's own required member is
+/// then missing — which is Amazon RDS's own refusal of the request, reported on the resource as
+/// that service stated it rather than decided here.
+fn declared_endpoint_type(properties: &Value) -> Option<String> {
+    CLUSTER_ENDPOINT_TYPE_PROPERTIES
+        .iter()
+        .find_map(|property| declared_text(properties, property))
 }
 
 /// Whether Amazon RDS reports the endpoint this provisioner created serving yet.
@@ -152,9 +200,10 @@ pub(crate) async fn cluster_endpoint_readiness(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<Readiness, Refusal> {
+    let identifier = addressed_identifier(physical_resource_id);
     let Some(reported) = read_cluster_endpoint(ctx, region, physical_resource_id).await? else {
         return Ok(Readiness::Failed(format!(
-            "Amazon RDS holds no DB cluster endpoint named {physical_resource_id}"
+            "Amazon RDS holds no DB cluster endpoint named {identifier}"
         )));
     };
     let status = reported
@@ -168,7 +217,7 @@ pub(crate) async fn cluster_endpoint_readiness(
         return Ok(Readiness::Pending(status));
     }
     Ok(Readiness::Failed(format!(
-        "Amazon RDS reports the DB cluster endpoint {physical_resource_id} in status {status}"
+        "Amazon RDS reports the DB cluster endpoint {identifier} in status {status}"
     )))
 }
 
@@ -188,7 +237,7 @@ pub(crate) async fn read_cluster_endpoint(
 ) -> Result<Option<Value>, Refusal> {
     let parameters = vec![(
         "DBClusterEndpointIdentifier".to_string(),
-        physical_resource_id.to_string(),
+        addressed_identifier(physical_resource_id).to_string(),
     )];
     let answered = match call_query(
         ctx,
@@ -241,7 +290,7 @@ pub(crate) async fn delete_cluster_endpoint(
     await_cluster_endpoint_settled(ctx, region, physical_resource_id).await;
     let parameters = vec![(
         "DBClusterEndpointIdentifier".to_string(),
-        physical_resource_id.to_string(),
+        addressed_identifier(physical_resource_id).to_string(),
     )];
     match call_query(
         ctx,

@@ -125,6 +125,7 @@ impl ::aws_smithy_schema::serde::SerializableStruct for RemoveTagsFromResourceOu
     "com.amazonaws.rds#RemoveTagsFromResource",
     extra_errors = [
         "CustomDBEngineVersionNotFoundFault",
+        "DBClusterEndpointNotFoundFault",
         "DBClusterParameterGroupNotFoundFault",
         "DBClusterSnapshotNotFoundFault",
         "DBParameterGroupNotFoundFault",
@@ -141,6 +142,7 @@ pub enum RemoveTagsFromResourceErrorModeled {
     BranchNotFoundFault(BranchNotFoundFault),
     CustomDBEngineVersionNotFoundFault(CustomDBEngineVersionNotFoundFault),
     DBCapacityReservationNotFoundFault(DBCapacityReservationNotFoundFault),
+    DBClusterEndpointNotFoundFault(DBClusterEndpointNotFoundFault),
     DBClusterGroupAutomatedBackupNotFoundFault(DBClusterGroupAutomatedBackupNotFoundFault),
     DBClusterGroupNotFoundFault(DBClusterGroupNotFoundFault),
     DBClusterGroupSnapshotNotFoundFault(DBClusterGroupSnapshotNotFoundFault),

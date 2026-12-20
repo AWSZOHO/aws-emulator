@@ -36,6 +36,11 @@ use crate::db_instances::{
 /// The canonical account id every generated emulator presents.
 const ACCOUNT: &str = "000000000000";
 
+/// The HTTP status all but one of these families' not-found faults model
+/// ([`FamilyCase::not_found_status`]), and the one every family in
+/// [`UNPOPULATED_FAMILIES`] models.
+const NOT_FOUND: u16 = 404;
+
 /// Two subnet ids of the published form (`subnet-` plus eight hexadecimal characters) —
 /// two because a DB subnet group "must cover at least two Availability Zones".
 const SUBNET_ID: &str = "subnet-0a1b2c3d";
@@ -59,6 +64,11 @@ struct FamilyCase {
     absent_arn: &'static str,
     /// The wire error `<Code>` an ARN of this family naming nothing is refused with.
     not_found_code: &'static str,
+    /// The HTTP status that fault models, which is not the same for every family: most of
+    /// these not-found faults carry `httpError` 404, while `DBClusterEndpointNotFoundFault`
+    /// models 400 (`smithy_query(query="shape",
+    /// shape="DBClusterEndpointNotFoundFault")`).
+    not_found_status: u16,
 }
 
 /// The resource families a tag write is applied to and read back from.
@@ -68,7 +78,7 @@ struct FamilyCase {
 /// instance (`db`), a DB cluster (`cluster`), a DB snapshot (`snapshot`), both parameter
 /// group namespaces (`pg` and `cluster-pg`, different resources of the same name), an
 /// option group (`og`), a DB subnet group (`subgrp`), a DB security group (`secgrp`), an
-/// event subscription (`es`) and an
+/// event subscription (`es`), a custom endpoint of a DB cluster (`cluster-endpoint`) and an
 /// account-scoped global cluster (`global-cluster`), whose ARN carries no region at all.
 /// The snapshot row also differs in that its resource is derived from another row's.
 const FAMILIES: &[FamilyCase] = &[
@@ -83,6 +93,7 @@ const FAMILIES: &[FamilyCase] = &[
         arn_element: "DBInstanceArn",
         absent_arn: "arn:aws:rds:us-west-2:000000000000:db:no-such-instance",
         not_found_code: "DBInstanceNotFound",
+        not_found_status: NOT_FOUND,
     },
     FamilyCase {
         case: "DB cluster",
@@ -94,6 +105,20 @@ const FAMILIES: &[FamilyCase] = &[
         arn_element: "DBClusterArn",
         absent_arn: "arn:aws:rds:us-west-2:000000000000:cluster:no-such-cluster",
         not_found_code: "DBClusterNotFoundFault",
+        not_found_status: NOT_FOUND,
+    },
+    FamilyCase {
+        case: "custom endpoint of the cluster above",
+        action: "CreateDBClusterEndpoint",
+        params: &[
+            ("DBClusterEndpointIdentifier", "tagged-cluster-endpoint"),
+            ("DBClusterIdentifier", "tagged-cluster"),
+            ("EndpointType", "ANY"),
+        ],
+        arn_element: "DBClusterEndpointArn",
+        absent_arn: "arn:aws:rds:us-west-2:000000000000:cluster-endpoint:no-such-endpoint",
+        not_found_code: "DBClusterEndpointNotFoundFault",
+        not_found_status: 400,
     },
     FamilyCase {
         case: "DB snapshot of the instance above",
@@ -105,6 +130,7 @@ const FAMILIES: &[FamilyCase] = &[
         arn_element: "DBSnapshotArn",
         absent_arn: "arn:aws:rds:us-west-2:000000000000:snapshot:no-such-snapshot",
         not_found_code: "DBSnapshotNotFound",
+        not_found_status: NOT_FOUND,
     },
     FamilyCase {
         case: "DB parameter group",
@@ -117,6 +143,7 @@ const FAMILIES: &[FamilyCase] = &[
         arn_element: "DBParameterGroupArn",
         absent_arn: "arn:aws:rds:us-west-2:000000000000:pg:no-such-group",
         not_found_code: "DBParameterGroupNotFound",
+        not_found_status: NOT_FOUND,
     },
     FamilyCase {
         case: "DB cluster parameter group",
@@ -129,6 +156,7 @@ const FAMILIES: &[FamilyCase] = &[
         arn_element: "DBClusterParameterGroupArn",
         absent_arn: "arn:aws:rds:us-west-2:000000000000:cluster-pg:no-such-group",
         not_found_code: "DBClusterParameterGroupNotFound",
+        not_found_status: NOT_FOUND,
     },
     FamilyCase {
         case: "option group",
@@ -142,6 +170,7 @@ const FAMILIES: &[FamilyCase] = &[
         arn_element: "OptionGroupArn",
         absent_arn: "arn:aws:rds:us-west-2:000000000000:og:no-such-group",
         not_found_code: "OptionGroupNotFoundFault",
+        not_found_status: NOT_FOUND,
     },
     FamilyCase {
         case: "DB subnet group",
@@ -155,6 +184,7 @@ const FAMILIES: &[FamilyCase] = &[
         arn_element: "DBSubnetGroupArn",
         absent_arn: "arn:aws:rds:us-west-2:000000000000:subgrp:no-such-group",
         not_found_code: "DBSubnetGroupNotFoundFault",
+        not_found_status: NOT_FOUND,
     },
     FamilyCase {
         case: "DB security group",
@@ -166,6 +196,7 @@ const FAMILIES: &[FamilyCase] = &[
         arn_element: "DBSecurityGroupArn",
         absent_arn: "arn:aws:rds:us-west-2:000000000000:secgrp:no-such-group",
         not_found_code: "DBSecurityGroupNotFound",
+        not_found_status: NOT_FOUND,
     },
     FamilyCase {
         case: "event subscription",
@@ -177,6 +208,7 @@ const FAMILIES: &[FamilyCase] = &[
         arn_element: "EventSubscriptionArn",
         absent_arn: "arn:aws:rds:us-west-2:000000000000:es:no-such-subscription",
         not_found_code: "SubscriptionNotFound",
+        not_found_status: NOT_FOUND,
     },
     FamilyCase {
         case: "global cluster, whose ARN carries no region",
@@ -188,6 +220,7 @@ const FAMILIES: &[FamilyCase] = &[
         arn_element: "GlobalClusterArn",
         absent_arn: "arn:aws:rds::000000000000:global-cluster:no-such-global",
         not_found_code: "GlobalClusterNotFoundFault",
+        not_found_status: NOT_FOUND,
     },
 ];
 
@@ -530,24 +563,31 @@ async fn a_tag_write_reaches_the_list_the_resources_own_describe_reports() {
 async fn an_arn_that_names_nothing_is_that_familys_not_found_fault() {
     let router = emulator();
 
-    let mut rows: Vec<(&str, &str, &str)> = FAMILIES
+    let mut rows: Vec<(&str, &str, &str, u16)> = FAMILIES
         .iter()
-        .map(|row| (row.case, row.absent_arn, row.not_found_code))
+        .map(|row| {
+            (
+                row.case,
+                row.absent_arn,
+                row.not_found_code,
+                row.not_found_status,
+            )
+        })
         .collect();
     rows.extend(
         UNPOPULATED_FAMILIES
             .iter()
-            .map(|(case, arn, code)| (*case, *arn, *code)),
+            .map(|(case, arn, code)| (*case, *arn, *code, NOT_FOUND)),
     );
 
-    for (family, absent_arn, code) in rows {
+    for (family, absent_arn, code, status) in rows {
         for (action, extra) in TAG_ACTIONS {
             let case = format!("{action} on an absent {family}");
             let mut params = vec![("ResourceName".to_string(), absent_arn.to_string())];
             for (name, value) in extra.iter() {
                 params.push(((*name).to_string(), (*value).to_string()));
             }
-            expect_error(&case, call(&router, action, &params).await, 404, code);
+            expect_error(&case, call(&router, action, &params).await, status, code);
         }
     }
 }

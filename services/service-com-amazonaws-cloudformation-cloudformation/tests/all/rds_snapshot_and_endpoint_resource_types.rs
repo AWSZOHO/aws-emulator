@@ -15,8 +15,8 @@
 //! The rows differ along what the rule generalises over: WHICH type is declared (a snapshot of
 //! a DB instance, a snapshot of a DB cluster, a custom endpoint of a DB cluster, an Aurora
 //! global database), what the resource is taken OF or hangs off, and which identifier its `Ref`
-//! publishes — the ARN
-//! Amazon RDS minted for a snapshot, the identifier the declaration asked for for an endpoint.
+//! publishes — the ARN Amazon RDS minted for a snapshot and for a custom endpoint, the
+//! identifier the declaration asked for for a global database.
 //! Each row drives the real request path for BOTH services through one router — the
 //! CloudFormation calls over the awsQuery wire and the Amazon RDS calls as a client's SDK makes
 //! them — so what is asserted is what a client that deploys by template and then calls
@@ -206,7 +206,7 @@ const ROWS: &[Row] = &[
         logical_id: "Endpoint",
         identifier: "rds-types-reader-endpoint",
         subject: Subject::ClusterEndpoint,
-        refs_the_arn: false,
+        refs_the_arn: true,
     },
     Row {
         case: "a custom endpoint on a cluster that sits in the stack's own DB subnet group",
@@ -267,7 +267,7 @@ const ROWS: &[Row] = &[
         logical_id: "Endpoint",
         identifier: "rds-types-subnet-group-endpoint",
         subject: Subject::ClusterEndpoint,
-        refs_the_arn: false,
+        refs_the_arn: true,
     },
     Row {
         case: "an Aurora global database declared on its own",
@@ -491,7 +491,7 @@ async fn a_declaration_that_names_no_identifier_takes_a_generated_one_amazon_rds
         code, 200,
         "case {case:?}: DescribeStackResources must answer 200, got {code} {body}"
     );
-    let endpoint_id = xml_blocks(&body, "member")
+    let physical_id = xml_blocks(&body, "member")
         .into_iter()
         .find(|entry| {
             xml_text(entry, "LogicalResourceId").as_deref()
@@ -499,6 +499,13 @@ async fn a_declaration_that_names_no_identifier_takes_a_generated_one_amazon_rds
         })
         .and_then(|entry| xml_text(&entry, "PhysicalResourceId"))
         .unwrap_or_else(|| panic!("case {case:?}: expected the endpoint's physical id, got {body}"));
+    // This type's physical id is the endpoint's ARN, which is what its `Ref` publishes; the
+    // identifier Amazon RDS holds the endpoint under is the last segment of it.
+    let endpoint_id = physical_id
+        .rsplit(':')
+        .next()
+        .unwrap_or(&physical_id)
+        .to_string();
     assert!(
         endpoint_id.len() <= 63
             && endpoint_id == endpoint_id.to_lowercase()

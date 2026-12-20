@@ -1204,6 +1204,32 @@ pub(crate) const DB_SUBNET_GROUP_NOT_FOUND: &str = "DBSubnetGroupNotFoundFault";
 /// for both group kinds, since both levels' operations model that same error shape.
 pub(crate) const DB_PARAMETER_GROUP_NOT_FOUND: &str = "DBParameterGroupNotFound";
 
+/// The identifier the Amazon RDS calls on a resource address it by, read off that resource's
+/// physical id.
+///
+/// Several of these types are identified by the ARN Amazon RDS MINTED rather than by the
+/// identifier the declaration asked for — a snapshot of either kind
+/// ([`super::super::rds_snapshots`]), a custom cluster endpoint
+/// ([`super::super::rds_cluster_endpoints`]) — because that ARN is what the type's `Ref`
+/// returns, so it is the resource's physical id. The calls on such a resource still address it
+/// by its identifier, and an RDS ARN is
+/// `arn:<partition>:rds:<region>:<account>:<resource type>:<identifier>` whose identifier
+/// carries no colon of its own, so the identifier is the text past the last one. A physical id
+/// that is NOT an ARN is the identifier itself, which is what a resource carries while its
+/// create is in flight and what one whose create reported no ARN keeps.
+///
+/// One helper for every such family, so the two ways of reading an identifier back cannot
+/// drift apart.
+pub(crate) fn addressed_identifier(physical_resource_id: &str) -> &str {
+    match physical_resource_id.starts_with("arn:") {
+        true => physical_resource_id
+            .rsplit(':')
+            .next()
+            .unwrap_or(physical_resource_id),
+        false => physical_resource_id,
+    }
+}
+
 /// The identifier the OWNING service answered that it created the resource under, read off
 /// `answered` as the member `name_member` names it — or `None` where it reported none.
 ///

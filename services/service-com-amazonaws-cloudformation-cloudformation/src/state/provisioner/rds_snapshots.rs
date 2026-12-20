@@ -24,7 +24,8 @@
 //! Either type is identified by the ARN Amazon RDS minted for the snapshot rather than by the
 //! identifier the declaration asked for: that ARN is what each type's `Ref` returns, so it is
 //! this resource's physical id, and the calls that address the snapshot read the identifier
-//! back out of it ([`addressed_identifier`]).
+//! back out of it by the helper every ARN-identified family of this front door shares
+//! ([`super::addressed_identifier`]).
 
 use super::*;
 
@@ -36,24 +37,6 @@ pub(crate) const RDS_DB_SNAPSHOT: &str = "AWS::RDS::DBSnapshot";
 /// `AWS::RDS::ClusterSnapshot`: the cluster-scoped sibling, a snapshot of a DB CLUSTER taken
 /// under the `DBClusterSnapshotIdentifier` the declaration states.
 pub(crate) const RDS_CLUSTER_SNAPSHOT: &str = "AWS::RDS::ClusterSnapshot";
-
-/// The identifier the Amazon RDS calls on a snapshot address it by, read off this resource's
-/// physical id.
-///
-/// The physical id is the snapshot's ARN ([`create_snapshot`]), and an RDS snapshot ARN is
-/// `arn:aws:rds:<region>:<account>:snapshot:<identifier>` (`cluster-snapshot:` for the
-/// cluster-scoped one) — a snapshot identifier carries no colon of its own, so the identifier
-/// is the text past the last one. A physical id that is NOT an ARN is the identifier itself,
-/// which is what a resource whose create never reported an ARN carries.
-fn addressed_identifier(physical_resource_id: &str) -> &str {
-    match physical_resource_id.starts_with("arn:") {
-        true => physical_resource_id
-            .rsplit(':')
-            .next()
-            .unwrap_or(physical_resource_id),
-        false => physical_resource_id,
-    }
-}
 
 /// The status a snapshot Amazon RDS has finished taking is reported in: "available" is the
 /// one a delete and a restore are accepted in (`DBSnapshot$Status`,
@@ -153,7 +136,7 @@ pub(crate) const DB_CLUSTER_SNAPSHOT_CALLS: SnapshotCalls = SnapshotCalls {
 /// What the create ANSWERS replaces the identity CloudFormation had computed: the snapshot's
 /// ARN is Amazon RDS's to mint and it is what either type's `Ref` returns, so it becomes this
 /// resource's physical id — and the calls that address the snapshot afterwards read the
-/// identifier back out of it ([`addressed_identifier`]).
+/// identifier back out of it ([`super::addressed_identifier`]).
 pub(crate) async fn create_snapshot(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,

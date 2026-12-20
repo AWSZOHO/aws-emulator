@@ -35,6 +35,8 @@ pub enum TaggedKind {
     DbSnapshot,
     /// `cluster-snapshot` — a DB cluster snapshot.
     DbClusterSnapshot,
+    /// `cluster-endpoint` — a custom endpoint of a DB cluster.
+    DbClusterEndpoint,
     /// `pg` — a DB parameter group.
     DbParameterGroup,
     /// `cluster-pg` — a DB cluster parameter group.
@@ -72,6 +74,7 @@ impl TaggedKind {
             "cluster" => Self::DbCluster,
             "snapshot" => Self::DbSnapshot,
             "cluster-snapshot" => Self::DbClusterSnapshot,
+            "cluster-endpoint" => Self::DbClusterEndpoint,
             "pg" => Self::DbParameterGroup,
             "cluster-pg" => Self::DbClusterParameterGroup,
             "og" => Self::OptionGroup,
@@ -102,6 +105,7 @@ impl TaggedKind {
             Self::DbCluster => "a DB Cluster",
             Self::DbSnapshot => "a DB Snapshot",
             Self::DbClusterSnapshot => "a DB Cluster Snapshot",
+            Self::DbClusterEndpoint => "a DB Cluster Endpoint",
             Self::DbParameterGroup => "a DB Parameter Group",
             Self::DbClusterParameterGroup => "a DB Cluster Parameter Group",
             Self::OptionGroup => "an Option Group",
@@ -123,9 +127,9 @@ impl TaggedKind {
 /// [`TaggedKind`] declares them: the published `rds` ARN resource types of the families
 /// this store keeps records of. Reference data for a reader of this module — it is not put
 /// in a client-visible message, which carries AWS's own wording instead.
-pub const TAGGABLE_ARN_RESOURCE_TYPES: &str = "db, cluster, snapshot, cluster-snapshot, pg, \
-                                               cluster-pg, og, subgrp, secgrp, es, \
-                                               global-cluster, shard-group, \
+pub const TAGGABLE_ARN_RESOURCE_TYPES: &str = "db, cluster, snapshot, cluster-snapshot, \
+                                               cluster-endpoint, pg, cluster-pg, og, subgrp, \
+                                               secgrp, es, global-cluster, shard-group, \
                                                blue-green-deployment, integration, db-proxy, \
                                                tenant-database, cev";
 
@@ -335,6 +339,11 @@ impl ComAmazonawsRdsAmazonrdsv19State {
                     record.arn()
                 })
             }
+            TaggedKind::DbClusterEndpoint => {
+                key_in(&self.db_cluster_endpoints, region, resource_name, |record| {
+                    record.arn()
+                })
+            }
             TaggedKind::DbParameterGroup => {
                 key_in(&self.db_parameter_groups, region, resource_name, |record| {
                     record.arn()
@@ -426,6 +435,9 @@ impl ComAmazonawsRdsAmazonrdsv19State {
             TaggedKind::DbClusterSnapshot => {
                 self.db_cluster_snapshots.get(&target.key).map(|r| &r.tags)
             }
+            TaggedKind::DbClusterEndpoint => {
+                self.db_cluster_endpoints.get(&target.key).map(|r| &r.tags)
+            }
             TaggedKind::DbParameterGroup => {
                 self.db_parameter_groups.get(&target.key).map(|r| &r.tags)
             }
@@ -465,6 +477,10 @@ impl ComAmazonawsRdsAmazonrdsv19State {
             TaggedKind::DbSnapshot => self.db_snapshots.get_mut(&target.key).map(|r| &mut r.tags),
             TaggedKind::DbClusterSnapshot => self
                 .db_cluster_snapshots
+                .get_mut(&target.key)
+                .map(|r| &mut r.tags),
+            TaggedKind::DbClusterEndpoint => self
+                .db_cluster_endpoints
                 .get_mut(&target.key)
                 .map(|r| &mut r.tags),
             TaggedKind::DbParameterGroup => self
@@ -573,6 +589,9 @@ macro_rules! tag_target_refusal {
                     ),
                     TaggedKind::DbClusterSnapshot => $modeled::DBClusterSnapshotNotFoundFault(
                         $crate::ops::types::DBClusterSnapshotNotFoundFault { message },
+                    ),
+                    TaggedKind::DbClusterEndpoint => $modeled::DBClusterEndpointNotFoundFault(
+                        $crate::ops::types::DBClusterEndpointNotFoundFault { message },
                     ),
                     TaggedKind::DbParameterGroup => $modeled::DBParameterGroupNotFoundFault(
                         $crate::ops::types::DBParameterGroupNotFoundFault { message },

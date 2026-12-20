@@ -105,6 +105,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rds-amazonrdsv19.json")
     "com.amazonaws.rds#ListTagsForResource",
     extra_errors = [
         "CustomDBEngineVersionNotFoundFault",
+        "DBClusterEndpointNotFoundFault",
         "DBClusterParameterGroupNotFoundFault",
         "DBClusterSnapshotNotFoundFault",
         "DBParameterGroupNotFoundFault",
@@ -121,6 +122,7 @@ pub enum ListTagsForResourceErrorModeled {
     BranchNotFoundFault(BranchNotFoundFault),
     CustomDBEngineVersionNotFoundFault(CustomDBEngineVersionNotFoundFault),
     DBCapacityReservationNotFoundFault(DBCapacityReservationNotFoundFault),
+    DBClusterEndpointNotFoundFault(DBClusterEndpointNotFoundFault),
     DBClusterGroupAutomatedBackupNotFoundFault(DBClusterGroupAutomatedBackupNotFoundFault),
     DBClusterGroupNotFoundFault(DBClusterGroupNotFoundFault),
     DBClusterGroupSnapshotNotFoundFault(DBClusterGroupSnapshotNotFoundFault),

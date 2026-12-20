@@ -348,7 +348,9 @@ pub struct DbClusterEndpointRecord {
     ///
     /// Stored because `Tags` is "the tags to be assigned to the Amazon RDS resource", so a
     /// create that carried them has really assigned them; the modelled `DBClusterEndpoint`
-    /// shape carries no tag list, so no read of the endpoint itself reports them.
+    /// shape carries no tag list, so they are reported by the tag operations that address the
+    /// endpoint by its ARN rather than by a read of the endpoint itself
+    /// ([`crate::state::tags::TaggedKind::DbClusterEndpoint`]).
     pub tags: Vec<Tag>,
 }
 
