@@ -3245,6 +3245,10 @@ const CONFIG_RULE_PARAMETERS: &[(&str, &[(&str, &str)])] = &[
     // the caller may supply them — as on every other rule of the tagging family (see
     // `ACMPCA_CERTIFICATE_AUTHORITY_TAGGED` above).
     ("ALB_LISTENER_TAGGED", &[("tags", OPTIONAL)]),
+    // The tag keys a load balancer has to carry, taken by the rule over the load balancer
+    // itself exactly as the rule over its listeners above takes them: one tagging family,
+    // one input parameter, so every control over it summarises its requirement as OPTIONAL.
+    ("ALB_TAGGED", &[("tags", OPTIONAL)]),
     // The bucket a distribution's access logs have to be delivered to.
     (
         "CLOUDFRONT_ACCESSLOGS_ENABLED",

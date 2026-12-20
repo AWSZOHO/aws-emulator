@@ -167,6 +167,17 @@ const PUBLISHED_LOAD_BALANCER_FAMILY: &[FamilyMember] = &[
         identifier: Some("1e98pqwnhavm1drjqn1sc8mnr"),
         release_time: Some(1_515_110_400),
     },
+    // The member the catalog publishes over the tags on the load balancer itself, beside
+    // the member over the tags on its listeners: one surface per published control.
+    FamilyMember {
+        rule: "ALB_TAGGED",
+        designators: &["CONFIG.ELASTICLOADBALANCING.DT.7"],
+        severity: "LOW",
+        governed_resources: &["AWS::ElasticLoadBalancingV2::LoadBalancer"],
+        parameter_requirement_summary: "OPTIONAL",
+        identifier: Some("a47tzg7i4roo5rk94ibqzs34i"),
+        release_time: Some(1_745_884_800),
+    },
     // The members the catalog publishes whose `CONFIG.…` designator and published record
     // this crate does not record: the control is published either way, so it is in the
     // catalog either way, and what this crate does not hold is left ABSENT rather than

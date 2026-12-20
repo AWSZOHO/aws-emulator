@@ -3,7 +3,8 @@
 //! The controls the catalog publishes over the AWS Config managed rules that govern a
 //! workload's LOAD BALANCERS: which network a load balancer answers on, the TLS policy it
 //! terminates a connection with, how it treats an ambiguous request before passing it
-//! to the application behind it, and whether the listeners it answers on are inventoried.
+//! to the application behind it, and whether the load balancer and the listeners it
+//! answers on are inventoried.
 //!
 //! One concern, one file: these rows are the load-balancer part of the catalog's AWS
 //! Config surface, in the same [`super::ControlSeed`] form as every other table of rows
@@ -207,7 +208,39 @@ pub(super) const PUBLISHED_LOAD_BALANCER_CONTROLS: &[ControlSeed] = &[
         implements: "intrusion-detection-deployment",
         frameworks: NO_FRAMEWORK_ITEMS,
     },
-    // --- whether a load balancer's listeners are inventoried -----------------
+    // --- whether a load balancer and its listeners are inventoried -----------
+    // The catalog publishes one control per surface a managed rule governs, so the rule
+    // over the tags on a load balancer and the rule over the tags on its listeners are two
+    // published controls, each under its own designator, identity and governed resource
+    // type.
+    ControlSeed {
+        slug: "alb-tagged",
+        name: "Checks if Application Load Balancers have tags",
+        description: "Checks if Application Load Balancers have tags. Optionally, you can \
+                      specify tag keys. The rule is NON_COMPLIANT if there are no tags or \
+                      if the specified tag keys are not present. The rule does not check \
+                      for tags starting with 'aws:'.",
+        behavior: DETECTIVE,
+        severity: LOW,
+        implementation_type: CONFIG_RULE,
+        implementation_identifier: Some("ALB_TAGGED"),
+        control_tower_identifier: None,
+        // The catalog publishes this control as the seventh of its detective controls over
+        // Elastic Load Balancing, between `CONFIG.ELASTICLOADBALANCING.DT.6` over the
+        // network an Application Load Balancer answers on and
+        // `CONFIG.ELASTICLOADBALANCING.DT.8` over its HTTP listeners.
+        designators: &["CONFIG.ELASTICLOADBALANCING.DT.7"],
+        scope: REGIONAL,
+        deployable_regions: GENERALLY_AVAILABLE_REGIONS,
+        // Parameterised by the implementing rule; see `super::CONFIG_RULE_PARAMETERS`.
+        parameters: NO_PARAMETERS,
+        governed_resources: &["AWS::ElasticLoadBalancingV2::LoadBalancer"],
+        governed_providers: AWS,
+        // Tagging a load balancer is what makes it findable in an account's inventory,
+        // which is the common control every other control over resource tagging implements.
+        implements: "maintain-an-asset-inventory",
+        frameworks: NO_FRAMEWORK_ITEMS,
+    },
     ControlSeed {
         slug: "alb-listener-tagged",
         name: "Checks if Application Load Balancer listeners have tags",
@@ -259,5 +292,10 @@ pub(super) const PUBLISHED_LOAD_BALANCER_CATALOG_RECORDS: &[PublishedCatalogReco
         slug: "alb-listener-tagged",
         identifier: "7w3d6udxnacn9hdgrhxu770i",
         release_time: Some(1_741_132_800),
+    },
+    PublishedCatalogRecord {
+        slug: "alb-tagged",
+        identifier: "a47tzg7i4roo5rk94ibqzs34i",
+        release_time: Some(1_745_884_800),
     },
 ];
