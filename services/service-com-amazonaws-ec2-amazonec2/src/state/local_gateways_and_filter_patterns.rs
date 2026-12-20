@@ -1359,6 +1359,15 @@ pub fn invalid_dhcp_option_id_not_found<E>(
     )
 }
 
+/// The sentence this service words a security group it could not resolve with: fixed text
+/// around the group the REQUEST named, whether that was an id or a name.
+///
+/// The ONE place that wording lives, so the by-NAME class below and the by-ID class an
+/// operation whose own recorded refusal carries it answer one absent group with one sentence.
+pub fn absent_security_group_message(group: &str) -> String {
+    format!("The security group '{group}' does not exist")
+}
+
 /// Refuse a request that named a security group no group of the account has, the way EC2
 /// does: HTTP 400 `InvalidGroup.NotFound`. `group` is the id or the name the request
 /// named, whichever it could not resolve.
@@ -1366,7 +1375,7 @@ pub fn invalid_group_not_found<E>(group: &str) -> crate::scaffolded::Scaffolded<
     crate::scaffolded::Scaffolded::service_error(
         INVALID_GROUP_NOT_FOUND,
         400,
-        format!("The security group '{group}' does not exist"),
+        absent_security_group_message(group),
     )
 }
 

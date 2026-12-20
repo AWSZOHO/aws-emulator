@@ -17,9 +17,16 @@
 //!
 //! The decision is about WHO is calling, so it does not depend on the groups the request
 //! names: not how many there are, whether they exist, or whether holding them all on one
-//! network interface would pass a quota. Its `DryRun` flag is answered AHEAD of it, because
-//! that flag asks a different question — "checks whether you have the required permissions
-//! for the action, without actually making the request … if you have the required
+//! network interface would pass a quota. What it DOES depend on is whether the request can
+//! be read and resolved at all: a value the request carries that is not a security group id
+//! names no group in any account, so it is refused as malformed (HTTP 400,
+//! [`crate::state::invalid_security_group_id_malformed`]), and an id the account holds no
+//! group for is reported absent (HTTP 400 `InvalidSecurityGroupID.NotFound`) — both AHEAD of
+//! either answer about the caller, because a request the service could not read or resolve is
+//! a fault of the request, and a caller told instead that its credentials are at fault would
+//! retry nothing. Its `DryRun` flag is answered next,
+//! because that flag asks a different question — "checks whether you have the required
+//! permissions for the action, without actually making the request … if you have the required
 //! permissions, the error response is DryRunOperation" (`$DryRun`) — which is the IAM
 //! decision for the action, and every caller of this emulator holds the actions of the
 //! account it signs for ([`crate::state::dry_run_operation`]). A dry run therefore reports
@@ -159,9 +166,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The caller is refused for WHO it is, which the security groups the request names
-        // cannot change, and nothing is stored either, so the store is never reached (see
-        // the module docs).
-        let _ = (ctx, &self.engine);
+        // cannot change, and nothing is written, so the store is only ever READ here — to
+        // decode the ids the request carries (see the module docs).
+        let _ = ctx;
+
+        // "The IDs of the security groups to validate for association with a single network
+        // interface" (`$SecurityGroupIds`): a value that is not a security group id names no
+        // group in ANY account, so the request is UNREADABLE rather than unauthorized — it is
+        // refused as malformed, in the words this service words an id it cannot read as one
+        // with ([`crate::state::invalid_security_group_id_malformed`]), BEFORE either answer
+        // about the caller below. Whether the service would have served this caller cannot be
+        // the reason a request it could not have read is refused, and a caller told its
+        // credentials are at fault would retry nothing.
+        if let Some(malformed) = input
+            .security_group_ids
+            .iter()
+            .find(|group_id| !crate::state::security_group_id_is_well_formed(group_id))
+        {
+            return Err(crate::state::invalid_security_group_id_malformed(malformed));
+        }
+
+        // The long id form carries an OBFUSCATED identifier rather than free text, so a
+        // long-form value above everything the mint has issued decodes to nothing and is no
+        // security group id either — the same reading of a `GroupId` every other operation of
+        // this crate takes
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`]),
+        // and the one its recorded refusals of a hand-written long-form value carry. That is
+        // a fault of the REQUEST too, so it is asked here, beside the printed form and ahead
+        // of every answer about the caller. Nothing is written: the store is read for the
+        // decode and for nothing else.
+        let service_state = crate::state::require_service_state(&*self.engine)?;
+        let (undecodable, unresolved) = {
+            let store = service_state.lock();
+            let undecodable = input
+                .security_group_ids
+                .iter()
+                .find(|group_id| store.long_form_id_was_never_issued(group_id))
+                .cloned();
+            // "The IDs of the security groups to validate for association with a single
+            // network interface" (`$SecurityGroupIds`): an id the account holds no group for
+            // names nothing this question could be asked about, so it is reported absent —
+            // under the ID class, the id being how the request named the group
+            // ([`security_group_id_not_found`]) — rather than answered as a question about
+            // the caller.
+            let unresolved = input
+                .security_group_ids
+                .iter()
+                .find(|group_id| !store.security_groups.contains_key(group_id.as_str()))
+                .cloned();
+            (undecodable, unresolved)
+        };
+        if let Some(undecodable) = undecodable {
+            return Err(crate::state::invalid_security_group_id_malformed(
+                &undecodable,
+            ));
+        }
+        if let Some(unresolved) = unresolved {
+            return Err(security_group_id_not_found(&unresolved));
+        }
 
         // "Checks whether you have the required permissions for the action, without actually
         // making the request, and provides an error response. If you have the required
@@ -178,4 +240,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // as a principal of the account rather than as one of those services.
         Err(crate::state::caller_not_allowed_to_call_this_api())
     }
+}
+
+/// Refuse the `SecurityGroupIds` member the account holds no security group for: HTTP 400
+/// [`crate::state::INVALID_SECURITY_GROUP_ID_NOT_FOUND`], naming the first id of the request
+/// that resolved to nothing.
+///
+/// The sentence is the one this service words an absent security group with
+/// ([`crate::state::absent_security_group_message`], the wording
+/// [`crate::state::invalid_group_not_found`] carries too) — the lookup being by ID is what the
+/// CODE carries, the sentence naming the group the request could not resolve — and the id is
+/// bounded by the one echo every refusal of this crate quotes a request value through
+/// ([`crate::state::echoed_resource_id`]).
+fn security_group_id_not_found<E>(group_id: &str) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        crate::state::INVALID_SECURITY_GROUP_ID_NOT_FOUND,
+        400,
+        crate::state::absent_security_group_message(&crate::state::echoed_resource_id(group_id)),
+    )
 }

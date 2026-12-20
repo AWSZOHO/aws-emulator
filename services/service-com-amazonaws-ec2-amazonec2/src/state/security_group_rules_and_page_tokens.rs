@@ -2049,6 +2049,47 @@ pub fn subnet_limit_exceeded<E>() -> Scaffolded<E> {
 /// (`CreateSecurityGroup`).
 pub const INVALID_GROUP_DUPLICATE: &str = "InvalidGroup.Duplicate";
 
+/// EC2's error code for a value that is not a security group id at all, answered by the
+/// surface that names the groups it is asked about as a LIST of IDs
+/// (`ValidateSecurityGroupQuotasForInterfaceRequest$SecurityGroupIds`): that operation's
+/// recorded refusal of a value it cannot read as an id carries `InvalidSecurityGroupId`
+/// rather than the `InvalidGroupId` the operations that take ONE `GroupId` answer
+/// ([`INVALID_GROUP_ID_MALFORMED`]) — the `.Malformed` member of the same family the
+/// id-spelled [`INVALID_SECURITY_GROUP_ID_NOT_FOUND`] belongs to. Which of the two an
+/// operation answers is a fact of that operation's own validator, recorded with it.
+pub const INVALID_SECURITY_GROUP_ID_MALFORMED: &str = "InvalidSecurityGroupId.Malformed";
+
+/// The sentence this service words a value it cannot read as a security group id with: the
+/// fixed `The `, ` ID '` and `' is malformed` around this resource's own type name
+/// ([`RESOURCE_TYPE_SECURITY_GROUP`]) and the value the REQUEST sent, bounded the way every
+/// refusal of this crate bounds a value the caller chose the length of
+/// ([`echoed_resource_id`]).
+///
+/// The ONE place that sentence is written, whichever `.Malformed` code the operation reading
+/// the id answers it beside.
+pub fn malformed_security_group_id_message(group_id: &str) -> String {
+    format!(
+        "The {kind} ID '{value}' is malformed",
+        kind = RESOURCE_TYPE_SECURITY_GROUP,
+        value = echoed_resource_id(group_id),
+    )
+}
+
+/// Refuse a value of a request's security group ID LIST that is not a security group id:
+/// HTTP 400 [`INVALID_SECURITY_GROUP_ID_MALFORMED`] with
+/// [`malformed_security_group_id_message`].
+///
+/// A value no `sg-` id could be names no group in ANY account, so it is a fault of the
+/// REQUEST: it is answered before the service decides whether the caller may make the call at
+/// all, and whatever the service would otherwise have done with the ids.
+pub fn invalid_security_group_id_malformed<E>(group_id: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_SECURITY_GROUP_ID_MALFORMED,
+        400,
+        malformed_security_group_id_message(group_id),
+    )
+}
+
 /// Whether `id` is a well-formed security group id: `sg-` followed by 8 or 17 lowercase
 /// hexadecimal digits — the short and the long id form, the two
 /// [`prefixed_id_is_well_formed`] reads.
@@ -2137,6 +2178,18 @@ pub fn security_group_limit_exceeded<E>() -> Scaffolded<E> {
 // (`AssociateSecurityGroupVpc`). The association is therefore the (group, VPC) PAIR and
 // nothing else: it carries no id of its own and no caller-chosen bytes, which is why the
 // store below is keyed by the pair and why an association costs the byte budget nothing.
+
+/// The sentence EC2 refuses an association of a security group with its OWN VPC with: the
+/// feature is not offered for the VPC the group was created in, which is the group's primary
+/// VPC — "Associates a security group with ANOTHER VPC in the same Region"
+/// (`AssociateSecurityGroupVpc`), the group being usable in its own VPC without any
+/// association at all.
+///
+/// FIXED text: it names neither the group nor the VPC, so nothing of the request is
+/// interpolated into it.
+pub const PRIMARY_VPC_ASSOCIATION_UNSUPPORTED_MESSAGE: &str =
+    "Security Group VPC association functionality is not supported for the primary VPC of \
+     the security group.";
 
 /// An association that is being established: the `associating` member of
 /// `SecurityGroupVpcAssociationState`
@@ -2325,7 +2378,7 @@ impl ComAmazonawsEc2Amazonec2State {
     }
 
     /// Start the disassociation of `group_id` from `vpc_id` at `now`, and answer the
-    /// association as of that instant, or `None` when the account holds no such association.
+    /// association as of that instant, or `None` when the store holds no record of the pair.
     ///
     /// "Note that the disassociation is asynchronous and you can check the status of the
     /// request with DescribeSecurityGroupVpcAssociations"
@@ -2334,6 +2387,11 @@ impl ComAmazonawsEc2Amazonec2State {
     /// [`TRANSITION_DELAY`] later — the same span every other clock-owed move of this crate
     /// takes — so a caller reading straight after the write still sees `disassociating`, and
     /// no second call is needed to finish it.
+    ///
+    /// A disassociation is TERMINAL and asking for it twice asks for nothing new, so a pair
+    /// whose disassociation the clock has already completed is answered in that terminal state
+    /// with nothing written and no clock restarted: the caller that repeats the request is told
+    /// the association is down rather than that the pair it just took down is not associated.
     pub fn disassociate_security_group_vpc_association(
         &mut self,
         group_id: &str,
@@ -2342,23 +2400,47 @@ impl ComAmazonawsEc2Amazonec2State {
     ) -> Option<SecurityGroupVpcAssociation> {
         let key = (group_id.to_string(), vpc_id.to_string());
         let record = self.security_group_vpc_associations.get_mut(&key)?;
-        if !record.joins_its_pair_at(now) {
-            return None;
+        if record.joins_its_pair_at(now) {
+            record.disassociated_at = Some(now + TRANSITION_DELAY);
         }
-        record.disassociated_at = Some(now + TRANSITION_DELAY);
         let record = record.clone();
         Some(self.security_group_vpc_association_view(group_id, vpc_id, &record, now))
+    }
+
+    /// The association of `group_id` with `vpc_id` the store holds at `now`, in whatever state
+    /// the clock has it — including one whose disassociation has completed, which is no longer
+    /// an association the account HOLDS
+    /// ([`Self::holds_security_group_vpc_association`]) and no longer one
+    /// `DescribeSecurityGroupVpcAssociations` reports, but is still the pair a repeated
+    /// disassociate is answered from.
+    pub fn security_group_vpc_association_at(
+        &self,
+        group_id: &str,
+        vpc_id: &str,
+        now: Instant,
+    ) -> Option<SecurityGroupVpcAssociation> {
+        let record = self
+            .security_group_vpc_associations
+            .get(&(group_id.to_string(), vpc_id.to_string()))?;
+        Some(self.security_group_vpc_association_view(group_id, vpc_id, record, now))
     }
 
     /// Every security group VPC association the account holds as of `now`, in (`GroupId`,
     /// `VpcId`) order \u2014 the order the store itself is kept in, which is the order
     /// `DescribeSecurityGroupVpcAssociations` pages over.
+    ///
+    /// A pair whose disassociation the clock has COMPLETED joins the group to no VPC any more
+    /// ([`SecurityGroupVpcAssociationRecord::joins_its_pair_at`]), so it is not among them: the
+    /// association the caller asked to be taken down stops being reported once it is down,
+    /// which is what lets a client waiting for it to go proceed to delete either side of the
+    /// pair.
     pub fn security_group_vpc_associations_at(
         &self,
         now: Instant,
     ) -> Vec<SecurityGroupVpcAssociation> {
         self.security_group_vpc_associations
             .iter()
+            .filter(|(_, record)| record.joins_its_pair_at(now))
             .map(|((group_id, vpc_id), record)| {
                 self.security_group_vpc_association_view(group_id, vpc_id, record, now)
             })

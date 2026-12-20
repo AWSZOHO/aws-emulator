@@ -229,14 +229,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Associates a security group with ANOTHER VPC in the same Region"
         // (`AssociateSecurityGroupVpc`): a group is already usable in the VPC it was created
-        // in, so that VPC is not a value this parameter takes.
+        // in, so the feature this operation offers does not extend to that VPC. The refusal
+        // states THAT rule — the feature is not offered for the group's primary VPC — in the
+        // fixed sentence EC2 words it with, which names neither the group nor the VPC
+        // ([`crate::state::PRIMARY_VPC_ASSOCIATION_UNSUPPORTED_MESSAGE`]): the caller already
+        // sent both, and what it does not know is that the request asks for something the
+        // feature does not do.
         if group_vpc_id == input.vpc_id {
-            return Err(state::invalid_parameter_value(format!(
-                "Value ({vpc_id}) for parameter vpcId is invalid. The security group \
-                 '{group_id}' was created in that VPC",
-                vpc_id = input.vpc_id,
-                group_id = input.group_id,
-            )));
+            return Err(state::invalid_parameter_value(
+                state::PRIMARY_VPC_ASSOCIATION_UNSUPPORTED_MESSAGE,
+            ));
         }
 
         // An association IS the pair, so a pair the account already holds one for has
@@ -302,10 +304,6 @@ fn malformed_security_group_id<E>(group_id: &str) -> crate::scaffolded::Scaffold
     crate::scaffolded::Scaffolded::service_error(
         crate::state::INVALID_GROUP_ID_MALFORMED,
         400,
-        format!(
-            "The {kind} ID '{value}' is malformed",
-            kind = crate::state::RESOURCE_TYPE_SECURITY_GROUP,
-            value = crate::state::echoed_resource_id(group_id),
-        ),
+        crate::state::malformed_security_group_id_message(group_id),
     )
 }

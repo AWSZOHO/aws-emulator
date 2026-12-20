@@ -4,6 +4,10 @@
 //! Reports the security group VPC associations `AssociateSecurityGroupVpc` made, out of the
 //! store that operation writes — so the two cannot report one association differently.
 //!
+//! An association whose disassociation the clock has COMPLETED joins the group to no VPC any
+//! more, so it is not among them: the report carries the associations the account holds, and a
+//! client waiting for one it took down to go sees it go.
+//!
 //! Implemented together with `AssociateSecurityGroupVpc`, whose stub issue this change
 //! closes: a write with no reader cannot be read back.
 //!

@@ -13,6 +13,11 @@
 //! answered in the non-terminal `disassociating` state, with the clock — not a second call —
 //! owing it `disassociated`.
 //!
+//! That end state is TERMINAL: once the clock has reached it the pair joins the group to no
+//! VPC, so `DescribeSecurityGroupVpcAssociations` reports it no longer, and this operation
+//! asked for it a second time answers that same terminal state rather than refusing the pair
+//! it has already taken down.
+//!
 //! ## Reaching this service's state
 //!
 //! The engine is held on `self` (constructor-injected), NOT passed per request. The store
@@ -172,12 +177,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "Disassociates a security group from a VPC" (`DisassociateSecurityGroupVpc`): a
-        // pair the account holds no association for has nothing to disassociate, which is a
+        // pair the account has never associated has nothing to disassociate, which is a
         // complaint about the value of `vpcId` for this group rather than about either
         // resource — both exist. An association the clock is still taking down IS one the
-        // account holds, so it is addressed below rather than refused here.
+        // account holds, and so is one whose disassociation has already COMPLETED: the pair
+        // the caller asked to be taken down is still the pair this call is answered from, so
+        // a repeat is answered in that terminal state below rather than refused here.
         let now = ::std::time::Instant::now();
-        if !store.holds_security_group_vpc_association(&input.group_id, &input.vpc_id, now) {
+        if store
+            .security_group_vpc_association_at(input.group_id.as_str(), input.vpc_id.as_str(), now)
+            .is_none()
+        {
             return Err(state::invalid_parameter_value(format!(
                 "Value ({vpc_id}) for parameter vpcId is invalid. The security group \
                  '{group_id}' is not associated with that VPC",
@@ -190,10 +200,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the associated VPC are still associated with the security group"
         // (`DisassociateSecurityGroupVpc`): an interface in that VPC using the group still
         // depends on the association, so taking it down is refused with the association's own
-        // in-use code and the sentence that documented condition states.
-        if !store
-            .network_interfaces_in_vpc_with_security_group(&input.vpc_id, &input.group_id)
-            .is_empty()
+        // in-use code and the sentence that documented condition states. An association that
+        // is already down depends on nothing and takes nothing down, so the dependency is
+        // asked only of one that still joins its pair.
+        if store.holds_security_group_vpc_association(&input.group_id, &input.vpc_id, now)
+            && !store
+                .network_interfaces_in_vpc_with_security_group(&input.vpc_id, &input.group_id)
+                .is_empty()
         {
             return Err(state::security_group_vpc_association_in_use());
         }
@@ -211,6 +224,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this call still sees `disassociating`. "The state of the disassociation"
         // (`$State`) is taken off the record that was just written, so this operation and
         // `DescribeSecurityGroupVpcAssociations` cannot report one association differently.
+        // A pair whose disassociation the clock has already COMPLETED is answered in that
+        // terminal state with nothing written: the disassociation this call asks for has
+        // already happened, so asking for it again changes nothing and restarts no clock.
         let association = store
             .disassociate_security_group_vpc_association(&input.group_id, &input.vpc_id, now)
             .ok_or_else(|| {

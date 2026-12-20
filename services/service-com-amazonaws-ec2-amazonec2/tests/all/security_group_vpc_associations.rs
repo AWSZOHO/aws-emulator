@@ -29,8 +29,10 @@
 //!    rest, each association reported exactly once;
 //! 8. `DisassociateSecurityGroupVpc` TAKES AN ASSOCIATION DOWN: it answers the association in
 //!    the non-terminal `disassociating` state and the CLOCK, not a caller, moves it to
-//!    `disassociated`, after which the group is no longer usable in that VPC and the pair can
-//!    be associated again — and no other association moves;
+//!    `disassociated`, after which the association is REPORTED NO LONGER, the group is no
+//!    longer usable in that VPC and the pair can be associated again — a repeat of the
+//!    disassociate answers that terminal state rather than a refusal, and no other association
+//!    moves;
 //! 9. a disassociate the service cannot satisfy is REFUSED with the code and the wording EC2
 //!    answers that refusal class with, and writes nothing — an id that resolves to no VPC or
 //!    no security group, a pair the account holds no association for, and an association a
@@ -723,14 +725,16 @@ async fn an_associate_the_service_cannot_satisfy_is_refused_and_writes_nothing()
             ),
         ),
         (
+            // The feature exists to make a group usable in ANOTHER VPC; it is not offered
+            // for the VPC the group was created in, where the group is usable already. The
+            // refusal states THAT rule, in fixed text carrying no value of the request.
             "the VPC the group was created in",
             group.clone(),
             home.clone(),
             "InvalidParameterValue",
-            format!(
-                "Value ({home}) for parameter vpcId is invalid. The security group '{group}' \
-                 was created in that VPC"
-            ),
+            "Security Group VPC association functionality is not supported for the primary \
+             VPC of the security group."
+                .to_string(),
         ),
     ];
 
@@ -955,8 +959,10 @@ async fn the_report_pages_over_every_association_exactly_once() {
 
 /// The rule: a disassociate leaves the association it names in the non-terminal
 /// `disassociating` state and the CLOCK, not a second call, moves it to `disassociated` —
-/// after which the group is no longer usable in that VPC and the pair can be associated
-/// afresh, while every other association of the account stays where it was.
+/// after which the report carries it no longer, the group is no longer usable in that VPC and
+/// the pair can be associated afresh, while every other association of the account stays where
+/// it was. A repeat of the disassociate answers that terminal state, the disassociation it
+/// asks for having already happened.
 ///
 /// The rows differ in the state the association had reached when it was taken down (settled,
 /// and still `associating`), in which group holds it, and in whether the group holds another
@@ -1041,10 +1047,25 @@ async fn the_disassociate_takes_the_association_down_and_the_clock_completes_it(
         past_the_transition().await;
         let completed = reported_state(case, &router, group_id, vpc_id).await;
         assert_eq!(
-            completed.as_deref(),
-            Some(DISASSOCIATED),
-            "case {case:?}: the clock must complete the move to {DISASSOCIATED:?}, got \
-             {completed:?}"
+            completed, None,
+            "case {case:?}: once the clock has taken the association down the report must \
+             carry it no longer, got {completed:?}"
+        );
+
+        // The disassociation is TERMINAL and asking for it again asks for nothing new: the
+        // repeat answers that terminal state rather than refusing the pair it has already
+        // taken down, and still reports no association.
+        let repeated = disassociate_ok(case, &router, group_id, vpc_id).await;
+        assert_eq!(
+            repeated, DISASSOCIATED,
+            "case {case:?}: expected {DISASSOCIATED:?} from the repeated disassociate, got \
+             {repeated:?}"
+        );
+        let after_repeat = reported_state(case, &router, group_id, vpc_id).await;
+        assert_eq!(
+            after_repeat, None,
+            "case {case:?}: the repeat must leave the association unreported, got \
+             {after_repeat:?}"
         );
 
         // Nothing else moved: the association no row takes down is still established.
@@ -1110,9 +1131,9 @@ async fn the_disassociate_takes_the_association_down_and_the_clock_completes_it(
 ///
 /// The rows differ in WHAT cannot be satisfied: a parameter left out, a `VpcId` that resolves
 /// to no VPC (at each malformed shape and each published id length), a `GroupId` that
-/// resolves to no group, a pair the account holds no association for (never associated, the
-/// VPC the group was created in, and one whose disassociation has already completed), and an
-/// association a network interface of that VPC still depends on.
+/// resolves to no group, a pair the account holds no association for (never associated, and
+/// the VPC the group was created in), and an association a network interface of that VPC still
+/// depends on.
 #[tokio::test]
 async fn a_disassociate_the_service_cannot_satisfy_is_refused_and_writes_nothing() {
     let (router, engine) = super::ec2_query::emulator();
@@ -1124,7 +1145,8 @@ async fn a_disassociate_the_service_cannot_satisfy_is_refused_and_writes_nothing
     let released = create_group("the group that let go", &router, "second", &home).await;
 
     // One association that stands, and one whose disassociation the clock has already
-    // completed — so the refusals below are shown to leave a store with both in it alone.
+    // completed — so the refusals below are shown to leave a store with both a standing
+    // association and a pair that has been let go exactly as they were.
     associate_ok("the association that stands", &router, &group, &other).await;
     associate_ok("the association that is let go", &router, &released, &other).await;
     past_the_transition().await;
@@ -1139,7 +1161,7 @@ async fn a_disassociate_the_service_cannot_satisfy_is_refused_and_writes_nothing
         )
     };
 
-    let rows: [RefusalRow<'_>; 12] = [
+    let rows: [RefusalRow<'_>; 11] = [
         (
             "no GroupId at all",
             String::new(),
@@ -1222,13 +1244,6 @@ async fn a_disassociate_the_service_cannot_satisfy_is_refused_and_writes_nothing
             home.clone(),
             "InvalidParameterValue",
             not_associated(&group, &home),
-        ),
-        (
-            "a pair whose disassociation has completed",
-            released.clone(),
-            other.clone(),
-            "InvalidParameterValue",
-            not_associated(&released, &other),
         ),
     ];
 
