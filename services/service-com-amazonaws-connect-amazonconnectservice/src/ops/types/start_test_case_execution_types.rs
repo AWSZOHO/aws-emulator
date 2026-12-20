@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#StartTestCaseExecutionRequest")]
+// `skip_validation = ["InstanceId", "TestCaseId"]`: this operation RESOLVES both of its path
+// labels rather than measuring them, because its recorded refusal of an identifier past the bound
+// its member declares is the not-found for the resource that identifier names
+// (`crate::state::specified_resource_not_found`, HTTP 404) rather than the boundary's 400 — so the
+// bound must not be applied ahead of the lookup. `skip_validation` drops only those members'
+// constraint traits; `ClientToken` keeps its own, so the gateway in front of this operation still
+// reads the body against the model.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#StartTestCaseExecutionRequest",
+    skip_validation = ["InstanceId", "TestCaseId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct StartTestCaseExecutionInput {
     pub instance_id: String,

@@ -132,12 +132,10 @@ async fn the_real_time_filter_takes_a_queue_or_a_routing_profile() {
             json!({ "RoutingProfiles": [ABSENT_ID], "Channels": ["CHAT"] }),
         ),
         (
-            "a routing profile beside every other list the filter may carry",
+            "a routing profile beside the other lists a filter may carry on its own",
             json!({
                 "RoutingProfiles": [ABSENT_ID],
                 "Channels": ["CHAT", "VOICE"],
-                "Subtypes": ["connect:Guide"],
-                "AgentStatuses": [OTHER_ID],
             }),
         ),
         (
@@ -298,4 +296,261 @@ async fn each_v1_endpoint_words_its_own_filter_refusal() {
         QUEUE_OR_ROUTING_PROFILE_REQUIRED_MESSAGE, QUEUE_REQUIRED_MESSAGE,
         "each endpoint publishes its own sentence for its own filter rule"
     );
+}
+
+/// RULE: a dimension a v1 metric filter narrows a scope by rather than naming a resource of its
+/// own is held to the rule its own `Filters` member publishes for it — the three that have to
+/// accompany a QUEUE are refused by naming that dimension, the routing step expression has to
+/// accompany exactly one queue, and a channel these reports are not retrieved for is refused by
+/// naming the channel. Each refusal is 400 under the modelled `InvalidParameterException`, and
+/// quotes nothing the request carried.
+///
+/// The rows span every such dimension of that member, the queue that satisfies each rule, and
+/// both ends of the routing-step-expression rule (no queue, and more than one).
+#[tokio::test]
+async fn each_filter_dimension_is_held_to_the_rule_its_member_publishes() {
+    let connect = Connect::new();
+    let (instance_id, _) = connect
+        .create_instance(connect_managed("metric-filter-dimensions"))
+        .await;
+    let (queue_id, _) = connect.born_queue(&instance_id).await;
+
+    // (case, the filter, the sentence the real-time endpoint states, or `None` when it serves it)
+    let rows: Vec<(&str, Value, Option<String>)> = vec![
+        (
+            "agent statuses without a queue",
+            json!({ "RoutingProfiles": [ABSENT_ID], "AgentStatuses": [ABSENT_ID] }),
+            Some("AGENT_STATUS filter can only be used with QUEUE filter".to_string()),
+        ),
+        (
+            "subtypes without a queue",
+            json!({ "RoutingProfiles": [ABSENT_ID], "Subtypes": ["connect:Guide"] }),
+            Some("SUBTYPE filter can only be used with QUEUE filter".to_string()),
+        ),
+        (
+            "validation test types without a queue",
+            json!({ "RoutingProfiles": [ABSENT_ID], "ValidationTestTypes": ["SELF_SERVICE"] }),
+            Some("VALIDATION_TEST_TYPE filter can only be used with QUEUE filter".to_string()),
+        ),
+        (
+            "agent statuses beside the queue they accompany",
+            json!({ "Queues": [queue_id.clone()], "AgentStatuses": [ABSENT_ID] }),
+            None,
+        ),
+        (
+            "subtypes beside the queue they accompany",
+            json!({ "Queues": [queue_id.clone()], "Subtypes": ["connect:Guide"] }),
+            None,
+        ),
+        (
+            "a routing step expression without a queue",
+            json!({
+                "RoutingProfiles": [ABSENT_ID],
+                "RoutingStepExpressions": ["expression"],
+            }),
+            Some(
+                "When filtering by Routing Step Expression, you must also specify one and only \
+                 one Queue filter."
+                    .to_string(),
+            ),
+        ),
+        (
+            "a routing step expression beside two queues",
+            json!({
+                "Queues": [queue_id.clone(), OTHER_ID],
+                "RoutingStepExpressions": ["expression"],
+            }),
+            Some(
+                "When filtering by Routing Step Expression, you must also specify one and only \
+                 one Queue filter."
+                    .to_string(),
+            ),
+        ),
+        (
+            "a routing step expression beside the one queue it narrows within",
+            json!({
+                "Queues": [queue_id.clone()],
+                "RoutingStepExpressions": ["expression"],
+            }),
+            None,
+        ),
+        (
+            "a channel these reports are not retrieved for",
+            json!({ "Queues": [queue_id.clone()], "Channels": ["EMAIL"] }),
+            Some("This channel EMAIL is not supported yet".to_string()),
+        ),
+        (
+            "a channel they are",
+            json!({ "Queues": [queue_id.clone()], "Channels": ["TASK"] }),
+            None,
+        ),
+    ];
+
+    for (case, filters, sentence) in rows {
+        let answer = connect
+            .current_report(&instance_id, current_body(filters.clone()))
+            .await;
+        match sentence {
+            Some(expected) => {
+                assert_eq!(
+                    (answer.status, answer.error_code.as_str()),
+                    (400, INVALID_PARAMETER_SHAPE),
+                    "case {case:?}: expected HTTP 400 {INVALID_PARAMETER_SHAPE}, got {} {}",
+                    answer.status,
+                    answer.body
+                );
+                assert_eq!(
+                    message(&answer),
+                    Some(expected.as_str()),
+                    "case {case:?}: expected {expected:?}, got {}",
+                    answer.body
+                );
+                let rendered = answer.body.to_string();
+                for needle in [queue_id.as_str(), ABSENT_ID, "expression"] {
+                    assert!(
+                        !rendered.contains(needle),
+                        "case {case:?}: the sentence quotes nothing the request carried, got \
+                         {rendered}"
+                    );
+                }
+            }
+            None => assert_eq!(
+                answer.status, 200,
+                "case {case:?}: a filter every rule admits is served, got {} {}",
+                answer.status, answer.body
+            ),
+        }
+    }
+
+    // The historical endpoint does not aggregate by every dimension the model's enum names: the
+    // one its own `Groupings` member publishes as invalid for it is refused by naming it.
+    let grouped = connect
+        .historical_report(
+            &instance_id,
+            {
+                let mut body = historical_body(json!({ "Queues": [queue_id.clone()] }));
+                body["Groupings"] = json!(["ROUTING_STEP_EXPRESSION"]);
+                body
+            },
+        )
+        .await;
+    assert_eq!(
+        (grouped.status, grouped.error_code.as_str()),
+        (400, INVALID_PARAMETER_SHAPE),
+        "a grouping this endpoint does not report by: expected HTTP 400, got {} {}",
+        grouped.status,
+        grouped.body
+    );
+    assert_eq!(
+        message(&grouped),
+        Some("This grouping ROUTING_STEP_EXPRESSION is not supported yet"),
+        "a grouping this endpoint does not report by: got {}",
+        grouped.body
+    );
+
+    // A grouping it does report by is not refused at all.
+    let served = connect
+        .historical_report(
+            &instance_id,
+            {
+                let mut body = historical_body(json!({ "Queues": [queue_id.clone()] }));
+                body["Groupings"] = json!(["QUEUE"]);
+                body
+            },
+        )
+        .await;
+    assert_eq!(
+        served.status, 200,
+        "a grouping this endpoint reports by is served, got {} {}",
+        served.status, served.body
+    );
+}
+
+/// RULE, the aggregation side of the same split: a dimension the real-time endpoint aggregates by
+/// only INSIDE a queue has to have the queue as the list's PRIMARY grouping — unconditionally for
+/// the agent status, and as a SECONDARY grouping for the subtype and the validation test type,
+/// which its member publishes the rule for in that position alone. A list that breaks it is
+/// refused 400 under the modelled `InvalidParameterException` by naming the dimension.
+///
+/// The rows span each dimension, each position (primary and secondary), the queue that satisfies
+/// the rule and a dimension the rule says nothing about.
+#[tokio::test]
+async fn a_grouping_that_aggregates_inside_a_queue_names_the_queue_first() {
+    let connect = Connect::new();
+    let (instance_id, _) = connect
+        .create_instance(connect_managed("metric-grouping-dimensions"))
+        .await;
+    let (queue_id, _) = connect.born_queue(&instance_id).await;
+
+    // (case, the grouping list, the sentence the endpoint states, or `None` when it serves it)
+    let rows: Vec<(&str, Value, Option<&str>)> = vec![
+        (
+            "the agent status as the only grouping",
+            json!(["AGENT_STATUS"]),
+            Some("AGENT_STATUS grouping can only be used with QUEUE grouping"),
+        ),
+        (
+            "the agent status after another dimension",
+            json!(["CHANNEL", "AGENT_STATUS"]),
+            Some("AGENT_STATUS grouping can only be used with QUEUE grouping"),
+        ),
+        (
+            "the agent status behind the primary queue grouping",
+            json!(["QUEUE", "AGENT_STATUS"]),
+            None,
+        ),
+        (
+            "the subtype as the primary grouping, which its member admits",
+            json!(["SUBTYPE"]),
+            None,
+        ),
+        (
+            "the subtype as a secondary grouping without the queue",
+            json!(["CHANNEL", "SUBTYPE"]),
+            Some("SUBTYPE grouping can only be used with QUEUE grouping"),
+        ),
+        (
+            "the validation test type as a secondary grouping without the queue",
+            json!(["CHANNEL", "VALIDATION_TEST_TYPE"]),
+            Some("VALIDATION_TEST_TYPE grouping can only be used with QUEUE grouping"),
+        ),
+        (
+            "the subtype behind the primary queue grouping",
+            json!(["QUEUE", "SUBTYPE"]),
+            None,
+        ),
+        (
+            "a dimension the rule says nothing about",
+            json!(["CHANNEL", "ROUTING_PROFILE"]),
+            None,
+        ),
+    ];
+
+    for (case, groupings, sentence) in rows {
+        let mut body = current_body(json!({ "Queues": [queue_id.clone()] }));
+        body["Groupings"] = groupings.clone();
+        let answer = connect.current_report(&instance_id, body).await;
+        match sentence {
+            Some(expected) => {
+                assert_eq!(
+                    (answer.status, answer.error_code.as_str()),
+                    (400, INVALID_PARAMETER_SHAPE),
+                    "case {case:?}: expected HTTP 400 {INVALID_PARAMETER_SHAPE}, got {} {}",
+                    answer.status,
+                    answer.body
+                );
+                assert_eq!(
+                    message(&answer),
+                    Some(expected),
+                    "case {case:?}: expected {expected:?}, got {}",
+                    answer.body
+                );
+            }
+            None => assert_eq!(
+                answer.status, 200,
+                "case {case:?}: a list every rule admits is served, got {} {}",
+                answer.status, answer.body
+            ),
+        }
+    }
 }

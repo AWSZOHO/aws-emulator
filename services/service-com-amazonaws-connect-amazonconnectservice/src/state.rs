@@ -196,6 +196,7 @@ pub use refusals::{
     instance_not_found, instance_not_owned, invalid_date, invalid_enum_value, invalid_parameter,
     invalid_parameter_value, invalid_request,
     invalid_next_token, invalid_next_token_request, invalid_request_body, length_at_least_rule,
+    length_at_most_rule,
     mandatory_parameter_values,
     max_results_above_maximum,
     max_results_below_minimum, missing_mandatory_parameter, missing_required_parameter,
@@ -227,14 +228,24 @@ pub use hours_of_operation_dates::{is_year_month_day, year_month_day_refusal};
 /// through `crate::state` like everything else here.
 mod metric_requests;
 pub use metric_requests::{
-    current_queue_filter_refusal, duplicate_filter, duplicate_filter_key, filters_refusal,
-    groupings_refusal, groupings_v2_refusal, invalid_filter_list, max_results_above_upper_limit,
-    metric_not_valid_for_sorting, queue_and_routing_profile_exclusive, queue_filter_refusal,
-    queue_or_routing_profile_required, queue_required, too_many_groupings, too_many_groupings_v2,
-    MetricRequestRefusal, FILTERS_V2_MAXIMUM, FILTERS_V2_MINIMUM, GROUPINGS_MAXIMUM,
-    GROUPINGS_V2_MAXIMUM, INVALID_FILTER_LIST_MESSAGE,
+    channel_filter_refusal, channel_not_supported, current_queue_filter_refusal, duplicate_filter,
+    duplicate_filter_key, filter_requires_queue, filter_resource_refusal,
+    filters_refusal, grouping_not_supported, grouping_requires_queue,
+    groupings_refusal, groupings_v2_refusal, historical_grouping_refusal, invalid_filter_list,
+    max_results_above_upper_limit,
+    metric_not_valid_for_sorting, primary_queue_filter_refusal, primary_queue_grouping_refusal,
+    queue_and_routing_profile_exclusive, queue_filter_refusal,
+    queue_or_routing_profile_required, queue_required, resource_over_maximum,
+    routing_step_expression_queue_required, routing_step_expression_refusal, too_many_groupings,
+    too_many_groupings_v2,
+    MetricRequestRefusal, FILTERS_V2_MAXIMUM, FILTERS_V2_MINIMUM, FILTER_RESOURCE_MAXIMUM,
+    GROUPINGS_MAXIMUM,
+    GROUPINGS_V2_MAXIMUM, INVALID_FILTER_LIST_MESSAGE, PRIMARY_GROUPING,
+    QUEUE_PRIMARY_FILTER_KINDS, QUEUE_PRIMARY_GROUPING, SECONDARY_QUEUE_GROUPINGS,
     QUEUE_AND_ROUTING_PROFILE_EXCLUSIVE_MESSAGE, QUEUE_OR_ROUTING_PROFILE_REQUIRED_MESSAGE,
-    QUEUE_REQUIRED_MESSAGE, TOO_MANY_GROUPINGS_V2_MESSAGE,
+    QUEUE_REQUIRED_MESSAGE, QUEUE_RESOURCE_KIND, ROUTING_PROFILE_RESOURCE_KIND,
+    ROUTING_STEP_EXPRESSION_QUEUES, ROUTING_STEP_EXPRESSION_QUEUE_MESSAGE, SUPPORTED_CHANNELS,
+    TOO_MANY_GROUPINGS_V2_MESSAGE, UNSUPPORTED_HISTORICAL_GROUPINGS,
 };
 
 /// What the historical metric endpoint reports — the window a request may ask about, the
@@ -274,15 +285,20 @@ pub use current_metrics::{
 /// re-exported so a handler reaches it through `crate::state` like everything else here.
 mod test_case_executions;
 pub use test_case_executions::{
-    is_test_case_execution_status, TestCaseExecutionFilters, TestCaseExecutionRecord,
+    is_test_case_execution_status, test_case_id_past_its_bound, TestCaseExecutionFilters,
+    TestCaseExecutionRecord,
     LIST_TEST_CASE_EXECUTIONS_DEFAULT_PAGE_SIZE, TEST_CASE_EXECUTION_STATUS_VALUES,
+    TEST_CASE_ID_APPLIED_MAX_LENGTH, TEST_CASE_ID_PARAMETER,
 };
 
-/// The data tables an instance holds and how an operation resolves the one a request addresses:
-/// one concern of its own, so its own file, re-exported so a handler reaches it through
-/// `crate::state` like everything else here.
+/// The data tables an instance holds, how an operation resolves the one a request addresses and
+/// the rule an attribute name is held to: one concern of its own, so its own file, re-exported so
+/// a handler reaches it through `crate::state` like everything else here.
 mod data_tables;
-pub use data_tables::DataTableRecord;
+pub use data_tables::{
+    admits_attribute_name, attribute_name_requirement, attribute_names_refusal, DataTableRecord,
+    DATA_TABLE_NAME_MAX_LENGTH, DATA_TABLE_NAME_MIN_LENGTH, DATA_TABLE_NAME_PATTERN,
+};
 
 /// The quick connects (transfer destinations) an instance holds, the rule a configuration is
 /// held to and the projection a read of one reports: one concern of its own, so its own file,

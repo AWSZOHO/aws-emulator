@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_connect_amazonconnectservice::state::{
     self as connect_state, TestCaseExecutionRecord, MAX_RESULT_100_MINIMUM,
     SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE, TEST_CASE_EXECUTION_STATUS_VALUES,
+    TEST_CASE_ID_APPLIED_MAX_LENGTH,
 };
 
 use super::harness::{connect_managed, Answer, Connect};
@@ -47,6 +48,21 @@ const CONTACT_ID_MAX_LENGTH: usize = 256;
 /// The modelled `@range` maximum of `com.amazonaws.connect#MaxResult100`
 /// (`smithy_query(query="shape",shape="MaxResult100")` -> range min 1 max 100).
 const MAX_RESULT_100_MAXIMUM: i32 = 100;
+
+/// The modelled `@length` maximum of `com.amazonaws.connect#InstanceId`
+/// (`smithy_query(query="shape",shape="InstanceId")` -> length min 1 max 100): the bound a row
+/// sits past, to show it is RESOLVED rather than measured.
+const INSTANCE_ID_MAX_LENGTH: usize = 100;
+
+/// The modelled `@length` maximum of `com.amazonaws.connect#DataTableId`
+/// (`smithy_query(query="operation",operation="EvaluateDataTableValues")` -> `DataTableId`, an
+/// `@httpLabel` of length 1..256).
+const DATA_TABLE_ID_MAX_LENGTH: usize = 256;
+
+/// The modelled `@length` maximum of `com.amazonaws.connect#TestCaseId`
+/// (`smithy_query(query="shape",shape="TestCaseId")` -> length min 0 max 500), which is WIDER than
+/// the bound this plane applies to it ([`TEST_CASE_ID_APPLIED_MAX_LENGTH`]).
+const TEST_CASE_ID_MAX_LENGTH: usize = 500;
 
 /// The type a `StopContactMediaProcessing` 404 names for a value that was LOOKED UP and found
 /// nothing: the kind of resource.
@@ -862,4 +878,162 @@ async fn the_failure_text_travels_in_the_member_the_operation_carries_it_in() {
             answer.body
         );
     }
+}
+
+/// RULE (resolution before the edge, on the two operations whose identifiers travel in the URI):
+/// an identifier past the bound its member declares is still RESOLVED rather than measured, so it
+/// is answered as the resource it names and this account does not hold (404) — the instance first,
+/// then the resource inside it — and never as a malformed request. The one member this plane
+/// measures first is the `TestCaseId`, held to the bound the plane APPLIES to it rather than the
+/// wider one its member publishes, and refused in the validation envelope naming the member path
+/// and that bound.
+///
+/// The rows span both ends of each published bound, one past each, the bound the plane applies
+/// where it is narrower, and an instance this account holds beside one it does not.
+#[tokio::test]
+async fn an_identifier_past_its_bound_is_resolved_rather_than_measured() {
+    let connect = Connect::new();
+    let (instance_id, _) = connect.create_instance(connect_managed("label-resolution")).await;
+
+    // `(case, the instance addressed, the data table addressed, the sentence)`. The data-table
+    // label is resolved behind the instance, so a label past its bound is answered as whichever of
+    // the two the store could not resolve.
+    let data_tables: Vec<(&str, String, String, &str)> = vec![
+        (
+            "a table of an instance this account does not hold",
+            ABSENT_ID.to_string(),
+            ABSENT_ID.to_string(),
+            connect_state::INSTANCE_NOT_FOUND_MESSAGE,
+        ),
+        (
+            "a label past its bound, of an instance this account does not hold",
+            ABSENT_ID.to_string(),
+            "t".repeat(DATA_TABLE_ID_MAX_LENGTH + 1),
+            connect_state::INSTANCE_NOT_FOUND_MESSAGE,
+        ),
+        (
+            "a label far past its bound",
+            ABSENT_ID.to_string(),
+            "t".repeat(DATA_TABLE_ID_MAX_LENGTH * 4),
+            connect_state::INSTANCE_NOT_FOUND_MESSAGE,
+        ),
+        (
+            "a label at its bound, of an instance this account holds",
+            instance_id.clone(),
+            "t".repeat(DATA_TABLE_ID_MAX_LENGTH),
+            SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
+        ),
+        (
+            "a label past its bound, of an instance this account holds",
+            instance_id.clone(),
+            "t".repeat(DATA_TABLE_ID_MAX_LENGTH + 1),
+            SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
+        ),
+    ];
+    for (case, instance, data_table, sentence) in data_tables {
+        let answer = connect
+            .send_answer(
+                "POST",
+                &format!("/data-tables/{instance}/{data_table}/values/evaluate"),
+                Some(json!({
+                    "Values": [{
+                        "AttributeNames": ["price"],
+                        "PrimaryValues": [{ "AttributeName": "sku", "Value": "a" }],
+                    }],
+                })),
+            )
+            .await;
+        let actual = sentence_of(&answer.body);
+        assert_eq!(
+            answer.status, 404,
+            "case {case:?}: expected HTTP 404, got {} {}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            actual, sentence,
+            "case {case:?}: expected {sentence:?}, got {actual:?}"
+        );
+    }
+
+    // `(case, the instance addressed, the test case addressed, the status, the sentence)`.
+    let executions: Vec<(&str, String, String, u16, String)> = vec![
+        (
+            "a test case of an instance this account holds",
+            instance_id.clone(),
+            ABSENT_ID.to_string(),
+            404,
+            SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+        ),
+        (
+            "a test case of an instance this account does not hold",
+            ABSENT_ID.to_string(),
+            ABSENT_ID.to_string(),
+            404,
+            SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+        ),
+        (
+            "an instance past the bound its member publishes",
+            "i".repeat(INSTANCE_ID_MAX_LENGTH + 1),
+            ABSENT_ID.to_string(),
+            404,
+            SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+        ),
+        (
+            "a test case at the bound this plane applies",
+            instance_id.clone(),
+            "t".repeat(TEST_CASE_ID_APPLIED_MAX_LENGTH),
+            404,
+            SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+        ),
+        (
+            "a test case one past the bound this plane applies",
+            instance_id.clone(),
+            "t".repeat(TEST_CASE_ID_APPLIED_MAX_LENGTH + 1),
+            400,
+            applied_test_case_id_envelope(),
+        ),
+        (
+            "a test case at the maximum its member publishes, past the applied one",
+            instance_id.clone(),
+            "t".repeat(TEST_CASE_ID_MAX_LENGTH),
+            400,
+            applied_test_case_id_envelope(),
+        ),
+    ];
+    for (case, instance, test_case, status, sentence) in executions {
+        let answer = connect
+            .send_answer(
+                "PUT",
+                &format!("/test-cases/{instance}/{test_case}/start-execution"),
+                Some(json!({})),
+            )
+            .await;
+        let actual = sentence_of(&answer.body);
+        assert_eq!(
+            answer.status, status,
+            "case {case:?}: expected HTTP {status}, got {} {}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            actual, sentence,
+            "case {case:?}: expected {sentence:?}, got {actual:?}"
+        );
+        assert!(
+            !answer.body.to_string().contains("tttt") && !answer.body.to_string().contains("iiii"),
+            "case {case:?}: no refusal quotes the identifier it refused, got {}",
+            answer.body
+        );
+    }
+}
+
+/// The envelope the test-case plane states for an identifier past the bound it APPLIES to one,
+/// built from the plane's own constants so the suite cannot drift from the member path or the
+/// bound the service states.
+fn applied_test_case_id_envelope() -> String {
+    format!(
+        "1 validation error detected: Value at '{}' failed to satisfy constraint: Member must \
+         have length less than or equal to {}",
+        connect_state::TEST_CASE_ID_PARAMETER,
+        TEST_CASE_ID_APPLIED_MAX_LENGTH
+    )
 }

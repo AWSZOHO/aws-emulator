@@ -700,6 +700,13 @@ pub fn length_at_least_rule(minimum: usize) -> String {
     format!("Member must have length greater than or equal to {minimum}")
 }
 
+/// The other end of the same bound, in that layer's symmetric clause: `Member must have length
+/// less than or equal to <maximum>` — what a string or a collection LONGER than its member admits
+/// breaks.
+pub fn length_at_most_rule(maximum: usize) -> String {
+    format!("Member must have length less than or equal to {maximum}")
+}
+
 /// The [`constraint_violation`] rule clause for a member the request left out where the service
 /// requires a value: `Member must not be null`.
 pub fn not_null_rule() -> String {

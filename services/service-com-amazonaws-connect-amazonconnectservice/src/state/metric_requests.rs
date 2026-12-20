@@ -15,7 +15,13 @@
 //! * the resources a v1 metric request's filter has to name ([`queue_filter_refusal`],
 //!   [`current_queue_filter_refusal`]) — the queue the historical endpoint narrows by, or the
 //!   queue OR routing profile (one of the two, never both) the real-time endpoint does, each
-//!   endpoint answering the whole-sentence wording it publishes for its own rule; and
+//!   endpoint answering the whole-sentence wording it publishes for its own rule;
+//! * how MANY of them it may name ([`filter_resource_refusal`]), which is the maximum each
+//!   resource list's own member declares, and which CHANNELS it may narrow by
+//!   ([`channel_filter_refusal`]), which is the set both endpoints publish — a subset of the one
+//!   the model's enum admits — each refused by naming the kind of resource or the channel the
+//!   request has to correct; and the queue a routing-step-expression filter has to be accompanied
+//!   by ([`routing_step_expression_refusal`]);
 //! * the filter list a metric request narrows by ([`filters_refusal`]) — a list that names the
 //!   same key twice is refused by NAMING that key, a rule the model states only in prose and one
 //!   the service checks ahead of the list's own modelled bound, so a caller repeating a key is
@@ -257,6 +263,312 @@ pub fn current_queue_filter_refusal(filters: &Filters) -> Option<InvalidParamete
         return Some(queue_and_routing_profile_exclusive());
     }
     (!queues && !routing_profiles).then(queue_or_routing_profile_required)
+}
+
+/// The modelled `@length` maximum of `com.amazonaws.connect#Queues` and of
+/// `com.amazonaws.connect#RoutingProfiles`
+/// (`smithy_query(query="shape",shape="Queues,RoutingProfiles")` -> length min 1 max 100 for
+/// each), which both v1 metric endpoints publish in prose as well ("You should specify at least
+/// one queue, and can specify up to 100 queues per request", "A list of up to 100 routing profile
+/// IDs or ARNs"): how many of one kind of resource ONE metric request may narrow by.
+pub const FILTER_RESOURCE_MAXIMUM: usize = 100;
+
+/// The kind of resource Amazon Connect names a filter's queue list by, when it refuses one past
+/// its maximum.
+///
+/// The resource behind the identifiers that list carries: its member targets `QueueId`
+/// (`smithy_query(query="shape",shape="Queues")`), so the kind is that identifier shape without
+/// the `Id` the identifier adds — the way the service names the resource rather than the member.
+pub const QUEUE_RESOURCE_KIND: &str = "Queue";
+
+/// The same naming for a filter's routing-profile list, whose member targets `RoutingProfileId`
+/// (`smithy_query(query="shape",shape="RoutingProfiles")`).
+pub const ROUTING_PROFILE_RESOURCE_KIND: &str = "RoutingProfile";
+
+/// Connect's refusal for a metric request whose filter names more resources of one kind than that
+/// filter admits: the modelled `InvalidParameterException` (HTTP 400) carrying
+/// `Requesting resource <kind> number is more than maximum: <maximum>`.
+///
+/// Fixed text (`Requesting resource `, ` number is more than maximum: `) with two variable parts,
+/// neither of them a value the caller sent: the KIND of resource whose list is over the limit —
+/// which is the list the caller has to trim, and one of the kinds the filter's own members
+/// publish ([`QUEUE_RESOURCE_KIND`], [`ROUTING_PROFILE_RESOURCE_KIND`]) — and that list's own
+/// modelled maximum. Neither how many entries the request carried nor any of them is quoted back.
+#[must_use]
+pub fn resource_over_maximum(kind: &str, maximum: usize) -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(format!(
+            "Requesting resource {kind} number is more than maximum: {maximum}"
+        )),
+    }
+}
+
+/// How a v1 metric operation judges how MANY resources of each kind its request's `Filters`
+/// names, or `None` for a filter inside every maximum.
+///
+/// The two resource lists are judged in the order the filter declares them — the queue list, then
+/// the routing-profile list — and each against its own modelled maximum, so a request over the
+/// limit on one of them is told which kind of resource to trim. The rule is applied by the
+/// handler rather than at the request boundary (`skip_validation` on `Filters` in
+/// `crate::ops::types`): a body carrying one list too long is a body the service READ, so the
+/// refusal states the limit it broke rather than reporting the whole document as unreadable.
+///
+/// Shared by both v1 endpoints, because the member they judge is the same shape: a filter one of
+/// them refuses for its size is refused for its size by the other.
+#[must_use]
+pub fn filter_resource_refusal(filters: &Filters) -> Option<InvalidParameterException> {
+    let over = |values: Option<&Vec<String>>| {
+        values.is_some_and(|values| values.len() > FILTER_RESOURCE_MAXIMUM)
+    };
+    if over(filters.queues.as_ref()) {
+        return Some(resource_over_maximum(
+            QUEUE_RESOURCE_KIND,
+            FILTER_RESOURCE_MAXIMUM,
+        ));
+    }
+    over(filters.routing_profiles.as_ref()).then(|| {
+        resource_over_maximum(ROUTING_PROFILE_RESOURCE_KIND, FILTER_RESOURCE_MAXIMUM)
+    })
+}
+
+/// The channels a v1 metric report is retrieved for, which BOTH endpoints publish on their own
+/// `Filters` member ("Channels: 3 (VOICE, CHAT, and TASK channels are supported.)",
+/// "VOICE, CHAT, and TASK channels are supported"):
+/// `smithy_query(query="doc",shape="GetCurrentMetricDataRequest,GetMetricDataRequest",member="Filters")`.
+///
+/// It is a SUBSET of the set the model's own enum admits
+/// (`smithy_query(query="shape",shape="Channel")` -> VOICE, CHAT, TASK, EMAIL), which is why the
+/// member's own `@length` maximum counts one channel more than the limit the doc publishes: a
+/// channel the enum admits and these reports are not retrieved for is a value the request carried
+/// readably and the endpoint cannot act on.
+pub const SUPPORTED_CHANNELS: &[&str] = &["VOICE", "CHAT", "TASK"];
+
+/// Connect's refusal for a metric request filtering by a channel these reports are not retrieved
+/// for: the modelled `InvalidParameterException` (HTTP 400) carrying
+/// `This channel <channel> is not supported yet`.
+///
+/// Fixed text (`This channel `, ` is not supported yet`) with one variable part — the channel the
+/// request named, which is what the caller has to drop, and a member of the set the model's own
+/// enum declares rather than arbitrary caller input (a value outside that set never reaches here:
+/// the enum is what the request boundary reads the member against).
+#[must_use]
+pub fn channel_not_supported(channel: &str) -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(format!("This channel {channel} is not supported yet")),
+    }
+}
+
+/// How a v1 metric operation judges the channels its request's `Filters` names, or `None` for a
+/// filter naming only channels these reports are retrieved for.
+///
+/// The FIRST unsupported channel, in the order the request listed them, because the sentence names
+/// one. Shared by both endpoints, which publish the same three channels.
+#[must_use]
+pub fn channel_filter_refusal(filters: &Filters) -> Option<InvalidParameterException> {
+    filters
+        .channels
+        .as_ref()?
+        .iter()
+        .find(|channel| !SUPPORTED_CHANNELS.contains(&channel.as_str()))
+        .map(|channel| channel_not_supported(channel))
+}
+
+/// How many queues a REAL-TIME metric request filtering by a routing step expression has to name:
+/// "When using the `RoutingStepExpression` filter, you need to pass exactly one `QueueId`"
+/// (`smithy_query(query="doc",shape="GetCurrentMetricDataRequest",member="Filters")`).
+pub const ROUTING_STEP_EXPRESSION_QUEUES: usize = 1;
+
+/// The `Message` that endpoint states for a request filtering by a routing step expression
+/// without naming exactly that many queues.
+///
+/// Entirely fixed text, with no variable part: it names the filter whose rule was broken and the
+/// member that has to accompany it, and quotes neither the expressions the request carried nor the
+/// queues it named.
+pub const ROUTING_STEP_EXPRESSION_QUEUE_MESSAGE: &str = "When filtering by Routing Step \
+     Expression, you must also specify one and only one Queue filter.";
+
+/// Connect's refusal for a real-time metric request whose routing-step-expression filter is not
+/// accompanied by exactly one queue: the modelled `InvalidParameterException` (HTTP 400) carrying
+/// [`ROUTING_STEP_EXPRESSION_QUEUE_MESSAGE`].
+#[must_use]
+pub fn routing_step_expression_queue_required() -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(ROUTING_STEP_EXPRESSION_QUEUE_MESSAGE.to_string()),
+    }
+}
+
+/// How the real-time metric operation judges a filter naming routing step expressions, or `None`
+/// for one naming none — the rule that member's own documentation publishes: a report narrowed by
+/// a step of a routing criteria is narrowed within ONE queue, so such a filter has to name exactly
+/// one.
+#[must_use]
+pub fn routing_step_expression_refusal(filters: &Filters) -> Option<InvalidParameterException> {
+    if !names_anything(filters.routing_step_expressions.as_ref()) {
+        return None;
+    }
+    let queues = filters.queues.as_ref().map_or(0, Vec::len);
+    (queues != ROUTING_STEP_EXPRESSION_QUEUES).then(routing_step_expression_queue_required)
+}
+
+/// The filter lists a real-time metric request may only narrow by BESIDE a queue, each named as
+/// the dimension it narrows — the spelling the model's own `Grouping` enum carries for it
+/// (`smithy_query(query="shape",shape="Grouping")` -> QUEUE, CHANNEL, ROUTING_PROFILE,
+/// ROUTING_STEP_EXPRESSION, AGENT_STATUS, SUBTYPE, VALIDATION_TEST_TYPE), because that is the
+/// vocabulary the refusal below names a filter by rather than the member name the request carries
+/// it under.
+///
+/// The rule is the one that endpoint's own `Filters` member publishes, once per list: "When using
+/// `AgentStatuses` as filter make sure Queues is added as primary filter", and the same sentence
+/// for `Subtypes` and for `ValidationTestTypes`
+/// (`smithy_query(query="doc",shape="GetCurrentMetricDataRequest",member="Filters")`).
+pub const QUEUE_PRIMARY_FILTER_KINDS: &[&str] = &["AGENT_STATUS", "SUBTYPE", "VALIDATION_TEST_TYPE"];
+
+/// Connect's refusal for a metric request narrowing by one of those dimensions without naming the
+/// queue it has to accompany: the modelled `InvalidParameterException` (HTTP 400) carrying
+/// `<kind> filter can only be used with QUEUE filter`.
+///
+/// Fixed text (` filter can only be used with QUEUE filter`) with one variable part — the
+/// dimension whose list the request carried, taken from [`QUEUE_PRIMARY_FILTER_KINDS`], which is
+/// what the caller has to accompany or drop. Nothing the request carried is quoted back: not the
+/// identifiers in that list, nor how many of them there were.
+#[must_use]
+pub fn filter_requires_queue(kind: &str) -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(format!(
+            "{kind} filter can only be used with QUEUE filter"
+        )),
+    }
+}
+
+/// How the real-time metric operation judges a filter narrowing by one of the dimensions that
+/// accompany a queue, or `None` for a filter that names a queue or names none of them.
+///
+/// The FIRST such list the filter carries, in the order the member declares them, because the
+/// sentence names one dimension.
+#[must_use]
+pub fn primary_queue_filter_refusal(filters: &Filters) -> Option<InvalidParameterException> {
+    if names_anything(filters.queues.as_ref()) {
+        return None;
+    }
+    let carried = [
+        filters.agent_statuses.as_ref(),
+        filters.subtypes.as_ref(),
+        filters.validation_test_types.as_ref(),
+    ];
+    carried
+        .iter()
+        .zip(QUEUE_PRIMARY_FILTER_KINDS)
+        .find(|(values, _)| names_anything(**values))
+        .map(|(_, kind)| filter_requires_queue(kind))
+}
+
+/// The dimension a real-time metric request may only aggregate BY beside a primary `QUEUE`
+/// grouping, wherever in the list it sits, as its own `Groupings` member publishes it: "If you
+/// group by `AGENT_STATUS`, you must include the `QUEUE` as the primary grouping and use queue
+/// filter" (`smithy_query(query="doc",shape="GetCurrentMetricDataRequest",member="Groupings")`).
+pub const QUEUE_PRIMARY_GROUPING: &str = "AGENT_STATUS";
+
+/// The dimensions that same member publishes the rule for ONLY as a secondary grouping: "If you
+/// group by `SUBTYPE` or `VALIDATION_TEST_TYPE` as secondary grouping then you must include
+/// `QUEUE` as primary grouping and use Queue as filter".
+///
+/// So either of them as the PRIMARY grouping — the first item of the list — is a report this
+/// endpoint aggregates, and only a list that puts one of them AFTER another dimension has to name
+/// the queue first.
+pub const SECONDARY_QUEUE_GROUPINGS: &[&str] = &["SUBTYPE", "VALIDATION_TEST_TYPE"];
+
+/// The grouping a report is aggregated by FIRST, which that member publishes as the primary one:
+/// "The grouping list is an ordered list, with the first item in the list defined as the primary
+/// grouping."
+pub const PRIMARY_GROUPING: &str = "QUEUE";
+
+/// Connect's refusal for a metric request aggregating by one of those dimensions without the
+/// primary queue grouping: the modelled `InvalidParameterException` (HTTP 400) carrying
+/// `<grouping> grouping can only be used with QUEUE grouping`.
+///
+/// Fixed text (` grouping can only be used with QUEUE grouping`) with one variable part — the
+/// dimension the request aggregated by. It is the grouping counterpart of
+/// [`filter_requires_queue`], and the two sentences differ in the word they name the list by, so
+/// neither is interchangeable with the other.
+#[must_use]
+pub fn grouping_requires_queue(grouping: &str) -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(format!(
+            "{grouping} grouping can only be used with {PRIMARY_GROUPING} grouping"
+        )),
+    }
+}
+
+/// How the real-time metric operation judges a grouping list naming one of those dimensions, or
+/// `None` for a list whose primary grouping is the queue, and for one naming none of them where
+/// its own member asks for that queue.
+///
+/// The dimension whose rule holds wherever it sits ([`QUEUE_PRIMARY_GROUPING`]) is reported first,
+/// then the first of the ones whose rule holds only in a SECONDARY position
+/// ([`SECONDARY_QUEUE_GROUPINGS`], read past the primary one), in the order the request listed
+/// them — because the sentence names one dimension.
+#[must_use]
+pub fn primary_queue_grouping_refusal(
+    groupings: Option<&[String]>,
+) -> Option<InvalidParameterException> {
+    let groupings = groupings?;
+    if groupings
+        .first()
+        .is_some_and(|primary| primary == PRIMARY_GROUPING)
+    {
+        return None;
+    }
+    if groupings
+        .iter()
+        .any(|grouping| grouping == QUEUE_PRIMARY_GROUPING)
+    {
+        return Some(grouping_requires_queue(QUEUE_PRIMARY_GROUPING));
+    }
+    groupings
+        .iter()
+        .skip(1)
+        .find(|grouping| SECONDARY_QUEUE_GROUPINGS.contains(&grouping.as_str()))
+        .map(|grouping| grouping_requires_queue(grouping))
+}
+
+/// The groupings the HISTORICAL metric endpoint does not aggregate by, which its own `Groupings`
+/// member publishes: "RoutingStepExpression is not a valid filter for GetMetricData and we
+/// recommend switching to GetMetricDataV2 for more up-to-date features"
+/// (`smithy_query(query="doc",shape="GetMetricDataRequest",member="Groupings")`).
+///
+/// A value the model's own `Grouping` enum admits and that endpoint does not aggregate by is a
+/// value the request carried readably and the endpoint cannot act on — the grouping counterpart of
+/// [`SUPPORTED_CHANNELS`], stated as the set the endpoint publishes as unsupported because that is
+/// the half its documentation names.
+pub const UNSUPPORTED_HISTORICAL_GROUPINGS: &[&str] = &["ROUTING_STEP_EXPRESSION"];
+
+/// Connect's refusal for a metric request aggregating by a dimension the endpoint does not report
+/// by: the modelled `InvalidParameterException` (HTTP 400) carrying
+/// `This grouping <grouping> is not supported yet`.
+///
+/// Fixed text (`This grouping `, ` is not supported yet`) with one variable part — the grouping the
+/// request named, a member of the set the model's own enum declares (a value outside that set
+/// never reaches here: it is the body this service could not read, [`groupings_refusal`]). It is
+/// the same sentence shape the channel rule states ([`channel_not_supported`]), which is what that
+/// plane says of a dimension it has not taken up yet.
+#[must_use]
+pub fn grouping_not_supported(grouping: &str) -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(format!("This grouping {grouping} is not supported yet")),
+    }
+}
+
+/// How the historical metric operation judges the dimensions its request aggregates by, or `None`
+/// for a list it reports by: the FIRST grouping that endpoint publishes as not valid for it, in
+/// the order the request listed them.
+#[must_use]
+pub fn historical_grouping_refusal(
+    groupings: Option<&[String]>,
+) -> Option<InvalidParameterException> {
+    groupings?
+        .iter()
+        .find(|grouping| UNSUPPORTED_HISTORICAL_GROUPINGS.contains(&grouping.as_str()))
+        .map(|grouping| grouping_not_supported(grouping))
 }
 
 /// The modelled `@length` bounds of `com.amazonaws.connect#FiltersV2List`/// (`smithy_query(query="shape",shape="FiltersV2List")` -> length min 1 max 5), which the
@@ -568,5 +880,99 @@ mod tests {
             QUEUE_OR_ROUTING_PROFILE_REQUIRED_MESSAGE, QUEUE_REQUIRED_MESSAGE,
             "the two endpoints state different sentences for their own filter rules"
         );
+    }
+
+    /// RULE: how many resources of one kind a metric filter may name is the maximum that list's
+    /// own member declares, and a filter past it is refused by NAMING that kind of resource and
+    /// that maximum — never how many the request carried, and never one of them.
+    ///
+    /// The rows span both resource lists the rule covers, both ends of each list's bound and one
+    /// past it, and a filter whose OTHER lists are long enough to break the limit if the rule
+    /// were read off the wrong member.
+    #[test]
+    fn each_resource_list_is_held_to_the_maximum_its_member_declares() {
+        let ids = |count: usize| -> Option<Vec<String>> {
+            Some((0..count).map(|slot| format!("resource-{slot}")).collect())
+        };
+        // (case, the filter, the sentence the endpoints state for it)
+        let rows: [(&str, Filters, Option<&str>); 7] = [
+            (
+                "a filter naming one queue",
+                Filters {
+                    queues: ids(1),
+                    ..Filters::default()
+                },
+                None,
+            ),
+            (
+                "a filter naming as many queues as the maximum admits",
+                Filters {
+                    queues: ids(FILTER_RESOURCE_MAXIMUM),
+                    ..Filters::default()
+                },
+                None,
+            ),
+            (
+                "a filter naming one queue past the maximum",
+                Filters {
+                    queues: ids(FILTER_RESOURCE_MAXIMUM + 1),
+                    ..Filters::default()
+                },
+                Some("Requesting resource Queue number is more than maximum: 100"),
+            ),
+            (
+                "a filter naming as many routing profiles as the maximum admits",
+                Filters {
+                    routing_profiles: ids(FILTER_RESOURCE_MAXIMUM),
+                    ..Filters::default()
+                },
+                None,
+            ),
+            (
+                "a filter naming one routing profile past the maximum",
+                Filters {
+                    routing_profiles: ids(FILTER_RESOURCE_MAXIMUM + 1),
+                    ..Filters::default()
+                },
+                Some("Requesting resource RoutingProfile number is more than maximum: 100"),
+            ),
+            (
+                "a filter past the maximum on both lists, which names the queue list first",
+                Filters {
+                    queues: ids(FILTER_RESOURCE_MAXIMUM + 1),
+                    routing_profiles: ids(FILTER_RESOURCE_MAXIMUM + 2),
+                    ..Filters::default()
+                },
+                Some("Requesting resource Queue number is more than maximum: 100"),
+            ),
+            (
+                "a filter whose other lists are longer than the resource maximum",
+                Filters {
+                    queues: ids(1),
+                    agent_statuses: ids(FILTER_RESOURCE_MAXIMUM + 1),
+                    subtypes: ids(FILTER_RESOURCE_MAXIMUM + 1),
+                    ..Filters::default()
+                },
+                None,
+            ),
+        ];
+
+        for (case, filters, sentence) in rows {
+            let refusal = filter_resource_refusal(&filters);
+            assert_eq!(
+                refusal
+                    .as_ref()
+                    .and_then(|refusal| refusal.message.as_deref()),
+                sentence,
+                "case {case:?}: expected {sentence:?}, got {refusal:?}"
+            );
+            if let Some(stated) = refusal.and_then(|refusal| refusal.message) {
+                assert!(
+                    !stated.contains("resource-") && !stated.contains("101"),
+                    "case {case:?}: the sentence quotes nothing the request carried, got \
+                     {stated:?}"
+                );
+            }
+        }
     }
 }

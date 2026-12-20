@@ -267,7 +267,9 @@ async fn a_value_the_failure_mode_enum_does_not_admit_is_the_body_the_gateway_co
     // maximum of `com.amazonaws.connect#InstanceId`
     // (`smithy_query(query="shape",shape="InstanceId")` -> min 1 max 100) — is no body the gateway
     // read, so the refusal it raises before any handler runs keeps the validation envelope that
-    // names the member path, not the gateway's shape and sentence.
+    // names the member path, not the gateway's shape and sentence. The shape that envelope is
+    // carried under is the data-table value plane's own modelled error, which every refusal of
+    // that plane names (`src/service/wire.rs`'s `MODELLED_VALIDATION_ERROR_OPERATIONS`).
     let past_the_bound = "k".repeat(INSTANCE_ID_MAX_LENGTH + 1);
     let answer = connect
         .send_answer(
@@ -287,11 +289,17 @@ async fn a_value_the_failure_mode_enum_does_not_admit_is_the_body_the_gateway_co
         "a label past its bound: expected HTTP 400, got {} {}",
         answer.status, answer.body
     );
-    assert!(
-        answer.error_code.starts_with("ValidationException"),
-        "a label past its bound: expected the validation envelope, got {:?} {}",
-        answer.error_code,
-        answer.body
+    // The shape is the one the data-table value plane states a validation refusal under — its own
+    // modelled request error (`src/service/wire.rs`'s `MODELLED_VALIDATION_ERROR_OPERATIONS`) —
+    // and never the gateway's, because a member the URI binds is no body that gateway read.
+    assert_eq!(
+        answer.error_code, "InvalidRequestException",
+        "a label past its bound: expected the plane's modelled error, got {:?} {}",
+        answer.error_code, answer.body
+    );
+    assert_ne!(
+        actual, BODY_REJECTION_SENTENCE,
+        "a label past its bound: expected the validation envelope, got {actual:?}"
     );
     assert!(
         actual.contains("'instanceId'"),

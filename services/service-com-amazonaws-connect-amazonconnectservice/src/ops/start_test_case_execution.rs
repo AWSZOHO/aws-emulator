@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartTestCaseExecution
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartTestCaseExecution`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartTestCaseExecution::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! RULE: the identifiers this operation addresses are RESOLVED rather than measured — a value
+//! past the bound its member declares is still answered as the resource it names and this account
+//! does not hold (404), in the one sentence this plane states for a resource it cannot resolve,
+//! never as a malformed request. Both labels carry `skip_validation` in `super::types` so that
+//! order is this operation's to state rather than the boundary's. The one exception is the bound
+//! this plane APPLIES to a `TestCaseId` (`crate::state::TEST_CASE_ID_APPLIED_MAX_LENGTH`, narrower
+//! than the one that member publishes), which its recorded refusals state in the validation
+//! envelope ahead of every lookup.
+//!
+//! The test case an execution runs is what the test-case plane stores, and nothing stores one
+//! yet: `CreateTestCase` and every other writer of a test case is still a scaffold of its own. So
+//! no `TestCaseId` resolves to a test case, and a request naming an instance this account holds is
+//! answered with the not-found for the test case it addressed — which is what this store says, and
+//! the one answer that stays true until that plane records a test case. Executing a test case that
+//! IS stored, and recording the execution a listing then pages over
+//! (`crate::state::test_case_executions`), is that plane's own work.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +169,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartTestCaseExecution` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartTestCaseExecutionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartTestCaseExecution"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartTestCaseExecutionErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Amazon Connect store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        // The one member-level check this operation makes, ahead of every lookup: the identifier
+        // of the test case, held to the bound this plane APPLIES to it
+        // (`crate::state::TEST_CASE_ID_APPLIED_MAX_LENGTH`, narrower than the one its member
+        // publishes), stated in the validation envelope — which names the member path and the
+        // rule it broke and quotes no value. That envelope belongs to the layer in front of the
+        // handlers, whose own validation shape it names, so it travels through the channel for a
+        // refusal this model declares no shape for.
+        if crate::state::test_case_id_past_its_bound(&input.test_case_id) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::constraint_violation(
+                    crate::state::TEST_CASE_ID_PARAMETER,
+                    &crate::state::length_at_most_rule(
+                        crate::state::TEST_CASE_ID_APPLIED_MAX_LENGTH,
+                    ),
+                ),
+            ));
+        }
+
+        let store = state.lock();
+        // The instance the execution belongs to, resolved against the instances this account
+        // holds. The label's own `@length` bound is NOT applied ahead of this lookup: an
+        // identifier no instance carries is answered as the resource it names rather than as a
+        // malformed request, in the one sentence this plane states for a resource it cannot
+        // resolve — the same one the listing beside this operation states
+        // (`crate::ops::list_test_case_executions`).
+        let instance = store.instances.get(&input.instance_id).ok_or_else(|| {
+            StartTestCaseExecutionErrorModeled::ResourceNotFoundException(
+                crate::state::specified_resource_not_found(),
+            )
+        })?;
+        // The test case the request addresses. The plane that publishes one is still scaffolded
+        // (see this module's documentation), so this instance holds no test case under any
+        // identifier and the addressed one is reported missing — the execution the request asked
+        // to start would run a test case that is not there to run. The refusal follows the STORE,
+        // so a test case that plane records later resolves here without this path changing.
+        let _ = (instance, &input.test_case_id, input.client_token.as_deref());
+        Err(
+            StartTestCaseExecutionErrorModeled::ResourceNotFoundException(
+                crate::state::specified_resource_not_found(),
+            )
+            .into(),
+        )
     }
 }

@@ -6,13 +6,15 @@
 //! RULE under test, in two halves:
 //!
 //! * THE BODY IT COULD NOT READ. A request that breaks a rule the MODEL states on a member the
-//!   model binds to the request BODY — a member the shape requires and the request omitted, a
-//!   value outside the set its member's enum declares (at any depth), a number outside a declared
-//!   `@range`, a string outside a declared `@length` — never reaches the handler of an operation
+//!   model binds to the request BODY in the one way the READ itself refuses — a member the shape
+//!   requires and the request omitted, or a value outside the set its member's enum declares (at
+//!   any depth) — never becomes a value at all, so it never reaches the handler of an operation
 //!   the gateway fronts (`src/service/wire.rs`'s `GATEWAY_READ_BODY_MEMBERS`): it is refused 400
 //!   by that gateway, under its own error shape, with the one fixed sentence `Invalid request
 //!   body` in a document that names no shape, and neither the member path nor the rejected value
-//!   is reflected back. A member the URI binds is no body, and keeps the validation envelope.
+//!   is reflected back. A value that READ and then broke a declared `@range` or `@length` is the
+//!   validation behind that gateway, and so is a member the URI binds: each keeps the envelope
+//!   that names the member path and the rule, with no value in it.
 //! * THE RULES THE SERVICE WORDS ITSELF. A rule Amazon Connect publishes its own sentence for is
 //!   applied by the operation and answered in that sentence under a MODELLED Connect error shape,
 //!   in the `Message` member the model declares: the number of dimensions a metric request may
@@ -179,28 +181,6 @@ async fn a_request_the_model_rules_out_is_the_fixed_body_rejection() {
             vec!["currentMetrics", "must not be null"],
         ),
         (
-            "a page size below the range's minimum",
-            "POST",
-            format!("/metrics/current/{ABSENT_ID}"),
-            json!({
-                "Filters": one_queue(),
-                "CurrentMetrics": current_metric(),
-                "MaxResults": 0,
-            }),
-            vec!["maxResults", "greater than or equal to 1"],
-        ),
-        (
-            "a page size above the range's maximum",
-            "POST",
-            format!("/metrics/current/{ABSENT_ID}"),
-            json!({
-                "Filters": one_queue(),
-                "CurrentMetrics": current_metric(),
-                "MaxResults": 101,
-            }),
-            vec!["maxResults", "less than or equal to 100"],
-        ),
-        (
             "no HistoricalMetrics, which the shape requires",
             "POST",
             format!("/metrics/historical/{ABSENT_ID}"),
@@ -221,17 +201,6 @@ async fn a_request_the_model_rules_out_is_the_fixed_body_rejection() {
                 "HistoricalMetrics": historical_metric(),
             }),
             vec!["endTime", "must not be null"],
-        ),
-        (
-            "a next-page token shorter than its own bound",
-            "POST",
-            "/metrics/data".to_string(),
-            {
-                let mut body = metric_data_v2_body(&["QUEUE"]);
-                body["NextToken"] = json!("");
-                body
-            },
-            vec!["nextToken", "greater than or equal to 1"],
         ),
     ];
 
@@ -276,9 +245,90 @@ async fn a_request_the_model_rules_out_is_the_fixed_body_rejection() {
     }
 }
 
+/// RULE, the other half of the READ: a value the gateway COULD read that then broke a bound the
+/// model declares is not that gateway's refusal — it is the validation behind it, which names the
+/// member path the value sat at and the rule it broke, and quotes no value.
+///
+/// The rows span both ends of a `@range` on a body member, a `@length` minimum on another body
+/// member, and two operations of two planes.
+#[tokio::test]
+async fn a_value_the_gateway_read_is_refused_by_the_validation_behind_it() {
+    let connect = Connect::new();
+
+    // (case, method, uri, the body, the member path and the rule the envelope states)
+    let rows: Vec<(&str, &str, String, Value, [&str; 2])> = vec![
+        (
+            "a page size below the range's minimum",
+            "POST",
+            format!("/metrics/current/{ABSENT_ID}"),
+            json!({
+                "Filters": one_queue(),
+                "CurrentMetrics": current_metric(),
+                "MaxResults": 0,
+            }),
+            ["maxResults", "greater than or equal to 1"],
+        ),
+        (
+            "a page size above the range's maximum",
+            "POST",
+            format!("/metrics/current/{ABSENT_ID}"),
+            json!({
+                "Filters": one_queue(),
+                "CurrentMetrics": current_metric(),
+                "MaxResults": 101,
+            }),
+            ["maxResults", "less than or equal to 100"],
+        ),
+        (
+            "a next-page token shorter than its own bound",
+            "POST",
+            "/metrics/data".to_string(),
+            {
+                let mut body = metric_data_v2_body(&["QUEUE"]);
+                body["NextToken"] = json!("");
+                body
+            },
+            ["nextToken", "greater than or equal to 1"],
+        ),
+    ];
+
+    for (case, method, uri, body, stated) in rows {
+        let answer = connect.send_answer(method, &uri, Some(body)).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case:?}: expected HTTP 400, got {} {}",
+            answer.status, answer.body
+        );
+        assert_ne!(
+            answer.error_code,
+            body_rejection_shape(),
+            "case {case:?}: a value the gateway read is not its refusal, got {}",
+            answer.body
+        );
+        let sentence = wire_message(&answer.body)
+            .or_else(|| modelled_message(&answer.body))
+            .unwrap_or_default();
+        assert_ne!(
+            sentence, INVALID_REQUEST_BODY_MESSAGE,
+            "case {case:?}: expected the validation envelope, got {sentence:?}"
+        );
+        for named in stated {
+            assert!(
+                sentence.contains(named),
+                "case {case:?}: the envelope states {named:?}, got {sentence:?}"
+            );
+        }
+        assert!(
+            !sentence.contains("Value '"),
+            "case {case:?}: the envelope quotes no value at all, got {sentence:?}"
+        );
+    }
+}
+
 /// RULE, the other half of the same split: a value the model rules out on a member the URI binds
 /// is no BODY at all, so it is not the gateway's refusal — it keeps the validation envelope, which
-/// names the member path and the rule it broke.
+/// names the member path and the rule it broke, under the modelled error this plane states such a
+/// refusal with (`src/service/wire.rs`'s `MODELLED_VALIDATION_ERROR_OPERATIONS`).
 #[tokio::test]
 async fn a_uri_bound_member_is_not_the_gateways_refusal() {
     let connect = Connect::new();
@@ -320,13 +370,16 @@ async fn a_uri_bound_member_is_not_the_gateways_refusal() {
             "case {case:?}: expected HTTP 400, got {} {}",
             answer.status, answer.body
         );
-        assert!(
-            answer.error_code.starts_with(UNMODELLED_SHAPE),
-            "case {case:?}: expected the validation envelope's shape, got {:?} {}",
-            answer.error_code,
-            answer.body
+        // The shape is the one this plane states a validation refusal under — its own modelled
+        // parameter error, which is what its recorded refusals name — and never the gateway's.
+        assert_eq!(
+            answer.error_code, INVALID_PARAMETER_SHAPE,
+            "case {case:?}: expected {INVALID_PARAMETER_SHAPE}, got {:?} {}",
+            answer.error_code, answer.body
         );
-        let sentence = wire_message(&answer.body).unwrap_or_default();
+        let sentence = wire_message(&answer.body)
+            .or_else(|| modelled_message(&answer.body))
+            .unwrap_or_default();
         assert!(
             sentence.contains("instanceId") && sentence.contains("less than or equal to 100"),
             "case {case:?}: the envelope names the member path and the rule, got {sentence:?}"

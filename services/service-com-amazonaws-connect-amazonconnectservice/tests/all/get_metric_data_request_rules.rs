@@ -29,8 +29,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_connect_amazonconnectservice::state::{
-    HISTORICAL_METRICS_PARAMETER, INVALID_REQUEST_BODY_MESSAGE, QUEUE_REQUIRED_MESSAGE,
-    SERVICE_LEVEL_METRIC, SERVICE_LEVEL_THRESHOLD_MESSAGE,
+    HISTORICAL_METRICS_PARAMETER, QUEUE_REQUIRED_MESSAGE, SERVICE_LEVEL_METRIC,
+    SERVICE_LEVEL_THRESHOLD_MESSAGE,
 };
 
 use super::harness::{connect_managed, Answer, Connect, ABSENT_ID};
@@ -157,6 +157,15 @@ async fn a_filter_that_names_no_queue_is_refused_before_the_instance_is_read() {
                 "AgentStatuses": [ABSENT_ID],
             }),
         ),
+        // A queue list that arrived EMPTY names no queue either, so it is the same refusal: the
+        // endpoint's own sentence, naming the member the request has to add. The list's own
+        // modelled `@length` minimum no longer refuses it at the request boundary, because how
+        // many resources that list may name is a limit this endpoint states in its own sentence
+        // and is judged by the handler (`skip_validation` on `Filters`).
+        (
+            "a filter whose queue list arrived empty",
+            json!({ "Queues": [] }),
+        ),
     ];
 
     for (case, filters) in refused {
@@ -185,20 +194,6 @@ async fn a_filter_that_names_no_queue_is_refused_before_the_instance_is_read() {
             );
         }
     }
-
-    // A queue list the model's own `@length` minimum rules out never reaches the handler: it is
-    // the body the plane in front of it could not read, which carries its sentence under that
-    // plane's own lowercase wire key rather than the modelled member.
-    let empty = connect
-        .report(&instance_id, body(json!({ "Queues": [] }), metrics.clone()))
-        .await;
-    assert_eq!(
-        (empty.status, empty.body["message"].as_str()),
-        (400, Some(INVALID_REQUEST_BODY_MESSAGE)),
-        "case an empty queue list: expected the body-rejection sentence, got {} {}",
-        empty.status,
-        empty.body
-    );
 
     // (case, the filter): naming the queue is what the rule asks for, in either form.
     let served: Vec<(&str, Value)> = vec![

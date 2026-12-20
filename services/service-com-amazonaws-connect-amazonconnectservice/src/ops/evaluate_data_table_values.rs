@@ -8,8 +8,16 @@
 //! — which names the member path the request carried the value under and the bound it broke,
 //! and quotes NOTHING the caller sent — under one of this operation's own modelled errors; a
 //! request inside every bound then resolves the resources it addresses and reports a 404 for
-//! the first one this account does not hold. `MaxResults` carries `skip_validation` in
-//! `super::types` so that envelope is this operation's to state rather than the boundary's.
+//! the first one this account does not hold. `MaxResults` and the attribute-name list of each
+//! evaluation set carry `skip_validation` in `super::types` so that envelope is this
+//! operation's to state rather than the boundary's; a constraint one of that list's ENTRIES
+//! breaks is stated at the LIST, with every requirement its element shape declares
+//! (`crate::state::attribute_name_requirement`).
+//!
+//! The table LABEL is the exception, and it carries `skip_validation` for the opposite reason:
+//! this operation RESOLVES the instance before it judges that label, so a request naming an
+//! instance this account does not hold is answered with the not-found for that instance whatever
+//! the label's length — the bound is not applied ahead of the lookup.
 //!
 //! The data tables of an instance are what the rest of this plane stores, and nothing stores
 //! one yet: `CreateDataTable` and every other writer of a table or its values is still a
@@ -239,6 +247,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // Each set's attribute NAMES are judged next, against the requirements their own element
+        // shape declares (`crate::state::admits_attribute_name`): a name outside the bounds or
+        // the expression that shape publishes is a value the request carried READABLY — the body
+        // parsed, one name in it is out of bounds — so it is refused in the same envelope, which
+        // names the set's own member by the position of its set in the list and states the WHOLE
+        // set of requirements that element shape declares, quoting nothing the caller sent. The
+        // member's constraints come off the request boundary for this (`skip_validation` in
+        // `super::types::evaluate_data_table_values_types`), because the boundary would report
+        // one requirement per offending entry instead, and the gateway in front of this
+        // operation would then answer the fixed sentence it states for a body it could NOT read.
+        if let Some(position) =
+            crate::state::attribute_names_refusal(input.values.iter().map(|set| {
+                let names: &[String] = &set.attribute_names;
+                names
+            }))
+        {
+            return Err(
+                EvaluateDataTableValuesErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(crate::state::constraint_violation(
+                            &crate::state::element_member_path(
+                                VALUES_MEMBER,
+                                position,
+                                ATTRIBUTE_NAMES_MEMBER,
+                            ),
+                            &crate::state::attribute_name_requirement(),
+                        )),
+                        reason: None,
+                    },
+                )
+                .into(),
+            );
+        }
         if let Some(requested) = input.max_results {
             if requested < crate::state::MAX_RESULT_100_MINIMUM {
                 return Err(
@@ -321,3 +362,9 @@ const VALUES_MINIMUM_LENGTH: usize = 1;
 /// The member path this operation's refusal names an evaluation set's primary values by, inside
 /// the path of the set itself (`crate::state::element_member_path`).
 const PRIMARY_VALUES_MEMBER: &str = "primaryValues";
+
+/// The same, for the set's attribute NAMES: the member the refusal of a name outside the
+/// requirements its element shape declares is stated at, which is the LIST rather than the entry —
+/// a constraint one of a collection's elements breaks is reported at the collection member
+/// (`crate::state::attribute_name_requirement`).
+const ATTRIBUTE_NAMES_MEMBER: &str = "attributeNames";

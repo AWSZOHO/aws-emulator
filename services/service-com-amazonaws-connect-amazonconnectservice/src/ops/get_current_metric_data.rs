@@ -269,6 +269,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 GetCurrentMetricDataErrorModeled::InvalidParameterException(refusal).into(),
             );
         }
+        // How MANY resources of each kind that filter may name is the maximum each list's own
+        // member declares, and it is judged here rather than at the request boundary
+        // (`skip_validation` on `Filters` in `super::types`): a filter one list too long is a
+        // body this service READ, so it is refused by naming the kind of resource to trim and
+        // the limit it broke (`crate::state::filter_resource_refusal`) rather than by reporting
+        // the whole document as one it could not read. After the rule above, because a filter
+        // naming both dimensions is asking for two reports whatever either list's size is.
+        if let Some(refusal) = crate::state::filter_resource_refusal(&input.filters) {
+            return Err(
+                GetCurrentMetricDataErrorModeled::InvalidParameterException(refusal).into(),
+            );
+        }
+        // The channels a report is retrieved for are the three both v1 `Filters` members publish,
+        // a subset of the set the model's own enum admits, so a channel the enum admits and this
+        // endpoint does not report for is refused by naming it
+        // (`crate::state::channel_filter_refusal`).
+        if let Some(refusal) = crate::state::channel_filter_refusal(&input.filters) {
+            return Err(
+                GetCurrentMetricDataErrorModeled::InvalidParameterException(refusal).into(),
+            );
+        }
+        // A report narrowed by a step of a routing criteria is narrowed within ONE queue — "when
+        // using the `RoutingStepExpression` filter, you need to pass exactly one `QueueId`"
+        // (`GetCurrentMetricDataRequest$Filters`) — so such a filter naming any other number of
+        // queues is refused in the sentence this endpoint publishes for that rule
+        // (`crate::state::routing_step_expression_refusal`).
+        if let Some(refusal) = crate::state::routing_step_expression_refusal(&input.filters) {
+            return Err(
+                GetCurrentMetricDataErrorModeled::InvalidParameterException(refusal).into(),
+            );
+        }
+        // The dimensions that accompany a queue rather than naming one of their own — "when using
+        // `AgentStatuses` as filter make sure Queues is added as primary filter", and the same for
+        // `Subtypes` and `ValidationTestTypes` (`GetCurrentMetricDataRequest$Filters`) — are
+        // refused by naming the dimension the request narrowed by
+        // (`crate::state::primary_queue_filter_refusal`).
+        if let Some(refusal) = crate::state::primary_queue_filter_refusal(&input.filters) {
+            return Err(
+                GetCurrentMetricDataErrorModeled::InvalidParameterException(refusal).into(),
+            );
+        }
+        // The same three dimensions on the AGGREGATION side: a report aggregated by one of them is
+        // aggregated inside a queue, so the list has to name the queue as its PRIMARY grouping —
+        // "the first item in the list defined as the primary grouping"
+        // (`GetCurrentMetricDataRequest$Groupings`) — and a list that does not is refused by naming
+        // the dimension (`crate::state::primary_queue_grouping_refusal`). After the filter rules,
+        // because a filter this endpoint cannot narrow by is refused whatever it aggregates by.
+        if let Some(refusal) =
+            crate::state::primary_queue_grouping_refusal(input.groupings.as_deref())
+        {
+            return Err(
+                GetCurrentMetricDataErrorModeled::InvalidParameterException(refusal).into(),
+            );
+        }
         // The order the results are asked for, held to the one rule its own member publishes:
         // two of the metrics cannot be sorted on at all.
         if let Some(refusal) = crate::state::sort_criteria_refusal(input.sort_criteria.as_deref()) {

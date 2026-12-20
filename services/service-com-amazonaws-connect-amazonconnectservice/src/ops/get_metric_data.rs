@@ -225,6 +225,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             None => {}
         }
+        // The dimensions this endpoint aggregates by are the ones its own `Groupings` member
+        // publishes as valid for it, so a grouping the model's enum admits and this endpoint does
+        // not report by is refused by naming it (`crate::state::historical_grouping_refusal`) —
+        // after the set and the count above, because a value the service cannot read at all is not
+        // a dimension it can judge the support of.
+        if let Some(refusal) = crate::state::historical_grouping_refusal(input.groupings.as_deref())
+        {
+            return Err(GetMetricDataErrorModeled::InvalidParameterException(refusal).into());
+        }
 
         // How many metrics one report counts, what each of them publishes, and whether the list
         // carries any at all are judged here (`crate::state::historical_metrics_refusal`): the
@@ -255,6 +264,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // It is judged with the other members, ahead of the state read: a filter the endpoint
         // cannot narrow by is a malformed request whichever instance it addressed.
         if let Some(refusal) = crate::state::queue_filter_refusal(&input.filters) {
+            return Err(GetMetricDataErrorModeled::InvalidParameterException(refusal).into());
+        }
+        // How MANY resources of each kind that filter may name is the maximum each list's own
+        // member declares, judged here rather than at the request boundary (`skip_validation` on
+        // `Filters` in `super::types`) and by the one rule the real-time endpoint beside this one
+        // applies (`crate::state::filter_resource_refusal`): a filter one list too long is a body
+        // this service READ, so it is refused by naming the kind of resource to trim and the
+        // limit it broke rather than reported as a document it could not read.
+        if let Some(refusal) = crate::state::filter_resource_refusal(&input.filters) {
+            return Err(GetMetricDataErrorModeled::InvalidParameterException(refusal).into());
+        }
+        // The channels this report is retrieved for are the three its own `Filters` member
+        // publishes ("VOICE, CHAT, and TASK channels are supported"), a subset of the set the
+        // model's own enum admits, so a channel the enum admits and this endpoint does not report
+        // for is refused by naming it — the one rule the real-time endpoint beside this one
+        // applies (`crate::state::channel_filter_refusal`).
+        if let Some(refusal) = crate::state::channel_filter_refusal(&input.filters) {
             return Err(GetMetricDataErrorModeled::InvalidParameterException(refusal).into());
         }
 

@@ -55,6 +55,33 @@ pub fn is_test_case_execution_status(value: &str) -> bool {
 /// stands in (`MaxResult100` -> range 1..100).
 pub const LIST_TEST_CASE_EXECUTIONS_DEFAULT_PAGE_SIZE: usize = 100;
 
+/// The `@length` maximum this plane APPLIES to a `TestCaseId`, which is narrower than the one its
+/// member publishes.
+///
+/// The on-disk member declares `@length` max 500
+/// (`smithy_query(query="shape",shape="TestCaseId")`), and the recorded refusals of this plane
+/// state the clause at 256 — for the identifier a START addresses and for the one a LISTING
+/// filters by alike — so 256 is the bound the service applies and the one its envelope names. A
+/// value inside it satisfies the member either way, so nothing the model admits is refused that
+/// the service accepts; the narrower bound is simply the one that is real.
+pub const TEST_CASE_ID_APPLIED_MAX_LENGTH: usize = 256;
+
+/// The member path this plane's refusal names a `TestCaseId` by, as the validation envelope spells
+/// it: the member in lowerCamel, which is also its `@httpQuery` name where a request carries it in
+/// the query string.
+pub const TEST_CASE_ID_PARAMETER: &str = "testCaseId";
+
+/// Whether `test_case_id` is longer than the bound this plane applies to it
+/// ([`TEST_CASE_ID_APPLIED_MAX_LENGTH`]).
+///
+/// Counted in CHARACTERS, as a Smithy `@length` on a string is
+/// (`aws_smithy_schema_server::constraints`), so the one rule reads the same here as it would at
+/// the request boundary.
+#[must_use]
+pub fn test_case_id_past_its_bound(test_case_id: &str) -> bool {
+    test_case_id.chars().count() > TEST_CASE_ID_APPLIED_MAX_LENGTH
+}
+
 /// One test-case execution of an instance, as this service records it.
 #[derive(Debug, Clone)]
 pub struct TestCaseExecutionRecord {

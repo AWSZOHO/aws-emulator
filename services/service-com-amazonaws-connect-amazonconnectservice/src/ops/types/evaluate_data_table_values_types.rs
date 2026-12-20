@@ -11,14 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-// `skip_validation = ["MaxResults"]`: the boundary's own envelope for a value outside this
-// member's modelled `@range` (`MaxResult100`, 1..100) QUOTES the rejected value and names an
-// error shape this service models for no operation. The recorded refusal is the same envelope
-// with the value left out, under one of this operation's own modelled errors, so the handler
-// states it instead (`crate::state::constraint_violation`).
+// `skip_validation = ["MaxResults", "DataTableId"]`: the boundary's own envelope for a value
+// outside this page-size member's modelled `@range` (`MaxResult100`, 1..100) QUOTES the rejected
+// value and names an error shape this service models for no operation. The recorded refusal is the
+// same envelope with the value left out, under one of this operation's own modelled errors, so the
+// handler states it instead (`crate::state::constraint_violation`). The table LABEL comes off for
+// a different reason: this operation RESOLVES the instance before it judges that label, so a label
+// past the bound its member declares is still answered as the instance it could not find (404)
+// rather than as a malformed request.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.connect#EvaluateDataTableValuesRequest",
-    skip_validation = ["MaxResults"]
+    skip_validation = ["MaxResults", "DataTableId"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct EvaluateDataTableValuesInput {
@@ -30,7 +33,19 @@ pub struct EvaluateDataTableValuesInput {
     pub max_results: Option<i32>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#DataTableValueEvaluationSet")]
+// `skip_validation = ["AttributeNames"]`: a value outside the bounds or the expression this
+// member's ELEMENT shape declares (`DataTableName`, `@length` 1..127, `@pattern`) is a value the
+// gateway in front of this operation READ — the body parsed, one name in it is out of bounds — so
+// the recorded refusal is the validation envelope naming the member path and the WHOLE set of
+// requirements that element shape declares, under one of this operation's own modelled errors,
+// and not the fixed sentence the gateway states for a body it could not read. The handler states
+// that envelope (`crate::state::attribute_names_refusal`), so the member's own constraints come
+// off the boundary; `PrimaryValues` keeps its, because that structure is declared in its own
+// right below.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#DataTableValueEvaluationSet",
+    skip_validation = ["AttributeNames"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DataTableValueEvaluationSet {
     pub primary_values: Option<Vec<PrimaryValue>>,

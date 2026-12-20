@@ -1964,7 +1964,20 @@ pub struct HierarchyGroupSummary {
     pub last_modified_region: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#Filters")]
+// `skip_validation` names the two RESOURCE lists a v1 metric filter narrows by, because the
+// maximum each of them admits is one Amazon Connect states in its own published sentence
+// (`crate::state::filter_resource_refusal`), naming the kind of resource whose list is over the
+// limit and the limit itself — while the boundary's generic walk would report the whole document
+// as one it could not read, under a shape this model declares for no operation, for a body that
+// parsed perfectly well and is only one list too long. Only those two members' own constraints
+// come off: `Channels` keeps its, because the model's own enum rules its VALUES out, so that
+// member is read against the model at the boundary and its count bound stays with it (the limit
+// the endpoint publishes for it, 3, is not the maximum the model declares, 4, so there is no
+// published maximum to state), and every other list keeps the constraints its ELEMENTS declare.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#Filters",
+    skip_validation = ["Queues", "RoutingProfiles"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct Filters {
     pub queues: Option<Vec<String>>,

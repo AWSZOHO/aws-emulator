@@ -22,7 +22,9 @@
 //!   empty string for a key the document does not carry — so the sentence reaches nobody.
 //! * THE VALIDATION SHAPE'S FORM. A value that plane's own validation refuses is answered under
 //!   [`VALIDATION_SHAPE`], which this model declares for no operation, and named in that layer's
-//!   own form: the shape name, a `:`, and the locator of the namespace that declares it. A
+//!   own form: the shape name, a `:`, and the locator of the namespace that declares it — on the
+//!   operations of that same newer stack ([`LOWERCASE_DETAIL_OPERATIONS`]), whose recorded
+//!   refusals carry it, while the older stack's operations beside them name the same shape bare. A
 //!   modelled error one of this service's HANDLERS answers names its shape bare, so only the
 //!   validation shape is qualified. Where that plane's own recordings carry a refused REQUEST
 //!   VALUE under one of the operation's modelled errors instead
@@ -52,6 +54,7 @@
 //! request deserialization and every success body stay with the framework.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use service_common::error_detail_member::with_renamed_detail_member;
 use service_common::error_type_locator::{
     header_shape_named, namespace_locator, with_error_type_locator, without_error_shape_in_body,
@@ -65,9 +68,11 @@ use smithy_server_runtime::{ErasedOperation, Service};
 ///
 /// Read off the recorded refusals of this service: each of these answers `$.message`, while the
 /// contact and metric operations beside them answer `$.Message` — the whole data-table VALUE plane
-/// and the test-case listing, whose recorded constraint refusals carry their text under that key
+/// and the test-case plane, whose recorded constraint refusals carry their text under that key
 /// even where the shape they name is one of this model's own (see
-/// [`MODELLED_VALIDATION_ERROR_OPERATIONS`]). An operation not named here
+/// [`MODELLED_VALIDATION_ERROR_OPERATIONS`]), and whose recorded not-found for an identifier it
+/// could not resolve carries it there too (the test-case execution START). An operation not named
+/// here
 /// keeps the member its error shape's model declares and the shape the framework named, so
 /// adding an operation to this service changes nothing about how it answers until its own
 /// recordings say it belongs here.
@@ -79,32 +84,50 @@ pub const LOWERCASE_DETAIL_OPERATIONS: &[&str] = &[
     "EvaluateDataTableValues",
     "ListDataTableValues",
     "ListTestCaseExecutions",
+    "StartTestCaseExecution",
 ];
 
 /// The operations whose REQUEST-VALIDATION refusals the recorded wire carries under one of their
-/// OWN modelled errors rather than under the validation layer's shape, and the shape they carry it
-/// under ([`MODELLED_VALIDATION_SHAPE`]).
+/// OWN modelled errors rather than under the validation layer's shape, each with the shape it
+/// carries them under.
 ///
 /// The data-table VALUE plane: its recorded refusals of a value past an attribute name's bound, of
 /// a page size past its range and of an empty value list each carry the validation envelope — the
-/// member path and the rule it broke — under that modelled error, which is the same error the
+/// member path and the rule it broke — under `InvalidRequestException`, which is the same error the
 /// evaluation beside them is recorded stating the same envelope under
 /// (`crate::ops::evaluate_data_table_values`), so the plane states it in one voice. Listing the
-/// batch DELETE states that same wording for the one plane rather than a second voice for it.
+/// batch DELETE states that same wording for the one plane rather than a second voice for it, and
+/// the EVALUATION is listed on its own recordings: its refusal of a nested attribute name the
+/// published expression does not admit carries that same envelope under that same modelled error,
+/// which is the one its handler already states for every member it judges itself.
+///
+/// The v1 METRIC endpoints are the other plane here, and they carry it under the error they answer
+/// for a parameter they cannot act on (`InvalidParameterException`), which is what their own
+/// recorded refusal of a sort criteria past its member's bound names — the same shape every other
+/// refusal those two endpoints state names, so one request's fault is one error class to a client
+/// whichever layer found it. The two are listed together because they are one plane: a member one
+/// of them judges this way is judged this way by the other.
 ///
 /// An operation NOT listed here keeps the shape the layer that refused it named: the validation
-/// layer's own, which the recorded refusals of the test-case listing carry instead.
-pub const MODELLED_VALIDATION_ERROR_OPERATIONS: &[&str] = &[
-    "BatchCreateDataTableValue",
-    "BatchDeleteDataTableValue",
-    "BatchDescribeDataTableValue",
-    "BatchUpdateDataTableValue",
-    "ListDataTableValues",
+/// layer's own, which the recorded refusals of the test-case plane carry instead.
+pub const MODELLED_VALIDATION_ERROR_OPERATIONS: &[(&str, &str)] = &[
+    ("BatchCreateDataTableValue", INVALID_REQUEST_SHAPE),
+    ("BatchDeleteDataTableValue", INVALID_REQUEST_SHAPE),
+    ("BatchDescribeDataTableValue", INVALID_REQUEST_SHAPE),
+    ("BatchUpdateDataTableValue", INVALID_REQUEST_SHAPE),
+    ("EvaluateDataTableValues", INVALID_REQUEST_SHAPE),
+    ("ListDataTableValues", INVALID_REQUEST_SHAPE),
+    ("GetCurrentMetricData", INVALID_PARAMETER_SHAPE),
+    ("GetMetricData", INVALID_PARAMETER_SHAPE),
 ];
 
-/// The modelled error the operations above state a request-validation refusal under: the one this
-/// service words an invalid REQUEST with, which every one of them declares.
-pub const MODELLED_VALIDATION_SHAPE: &str = "InvalidRequestException";
+/// The modelled error the data-table value plane states a request-validation refusal under: the one
+/// this service words an invalid REQUEST with, which every operation of that plane declares.
+pub const INVALID_REQUEST_SHAPE: &str = "InvalidRequestException";
+
+/// The modelled error the v1 metric endpoints state one under: the one this service words a
+/// parameter it cannot act on with, which both of them declare.
+pub const INVALID_PARAMETER_SHAPE: &str = "InvalidParameterException";
 
 /// The modelled error shape the operation BEING SERVED states a request-validation refusal under,
 /// or `None` for an operation that keeps the shape the layer that refused it named.
@@ -116,8 +139,9 @@ pub const MODELLED_VALIDATION_SHAPE: &str = "InvalidRequestException";
 pub fn modelled_validation_error() -> Option<&'static str> {
     let operation = service_common::restated_refusal::served_operation()?;
     MODELLED_VALIDATION_ERROR_OPERATIONS
-        .contains(&operation.as_str())
-        .then_some(MODELLED_VALIDATION_SHAPE)
+        .iter()
+        .find(|(named, _)| *named == operation)
+        .map(|(_, shape)| *shape)
 }
 
 /// The operations whose request BODY the gateway in FRONT of them reads, each with the input
@@ -137,8 +161,12 @@ pub fn modelled_validation_error() -> Option<&'static str> {
 /// listing it states the wording rather than changing an answer). The three metric endpoints are
 /// listed on the same evidence: the recorded refusal of an off-enum `Filters.Channels` value, of
 /// an absent `HistoricalMetrics` and of an off-enum `FailureMode` beside them all carry that
-/// shape and that one sentence, and the three are one plane with each other. An operation NOT
-/// listed is one no recording puts behind that gateway, so its refusals keep the framework's.
+/// shape and that one sentence, and the three are one plane with each other. The test-case
+/// execution START and the contact-attribute UPDATE are listed on their own recordings too: the
+/// start's recorded refusal of a body member sent as a JSON number, and the update's of a
+/// `@required` member sent as `null`, each carry that shape and that one sentence rather than a
+/// member-by-member constraint report. An operation NOT listed is one no recording puts behind
+/// that gateway, so its refusals keep the framework's.
 ///
 /// The list is what this service's own seam needs and what
 /// [`service_common::front_door::FrontDoor`] would otherwise remove: that wrapper answers a
@@ -146,6 +174,11 @@ pub fn modelled_validation_error() -> Option<&'static str> {
 /// this service's gateway is recorded answering carries the sentence alone (see
 /// `service_common::front_door::rejection` against `restate` below). So the split is the
 /// shared module's and only the document is this service's.
+///
+/// It is also the table [`crate::service::unreadable_body`] reads: a body that gateway could not
+/// READ at all — a member carrying a value of a class its modelled type cannot be read from — is
+/// refused by that same gateway, in the same document, before the operation behind it runs. So
+/// an operation is listed here once, and both halves of what that gateway does to a body follow.
 pub const GATEWAY_READ_BODY_MEMBERS: &[(&str, &::aws_smithy_schema::Schema)] = &[
     (
         "EvaluateDataTableValues",
@@ -174,6 +207,14 @@ pub const GATEWAY_READ_BODY_MEMBERS: &[(&str, &::aws_smithy_schema::Schema)] = &
     (
         "GetMetricDataV2",
         crate::ops::types::GET_METRIC_DATA_V2_INPUT_SCHEMA,
+    ),
+    (
+        "StartTestCaseExecution",
+        crate::ops::types::START_TEST_CASE_EXECUTION_INPUT_SCHEMA,
+    ),
+    (
+        "UpdateContactAttributes",
+        crate::ops::types::UPDATE_CONTACT_ATTRIBUTES_INPUT_SCHEMA,
     ),
 ];
 
@@ -260,12 +301,23 @@ fn restate(req: &RtRequest, resp: RtResponse, noted: Option<String>) -> RtRespon
 }
 
 /// `resp` with the error shape its header names qualified by the validation layer's locator,
-/// when that is the shape the response carries, and unchanged otherwise.
+/// when that is the shape the response carries AND the operation being served is one of the newer
+/// stack's; unchanged otherwise.
+///
+/// The FORM is that stack's, not this service's: the recorded refusals of the operations whose
+/// failure text travels in the lowercase wire key ([`LOWERCASE_DETAIL_OPERATIONS`], the data-table
+/// value plane and the test-case plane) carry the shape name, a `:` and the locator, while the
+/// contact and metric operations beside them — the OLDER stack, whose refusals carry the member
+/// their model declares — name the same shape bare. So the locator follows the same plane the
+/// member does, and is applied to the same operations.
 ///
 /// Only that one shape is qualified: a modelled error of this service is named bare, which is
 /// what the recorded refusals of these operations carry, so the locator cannot leak onto a shape
 /// the service itself answered.
 fn with_located_validation_shape(resp: RtResponse) -> RtResponse {
+    if !serving_a_lowercase_detail_operation() {
+        return resp;
+    }
     let names_validation_shape = resp
         .headers()
         .get(ERROR_TYPE_HEADER)
@@ -289,7 +341,9 @@ pub fn claims(svc: &dyn Service, req: &RtRequest) -> bool {
 /// failure text travels in, or the shape the gateway in front of it names.
 fn served_through_this_layer(operation: &str) -> bool {
     LOWERCASE_DETAIL_OPERATIONS.contains(&operation)
-        || MODELLED_VALIDATION_ERROR_OPERATIONS.contains(&operation)
+        || MODELLED_VALIDATION_ERROR_OPERATIONS
+            .iter()
+            .any(|(named, _)| *named == operation)
         || GATEWAY_READ_BODY_MEMBERS
             .iter()
             .any(|(named, _)| *named == operation)
@@ -339,6 +393,29 @@ pub fn gateway_read_every_member<'paths>(
     violation_paths
         .into_iter()
         .all(|path| service_common::front_door::binds_to_body(input, path))
+}
+
+/// Whether `violations` are a request BODY that gateway could not READ: every one of them names a
+/// member it reads ([`gateway_read_every_member`]) and at least one of them is of a class the READ
+/// itself refuses — a member the model requires that the document did not carry, or a value
+/// outside the set its member's enumerated type admits, neither of which becomes a value at all.
+///
+/// The other classes are NOT that gateway's, however deep in the body they sit: a string, a list
+/// or a number outside a declared `@length`, `@range` or `@pattern` READ perfectly well, and what
+/// refused it is the validation behind that gateway — which states where the value sat and what it
+/// had to satisfy — or the operation's own published sentence for the limit it broke. A document
+/// carrying both is the read's, because the read comes first: nothing of such a body became a
+/// value for the later layers to judge.
+#[must_use]
+pub fn body_the_gateway_could_not_read(violations: &[Violation]) -> bool {
+    !violations.is_empty()
+        && gateway_read_every_member(violations.iter().map(|violation| violation.path.as_str()))
+        && violations.iter().any(|violation| {
+            matches!(
+                violation.kind,
+                ViolationKind::MissingRequiredMember | ViolationKind::EnumValue(_)
+            )
+        })
 }
 
 /// Erase [`LAYER`] for the seam that hands it back.

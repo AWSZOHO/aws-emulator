@@ -47,6 +47,12 @@ use std::sync::Arc;
 /// report a failure's text in. Its own file because it is one concern of its own.
 pub mod wire;
 
+/// The request bodies the gateway in front of this service's operations could not READ, which
+/// that gateway refuses ahead of everything else. Its own file because it is one concern of its
+/// own: the deserialization half of what that gateway does to a body, where [`wire`] carries the
+/// rest of its wire.
+mod unreadable_body;
+
 /// The type modules this crate writes by hand rather than rendering from the model.
 ///
 /// Declared here because `src/ops/types/mod.rs` carries `@generated` and a model update
@@ -144,6 +150,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
+        // NEITHER arm below is a re-route: both answer for the operation the model's own routing
+        // key names, so a key the model does not name resolves to `None` here exactly as it does
+        // in the generated table and the router's routing-error path is unchanged.
+        //
+        // A body the gateway in front of these operations could not READ against the model is
+        // refused FIRST, because deserialization precedes every later layer: the framework would
+        // otherwise answer such a body with the codec's own prose under the validation shape,
+        // which is neither the sentence nor the shape that gateway states
+        // ([`unreadable_body`]).
+        if unreadable_body::refuses(self, req) {
+            return Some(&unreadable_body::UNREADABLE_BODY);
+        }
         // The operations whose wire this service states a fact about are answered through the
         // layer that states it (`wire`); every other request resolves through the generated
         // routing table, which that layer also delegates to, so no routing decision is made
@@ -157,15 +175,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // service reword it.
         //
         // RULE: a request BODY one of the operations the gateway fronts (`wire`) could not be
-        // read against the model never reaches that operation's handler at all — the gateway in
+        // READ against the model never reaches that operation's handler at all — the gateway in
         // front of it refuses the body, under its own error shape and with the fixed sentence
         // `Invalid request body`, rather than with the framework's per-member constraint report,
         // which names the member path, the rule and whether the value was null. What that gateway
-        // READ is the body, so the rule holds for a member the model binds there, whatever the
-        // value broke — an absent member the model requires, a value outside the set its member's
-        // enum admits, a number outside a declared range, a list or string outside a declared
-        // length, at any depth — and NOT for a member the URI binds, whose refusal the recorded
-        // wire carries in the validation envelope instead.
+        // could not READ is a member the model requires that the document did not carry, or a
+        // value outside the set its member's enum admits — neither becomes a value at all — at
+        // any depth (`wire::body_the_gateway_could_not_read`), and a member of the wrong JSON
+        // type, which never reaches this seam because no input is built from it
+        // (`crate::service::unreadable_body`). It is NOT a value that READ perfectly well and
+        // then broke a declared `@length`, `@range` or `@pattern`: that one is refused by the
+        // validation behind the gateway, which names where the value sat and what it had to
+        // satisfy, or by the operation itself in the sentence this service publishes for the
+        // limit it broke. Nor is it a member the URI binds, whose refusal the recorded wire
+        // carries in the validation envelope as well.
         //
         // RULE: every OTHER constraint refusal of this service is stated in the validation
         // envelope with NO value at all — `Value at '<member path>' failed to satisfy constraint:
@@ -180,12 +203,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // around it to make it a whole-value match, which is the expression its recorded refusals
         // state. The check itself still runs the model's pattern as written.
         match refusal {
-            Refusal::Invalid(violations)
-                if !violations.is_empty()
-                    && wire::gateway_read_every_member(
-                        violations.iter().map(|violation| violation.path.as_str()),
-                    ) =>
-            {
+            Refusal::Invalid(violations) if wire::body_the_gateway_could_not_read(violations) => {
                 service_common::restated_refusal::note_refusal(wire::BODY_REJECTION_NOTE);
                 // The shape and the sentence are every REST front door's rather than this
                 // service's, so both are the shared module's
