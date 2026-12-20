@@ -19,6 +19,10 @@
 //! a filter the view held earlier). Every row walks the same sequence: each
 //! expression is sent, then sent AGAIN unchanged, then followed by an update
 //! carrying no expression — so each row asserts both directions of the rule.
+//! `updatedAt` is tracked beside it along the same rows, because it follows the
+//! wider rule the same request is judged by: it moves only when the request
+//! moved a stored member (see `billing_view_update_idempotence.rs`), which the
+//! rename step does and a re-sent expression does not.
 //!
 //! The harness (`call`, `emulator`, …) is the one `billing_views.rs` owns.
 
@@ -151,6 +155,9 @@ async fn an_update_moves_the_definition_instant_only_when_the_definition_changes
         );
         let mut held = row.created.clone();
         let mut expected_instant = Value::Null;
+        // A created view carries no `updatedAt` either, and only an update that
+        // really moves a stored member stamps it.
+        let mut expected_updated_at = Value::Null;
 
         for (step, expression) in row.updates.iter().enumerate() {
             // Each expression three ways: as sent, re-sent unchanged, and
@@ -188,11 +195,23 @@ async fn an_update_moves_the_definition_instant_only_when_the_definition_changes
                     "case {step_case:?}: expected the stored filter to be {expression:?}, got {:?}",
                     stored["dataFilterExpression"]
                 );
-                assert!(
-                    stored["updatedAt"].is_number(),
-                    "case {step_case:?}: every update stamps updatedAt, got {:?}",
-                    stored["updatedAt"]
-                );
+                let updated_at = stored["updatedAt"].clone();
+                if changes {
+                    assert!(
+                        updated_at.is_number(),
+                        "case {step_case:?}: an update that changed the view stamps updatedAt, got {updated_at:?}"
+                    );
+                    assert_ne!(
+                        updated_at, expected_updated_at,
+                        "case {step_case:?}: an update that changed the view moves updatedAt off {expected_updated_at:?}, got {updated_at:?}"
+                    );
+                    expected_updated_at = updated_at.clone();
+                } else {
+                    assert_eq!(
+                        updated_at, expected_updated_at,
+                        "case {step_case:?}: an update that changed no stored member leaves updatedAt at {expected_updated_at:?}, got {updated_at:?}"
+                    );
+                }
                 held = Some(expression.clone());
             }
 
@@ -217,6 +236,18 @@ async fn an_update_moves_the_definition_instant_only_when_the_definition_changes
                 "case {step_case:?}: expected the stored filter to stay {expression:?}, got {:?}",
                 stored["dataFilterExpression"]
             );
+            // The rename DID move a stored member, so `updatedAt` advances even
+            // though the definition instant did not.
+            let updated_at = stored["updatedAt"].clone();
+            assert!(
+                updated_at.is_number(),
+                "case {step_case:?}: a rename stamps updatedAt, got {updated_at:?}"
+            );
+            assert_ne!(
+                updated_at, expected_updated_at,
+                "case {step_case:?}: a rename moves updatedAt off {expected_updated_at:?}, got {updated_at:?}"
+            );
+            expected_updated_at = updated_at;
         }
     }
 }

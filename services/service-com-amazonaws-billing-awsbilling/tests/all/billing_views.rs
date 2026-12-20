@@ -809,31 +809,45 @@ async fn a_replayed_create_with_the_same_client_token_creates_no_second_view() {
 async fn update_changes_only_the_members_the_request_carries() {
     let router = emulator();
 
-    // (case, update request members, expected name, expected description)
-    let cases: Vec<(&str, Value, &str, Option<&str>)> = vec![
-        ("name only", json!({ "name": "renamed" }), "renamed", Some("first view")),
+    // (case, update request members, expected name, expected description,
+    //  whether the request MOVES a stored member and so stamps `updatedAt`)
+    let cases: Vec<(&str, Value, &str, Option<&str>, bool)> = vec![
+        ("name only", json!({ "name": "renamed" }), "renamed", Some("first view"), true),
         (
             "description only",
             json!({ "description": "second description" }),
             "demo-view",
             Some("second description"),
+            true,
         ),
         (
             "name and description",
             json!({ "name": "both changed", "description": "both too" }),
             "both changed",
             Some("both too"),
+            true,
         ),
-        ("no member at all", json!({}), "demo-view", Some("first view")),
+        // Nothing to apply, so nothing moves: a later reader must not see
+        // `updatedAt` advance for a request that changed no stored member.
+        ("no member at all", json!({}), "demo-view", Some("first view"), false),
+        // The members the create already stored, re-sent: the same no-op.
+        (
+            "the stored name and description re-sent",
+            json!({ "name": "demo-view", "description": "first view" }),
+            "demo-view",
+            Some("first view"),
+            false,
+        ),
         (
             "data filter expression only",
             json!({ "dataFilterExpression": { "dimensions": { "key": "LINKED_ACCOUNT", "values": ["000000000000"] } } }),
             "demo-view",
             Some("first view"),
+            true,
         ),
     ];
 
-    for (index, (case, members, expected_name, expected_description)) in
+    for (index, (case, members, expected_name, expected_description, stamps)) in
         cases.into_iter().enumerate()
     {
         let row = &view_rows()[0];
@@ -855,9 +869,10 @@ async fn update_changes_only_the_members_the_request_carries() {
             "case {case:?}: expected the updated view's ARN, got {:?}",
             updated["arn"]
         );
-        assert!(
+        assert_eq!(
             updated["updatedAt"].is_number(),
-            "case {case:?}: expected an updatedAt timestamp, got {:?}",
+            stamps,
+            "case {case:?}: expected updatedAt stamped={stamps}, got {:?}",
             updated["updatedAt"]
         );
 

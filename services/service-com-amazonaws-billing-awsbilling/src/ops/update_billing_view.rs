@@ -2,9 +2,11 @@
 
 //! @op UpdateBillingView
 //! Mutates the persisted billing view in place — only the members the request
-//! carries — stamps `updatedAt`, moves `viewDefinitionLastUpdatedAt` only when
-//! the request actually CHANGES the view's definition (its data filter
-//! expression), and answers with the ARN and that instant. An ARN
+//! carries — stamps `updatedAt` only when one of those members actually MOVES
+//! the stored value, moves `viewDefinitionLastUpdatedAt` only when the request
+//! actually CHANGES the view's definition (its data filter
+//! expression), and answers with the ARN and the instant the stored record
+//! carries. An ARN
 //! outside the caller's own account is an `AccessDeniedException` (403).
 //! ELIGIBILITY is decided BEFORE existence: an own-account ARN that does not
 //! name a `CUSTOM` billing view — one no view is stored under, and one naming a
@@ -286,10 +288,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // `updatedAt` is "the time when the billing view was last updated", and
+        // this operation is `@idempotent`: a request that leaves every stored
+        // member holding exactly what it already held performs no further
+        // action, so the record — and every instant a later read reports off it
+        // — is left as it was. Each member the request carries therefore reports
+        // whether it MOVED the stored value, and only a request that moved one
+        // stamps the instant. `AssociateSourceViews` and
+        // `DisassociateSourceViews`, the sibling `@idempotent` writers of this
+        // record, gate the same instant the same way.
+        let mut changed = false;
         if let Some(name) = input.name {
+            changed |= view.name != name;
             view.name = name;
         }
         if let Some(description) = input.description {
+            changed |= view.description.as_deref() != Some(description.as_str());
             view.description = Some(description);
         }
         if let Some(expression) = input.data_filter_expression {
@@ -301,20 +315,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // an update that already landed — changes no definition, exactly as
             // re-associating a source view the view already draws from changes
             // none (`AssociateSourceViews`).
-            let changed = view
+            let changed_definition = view
                 .data_filter_expression
                 .as_ref()
                 .is_none_or(|stored| !crate::state::same_data_filter_expression(stored, &expression));
             view.data_filter_expression = Some(expression);
-            if changed {
+            if changed_definition {
                 view.view_definition_last_updated_at = Some(updated_at);
             }
+            changed |= changed_definition;
         }
-        view.updated_at = Some(updated_at);
+        if changed {
+            view.updated_at = Some(updated_at);
+        }
 
         Ok(UpdateBillingViewOutput {
             arn: view.arn.clone(),
-            updated_at: Some(crate::state::timestamp(updated_at)),
+            // The instant the stored record now carries, which a request that
+            // changed nothing leaves where it stood — the same value every later
+            // `GetBillingView` and `ListBillingViews` reports, and absent on a
+            // view no update has ever moved.
+            updated_at: view.updated_at.map(crate::state::timestamp),
         })
     }
 }
