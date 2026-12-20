@@ -78,7 +78,7 @@ const NONEXISTENT_ITEM_MESSAGE: &str =
 /// unit a rendering can be cut or extended by and stay a rendering.
 const RENDERING_GROUP: usize = 4;
 
-/// The one width past a whole group no unpadded rendering ever has: a single base64
+/// The one width past a whole group no base64 rendering ever has: a single base64
 /// character carries six bits, which is no byte.
 const CHARACTERS_NO_RENDERING_ENDS_ON: usize = 1;
 
@@ -145,7 +145,11 @@ fn with_character_replaced(api_key: &str, at: usize) -> String {
 fn alterations(api_key: &str) -> Vec<Altered> {
     let length = api_key.len();
     // The characters of the value's whole groups: every one of them carries whole
-    // bytes, so replacing one leaves a value that still decodes.
+    // bytes, so replacing one leaves a value that still decodes. A key is rendered
+    // UNPADDED, so its last group may be partial, and the partial one is left alone:
+    // the bits a partial group's last character carries are constrained, and a
+    // replacement there would be rejected for its trailing bits rather than for the
+    // record it seals.
     let whole = length / RENDERING_GROUP * RENDERING_GROUP;
     let mut rows: Vec<Altered> = [
         ("the first character", 0),
@@ -197,12 +201,12 @@ fn alterations(api_key: &str) -> Vec<Altered> {
         rendered: true,
     });
 
-    // And the rows WAF cannot read as a rendering at all: `+` is the standard
-    // alphabet's character for a value the URL-safe one writes as `-`, so it has no
-    // place in a key, and a width one character past a whole group is one no unpadded
-    // rendering takes, a single character carrying six bits, which is no byte.
+    // And the rows WAF cannot read as a rendering at all: `-` is the URL-safe alphabet's
+    // character for a value the standard one writes as `+`, so it has no place in a key,
+    // and a width one character past a whole group is one no rendering takes, a single
+    // character carrying six bits, which is no byte.
     let mut outside_alphabet = api_key.as_bytes().to_vec();
-    outside_alphabet[whole / 2] = b'+';
+    outside_alphabet[whole / 2] = b'-';
     if let Ok(value) = String::from_utf8(outside_alphabet) {
         rows.push(Altered {
             case: "a character the key's alphabet has no place for".to_string(),

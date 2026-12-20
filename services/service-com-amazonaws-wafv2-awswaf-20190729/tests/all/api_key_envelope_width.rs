@@ -68,15 +68,15 @@ fn expected_carried_bytes(domains: &[String]) -> usize {
 }
 
 /// The bytes the key `api_key` carries, read back through the rendering a key is handed
-/// out in (RFC 4648 section 5 "base64url", unpadded).
+/// out in (RFC 4648 section 4, the standard base64 alphabet, unpadded).
 fn carried_bytes(api_key: &str, case: &str) -> usize {
     use base64::Engine as _;
 
-    base64::engine::general_purpose::URL_SAFE_NO_PAD
+    base64::engine::general_purpose::STANDARD_NO_PAD
         .decode(api_key)
         .unwrap_or_else(|error| {
             panic!(
-                "case {case:?}: a key must be an unpadded URL-safe base64 value, got \
+                "case {case:?}: a key must be an unpadded standard-base64 value, got \
                  {api_key:?} ({error})"
             )
         })

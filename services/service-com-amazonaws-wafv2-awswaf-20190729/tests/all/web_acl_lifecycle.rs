@@ -27,6 +27,19 @@ pub(crate) const TEST_REGION: &str = "us-west-2";
 /// this region and everything else for [`TEST_REGION`].
 pub(crate) const CLOUDFRONT_ENDPOINT_REGION: &str = "us-east-1";
 
+/// The Region endpoint a conforming client makes a call naming `scope` at, and so the Region
+/// a response of that call reports: [`CLOUDFRONT_ENDPOINT_REGION`] for the global namespace
+/// and [`TEST_REGION`] for every other.
+///
+/// The one reading of that mapping for this crate's suites, so what [`Waf::call`] signs for
+/// and what a suite expects a response to carry cannot drift apart.
+pub(crate) fn endpoint_region(scope: &str) -> &'static str {
+    match scope == "CLOUDFRONT" {
+        true => CLOUDFRONT_ENDPOINT_REGION,
+        false => TEST_REGION,
+    }
+}
+
 /// One emulator with the wafv2 service mounted on a single shared engine.
 ///
 /// Shared with the sibling suites in `tests/all/`, so every suite drives the
@@ -139,10 +152,7 @@ impl Waf {
     /// naming the CLOUDFRONT scope goes to [`CLOUDFRONT_ENDPOINT_REGION`], every
     /// other to [`TEST_REGION`].
     pub(crate) async fn call(&self, operation: &str, body: Value) -> (u16, Value) {
-        let region = match body.get("Scope").and_then(Value::as_str) {
-            Some("CLOUDFRONT") => CLOUDFRONT_ENDPOINT_REGION,
-            _ => TEST_REGION,
-        };
+        let region = endpoint_region(body.get("Scope").and_then(Value::as_str).unwrap_or_default());
         self.call_in(region, operation, body).await
     }
 

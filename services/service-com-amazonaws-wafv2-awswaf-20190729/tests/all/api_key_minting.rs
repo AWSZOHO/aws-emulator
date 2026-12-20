@@ -69,23 +69,24 @@ const KEY_NOT_VALID_REASON: &str = "Your request in not valid.";
 pub(crate) fn unsealed_envelope_value() -> String {
     use base64::Engine as _;
 
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(vec![0_u8; MIN_API_KEY_ENVELOPE_LEN])
+    base64::engine::general_purpose::STANDARD_NO_PAD.encode(vec![0_u8; MIN_API_KEY_ENVELOPE_LEN])
 }
 
-/// A value of a width a key IS rendered at, written over the padded STANDARD base64
-/// alphabet: the rendering `+`, `/` and `=` live in.
+/// A value of a width a key IS rendered at, written over the URL-SAFE base64 alphabet: the
+/// rendering `-` and `_` live in.
 ///
-/// A key is handed out in the URL-safe alphabet with no padding, because the value is
-/// copied verbatim into a JavaScript CAPTCHA integration and travels on from there in a
-/// URL, a script attribute and a request parameter. So this is not the form this service
-/// mints a key in and no reader of a key accepts it, however well-formed a standard-base64
-/// value looks. Checked against [`is_api_key_shaped`] wherever it is used.
-pub(crate) fn standard_base64_rendered_value() -> String {
+/// A key is handed out over the STANDARD base64 alphabet, the encoding WAF publishes a
+/// generated, encrypted key in. So a value recoded into the URL-safe alphabet is not the form
+/// this service mints a key in and no reader of a key accepts it, however well-formed a
+/// base64url value looks. Checked against [`is_api_key_shaped`] wherever it is used.
+pub(crate) fn url_safe_rendered_value() -> String {
     use base64::Engine as _;
 
-    // One byte past a whole three-byte group, so the rendering also carries the padding
-    // the standard alphabet completes its last group with.
-    base64::engine::general_purpose::STANDARD.encode(vec![0xfb_u8; MIN_API_KEY_ENVELOPE_LEN + 1])
+    // Bytes whose six-bit groups land on the two code points the two alphabets disagree on,
+    // so the rendering differs from the standard one in its characters and not only in
+    // which coder wrote it.
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(vec![0xfb_u8; MIN_API_KEY_ENVELOPE_LEN])
 }
 
 /// The awsJson error code of a refusal, as its `__type` carries it.
@@ -526,14 +527,14 @@ async fn decrypting_a_key_the_service_did_not_mint_is_refused() {
     .await;
 
     // No key this service can OPEN, told apart by the STEP the value fails at: a value
-    // that is not a rendering of an envelope at all — the wrong alphabet, a length no
-    // envelope is rendered at, an envelope too small to carry a key, a rendering over
-    // the padded standard alphabet rather than the URL-safe one a key is handed out
-    // in, or such a value as long as the model allows a key to be — is the parameter
-    // WAF cannot read in the form a key takes, while an envelope WAF reads and whose
-    // sealed record does not authenticate is a value it read and did not accept.
+    // that is not a rendering of an envelope at all — a length no envelope is rendered at,
+    // an envelope too small to carry a key, a rendering recoded into the URL-safe alphabet
+    // rather than the standard one a key is published in, or such a value as long as the
+    // model allows a key to be — is the parameter WAF cannot read in the form a key takes,
+    // while an envelope WAF reads and whose sealed record does not authenticate is a value
+    // it read and did not accept.
     let zeros = "0".repeat(63);
-    let standard = standard_base64_rendered_value();
+    let url_safe = url_safe_rendered_value();
     let as_long_as_a_key = "k".repeat(MAX_API_KEY_LENGTH - 3);
     let unsealed = unsealed_envelope_value();
     for (value, reason) in [
@@ -543,7 +544,7 @@ async fn decrypting_a_key_the_service_did_not_mint_is_refused() {
         ("abcdef0123456789", KEY_FORMAT_REASON),
         ("key_with_underscores", KEY_FORMAT_REASON),
         (zeros.as_str(), KEY_FORMAT_REASON),
-        (standard.as_str(), KEY_FORMAT_REASON),
+        (url_safe.as_str(), KEY_FORMAT_REASON),
         (as_long_as_a_key.as_str(), KEY_FORMAT_REASON),
         (unsealed.as_str(), KEY_NOT_VALID_REASON),
     ] {

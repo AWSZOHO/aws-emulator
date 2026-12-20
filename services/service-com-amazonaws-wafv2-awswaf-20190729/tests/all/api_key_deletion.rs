@@ -282,15 +282,15 @@ async fn deleting_a_key_the_service_did_not_mint_is_refused() {
     let before = listed_keys(&waf, SCOPE_REGIONAL).await;
 
     // No key this service can OPEN, told apart by the STEP the value fails at: a value
-    // that is not a rendering of an envelope at all — the wrong alphabet, a length no
-    // envelope is rendered at, an envelope too small to carry a key, a rendering over
-    // the padded standard alphabet rather than the URL-safe one a key is handed out
-    // in, or such a value as long as the model allows a key to be — is the parameter
-    // WAF cannot read in the form a key takes, while an envelope WAF reads and whose
-    // sealed record does not authenticate is a value it read and did not accept.
+    // that is not a rendering of an envelope at all — a length no envelope is rendered at,
+    // an envelope too small to carry a key, a rendering recoded into the URL-safe alphabet
+    // rather than the standard one a key is published in, or such a value as long as the
+    // model allows a key to be — is the parameter WAF cannot read in the form a key takes,
+    // while an envelope WAF reads and whose sealed record does not authenticate is a value
+    // it read and did not accept.
     let zeros = "0".repeat(63);
     let past_a_group = "0".repeat(65);
-    let standard = crate::api_key_minting::standard_base64_rendered_value();
+    let url_safe = crate::api_key_minting::url_safe_rendered_value();
     let as_long_as_a_key = "k".repeat(MAX_API_KEY_LENGTH - 3);
     let unsealed = crate::api_key_minting::unsealed_envelope_value();
     for (value, reason) in [
@@ -304,7 +304,7 @@ async fn deleting_a_key_the_service_did_not_mint_is_refused() {
         ("key_with_underscores", KEY_FORMAT_REASON),
         (zeros.as_str(), KEY_FORMAT_REASON),
         (past_a_group.as_str(), KEY_FORMAT_REASON),
-        (standard.as_str(), KEY_FORMAT_REASON),
+        (url_safe.as_str(), KEY_FORMAT_REASON),
         (as_long_as_a_key.as_str(), KEY_FORMAT_REASON),
         (unsealed.as_str(), KEY_NOT_VALID_REASON),
     ] {

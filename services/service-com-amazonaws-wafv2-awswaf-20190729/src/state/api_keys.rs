@@ -21,15 +21,17 @@
 //! value a client copies carries the record sealed, so nothing but this service reads
 //! the record out of it.
 //!
-//! The value is also one a client COPIES — "you can copy this for use in your JavaScript
-//! CAPTCHA integration" — and what it is copied into carries it onward: a script
-//! attribute, a request parameter, a URL. So the rendering uses only characters that mean
-//! themselves everywhere such a value travels: the base64 alphabet written with `-` and `_`
-//! in place of `+` and `/`, and no `=` padding ([`api_key_coder`]), every one of which is an
-//! unreserved character of a URI (RFC 3986 section 2.3) and needs no escaping in a script
-//! attribute. A rendering carrying `+`, `/` or `=` does not survive that trip: `+` decodes
-//! back as a space, `/` ends a path segment and `=` is padding a strict reader rejects, so a
-//! key would stop round-tripping as soon as anything percent-decoded or re-encoded it.
+//! The value is also one a client COPIES VERBATIM — "you can copy this for use in your
+//! JavaScript CAPTCHA integration" — and hands straight back to the service, so the
+//! rendering is the one WAF publishes a key in and not a transport-specific recoding of it:
+//! base64 over its standard alphabet (`A-Za-z0-9+/`), written out to the characters the
+//! value's own bytes need and no further ([`api_key_coder`]), the encoding a generated,
+//! encrypted token is published in. A key is
+//! an opaque token a client passes on whole rather than a value spliced into a URI by this
+//! service, and a reader that does splice one into a URI percent-encodes it the way it
+//! percent-encodes any other opaque value; recoding the published alphabet into another one
+//! would instead hand every holder of a key a value WAF never publishes, which no decoder
+//! expecting a WAF key reads back.
 //!
 //! Three consequences this module keeps:
 //!
@@ -52,7 +54,7 @@
 //!   back is one this service sealed rather than one a client wrote itself;
 //! * the rendering is both the WRITER and the READER of a key, so the form a key is
 //!   accepted in ([`is_api_key_shaped`], [`api_key_envelope`]) and the widths it is
-//!   measured at ([`api_key_rendered_len`]) are the ones this alphabet renders — a key
+//!   measured at ([`api_key_rendered_len`]) are the ones this coder renders — a key
 //!   handed back to `DeleteAPIKey` or `GetDecryptedAPIKey` is read exactly as it was
 //!   minted, and no key renders past `APIKey`'s own `@length` ceiling.
 //!
@@ -161,7 +163,7 @@ pub const MIN_API_KEY_ENVELOPE_LEN: usize = API_KEY_ENVELOPE_OVERHEAD_LEN
 /// the characters the last, partial group needs — two for one trailing byte and three for
 /// two — rather than completing it with padding.
 const fn api_key_rendered_len(bytes: usize) -> usize {
-    (bytes * 4).div_ceil(3)
+    (bytes * BASE64_GROUP_CHARACTERS).div_ceil(3)
 }
 
 /// The longest value `APIKey` allows
@@ -211,21 +213,24 @@ fn api_key_cipher() -> &'static ::aes_gcm::Aes256Gcm {
     })
 }
 
-/// The coder an API key's envelope is written with: base64 over the URL-safe alphabet
-/// (`A-Za-z0-9-_`) with no padding — the rendering a generated, encrypted key is handed
-/// out in.
+/// The coder an API key's envelope is written with: base64 over its STANDARD alphabet
+/// (`A-Za-z0-9+/`), with no `=` padding — the encoding a generated, encrypted key is
+/// published in.
 ///
-/// Every character of it is non-whitespace, which is `APIKey`'s own `pattern(\S)`, and
-/// every one is an unreserved URI character (RFC 3986 section 2.3), which is what the
-/// key's documented use asks of it: the value is copied verbatim into a JavaScript CAPTCHA
-/// integration and travels on from there in a script attribute, a request parameter and a
-/// URL, where `+`, `/` and `=` would each be read as something other than themselves.
+/// Every character of it is non-whitespace, which is `APIKey`'s own `pattern(\S)`. The
+/// alphabet is the published one rather than a recoding of it: a key is an OPAQUE token
+/// that a client copies verbatim into its JavaScript CAPTCHA integration and hands back to
+/// this service unchanged, so what a holder of a key sees has to be what WAF publishes a
+/// key as — anything that carries such a value into a URI escapes it as it escapes any
+/// other opaque value, and a reader that decodes a key before using it reads this alphabet.
+/// Nothing is written past the characters the value's own bytes need, so a key carries no
+/// padding either.
 ///
 /// The one coder for both directions: a key is MINTED with it ([`new_api_key`]) and a key
 /// handed back is READ with it ([`api_key_envelope`]), so the form this service accepts is
 /// the form it hands out.
 fn api_key_coder() -> &'static ::base64::engine::general_purpose::GeneralPurpose {
-    &::base64::engine::general_purpose::URL_SAFE_NO_PAD
+    &::base64::engine::general_purpose::STANDARD_NO_PAD
 }
 
 /// The byte the record names `scope` by, or `None` for a value that names no scope at
@@ -406,7 +411,7 @@ const BASE64_GROUP_CHARACTERS: usize = 4;
 const LAST_GROUP_WITH_ONE_CHARACTER: usize = 1;
 
 /// `true` when `value` has the form this service mints an API key in: an unpadded
-/// URL-safe-base64 envelope of a width a sealed definition can take, as
+/// standard-base64 envelope of a width a sealed definition can take, as
 /// [`new_api_key`] renders it.
 ///
 /// The FORM only, which is the first thing a value must have to be an envelope at

@@ -278,17 +278,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "The URL to use in SDK integrations … This is only populated if you are
             // using a rule group in your web ACL that integrates with your
             // applications in this way": the URL is the account's own integration
-            // address, the same one `ListAPIKeys` reports — the address this emulator
-            // answered this read on, carrying the path WAF publishes the integration
-            // under, which is the path it is served at here
+            // address, the same one `ListAPIKeys` reports — the address WAF publishes
+            // the integration at, carrying the path this service serves it at
             // (`crate::state::application_integration_url`) — and it is reported
             // for a web ACL that integrates with the application it protects and left out
             // for one that does not (`crate::state::uses_application_integration`).
             application_integration_url: crate::state::uses_application_integration(&entry.web_acl)
                 .then(|| {
                     crate::state::application_integration_url(
-                        ctx.parts(),
-                        ctx.endpoint().as_str(),
+                        &crate::service::requests::request_region(ctx.parts()),
                     )
                 }),
         })
