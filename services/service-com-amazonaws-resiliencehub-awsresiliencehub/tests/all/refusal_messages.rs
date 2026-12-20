@@ -943,3 +943,76 @@ async fn a_failure_no_operation_answered_names_its_class_in_the_body_too() {
     );
 }
 
+/// The error shape's BARE NAME is the token both places carry: a 404 of this service is the
+/// WHOLE document below — the discriminator spelled as the shape's name alone (never
+/// `com.amazonaws.resiliencehub#ResourceNotFoundException`, never that name trailed by the
+/// locator of the namespace declaring it, never absent), that shape's three modelled members
+/// and nothing else, with the sentence's one variable part taken from the request.
+///
+/// The template is written out here rather than read from `crate::state`, so a change of
+/// wording in the service cannot make this suite agree with it.
+///
+/// The rows span what the rule generalises over: which operation answered (a read, a task
+/// start, a resolve, a listing, a delete), whether the request carries members beyond the
+/// `appArn` that did not resolve, and which `appArn` value filled the sentence.
+#[tokio::test]
+async fn a_404_document_names_the_error_shape_by_its_bare_name_in_both_places() {
+    let router = emulator();
+    let first = unknown_app_arn("44444444-4444-4444-4444-444444444444");
+    let second = unknown_app_arn("55555555-5555-4555-8555-555555555555");
+
+    // (case, target, the request, the appArn that did not resolve)
+    let rows: [(&str, &str, Value, &String); 5] = [
+        (
+            "DescribeApp of an appArn nothing is stored under",
+            "/describe-app",
+            json!({ "appArn": first }),
+            &first,
+        ),
+        (
+            "StartResourceGroupingRecommendationTask of the same appArn",
+            "/start-resource-grouping-recommendation-task",
+            json!({ "appArn": first }),
+            &first,
+        ),
+        (
+            "ResolveAppVersionResources of the same appArn",
+            "/resolve-app-version-resources",
+            json!({ "appArn": first, "appVersion": "draft" }),
+            &first,
+        ),
+        (
+            "ListAppVersionResources of another appArn nothing is stored under",
+            "/list-app-version-resources",
+            json!({ "appArn": second, "appVersion": "draft" }),
+            &second,
+        ),
+        (
+            "DeleteApp of that same other appArn",
+            "/delete-app",
+            json!({ "appArn": second }),
+            &second,
+        ),
+    ];
+
+    for (case, target, request, app_arn) in rows {
+        let refused = post(&router, target, &request).await;
+        // The class travels in `x-amzn-errortype`, which is what `refused` reads: the bare
+        // shape name there too.
+        refused.refused(case, 404, "ResourceNotFoundException");
+        assert_eq!(
+            refused.body,
+            json!({
+                SHAPE_DISCRIMINATOR: "ResourceNotFoundException",
+                "message": format!("App not found for appArn {app_arn}"),
+                "resourceId": app_arn,
+                "resourceType": "App",
+            }),
+            "case {case:?}: expected the refusal document AWS serializes for this class, \
+             got {:?}",
+            refused.body
+        );
+    }
+}
+
+

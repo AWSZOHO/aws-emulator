@@ -133,10 +133,12 @@ pub const MAX_RESOLUTIONS_PER_APP_VERSION: usize = 50;
 /// How many characters the handle a resource resolution is addressed by carries:
 /// the 32 a 128-bit token is spelled in with no separators ([`mint_resolution_id`]).
 ///
-/// RECORDED behaviour, not a modelled bound: the members that carry the handle
-/// target `String255` (`@length` 1..255) and the model states no format, while the
-/// service's recorded wire hands out a compact unhyphenated token rather than the
-/// hyphenated 8-4-4-4-12 form the ids inside this service's ARNs carry.
+/// This crate's own choice of width, NOT a modelled bound and not a form read off a
+/// recording: the members that carry the handle target `String255` (`@length`
+/// 1..255) and the model states no `@pattern`, and the handle a recording carries is
+/// one run's own server-generated value. What a caller may depend on is the length
+/// bound, the handle's opacity and its stability for the resolution it addresses —
+/// never its lexical form.
 pub const RESOLUTION_ID_CHARACTERS: usize = 32;
 
 /// How long a resource resolution started by `ResolveAppVersionResources` takes
@@ -1549,11 +1551,13 @@ fn mint_resource_id() -> String {
 /// it (`ResolveAppVersionResources`, `DescribeAppVersionResourcesResolutionStatus`
 /// and the resolution-scoped listings all target `String255`) by LENGTH alone,
 /// documenting it as the identifier for a specific resolution. So this is a
-/// HANDLE, and its FORM is the one the service's own wire hands out: a COMPACT
-/// unhyphenated token of [`RESOLUTION_ID_CHARACTERS`] lowercase hexadecimal
-/// characters — not the hyphenated 8-4-4-4-12 form the ids this service puts in an
-/// ARN carry ([`mint_resource_id`]), which is a different class of identifier a
-/// client sniffing an id's shape tells apart.
+/// HANDLE: what the model requires of it is its length, and what a client may
+/// depend on is that it is opaque, stable for the resolution it addresses and
+/// unique among the resolutions this emulator hands out. Its lexical FORM is this
+/// crate's own choice and no caller's contract: a COMPACT unhyphenated token of
+/// [`RESOLUTION_ID_CHARACTERS`] lowercase hexadecimal characters, a different class
+/// of identifier from the hyphenated 8-4-4-4-12 ids this service puts in an ARN
+/// ([`mint_resource_id`]).
 ///
 /// Opaque with it: the characters are the 128 random bits of a fresh version-4 UUID
 /// drawn from the operating system's random source, spelled without the separators,
@@ -2084,3 +2088,5 @@ pub const VALIDATION_EXCEPTION_CODE: &str = "ValidationException";
 pub fn pattern_constraint_report(violations: &[::smithy_server_runtime::Violation]) -> Option<String> {
     ::service_common::validation_message::pattern_constraint_report(violations)
 }
+
+

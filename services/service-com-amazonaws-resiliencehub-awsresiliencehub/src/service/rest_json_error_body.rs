@@ -6,8 +6,10 @@
 //! name it — the [`super::error_type_locator::ERROR_TYPE_HEADER`] response header a REST
 //! client resolves it from, AND the body's
 //! [`super::error_type_locator::SHAPE_DISCRIMINATOR`] member, written first, beside the error
-//! shape's own modelled members. Both carry the same token: the error shape's NAME, which is
-//! what a client matches the class on, with no request- or state-derived part in it.
+//! shape's own modelled members. Both carry the same token: the error shape's BARE NAME —
+//! `ResourceNotFoundException`, neither a namespace-qualified `<namespace>#<Name>` nor a name
+//! trailed by the namespace locator of the stack that declares it — which is what a client
+//! matches the class on, with no request- or state-derived part in it.
 //!
 //! That is what this service's recorded wire carries on a modelled failure, and it is what the
 //! framework's shared `restJson1` renderer
@@ -28,9 +30,14 @@
 //! WHY it matters: a client that resolves the error class from the body rather than from the
 //! header — an older SDK, a parser that falls back to the discriminator, anything that logs,
 //! compares or round-trips the raw error document — identifies the exception class by what the
-//! body names. A body that names none degrades a typed refusal to an unclassified error, so
-//! retry, branch and assertion logic keyed on the error class behaves differently here than
-//! against the service.
+//! body names. A body that names none degrades a typed refusal to an unclassified error, and a
+//! body that names it in another SPELLING is read by a strict decoder as a different class, or
+//! as none — so retry, branch and assertion logic keyed on the error class behaves differently
+//! here than against the service.
+//!
+//! The whole document a refusal of this service carries — the status, the header's token, the
+//! body's discriminator, that error shape's modelled members and the sentence in `message` —
+//! is pinned end to end by `tests/all/refusal_messages.rs`.
 //!
 //! Nothing else about an answer changes: the status, every header including the error-type
 //! header, request deserialization and the whole SUCCESS path are the framework renderer's.
