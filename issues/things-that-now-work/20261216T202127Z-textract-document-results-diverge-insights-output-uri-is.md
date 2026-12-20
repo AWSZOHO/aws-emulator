@@ -52,3 +52,53 @@ Code: services/service-com-amazonaws-textract-textract/src/state/insights.rs:604
 ## Steps to Reproduce
 1. Replay textract-document-insights-job-start-and-status: step task#3/task#4 start a document insights job with an S3 output prefix, then step task#5 calls GetDocumentInsights — OutputConfiguration.S3Uri comes back as the bare submitted prefix rather than the job's job_metadata.json location.
 2. Replay textract-sync-text-detection-and-document-analysis step task#2 (AnalyzeDocument with FORMS on a page reading 'Account Number: 48213') and compare the Blocks array: the LINE text, the WORD segmentation and the KEY_VALUE_SET KEY/VALUE pair all diverge.
+
+## Resolution
+
+Cause 1 is FIXED. The code base had drifted before this report was picked up: the insights job
+already stores the location its own output was written to — the prefix the request named, the
+job's identifier and the object below it (`state::insights::output_s3_uri`, called from
+`StartDocumentInsights`) — and `GetDocumentInsights` reports that. The replay key
+`$.OutputConfiguration.S3Uri` is fixed, and the rule is pinned end to end by
+`tests/all/document_insights_jobs.rs`
+(`a_job_writes_the_extraction_it_derived_from_the_document`), which reads the reported URI back
+with `GetObject`. With that key fixed the fixture then diverged on the OTHER refusal of the same
+operation, which this change fixes: a `JobArn` that names no job is refused in the sentence
+Amazon Textract states an insights job it cannot find with ("The requested job was not found.",
+`state::insights::JOB_NOT_FOUND_MESSAGE`) rather than in the invalid-identifier sentence the
+`JobId` polling operations use, which keep their own wording. The same cause is cause 5 of
+`20261216T202127Z-textract-control-plane-refusals-carry-emulator-authored-message.md`, whose
+remaining six causes are untouched here.
+
+Cause 2's STRUCTURE is fixed, and was already so when this report was picked up: the
+`KEY_VALUE_SET` pair, the `EntityTypes`, the KEY's VALUE and CHILD relationships, the VALUE's
+own CHILD, the per-token `WORD` blocks, their `TextType` and their `Geometry.RotationAngle` all
+match the recording (seven of the cause's eight replay keys), pinned over a table by
+`tests/all/feature_blocks_of_spread_ink.rs` and `tests/all/forms_blocks_of_a_photographed_sheet.rs`.
+
+Cause 2's recognised TEXT is fixed for the class this crate could reproduce: a division of a run
+of ink is charged for the stroke it crosses, and that charge is now never less than ONE STROKE of
+the line's own face where a character's own stroke really crosses the column
+(`state::ocr::LEAST_STROKE_SEVERED`, `Ink::stroke_crosses_column`). Before the fix the cheapest
+division of an ARCHED letterform — the shoulder an `n`, an `m` or an `h` carries one thin stroke
+of — was a division down the inside of that letter, so a page drawing `Account Number: 48213`
+at the rasters a document's own text is set at came back with `Number:` read as `Nurnber:`:
+characters the page never drew. What the measured ink says is that the arch's shoulder and the
+halo two characters set tight leave between them carry the same quantity of ink (0.78 and 0.07 of
+a row over a capital height of 9), and are told apart only by the WEIGHT of the ink in the column
+(0.67 against 0.38 of the way from ground to ink), which is the same measure that tells the ground
+a character's strokes close around from the pocket between two letters. Pinned by
+`tests/all/arched_letterforms.rs`, which fails without the change.
+
+What remains between this emulator and the recorded raster of
+textract-sync-text-detection-and-document-analysis#task#2 is the accuracy of the reading itself on
+that one page, in three further measured classes: a division of `nt` at the smallest raster a page
+is drawn at (the `n` read as `r` and the `t` as part of an `m`), a figure read as the letter whose
+letterform the face cuts it from (`1` as `T` inside a number), and a word gap lost where a face
+sets its words tight. The first two are the subject of this service's open text-recognition
+reports, which this report itself names
+(`20261212T123735Z-textract-detectdocumenttext-document-s3object-source-misreads-the-submitted.md`
+and `20261215T024552Z-textract-detectdocumenttext-inline-document-bytes-merges-two-adjacent.md`);
+none of them is reachable from the cut cost without undoing the classes the suites above pin —
+three formulations were implemented and measured, and every ungated one traded one page's misread
+for another's.

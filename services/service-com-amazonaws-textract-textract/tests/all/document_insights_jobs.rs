@@ -1301,8 +1301,9 @@ async fn a_submit_that_names_nothing_usable_is_refused() {
 }
 
 /// RULE: a `JobArn` no `StartDocumentInsights` of this service issued names no job, which is
-/// the modelled `InvalidJobIdException` — the same refusal, in the same words, every other
-/// `Get*` of this service answers an unknown job with.
+/// the modelled `InvalidJobIdException` stated in the sentence Amazon Textract reports a job
+/// an insights read cannot find with — a different sentence from the invalid-identifier one
+/// the `JobId` polling operations answer an unknown job with.
 #[tokio::test]
 async fn a_job_arn_that_names_nothing_is_refused() {
     let router = staged("insights/known.png").await;
@@ -1357,8 +1358,34 @@ async fn a_job_arn_that_names_nothing_is_refused() {
         );
         assert_eq!(
             body.get("Message").and_then(Value::as_str),
+            Some(insights::JOB_NOT_FOUND_MESSAGE),
+            "case {case:?}: expected the sentence this read states a job it cannot find \
+             with, got {body}"
+        );
+    }
+
+    // The boundary of that wording: the operations that poll a job by its `JobId` rather
+    // than by its ARN refuse an unknown job in their own sentence, which this read must not
+    // borrow and must not lend.
+    for (case, operation) in [
+        ("text detection", "GetDocumentTextDetection"),
+        ("document analysis", "GetDocumentAnalysis"),
+    ] {
+        let (status, body) = call(&router, operation, &json!({ "JobId": "c".repeat(64) })).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidJobIdException",
+            "case {case:?}: expected InvalidJobIdException, got {body}"
+        );
+        assert_eq!(
+            body.get("Message").and_then(Value::as_str),
             Some(state::INVALID_JOB_ID_MESSAGE),
-            "case {case:?}: expected the sentence this service states this with, got {body}"
+            "case {case:?}: expected the sentence a job polled by its identifier is refused \
+             with, got {body}"
         );
     }
 }

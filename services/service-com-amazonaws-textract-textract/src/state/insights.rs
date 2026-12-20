@@ -136,6 +136,17 @@ pub const SERVICE_ISSUE_MESSAGE: &str =
 /// The `ErrorType` that names a failure the service itself had.
 pub const INTERNAL_ERROR_TYPE: &str = "InternalServerError";
 
+/// The message `GetDocumentInsights` refuses a `JobArn` that names no job with.
+///
+/// The insights read takes a `JobArn` — a NAME for a job — rather than the `JobId` the older
+/// asynchronous analysis operations poll with, and Amazon Textract states the two refusals
+/// differently: a job this read cannot find is reported as not found, while a `JobId` passed
+/// to one of those operations is reported as an invalid identifier
+/// ([`crate::state::INVALID_JOB_ID_MESSAGE`]). Fixed text for that one failure: it names
+/// neither the ARN it was sent nor the job it did not find, because the caller's own request
+/// already carries the ARN.
+pub const JOB_NOT_FOUND_MESSAGE: &str = "The requested job was not found.";
+
 /// The `ValidationException` message `StartDocumentInsights` refuses an input document in
 /// an unsupported format with.
 ///

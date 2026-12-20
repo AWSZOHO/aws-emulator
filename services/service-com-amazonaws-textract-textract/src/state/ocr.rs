@@ -547,6 +547,22 @@ const CUT_COST: f32 = 0.15;
 /// one divides such a run into every sliver its columns are shaped like.
 const CUT_COST_DIVIDED: f32 = 0.07;
 
+/// The least STROKE a cut is charged for crossing, as the share of its line's own capital
+/// height a single stroke of the face the line is set in leaves in one column.
+///
+/// A face draws its strokes about an eighth of its capital height thick, and the floor that
+/// tells ink from ground takes the anti-aliased edge off either side of one, so what a column
+/// carries of a single stroke measures a fifth of that height or less at the rasters a
+/// document's own text is set at — a fraction of what the body of a character carries, and no
+/// more than the halo two characters set tight leave between them. Where a character's own
+/// stroke really crosses the column ([`Ink::stroke_crosses_column`]) the cut severs that
+/// stroke, and a severed stroke reports a character the page never drew, so it is charged for
+/// one whether the column carries all of a stroke or the sliver a thin one leaves. What the
+/// cost still tells apart is the column carrying the BODY of a character — several strokes, or
+/// one standing the height of the line — from the column carrying one stroke, and both of
+/// those from the halo, which carries no stroke at all and severs nothing.
+const LEAST_STROKE_SEVERED: f32 = 0.2;
+
 /// The marks a NUMBER is written with besides its figures: the point of a decimal fraction, the
 /// comma of a thousands group, the solidus of a date, the hyphen of a range or a negative, the
 /// colon of a time, the sign a money amount is set with and the per-cent sign.
@@ -1895,6 +1911,20 @@ impl Ink {
             .sum()
     }
 
+    /// Whether a character's own STROKE crosses one column of `band`, rather than the halo two
+    /// characters' rendering left between them.
+    ///
+    /// A stroke carries its own body's ink ([`COUNTER_STROKE`]) somewhere down the column,
+    /// however thin the face drew it and however much of its edge the floor that tells ink from
+    /// ground took off; what bridges two characters set tight is a hair of ink standing nowhere
+    /// near a stroke's own weight. This is the measure that tells the ground a character's
+    /// strokes CLOSE AROUND from the pocket two of them leave between their facing sides
+    /// ([`Ink::counter_patches`]), applied to one column instead of to a patch of ground.
+    fn stroke_crosses_column(&self, x: usize, band: &InkLine) -> bool {
+        let bottom = band.bottom.min(self.height.saturating_sub(1));
+        (band.top..=bottom).any(|y| self.strength(x, y) >= COUNTER_STROKE)
+    }
+
     /// The ink one PIECE of the run `within` is named from: the ink of its own columns
     /// `x0..=x1`, together with the ink of the STROKES that cross either end of it and belong
     /// to it, as far as `reach` columns of the rest of the run.
@@ -3119,10 +3149,27 @@ fn cut_apart(
                 // ink really runs together every division of the run crosses some stroke, and
                 // what tells the division between two characters from a cut through the middle
                 // of one is how much of a stroke each crosses.
+                //
+                // And never for LESS than one stroke of the line's own face, where a stroke of
+                // a character really crosses that column ([`LEAST_STROKE_SEVERED`]): what the
+                // column carries of a stroke is as much a measure of how thin the face drew it,
+                // and of how much of its edge the floor took off, as of how much of a character
+                // the cut divides. Charging the column alone makes a cut across the ARCH of a
+                // letterform — the shoulder an `n`, an `m` or an `h` carries one thin stroke of
+                // at the raster a document's own text is set at — the cheapest cut of that run,
+                // so the letter is divided into the narrower letterforms its stems and
+                // shoulders are shaped like.
                 let crossed = if to == last {
                     0.0
                 } else {
-                    cut_cost * ink.stroke_in_column(starts[to] - 1, band) * line.cap
+                    let at = starts[to] - 1;
+                    let carried = ink.stroke_in_column(at, band);
+                    let severed = if ink.stroke_crosses_column(at, band) {
+                        carried.max(LEAST_STROKE_SEVERED * line.cap)
+                    } else {
+                        carried
+                    };
+                    cut_cost * severed * line.cap
                 };
                 let value = piece.value() - crossed + best[to];
                 if value > best[from] {

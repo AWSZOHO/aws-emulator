@@ -178,13 +178,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = std::time::SystemTime::now();
         let store = state.lock();
-        // A `JobArn` no `StartDocumentInsights` of this service issued names no job, which
-        // is the modelled `InvalidJobIdException` — the same refusal, in the same words,
-        // every other `Get*` of this service answers an unknown job with.
+        // A `JobArn` no `StartDocumentInsights` of this service issued names no job, which is
+        // the modelled `InvalidJobIdException`, stated in the sentence Amazon Textract reports
+        // a job this read cannot find with — not the invalid-identifier wording the `JobId`
+        // polling operations answer with.
         let Some(job) = store.insights_job_by_arn(&input.job_arn) else {
             return Err(GetDocumentInsightsErrorModeled::InvalidJobIdException(
                 InvalidJobIdException {
-                    message: Some(crate::state::INVALID_JOB_ID_MESSAGE.to_string()),
+                    message: Some(crate::state::insights::JOB_NOT_FOUND_MESSAGE.to_string()),
                     code: None,
                 },
             )
