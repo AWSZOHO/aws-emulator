@@ -19,10 +19,10 @@
 //!    reads a map, and by index, which reads a list — cannot both be about one item, so
 //!    the pair is refused naming both paths whole, in the order the expression stated
 //!    them;
-//! 3. a key condition that pins the whole PRIMARY key names one item, so the query
-//!    evaluates at most that one and has no page for an `ExclusiveStartKey` to resume —
-//!    while the same condition read through a SECONDARY INDEX, whose key is not unique,
-//!    still pages.
+//! 3. a key condition that pins every element of the table's own PRIMARY key can return at
+//!    most one row, so the query reports no page and an `ExclusiveStartKey` beside it is
+//!    refused — while the same condition read through a SECONDARY INDEX, whose key is not
+//!    unique, still pages.
 //!
 //! Each rule carries its CONTROL: a nested path into a non-key attribute, two paths that
 //! agree about every location they share, and a condition that leaves the sort key free
@@ -439,8 +439,8 @@ async fn a_query_pinning_the_whole_key_has_no_page_to_resume() {
     seeded(&router).await;
 
     // A condition pinning both halves of the key names ONE key of the schema, so there is
-    // no page past it: the token is refused as the invalid member it is, whichever way the
-    // condition spells the two equalities.
+    // no page past it: the query is refused for being one that cannot be restarted,
+    // whichever way the condition spells the two equalities.
     let pinned: Vec<(&str, Value)> = vec![
         (
             "a full key equality with the selected key as the token",
@@ -472,7 +472,7 @@ async fn a_query_pinning_the_whole_key_has_no_page_to_resume() {
             (
                 400,
                 "ValidationException",
-                "The provided exclusive start key is invalid"
+                "The query can return at most one row and cannot be restarted"
             ),
             "case {case:?}: a query naming one key has no page to resume, got {status} with \
              {body}"

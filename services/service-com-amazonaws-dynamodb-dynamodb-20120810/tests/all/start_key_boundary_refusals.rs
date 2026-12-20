@@ -19,7 +19,9 @@
 //!    `KeyConditionExpression` does not select is refused by the HALF of the condition it
 //!    falls outside, each with its own fixed sentence: a token in another partition is
 //!    outside the boundaries the condition draws, and one whose sort key the condition's
-//!    comparison excludes does not match the range key predicate;
+//!    comparison excludes does not match the range key predicate — unless the condition pins
+//!    EVERY element of the key schema, in which case the query can return at most one row and
+//!    is refused for not being restartable, wherever the token falls;
 //! 3. a token the condition DOES select resumes the page strictly after it, in the
 //!    direction the query walks, so the two refusals never stand in the way of paging.
 //!
@@ -53,6 +55,12 @@ const START_KEY_MISMATCH_DETAILED: &str =
 /// the PARTITION the query's condition selects.
 const START_KEY_OUTSIDE_BOUNDARIES: &str =
     "The provided starting key is outside query boundaries based on provided conditions";
+
+/// AWS's fixed sentence for a `Query` whose condition pins every element of the key schema it
+/// reads: such a query evaluates at most one row, so it reports no page and cannot be resumed
+/// from a token at all.
+const QUERY_RETURNS_AT_MOST_ONE_ROW: &str =
+    "The query can return at most one row and cannot be restarted";
 
 /// AWS's fixed sentence for a starting key inside that partition whose SORT key value the
 /// condition's comparison excludes: the comparison is a predicate the resume point has to
@@ -215,6 +223,9 @@ async fn a_starting_key_outside_the_key_conditions_is_refused_as_out_of_boundari
             START_KEY_OUTSIDE_PREDICATE,
         ),
         (
+            // A condition that pins the SORT key too pins every element of the key schema,
+            // so the query can return at most one row: it is refused for being a query
+            // that cannot be restarted, wherever the token falls.
             Resume {
                 case: "a token other than the one sort key an equality condition selects",
                 table: NUMERIC_TABLE,
@@ -223,7 +234,7 @@ async fn a_starting_key_outside_the_key_conditions_is_refused_as_out_of_boundari
                 forward: true,
                 start: json!({"pk": {"S": "one"}, "sk": {"N": "3"}}),
             },
-            START_KEY_OUTSIDE_PREDICATE,
+            QUERY_RETURNS_AT_MOST_ONE_ROW,
         ),
         (
             Resume {

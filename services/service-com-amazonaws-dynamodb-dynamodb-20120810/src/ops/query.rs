@@ -754,6 +754,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::StartKeyMismatchDetail::InvalidToken,
             )
             .map_err(lift)?;
+            // A condition that pins EVERY element of the TABLE'S OWN key leaves at most one
+            // row for this query to return — "the primary key uniquely identifies each item
+            // in the table" — so it reports no page and there is nothing for a token to
+            // resume: it is refused for being a query that cannot be restarted
+            // ([`START_KEY_ON_ONE_KEY_QUERY_MESSAGE`]). Asked of a base-table query alone,
+            // because a SECONDARY INDEX's key identifies no single entry: a fully pinned
+            // condition over an index still walks a page of entries and resumes from the
+            // token this handler itself reported. Asked BEFORE the token is placed against
+            // the condition's boundaries below: a query that can return at most one row
+            // cannot be restarted from a token inside that one key or from one outside it,
+            // so where the token falls decides nothing.
+            if index.is_none() && condition.selects_one_key() {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    START_KEY_ON_ONE_KEY_QUERY_MESSAGE,
+                ));
+            }
             // A page resumes at a key the condition SELECTS — "The primary key of the
             // first item that this operation will evaluate" (`Query$ExclusiveStartKey`)
             // — whichever schema the query walks; a key outside what the condition
@@ -761,23 +777,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // it falls outside ([`KeyCondition::starts_within`]).
             if let Some(message) = condition.starts_within(table, start).map_err(lift)? {
                 return Err(crate::scaffolded::Scaffolded::validation(message));
-            }
-            // A condition that pins the WHOLE key of the TABLE names one item — "the
-            // primary key uniquely identifies each item in the table" — so this query
-            // evaluates at most one item and reports no page to resume: the member states a
-            // resume point there is none of ([`START_KEY_ON_ONE_KEY_QUERY_MESSAGE`]). It is
-            // asked of a base-table query alone, because a SECONDARY INDEX's key is not
-            // unique: many items may carry one `gpk`/`gsk` pair, so a fully pinned
-            // condition over an index still walks a page of entries and resumes from the
-            // token this handler itself reported. Asked after the boundary sentences above,
-            // which are about a token the condition does NOT select — a token outside what
-            // this query reads is refused by the half of the condition it falls outside
-            // whatever that condition then selects — so what reaches here is the one key the
-            // condition does select, with nothing past it to resume at.
-            if index.is_none() && condition.selects_one_key() {
-                return Err(crate::scaffolded::Scaffolded::validation(
-                    START_KEY_ON_ONE_KEY_QUERY_MESSAGE,
-                ));
             }
             // "Use this value to start a new operation, EXCLUDING this value in the
             // new request" (`Query$LastEvaluatedKey`): resume strictly after the key
@@ -1032,22 +1031,29 @@ const START_KEY_OUTSIDE_QUERY_BOUNDARIES_MESSAGE: &str =
 const START_KEY_OUTSIDE_RANGE_PREDICATE_MESSAGE: &str =
     "The provided starting key does not match the range key predicate";
 
-/// How a `Query` that pins the whole PRIMARY key of the table it reads, and still carries
-/// an `ExclusiveStartKey`, is refused.
+/// How a `Query` that pins every element of the TABLE'S OWN primary key, and still carries an
+/// `ExclusiveStartKey`, is refused.
 ///
 /// "The primary key of the first item that this operation will evaluate"
-/// (`Query$ExclusiveStartKey`) resumes a walk: "the primary key uniquely identifies each
-/// item in the table", so a condition pinning the whole primary key names ONE item — the
-/// query evaluates at most that one and reports no `LastEvaluatedKey`. There is no page for
-/// a token to resume, and the member is invalid rather than a boundary the one key does or
-/// does not fall inside. AWS's sentence is fixed and names the member, and it is neither of
-/// the boundary sentences above nor the invalid-token sentence a token that is no key of the
-/// schema earns ([`crate::state::START_KEY_INVALID_MESSAGE`]).
+/// (`Query$ExclusiveStartKey`) resumes a walk, and "the primary key uniquely identifies each
+/// item in the table": a condition that pins every element of it leaves at most one row to
+/// evaluate — the query reports no `LastEvaluatedKey`, so there is no page for a token to
+/// resume. AWS states that about the QUERY rather than about the token: fixed text naming
+/// neither the member, the token nor the condition, and neither of the boundary sentences
+/// above nor the invalid-token sentence a token that is no key of the schema earns
+/// ([`crate::state::START_KEY_INVALID_MESSAGE`]).
 ///
-/// A SECONDARY INDEX's key is not unique, so the same condition over an index selects a page
-/// of entries rather than one: this sentence is the base table's
+/// It is what such a query answers WHEREVER the token falls — inside the one key the condition
+/// selects or outside it — because the query that cannot be restarted is the same query either
+/// way, so it is stated AHEAD of the comparisons that place a token against the condition's
+/// boundaries ([`KeyCondition::starts_within`]).
+///
+/// A SECONDARY INDEX's key identifies no single entry of the table — many items may carry one
+/// `gpk`/`gsk` pair — so a fully pinned condition read through one still walks a page of
+/// entries and resumes from the token this handler reported: this sentence is the base table's
 /// ([`KeyCondition::selects_one_key`] answers only what the condition pins).
-const START_KEY_ON_ONE_KEY_QUERY_MESSAGE: &str = "The provided exclusive start key is invalid";
+const START_KEY_ON_ONE_KEY_QUERY_MESSAGE: &str =
+    "The query can return at most one row and cannot be restarted";
 
 /// A comparison one key condition makes against one attribute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1728,19 +1734,10 @@ impl KeyCondition {
     /// over an index still selects a page of entries
     /// ([`START_KEY_ON_ONE_KEY_QUERY_MESSAGE`] is stated for the base table alone).
     ///
-    /// A schema declaring NO range key is left out: the first guard below is what leaves it
-    /// out, since the `all` beneath it is vacuously satisfied there. Such a condition pins one
-    /// key of that schema too, and what AWS answers a resume token beside it with is not
-    /// recorded, so the sentence is stated for the schema whose SORT key the condition pins —
-    /// the shape the recording covers — and a hash-only schema keeps the behaviour it had.
+    /// A schema declaring NO range key at all is pinned by the partition equality alone: the
+    /// condition names every element that schema declares, so a table keyed on its partition
+    /// key alone has one row for such a query to return too.
     fn selects_one_key(&self) -> bool {
-        if !self
-            .sort
-            .as_ref()
-            .is_some_and(|sort| sort.operator == Operator::Equal)
-        {
-            return false;
-        }
         self.key_names.iter().all(|name| {
             *name == self.partition_name
                 || self.equalities.iter().any(|(pinned, _)| pinned == name)
@@ -1883,7 +1880,10 @@ fn key_comparisons(input: &QueryInput) -> Result<Vec<Comparison>, crate::state::
 /// BEGINS_WITH | BETWEEN" (the `Condition` doc).
 ///
 /// Two different rules are broken by two different entries, and each is reported as
-/// itself. The number of operands an entry gives is part of the OPERATOR's own definition
+/// itself. Every VALUE the entry carries is held to the documented value rules first, as the
+/// values of a read's filter map are ([`crate::state::check_legacy_condition_values`]): they
+/// are rules of the value and of the names it carries, true whatever comparison the entry
+/// names and whatever the key schema declares. The number of operands an entry gives is then part of the OPERATOR's own definition
 /// — "the number of values in the list depends on the ComparisonOperator being used"
 /// (`Condition$AttributeValueList`) — so it holds for every operator the service defines
 /// and is settled first, by the one statement of that rule every legacy condition map of
@@ -1897,6 +1897,18 @@ fn legacy_comparison(
     condition: &Condition,
 ) -> Result<Comparison, crate::state::RequestError> {
     let operands = condition.attribute_value_list.clone().unwrap_or_default();
+    // Every value the entry compares a key attribute against is a value THE REQUEST CARRIED,
+    // so it is held to the documented value rules before anything about the comparison or the
+    // key schema is read — the ATTRIBUTE NAMES it carries included: the name the entry is
+    // keyed by and the key of any map inside an operand are both names of this request, held
+    // to the bound the model declares on the shape every member carrying one targets
+    // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeName")` gives
+    // `@length` 0..65535), and a name past it names no attribute whatever the key schema
+    // declares for the attribute the entry constrains. The same walk the FILTER map of a read
+    // is held to, in the same position — the values before the comparison
+    // ([`crate::state::check_legacy_condition_values`], `crate::state::ReadFilter::resolve`) —
+    // so one rule answers for both of a read's legacy condition maps.
+    crate::state::check_legacy_condition_values(operands.iter().map(|value| (attribute, value)))?;
     crate::state::check_legacy_comparison(&condition.comparison_operator, &operands)?;
     // The operand LIST is held to the one rule that is the list's alone — its members share
     // one `AttributeValue` type — BEFORE the comparison it was given is held to anything,

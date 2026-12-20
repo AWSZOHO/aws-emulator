@@ -1101,8 +1101,8 @@ fn states_unusable_table_name_clause(operation: &str) -> bool {
 /// member declares as well as one below its minimum — the same clause, the member as the model
 /// spells it on the wire with nothing echoed ([`unusable_table_name_clause`]).
 ///
-/// The keyed READ and the single-item PUT are such operations: a name past the 1024 characters
-/// the member declares (`smithy_query(query="shape",
+/// The keyed READ, the single-item PUT and the keyed UPDATE are such operations: a name past
+/// the 1024 characters the member declares (`smithy_query(query="shape",
 /// shape="com.amazonaws.dynamodb#TableArn")`) is answered `Value at 'TableName' …`, with the
 /// bound and nothing of the name it refused — the words that check states, exactly as it states
 /// the floor, and with no clause about any other member of the same request beside it.
@@ -1123,7 +1123,7 @@ fn states_unusable_table_name_clause(operation: &str) -> bool {
 ///
 /// Sorted, which [`states_the_selector_ceiling`] relies on for `binary_search` and
 /// `selector_ceiling_operations_are_sorted` pins.
-const SELECTOR_CEILING_OPERATIONS: &[&str] = &["GetItem", "PutItem"];
+const SELECTOR_CEILING_OPERATIONS: &[&str] = &["GetItem", "PutItem", "UpdateItem"];
 
 /// Whether `operation`'s selector check answers the member's declared maximum too.
 fn states_the_selector_ceiling(operation: &str) -> bool {

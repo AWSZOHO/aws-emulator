@@ -7,11 +7,11 @@
 //! `N` of no characters):
 //!
 //! > A text an `N` carries that cannot be read as a number at all is refused with
-//! > `ValidationException` stating "The parameter cannot be converted to a numeric value"
-//! > followed by a `: ` separator and the text the request sent. The sentence AND the
-//! > separator are the FIXED half of the template and the text behind them is the variable
-//! > half, so a text of NO characters leaves the message ending in that separator and every
-//! > other text is named behind it.
+//! > `ValidationException` stating "The parameter cannot be converted to a numeric value",
+//! > and the text the request sent is named behind it as `: <text>`. The SENTENCE is the
+//! > fixed half of the template and the separator belongs to the text behind it, so a text of
+//! > NO characters names nothing and the message is the sentence alone, while every other
+//! > text is named behind the separator.
 //!
 //! The rows differ along what the rule generalises over: the FORM the unreadable text takes (no
 //! characters at all, whitespace, a word, a sign with no digits, two decimal points, a
@@ -36,13 +36,17 @@ const TABLE: &str = "UnreadableNumberTexts";
 /// about a value an expression carried is stated on its own.
 const ENVELOPE: &str = "1 validation error detected: ";
 
-/// The sentence, and the separator that introduces the text it could not convert.
+/// The sentence a text that could not be converted earns.
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
-/// The clause `text` earns: the sentence and its separator, both fixed, and behind them the
-/// text as the request sent it — a text of no characters names nothing behind the separator.
+/// The clause `text` earns: the fixed sentence, and behind it — introduced by the separator
+/// that belongs to it — the text as the request sent it. A text of no characters names
+/// nothing, so the clause is the sentence alone.
 fn conversion_clause(text: &str) -> String {
-    format!("{NOT_NUMERIC}: {text}")
+    match text.is_empty() {
+        true => NOT_NUMERIC.to_string(),
+        false => format!("{NOT_NUMERIC}: {text}"),
+    }
 }
 
 /// An emulator holding one active table.
@@ -72,8 +76,8 @@ async fn seeded() -> smithy_server_runtime::MultiServiceRouter {
 /// The forms a text that denotes no number at all takes.
 fn unreadable_texts() -> Vec<(&'static str, String)> {
     vec![
-        // The recorded case: a text of NO characters, which leaves the message ending in the
-        // separator the template carries.
+        // The recorded case: a text of NO characters, which names nothing behind the
+        // sentence — there is no literal to introduce, so no separator either.
         ("no characters at all", String::new()),
         ("a single space", " ".to_string()),
         ("a word", "abc".to_string()),

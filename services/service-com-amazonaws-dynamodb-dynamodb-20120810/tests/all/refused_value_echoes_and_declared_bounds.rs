@@ -4,9 +4,10 @@
 //! against — three rules, each over a TABLE of inputs rather than one recorded request.
 //!
 //! RULE 1 — the sentence a text that denotes no number earns names the text the request
-//! sent, after the one separator the template carries: `The parameter cannot be converted
-//! to a numeric value: <the text>`, whatever that text is — the sentence and the separator are
-//! the FIXED half, so a text of NO characters leaves the message ending in that separator. The
+//! sent, behind the separator that introduces it: `The parameter cannot be converted
+//! to a numeric value: <the text>`, whatever that text is — the SENTENCE is the FIXED half and
+//! the separator belongs to the text behind it, so a text of NO characters names nothing and
+//! the message is the sentence alone. The
 //! numeric domain is
 //! service behaviour and not a model trait (`smithy_query(query="shape",
 //! shape="com.amazonaws.dynamodb#AttributeValue")` types `N` as a plain string), and the
@@ -54,15 +55,17 @@ use crate::table_items::create_active_table;
 /// `N` can arrive as a key as well as an attribute.
 const TABLE: &str = "RefusedValueEchoes";
 
-/// The fixed text of the sentence a text that denotes no number earns, with the separator that
-/// introduces the text it could not convert.
+/// The fixed text of the sentence a text that denotes no number earns.
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
-/// That sentence over `text`: the sentence and the `: ` separator, both fixed text, and behind
-/// them the text the request sent — a request that carried no characters names nothing after
-/// the separator, which is still the template's own.
+/// That sentence over `text`: the fixed sentence, and behind it — introduced by the `: `
+/// separator that belongs to the text rather than to the sentence — the text the request sent.
+/// A request that carried no characters names nothing, so the sentence stands alone.
 fn not_numeric(text: &str) -> String {
-    format!("{NOT_NUMERIC}: {text}")
+    match text.is_empty() {
+        true => NOT_NUMERIC.to_string(),
+        false => format!("{NOT_NUMERIC}: {text}"),
+    }
 }
 
 /// The cap both transactional action lists declare.

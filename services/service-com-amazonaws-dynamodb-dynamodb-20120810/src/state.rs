@@ -3971,14 +3971,17 @@ const NOT_NUMERIC_MESSAGE: &str = "The parameter cannot be converted to a numeri
 pub fn number_rejection(text: &str, fault: NumberFault) -> RequestError {
     match fault {
         NumberFault::NotNumeric => {
-            // The sentence names the text it could not convert, behind the one separator the
-            // template carries: the sentence AND the separator are the fixed half, and the
-            // text the request sent is the variable half behind it — so a request that sent
-            // NO characters at all states the sentence, the separator, and nothing after it,
-            // exactly as a client matching the template reads it. A surface that states its
-            // clauses with no envelope takes that envelope back off its own clause
+            // The sentence names the text it could not convert, behind the separator that
+            // introduces it: the SENTENCE is the fixed half, and the separator belongs to the
+            // text behind it — a literal the request carried is named as `: <literal>`, and a
+            // literal of NO characters names nothing, so the message ends with the sentence
+            // itself rather than with a separator introducing an empty text. A surface that
+            // states its clauses with no envelope takes that envelope back off its own clause
             // (`expressions::check_statement_value`).
-            refused(format!("{NOT_NUMERIC_MESSAGE}: {}", clipped(text)))
+            refused(match text.is_empty() {
+                true => NOT_NUMERIC_MESSAGE.to_string(),
+                false => format!("{NOT_NUMERIC_MESSAGE}: {}", clipped(text)),
+            })
         }
         NumberFault::Precision => refused(format!(
             "Attempting to store more than {MAX_SIGNIFICANT_DIGITS} significant digits in a Number"

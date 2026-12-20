@@ -550,6 +550,26 @@ async fn the_same_positions_are_served_with_a_value_that_names_one_datatype() {
     }
     for (case, operation, request, _) in enveloping_positions(&well_formed) {
         let (status, answered) = call(&router, operation, request).await;
+        // One row is not a request this service serves whatever value it carries, and the
+        // reason is the key schema rather than the value: this table is keyed on its
+        // PARTITION KEY ALONE, so a `Query` stating the equality on it pins the table's
+        // whole primary key and can return at most one row — there is no page for a token
+        // to resume, however well formed that token is (`src/ops/query.rs`'s one-row
+        // refusal). The row's own rule is asserted above, where the `null` in that same
+        // position earns the member's sentence; what is read here is that the refusal below
+        // is the SCHEMA's and names nothing of the value.
+        if case == "a resume token, on a query" {
+            assert_eq!(
+                (status, crate::emulator::message(&answered).as_str()),
+                (
+                    400,
+                    "The query can return at most one row and cannot be restarted"
+                ),
+                "case {case:?} ({operation}): expected the one-row refusal, got {status} with \
+                 {answered}"
+            );
+            continue;
+        }
         assert_eq!(
             status, 200,
             "case {case:?} ({operation}): expected the request to be served, got {status} with \
