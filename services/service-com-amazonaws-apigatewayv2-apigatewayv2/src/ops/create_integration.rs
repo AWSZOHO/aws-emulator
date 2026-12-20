@@ -445,23 +445,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(&message));
         }
 
+        // The method the integration CALLS its endpoint with, as the record would carry it:
+        // an integration whose endpoint is a Lambda function is invoked through Lambda's own
+        // Invoke action, which is served for one method only, so the service supplies the
+        // method the caller did not have to name (see
+        // `crate::state::default_integration_method`) — and the gate below weighs the method
+        // the integration ENDS UP with rather than the one the request spelled.
+        let integration_method = input.integration_method.clone().or_else(|| {
+            crate::state::default_integration_method(
+                &input.integration_type,
+                input.integration_subtype.as_deref(),
+            )
+            .map(str::to_string)
+        });
         // Every rule the integration RECORD has to satisfy, in the one place that owns
         // them, so `UpdateIntegration` cannot disagree about any of them: which members
         // name what the integration invokes, the payload format its type supports, the
         // link a private connection connects through, and the variables a selection
         // expression may name (see `crate::state::validate_integration`).
-        if let Err(message) = crate::state::validate_integration(
-            &input.integration_type,
-            input.integration_subtype.as_deref(),
-            input.integration_uri.as_deref(),
-            input.payload_format_version.as_deref(),
-            input
-                .connection_type
-                .as_deref()
-                .unwrap_or(crate::state::DEFAULT_CONNECTION_TYPE),
-            input.connection_id.as_deref(),
-            input.template_selection_expression.as_deref(),
-        ) {
+        if let Err(message) =
+            crate::state::validate_integration(&crate::state::IntegrationConfiguration {
+                integration_type: &input.integration_type,
+                integration_subtype: input.integration_subtype.as_deref(),
+                integration_uri: input.integration_uri.as_deref(),
+                integration_method: integration_method.as_deref(),
+                payload_format_version: input.payload_format_version.as_deref(),
+                connection_type: input
+                    .connection_type
+                    .as_deref()
+                    .unwrap_or(crate::state::DEFAULT_CONNECTION_TYPE),
+                connection_id: input.connection_id.as_deref(),
+                template_selection_expression: input.template_selection_expression.as_deref(),
+            })
+        {
             return Err(bad_request(&message));
         }
         if let Err(message) = crate::state::private_integration_uri::validate_private_connection(
@@ -520,6 +536,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(bad_request(&message));
         }
+        // And which ACTION the subtype names: the catalog of service actions an integration
+        // may invoke is the set this service performs, so a subtype naming another operation
+        // is refused rather than stored (see `crate::state::integration_subtype`).
+        if let Err(message) =
+            crate::state::validate_subtype_is_supported(input.integration_subtype.as_deref())
+        {
+            return Err(bad_request(&message));
+        }
         // And the rule the SUBTYPE's own parameters are held to: a first-class subtype names
         // ONE action, and an action cannot be called without the arguments it requires, so an
         // integration whose mapping defines them is created and one that leaves any of them
@@ -528,6 +552,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Err(message) = crate::state::validate_subtype_request_parameters(
             input.integration_subtype.as_deref(),
             &request_parameters,
+        ) {
+            return Err(bad_request(&message));
+        }
+        // And the ROLE a subtype integration invokes its action as: the gateway invokes an
+        // AWS service action as somebody, so an integration naming one states the role it is
+        // invoked as rather than being stored as a call the gateway could not make (see
+        // `crate::state::integration_subtype`).
+        if let Err(message) = crate::state::validate_subtype_credentials(
+            input.integration_subtype.as_deref(),
+            input.credentials_arn.as_deref(),
         ) {
             return Err(bad_request(&message));
         }
@@ -549,27 +583,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let integration_id = api.mint_integration_id();
-        // An integration whose endpoint is a Lambda function is invoked through Lambda's
-        // own Invoke action, which is served for one method only, so the service supplies
-        // the method the caller did not have to name (see
-        // `crate::state::default_integration_method`).
-        let integration_method = input.integration_method.or_else(|| {
-            crate::state::default_integration_method(
-                &input.integration_type,
-                input.integration_subtype.as_deref(),
-            )
-            .map(str::to_string)
-        });
+        // "The default value is INTERNET" (`Integration$ConnectionType`).
+        let connection_type = input
+            .connection_type
+            .unwrap_or_else(|| crate::state::DEFAULT_CONNECTION_TYPE.to_string());
         let record = crate::state::Integration {
             integration_id: integration_id.clone(),
             integration_type: input.integration_type,
             integration_uri: input.integration_uri,
             integration_method,
             integration_subtype: input.integration_subtype,
-            // "The default value is INTERNET" (`Integration$ConnectionType`).
-            connection_type: input
-                .connection_type
-                .unwrap_or_else(|| crate::state::DEFAULT_CONNECTION_TYPE.to_string()),
+            connection_type: connection_type.clone(),
             connection_id: input.connection_id,
             content_handling_strategy: input.content_handling_strategy,
             credentials_arn: input.credentials_arn,
@@ -612,10 +636,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             } else {
                 crate::state::DEFAULT_WEBSOCKET_TIMEOUT_MILLIS
             }),
-            // `TlsConfigInput` carries exactly the one member `TlsConfig` reports.
-            tls_config: input.tls_config.map(|config| TlsConfig {
-                server_name_to_verify: config.server_name_to_verify,
-            }),
+            // `TlsConfigInput` carries exactly the one member `TlsConfig` reports, and only a
+            // PRIVATE integration keeps one at all
+            // (`crate::state::private_integration_uri::keeps_tls_config`).
+            tls_config: input
+                .tls_config
+                .filter(|_| {
+                    crate::state::private_integration_uri::keeps_tls_config(&connection_type)
+                })
+                .map(|config| TlsConfig {
+                    server_name_to_verify: config.server_name_to_verify,
+                }),
             // Only an integration API Gateway created on the caller's behalf is managed;
             // one the caller asked for is its own.
             api_gateway_managed: false,

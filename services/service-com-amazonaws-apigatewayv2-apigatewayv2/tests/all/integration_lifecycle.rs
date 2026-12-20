@@ -107,7 +107,7 @@ fn rows() -> Vec<Row> {
             },
         },
         Row {
-            case: "an HTTP api AWS_PROXY integration with a subtype, parameters and TLS",
+            case: "an HTTP api AWS_PROXY integration with a subtype and parameters",
             api: http_api("subtype-api"),
             request: json!({
                 "integrationType": "AWS_PROXY",
@@ -121,8 +121,7 @@ fn rows() -> Vec<Row> {
                 },
                 "responseParameters": {
                     "200": { "append:header.x-trace": "$context.requestId" }
-                },
-                "tlsConfig": { "serverNameToVerify": "upstream.example.com" }
+                }
             }),
             expected: || {
                 vec![
@@ -139,7 +138,6 @@ fn rows() -> Vec<Row> {
                         "responseParameters",
                         json!({ "200": { "append:header.x-trace": "$context.requestId" } }),
                     ),
-                    ("tlsConfig", json!({ "serverNameToVerify": "upstream.example.com" })),
                     ("timeoutInMillis", json!(DEFAULT_HTTP_TIMEOUT_MILLIS)),
                 ]
             },
@@ -274,6 +272,7 @@ async fn an_integration_belongs_to_the_one_api_that_owns_it() {
             Some(json!({
                 "integrationType": "HTTP_PROXY",
                 "integrationUri": format!("https://example.com/upstream/{index}"),
+                "integrationMethod": "ANY",
                 "payloadFormatVersion": "1.0"
             })),
         )
@@ -368,7 +367,8 @@ async fn an_integration_request_missing_what_its_type_needs_is_refused() {
             &http,
             json!({
                 "integrationType": "HTTP_PROXY",
-                "integrationUri": "https://example.com/upstream"
+                "integrationUri": "https://example.com/upstream",
+                "integrationMethod": "ANY"
             }),
         ),
         (
@@ -377,6 +377,7 @@ async fn an_integration_request_missing_what_its_type_needs_is_refused() {
             json!({
                 "integrationType": "HTTP_PROXY",
                 "integrationUri": "https://example.com/upstream",
+                "integrationMethod": "ANY",
                 "payloadFormatVersion": "1.0",
                 "connectionType": "VPC_LINK"
             }),

@@ -330,6 +330,7 @@ async fn an_unlisted_connection_type_or_passthrough_behavior_takes_the_supplied_
         let mut request = json!({
             "integrationType": "HTTP_PROXY",
             "integrationUri": upstream,
+            "integrationMethod": "ANY",
             "payloadFormatVersion": "1.0",
             "connectionType": connection_type
         });
@@ -371,6 +372,7 @@ async fn an_unlisted_integration_type_on_a_patch_retains_the_stored_type() {
             json!({
                 "integrationType": "HTTP_PROXY",
                 "integrationUri": "https://example.com/upstream",
+                "integrationMethod": "ANY",
                 "payloadFormatVersion": "1.0"
             }),
             "HTTP_PROXY",

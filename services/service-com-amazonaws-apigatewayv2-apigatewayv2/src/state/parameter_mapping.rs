@@ -38,7 +38,8 @@
 //! ([`invalid_selection_key_message`]).
 //!
 //! What a mapping KEY names is read here for both of its readers: the write, which refuses a
-//! mapping on a header the gateway owns, and the data plane, which carries the mapping out
+//! mapping the language does not define at all ([`validate_mapping_key`]) and one on a header
+//! the gateway owns, and the data plane, which carries the mapping out
 //! ([`mapping_key`], [`mapped_header`], [`mapped_query_parameter`], the operand that names
 //! the request's own path, [`PATH_OPERAND`], and the one that names the response's own
 //! status, [`STATUS_CODE_OPERAND`]). The VALUE half of the language is
@@ -143,6 +144,22 @@ pub fn invalid_mapping_expression_message(mapping: &str) -> String {
     mapping_validation_message(&format!("Invalid mapping expression specified: {mapping}"))
 }
 
+/// How API Gateway words the refusal of a mapping KEY that names no part of the message this
+/// leg transforms — the DESTINATION half of the mapping, which is what a key states.
+///
+/// The sentence names the leg the key was written for, because that is what decides which
+/// destinations exist; the rejected key is echoed as the request wrote it, and is the only
+/// other part of the sentence that is not fixed.
+pub fn invalid_mapping_destination_message(leg: MappedLeg, key: &str) -> String {
+    let leg = match leg {
+        MappedLeg::Request => "Request",
+        MappedLeg::Response => "Response",
+    };
+    mapping_validation_message(&format!(
+        "Invalid {leg} Actioned Parameter destination specified: {key}"
+    ))
+}
+
 /// The entries of a parameter map a write STORES, out of the ones the request carried.
 ///
 /// In every one of the parameter-mapping languages this service accepts, an entry's VALUE
@@ -216,6 +233,17 @@ pub fn invalid_selection_key_message(selection_key: &str) -> String {
     mapping_validation_message(&format!("Status Code {selection_key} is not valid."))
 }
 
+/// How API Gateway words the refusal of a mapping that would overwrite a response's status
+/// with a value that is no status.
+///
+/// Everything but the value is fixed text, and the value is echoed as the request wrote it, so
+/// the caller is told WHICH value was rejected. It is the VALUE half's refusal, and so a
+/// different sentence from the one a selection KEY that is no status earns
+/// ([`invalid_selection_key_message`]).
+pub fn invalid_status_code_message(value: &str) -> String {
+    mapping_validation_message(&format!("Invalid StatusCode Provided: {value}"))
+}
+
 /// Whether `selection_key` names an HTTP status code of the range a response-parameter
 /// mapping may be selected for ([`LOWEST_SELECTION_STATUS`]..=[`HIGHEST_SELECTION_STATUS`]).
 ///
@@ -232,15 +260,117 @@ fn selection_key_names_a_status(selection_key: &str) -> bool {
         .is_ok_and(|status| (LOWEST_SELECTION_STATUS..=HIGHEST_SELECTION_STATUS).contains(&status))
 }
 
+/// Which LEG of the call a parameter map transforms, and so which parts of the message its
+/// mappings may operate on.
+///
+/// The two maps are the same language over two different messages: "request parameters are a
+/// key-value map specifying how to transform HTTP requests before sending them to the backend.
+/// The key should follow the pattern &lt;action&gt;:&lt;header|querystring|path&gt;.&lt;location&gt;"
+/// against "you use response parameters to transform the HTTP response from a backend
+/// integration before returning the response to clients … The key must match pattern
+/// &lt;action&gt;:&lt;header&gt;.&lt;location&gt; or overwrite.statuscode"
+/// (`CreateIntegration$RequestParameters`, `CreateIntegration$ResponseParameters`). A call
+/// carries a query string and a path and an answer carries a status, so each leg admits the
+/// operands of the message it is about and no others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MappedLeg {
+    /// The call the backend is sent: a header, a query-string parameter, or the path.
+    Request,
+    /// The answer the client reads: a header, or the status.
+    Response,
+}
+
+/// Whether `action` on `operand` names an operation of `leg`'s mapping language.
+///
+/// A header is carried by either message, so an operation on one belongs to both legs; a
+/// query-string parameter is part of the call the backend is sent and the status is part of the
+/// answer the client reads, so neither crosses over. The PATH and the STATUS each carry one
+/// value rather than a field per name, so the only operation either admits is the one that
+/// replaces it — `overwrite:path` and `overwrite.statuscode`, the two the members spell out —
+/// while appending to or removing a message's path or status names nothing a transformation
+/// could leave behind.
+fn names_an_operation(leg: MappedLeg, action: &str, operand: &str) -> bool {
+    if mapped_header(operand).is_some() {
+        return true;
+    }
+    let whole_message = match leg {
+        MappedLeg::Request => PATH_OPERAND,
+        MappedLeg::Response => STATUS_CODE_OPERAND,
+    };
+    if operand.eq_ignore_ascii_case(whole_message) {
+        return action.eq_ignore_ascii_case(OVERWRITE_ACTION);
+    }
+    leg == MappedLeg::Request && mapped_query_parameter(operand).is_some()
+}
+
+/// `Ok(())`, or why this mapping KEY names no transformation of `leg`'s message — the message
+/// for the writing operation's `BadRequestException`.
+///
+/// The key states the whole operation — an action out of [`MAPPING_ACTIONS`] on one part of the
+/// message ([`names_an_operation`]) — so a key naming an action the language does not define, or
+/// a part of the message this leg does not carry, asks for a transformation API Gateway has no
+/// behaviour for. It is refused where it is written rather than stored as a mapping that would
+/// silently never fire, and the refusal names the destination the request wrote
+/// ([`invalid_mapping_destination_message`]).
+pub fn validate_mapping_key(leg: MappedLeg, key: &str) -> Result<(), String> {
+    match mapping_key(key).filter(|(action, operand)| names_an_operation(leg, action, operand)) {
+        Some(_) => Ok(()),
+        None => Err(invalid_mapping_destination_message(leg, key)),
+    }
+}
+
+/// `Ok(())`, or why the value this mapping would overwrite a response's status with is no
+/// status — the message for the writing operation's `BadRequestException`.
+///
+/// "The value can be a static value, or map to response data, stage variables, or context
+/// variables that are evaluated at runtime" (`Integration$ResponseParameters`): what a value
+/// RESOLVES to at runtime is the call's, so only a value the write can already read — one
+/// carrying no mapping expression at all — is weighed here, and it has to name a status of the
+/// range a response carries ([`selection_key_names_a_status`], the same window the selection key
+/// is held to, since both name a status of the api's own answers). A static value is written
+/// quoted in this language, so the quotes are the spelling and not part of the status, while
+/// the refusal echoes the value as the request wrote it ([`invalid_status_code_message`]).
+fn validate_mapped_status(value: &str) -> Result<(), String> {
+    let named = value.trim();
+    if named.contains(EXPRESSION_SIGIL) {
+        return Ok(());
+    }
+    let status = named
+        .strip_prefix(STATIC_VALUE_QUOTE)
+        .and_then(|quoted| quoted.strip_suffix(STATIC_VALUE_QUOTE))
+        .unwrap_or(named);
+    match selection_key_names_a_status(status) {
+        true => Ok(()),
+        false => Err(invalid_status_code_message(named)),
+    }
+}
+
+/// What opens a mapping EXPRESSION, the character that makes a value name a part of the call
+/// rather than text of its own (`$request.header.x-trace`, `$context.requestId`).
+///
+/// `pub` because the invoke resolves a value by it
+/// (`crate::service::invoke::service_action::parameters`): the write weighs what a value names
+/// and the data plane reads it, so both take the language's one spelling from here.
+pub const EXPRESSION_SIGIL: char = '$';
+
+/// How a STATIC value is spelled in this language: "a method request parameter value or static
+/// value that must be enclosed within single quotes" (`Integration$RequestParameters`).
+const STATIC_VALUE_QUOTE: char = '\'';
+
 /// `Ok(())`, or why one of this integration's parameter mappings cannot be stored — the
 /// message for the writing operation's `BadRequestException`.
 ///
-/// Two rules, each over the map it is about:
+/// The rules, each over the map it is about:
 ///
 /// * every SELECTION KEY of `ResponseParameters` names a status the mapping it holds could be
 ///   selected for ([`selection_key_names_a_status`]). The key is the map's own, not a mapping,
 ///   so the rule holds whatever the integration invokes — a subtype's response parameters are
 ///   keyed the same way;
+/// * every KEY of either map names an operation of that map's own language
+///   ([`validate_mapping_key`]): the call the backend is sent carries the headers, the query
+///   string and the path, and the answer the client reads carries the headers and the status;
+/// * a mapping that replaces the answer's STATUS names a status to replace it with
+///   ([`validate_mapped_status`]);
 /// * no mapping of either map operates on a header the GATEWAY owns. Both maps are read,
 ///   because both are the same mapping language: `RequestParameters` transforms what the
 ///   backend is sent and `ResponseParameters` what the caller is answered, and a header the
@@ -263,15 +393,29 @@ pub fn validate_integration_parameter_mappings(
     if integration_subtype.is_some_and(|subtype| !subtype.trim().is_empty()) {
         return Ok(());
     }
-    let response_keys = response_parameters.values().flat_map(BTreeMap::keys);
-    for key in request_parameters.keys().chain(response_keys) {
-        if let Some(header) = keyed_header(key) {
-            if header_is_restricted(header) {
-                return Err(restricted_header_message(header));
-            }
+    for key in request_parameters.keys() {
+        validate_mapping_key(MappedLeg::Request, key)?;
+        refuse_a_reserved_header(key)?;
+    }
+    for (key, value) in response_parameters.values().flatten() {
+        validate_mapping_key(MappedLeg::Response, key)?;
+        refuse_a_reserved_header(key)?;
+        if mapping_key(key)
+            .is_some_and(|(_, operand)| operand.eq_ignore_ascii_case(STATUS_CODE_OPERAND))
+        {
+            validate_mapped_status(value)?;
         }
     }
     Ok(())
+}
+
+/// `Ok(())`, or the refusal a mapping on a header the GATEWAY owns earns
+/// ([`restricted_header_message`]) — the one reading both maps' keys are held to.
+fn refuse_a_reserved_header(key: &str) -> Result<(), String> {
+    match keyed_header(key).filter(|header| header_is_restricted(header)) {
+        Some(header) => Err(restricted_header_message(header)),
+        None => Ok(()),
+    }
 }
 
 /// The `(action, operand)` a mapping key names, or `None` for a key that names no operation

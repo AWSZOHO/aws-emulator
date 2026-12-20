@@ -358,7 +358,11 @@ async fn an_integration_response_belongs_to_the_one_integration_that_owns_it() {
         &emulator,
         "another integration",
         &api_id,
-        json!({ "integrationType": "HTTP", "integrationUri": "https://example.com/hook" }),
+        json!({
+            "integrationType": "HTTP",
+            "integrationUri": "https://example.com/hook",
+            "integrationMethod": "POST"
+        }),
     )
     .await;
 
@@ -550,6 +554,7 @@ async fn an_integration_response_is_refused_on_an_api_that_is_not_a_websocket_ap
         json!({
             "integrationType": "HTTP_PROXY",
             "integrationUri": "https://example.com/items",
+            "integrationMethod": "ANY",
             "payloadFormatVersion": "1.0"
         }),
     )

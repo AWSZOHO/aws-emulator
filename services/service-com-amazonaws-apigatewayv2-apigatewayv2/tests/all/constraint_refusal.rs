@@ -297,6 +297,11 @@ async fn every_published_value_of_a_constrained_member_is_accepted() {
                     json!("https://example.com/upstream")
                 };
             }
+            if matches!(*integration_type, "HTTP" | "HTTP_PROXY") {
+                // An integration that CALLS an HTTP endpoint names the method it calls it
+                // with; every other type's method is the service's or its action's.
+                request["integrationMethod"] = json!("ANY");
+            }
             if on_http {
                 request["payloadFormatVersion"] = json!("1.0");
             }

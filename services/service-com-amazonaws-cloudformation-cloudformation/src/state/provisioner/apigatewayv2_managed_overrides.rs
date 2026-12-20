@@ -447,8 +447,9 @@ fn restoring_value(
 ///   `$ConnectionType`, `$ContentHandlingStrategy`, `$PassthroughBehavior` and
 ///   `UpdateRoute$AuthorizationType` are enums, and the empty value is no value of theirs;
 /// * a member the integration itself must CARRY — `PayloadFormatVersion` is "required for HTTP
-///   APIs" (`CreateIntegration$PayloadFormatVersion`), so an integration cleared of it is not an
-///   integration that service would have accepted at all.
+///   APIs" (`CreateIntegration$PayloadFormatVersion`) and `IntegrationMethod` is what an
+///   integration that CALLS an HTTP endpoint reaches it by, so an integration cleared of either
+///   is not an integration that service would have accepted at all.
 ///
 /// Spelled as this type's properties spell them.
 const OVERRIDES_WITHOUT_A_CLEARING_FORM: &[&str] = &[
@@ -458,6 +459,7 @@ const OVERRIDES_WITHOUT_A_CLEARING_FORM: &[&str] = &[
     "PassthroughBehavior",
     "AuthorizationType",
     "PayloadFormatVersion",
+    "IntegrationMethod",
 ];
 
 /// The overrides one declaration states for one kind of managed resource, or `None` where it

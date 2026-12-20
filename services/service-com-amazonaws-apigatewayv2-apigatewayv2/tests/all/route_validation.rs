@@ -74,6 +74,7 @@ async fn create_integration(emulator: &MultiServiceRouter, case: &str, api_id: &
         Some(json!({
             "integrationType": "HTTP_PROXY",
             "integrationUri": "https://example.com/upstream",
+            "integrationMethod": "ANY",
             "payloadFormatVersion": "1.0"
         })),
     )

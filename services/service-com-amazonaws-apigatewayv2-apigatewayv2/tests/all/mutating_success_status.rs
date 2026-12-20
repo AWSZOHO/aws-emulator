@@ -189,6 +189,7 @@ async fn fixture(emulator: &MultiServiceRouter) -> Fixture {
         json!({
             "integrationType": "HTTP_PROXY",
             "integrationUri": "https://example.com/items",
+            "integrationMethod": "ANY",
             "payloadFormatVersion": "1.0"
         }),
         201,

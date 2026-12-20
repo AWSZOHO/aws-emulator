@@ -61,12 +61,13 @@ struct Row {
 }
 
 /// An `HTTP_PROXY` integration, the one integration type both protocols support, with
-/// the members each protocol needs: a proxy to an upstream URL, and the
-/// `PayloadFormatVersion` an HTTP api requires.
+/// the members each protocol needs: a proxy to an upstream URL, the method it calls that
+/// upstream with, and the `PayloadFormatVersion` an HTTP api requires.
 fn proxy_integration() -> Value {
     json!({
         "integrationType": "HTTP_PROXY",
         "integrationUri": "https://example.com/upstream",
+        "integrationMethod": "ANY",
         "payloadFormatVersion": "1.0"
     })
 }
@@ -76,6 +77,49 @@ fn with(base: Value, member: &str, value: Value) -> Value {
     let mut request = base;
     request[member] = value;
     request
+}
+
+/// What a row carries in place of the `VpcLinkId` the service mints for this run: a row is
+/// written before the emulator stands up, so the minted id is substituted into the request
+/// just before it is sent ([`addressed`]).
+const MINTED_VPC_LINK: &str = "{vpcLinkId}";
+
+/// An endpoint a VPC link can deliver to — an Application Load Balancer listener of this
+/// emulator's own account — which is what a PRIVATE integration's `IntegrationUri` names
+/// (`Integration$IntegrationUri`).
+fn private_endpoint() -> String {
+    ::engine::emulator_arn(
+        "elasticloadbalancing",
+        "us-west-2",
+        "listener/app/web/0123456789abcdef/0123456789abcdef",
+    )
+}
+
+/// `request` with [`MINTED_VPC_LINK`] replaced by the link the account actually holds, for
+/// the row that declares a private connection; every other request is sent as written.
+fn addressed(request: Value, vpc_link: &str) -> Value {
+    match request["connectionId"].as_str() == Some(MINTED_VPC_LINK) {
+        true => with(request, "connectionId", json!(vpc_link)),
+        false => request,
+    }
+}
+
+/// Create one VPC link and answer the `VpcLinkId` the service minted, which is what a private
+/// integration's `ConnectionId` has to name.
+async fn vpc_link(emulator: &smithy_server_runtime::MultiServiceRouter) -> String {
+    let (status, created) = call(
+        emulator,
+        "POST",
+        "/v2/vpclinks",
+        Some(json!({ "name": "gating-private-endpoints", "subnetIds": ["subnet-0a1b2c3d"] })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case {:?}: expected 201 from CreateVpcLink, got {status} {created}",
+        "the link a private connection names"
+    );
+    as_str(&created, "vpcLinkId")
 }
 
 fn rows() -> Vec<Row> {
@@ -185,7 +229,21 @@ fn rows() -> Vec<Row> {
         Row {
             case: "CreateIntegration$ConnectionId, supported only for HTTP APIs",
             collection: "integrations",
-            request: with(proxy_integration(), "connectionId", json!("vpclink001")),
+            // A `ConnectionId` is "the ID of the VPC link for a PRIVATE integration", so the
+            // rest of this request is the private connection such an id belongs to: the
+            // `VPC_LINK` connection type it configures, and an endpoint a VPC link can
+            // deliver to. The id itself is the one the service minted for this run,
+            // substituted into the request when it is sent ([`MINTED_VPC_LINK`]), and what
+            // the row isolates is still the PROTOCOL the member is supported for.
+            request: with(
+                with(
+                    with(proxy_integration(), "connectionType", json!("VPC_LINK")),
+                    "integrationUri",
+                    json!(private_endpoint()),
+                ),
+                "connectionId",
+                json!(MINTED_VPC_LINK),
+            ),
             supported_by: HTTP_PROTOCOL_TYPE,
             read_back: ReadBack::Collection,
         },
@@ -203,6 +261,9 @@ fn rows() -> Vec<Row> {
                 "integrationUri": "arn:aws:lambda:eu-west-1:000000000000:function:handler",
                 "payloadFormatVersion": "1.0",
                 "integrationSubtype": "SQS-SendMessage",
+                // The role that action is invoked as, which a subtype integration is written
+                // only with, whatever the protocol half of the clause decides.
+                "credentialsArn": "arn:aws:iam::000000000000:role/apigw",
                 // The arguments that action requires: a first-class subtype integration is
                 // written only with them, whatever the protocol half of the clause decides.
                 "requestParameters": {
@@ -420,8 +481,12 @@ async fn listed(
 #[tokio::test]
 async fn a_protocol_restricted_request_is_accepted_only_on_an_api_of_its_own_protocol() {
     let emulator = emulator();
+    // The one VPC link the account holds for this run: the row that declares a private
+    // connection names it, since a `ConnectionId` has to resolve to a link the account holds.
+    let vpc_link = vpc_link(&emulator).await;
 
     for (index, row) in rows().into_iter().enumerate() {
+        let request = addressed(row.request.clone(), &vpc_link);
         // A fresh pair of apis per row, so each api sees exactly one create and what it
         // holds afterwards is attributable to that one call.
         let supported = create_api(
@@ -444,7 +509,7 @@ async fn a_protocol_restricted_request_is_accepted_only_on_an_api_of_its_own_pro
             &emulator,
             "POST",
             &format!("/v2/apis/{supported}/{}", row.collection),
-            Some(row.request.clone()),
+            Some(request.clone()),
         )
         .await;
         assert_eq!(
@@ -458,7 +523,7 @@ async fn a_protocol_restricted_request_is_accepted_only_on_an_api_of_its_own_pro
             &emulator,
             "POST",
             &format!("/v2/apis/{refused}/{}", row.collection),
-            Some(row.request.clone()),
+            Some(request.clone()),
         )
         .await;
         assert_eq!(
@@ -599,6 +664,11 @@ async fn an_http_api_takes_exactly_the_integration_types_that_are_not_websocket_
             } else {
                 json!("https://example.com/upstream")
             };
+        }
+        // An integration that CALLS an HTTP endpoint names the method it calls it with;
+        // every other type's method is the service's or the action its URI names.
+        if matches!(*integration_type, "HTTP" | "HTTP_PROXY") {
+            request["integrationMethod"] = json!("ANY");
         }
 
         let (status, body) = call(

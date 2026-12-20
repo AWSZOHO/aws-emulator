@@ -702,6 +702,7 @@ async fn a_vpc_link_connection_with_no_link_is_refused_with_one_sentence() {
             json!({
                 "integrationType": "HTTP_PROXY",
                 "integrationUri": "https://private.example.com/upstream",
+                "integrationMethod": "ANY",
                 "payloadFormatVersion": "1.0",
                 "connectionType": "VPC_LINK"
             }),
@@ -722,6 +723,7 @@ async fn a_vpc_link_connection_with_no_link_is_refused_with_one_sentence() {
             json!({
                 "integrationType": "HTTP_PROXY",
                 "integrationUri": "https://private.example.com/upstream",
+                "integrationMethod": "ANY",
                 "payloadFormatVersion": "1.0",
                 "connectionType": "VPC_LINK",
                 "connectionId": ""
@@ -752,6 +754,7 @@ async fn a_vpc_link_connection_with_no_link_is_refused_with_one_sentence() {
             Some(json!({
                 "integrationType": "HTTP_PROXY",
                 "integrationUri": "https://public.example.com/upstream",
+                "integrationMethod": "ANY",
                 "payloadFormatVersion": "1.0"
             })),
             201,

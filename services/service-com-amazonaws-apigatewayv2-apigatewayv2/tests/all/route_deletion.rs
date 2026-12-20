@@ -190,6 +190,7 @@ fn integration_request(api: &Value) -> Value {
         json!({
             "integrationType": "HTTP_PROXY",
             "integrationUri": "https://example.com/upstream",
+            "integrationMethod": "ANY",
             "payloadFormatVersion": "1.0"
         })
     }

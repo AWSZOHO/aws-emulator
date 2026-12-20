@@ -137,14 +137,18 @@ fn integration_rows() -> Vec<IntegrationRow> {
             ],
         },
         IntegrationRow {
-            case: "a WebSocket HTTP integration, whose method belongs to its backend",
+            case: "a WebSocket HTTP integration, whose method is the one it calls its backend \
+                   with",
             api: websocket_api("ws-http-api"),
             request: json!({
                 "integrationType": "HTTP",
-                "integrationUri": "https://example.com/upstream"
+                "integrationUri": "https://example.com/upstream",
+                "integrationMethod": "GET"
             }),
             expected: vec![
-                ("integrationMethod", None),
+                // An integration that calls an HTTP endpoint states the method itself, so the
+                // service supplies none and the stored one is the one sent.
+                ("integrationMethod", Some(json!("GET"))),
                 ("payloadFormatVersion", Some(json!("1.0"))),
                 ("passthroughBehavior", Some(json!("WHEN_NO_MATCH"))),
                 (
@@ -221,6 +225,7 @@ fn integration_rows() -> Vec<IntegrationRow> {
                 "integrationType": "AWS_PROXY",
                 "integrationSubtype": "SQS-SendMessage",
                 "payloadFormatVersion": "1.0",
+                "credentialsArn": "arn:aws:iam::000000000000:role/apigw",
                 "requestParameters": { "QueueUrl": "$request.header.queue",
                                        "MessageBody": "$request.body.message" }
             }),
@@ -234,15 +239,19 @@ fn integration_rows() -> Vec<IntegrationRow> {
             ],
         },
         IntegrationRow {
-            case: "an HTTP api HTTP_PROXY integration, whose method belongs to its backend",
+            case: "an HTTP api HTTP_PROXY integration, whose method is the one it calls its \
+                   backend with",
             api: http_api("http-upstream-api"),
             request: json!({
                 "integrationType": "HTTP_PROXY",
                 "integrationUri": "https://example.com/upstream",
+                "integrationMethod": "ANY",
                 "payloadFormatVersion": "1.0"
             }),
             expected: vec![
-                ("integrationMethod", None),
+                // An integration that calls an HTTP endpoint states the method itself, so
+                // the service supplies none and the stored one is the one sent.
+                ("integrationMethod", Some(json!("ANY"))),
                 ("payloadFormatVersion", Some(json!("1.0"))),
                 ("passthroughBehavior", None),
                 ("integrationResponseSelectionExpression", None),

@@ -483,13 +483,15 @@ async fn a_dropped_override_restores_the_managed_resources_default() {
         (
             None,
             Some(HTTP_DEFAULT_TIMEOUT_MILLIS),
-            None,
+            Some("POST"),
             Some("1.0"),
         ),
         "case {case:?}: expected every dropped override given back the value the managed \
-         integration carries without one — the description and the method absent and the \
-         timeout back at the HTTP api default — with the payload format version, which the \
-         integration must carry, left as the override set it; got {restored}"
+         integration carries without one — the description absent and the timeout back at the \
+         HTTP api default — with the members the integration itself must CARRY left as the \
+         override set them: an integration of an HTTP endpoint states the method it calls it \
+         with and an HTTP api's integration states a payload format version, so neither has a \
+         clearing form; got {restored}"
     );
 }
 

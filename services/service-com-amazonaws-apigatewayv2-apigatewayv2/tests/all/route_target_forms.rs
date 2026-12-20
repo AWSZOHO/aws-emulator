@@ -106,6 +106,7 @@ async fn create_integration(emulator: &MultiServiceRouter, case: &str, api_id: &
         Some(json!({
             "integrationType": "HTTP_PROXY",
             "integrationUri": "https://example.com/upstream",
+            "integrationMethod": "ANY",
             "payloadFormatVersion": "1.0"
         })),
     )
@@ -627,6 +628,7 @@ fn uri_rows() -> Vec<UriRow> {
             request: json!({
                 "integrationType": "HTTP_PROXY",
                 "integrationUri": "https://example.com/upstream",
+                "integrationMethod": "ANY",
                 "payloadFormatVersion": "1.0"
             }),
             accepted: true,
@@ -648,6 +650,9 @@ fn uri_rows() -> Vec<UriRow> {
                 "integrationType": "AWS_PROXY",
                 "integrationSubtype": "SQS-SendMessage",
                 "payloadFormatVersion": "1.0",
+                // The role that action is invoked as, which a subtype integration is written
+                // only with.
+                "credentialsArn": "arn:aws:iam::000000000000:role/apigw",
                 // The arguments that action requires, which a first-class subtype
                 // integration is written only with.
                 "requestParameters": {
@@ -815,7 +820,8 @@ async fn an_http_api_integration_with_no_payload_format_version_is_refused_with_
             "HTTP_PROXY naming a URL",
             json!({
                 "integrationType": "HTTP_PROXY",
-                "integrationUri": "https://example.com/upstream"
+                "integrationUri": "https://example.com/upstream",
+                "integrationMethod": "ANY"
             }),
         ),
         (
@@ -823,6 +829,9 @@ async fn an_http_api_integration_with_no_payload_format_version_is_refused_with_
             json!({
                 "integrationType": "AWS_PROXY",
                 "integrationSubtype": "SQS-SendMessage",
+                // The role that action is invoked as, which a subtype integration is written
+                // only with.
+                "credentialsArn": "arn:aws:iam::000000000000:role/apigw",
                 // The arguments that action requires, which a first-class subtype
                 // integration is written only with.
                 "requestParameters": {

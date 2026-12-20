@@ -57,6 +57,7 @@ fn spare_integration(api: &Value) -> Value {
         json!({
             "integrationType": "HTTP_PROXY",
             "integrationUri": "https://example.com/spare",
+            "integrationMethod": "ANY",
             "payloadFormatVersion": "1.0"
         })
     }
@@ -219,6 +220,7 @@ fn removable_rows() -> Vec<Removable> {
             integration: json!({
                 "integrationType": "HTTP_PROXY",
                 "integrationUri": "https://example.com/upstream",
+                "integrationMethod": "ANY",
                 "payloadFormatVersion": "1.0"
             }),
             route_key: "POST /orders",
@@ -447,6 +449,7 @@ fn in_use_rows() -> Vec<InUse> {
             integration: json!({
                 "integrationType": "HTTP_PROXY",
                 "integrationUri": "https://example.com/upstream",
+                "integrationMethod": "ANY",
                 "payloadFormatVersion": "1.0"
             }),
             route_keys: &["GET /items", "POST /items", "DELETE /items/{id}"],
@@ -567,6 +570,7 @@ async fn delete_integration_answers_not_found_for_an_identifier_that_resolves_to
         json!({
             "integrationType": "HTTP_PROXY",
             "integrationUri": "https://example.com/upstream",
+            "integrationMethod": "ANY",
             "payloadFormatVersion": "1.0"
         }),
     )

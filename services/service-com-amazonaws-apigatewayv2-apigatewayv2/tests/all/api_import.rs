@@ -200,6 +200,7 @@ fn pet_store_definition() -> String {
                 "x-amazon-apigateway-any-method": {
                     "x-amazon-apigateway-integration": {
                         "type": "http_proxy",
+                        "httpMethod": "ANY",
                         "uri": "https://petstore.example.com/pets/{petId}"
                     }
                 }
@@ -245,7 +246,7 @@ fn rows() -> Vec<Row> {
                         uri: "https://petstore.example.com/pets/{petId}",
                         payload_format_version: DEFAULT_PAYLOAD_FORMAT_VERSION,
                         timeout_in_millis: DEFAULT_HTTP_TIMEOUT_MILLIS,
-                        integration_method: None,
+                        integration_method: Some("ANY"),
                     }),
                 ),
             ],
@@ -649,6 +650,7 @@ async fn basepath_decides_what_the_imported_paths_are_prefixed_with() {
                         "get": {
                             "x-amazon-apigateway-integration": {
                                 "type": "http_proxy",
+                                "httpMethod": "GET",
                                 "uri": "https://petstore.example.com/pets"
                             }
                         }
@@ -802,6 +804,7 @@ fn timeout_definition(timeout_in_millis: i64) -> String {
                 "get": {
                     "x-amazon-apigateway-integration": {
                         "type": "http_proxy",
+                        "httpMethod": "GET",
                         "uri": "https://petstore.example.com/pets",
                         "timeoutInMillis": timeout_in_millis
                     }
@@ -1067,6 +1070,7 @@ async fn fail_on_warnings_rolls_the_import_back() {
                     "get": {
                         "x-amazon-apigateway-integration": {
                             "type": "http_proxy",
+                            "httpMethod": "GET",
                             "uri": "https://petstore.example.com/pets"
                         }
                     }

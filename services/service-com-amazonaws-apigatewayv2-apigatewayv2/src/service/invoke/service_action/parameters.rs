@@ -68,8 +68,11 @@ use serde_json::Value;
 
 use super::super::proxy_event::{event_2_0, Invocation, ProxyRequest};
 
-/// The prefix every mapping expression carries; a value without it is a static value.
-const EXPRESSION_SIGIL: char = '$';
+// The prefix every mapping expression carries (a value without it is a static value) comes
+// from the one place the rest of this language is read, `crate::state::parameter_mapping`, so
+// the write that weighs a value and the invoke that resolves it cannot disagree about what
+// makes one an expression.
+use crate::state::parameter_mapping::EXPRESSION_SIGIL;
 
 /// How a mapping expression's parts are separated.
 const PART_SEPARATOR: char = '.';

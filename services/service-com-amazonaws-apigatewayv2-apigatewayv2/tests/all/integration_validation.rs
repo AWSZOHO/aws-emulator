@@ -200,7 +200,7 @@ fn uri_rows() -> Vec<UriRow> {
         expect_refused: false,
     });
     rows.push(UriRow {
-        case: "a subtype integration with no credentials, which are optional".to_string(),
+        case: "a subtype integration naming no role to invoke its action as".to_string(),
         http: true,
         request: json!({
             "integrationType": "AWS_PROXY",
@@ -208,8 +208,8 @@ fn uri_rows() -> Vec<UriRow> {
             "payloadFormatVersion": "1.0",
             "requestParameters": required_mapping("EventBridge-PutEvents"),
         }),
-        expect_members: vec![("integrationSubtype", json!("EventBridge-PutEvents"))],
-        expect_refused: false,
+        expect_members: Vec::new(),
+        expect_refused: true,
     });
     rows.push(UriRow {
         case: "MOCK, which invokes nothing, on a WebSocket api".to_string(),
@@ -365,6 +365,7 @@ fn payload_rows() -> Vec<PayloadRow> {
             request: json!({
                 "integrationType": "HTTP_PROXY",
                 "integrationUri": "https://example.com/upstream",
+                "integrationMethod": "ANY",
                 "payloadFormatVersion": version
             }),
             accepted,
@@ -870,12 +871,14 @@ async fn an_update_cannot_leave_a_subtype_integration_without_its_required_param
 }
 
 #[tokio::test]
-async fn an_integration_naming_no_first_class_subtype_is_created_as_it_came() {
+async fn an_integration_naming_no_supported_subtype_is_refused_naming_the_operation() {
     let emulator = emulator();
 
-    // A value this service states no required set for carries no requirement: the rows
-    // differ along the VALUE of the member — a subtype of a service with no catalogued
-    // action, another casing of a catalogued one, and a value naming no action at all.
+    // "Specifies the AWS service action to invoke" names ONE action out of the set API
+    // Gateway performs, so the rows differ along the VALUE of the member — a subtype of a
+    // service with no catalogued action, another CASING of a catalogued one (the value names
+    // the action exactly), and a value naming no action at all — and each is refused as the
+    // operation it named, with nothing stored for it.
     let rows: &[&str] = &["S3-PutObject", "sqs-sendmessage", "not-an-action"];
     for (index, subtype) in rows.iter().enumerate() {
         let api_id = create_api(
@@ -884,16 +887,29 @@ async fn an_integration_naming_no_first_class_subtype_is_created_as_it_came() {
             &http_api(&format!("subtype-unknown-{index}")),
         )
         .await;
-        let (status, created) =
+        let (status, refused) =
             create_integration(&emulator, &api_id, &subtype_integration(subtype, json!({}))).await;
+        assert_refused(
+            subtype,
+            &format!("Operation: {subtype} is not supported."),
+            status,
+            &refused,
+        );
+        let (status, listed) = call(
+            &emulator,
+            "GET",
+            &format!("/v2/apis/{api_id}/integrations"),
+            None,
+        )
+        .await;
         assert_eq!(
-            status, 201,
-            "case {subtype:?}: expected 201 from CreateIntegration, got {status} {created}"
+            status, 200,
+            "case {subtype:?}: expected 200 from GetIntegrations, got {status} {listed}"
         );
         assert_eq!(
-            as_str(&created, "integrationSubtype"),
-            *subtype,
-            "case {subtype:?}: expected the subtype to be stored as it came, got {created}"
+            listed["items"].as_array().map(Vec::len),
+            Some(0),
+            "case {subtype:?}: a refused create must store nothing, got {listed}"
         );
     }
 }

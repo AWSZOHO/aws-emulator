@@ -512,20 +512,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 server_name_to_verify: config.server_name_to_verify,
             });
         }
+        // Only a PRIVATE integration keeps a TLS configuration at all, so the MERGED record
+        // holds one only while its connection is private: a patch that moves the integration
+        // onto another connection leaves no member behind for a later read to report
+        // (`crate::state::private_integration_uri::keeps_tls_config`).
+        if !crate::state::private_integration_uri::keeps_tls_config(&updated.connection_type) {
+            updated.tls_config = ::std::option::Option::None;
+        }
 
         // The MERGED record is what has to hold together, against the same rules the
         // create applies (`crate::state::validate_integration`): an integration that
         // drops its subtype has to name a URI again, and one that moves to another type
         // has to carry a payload format that type supports.
-        if let Err(message) = crate::state::validate_integration(
-            &updated.integration_type,
-            updated.integration_subtype.as_deref(),
-            updated.integration_uri.as_deref(),
-            updated.payload_format_version.as_deref(),
-            &updated.connection_type,
-            updated.connection_id.as_deref(),
-            updated.template_selection_expression.as_deref(),
-        ) {
+        if let Err(message) =
+            crate::state::validate_integration(&crate::state::IntegrationConfiguration {
+                integration_type: &updated.integration_type,
+                integration_subtype: updated.integration_subtype.as_deref(),
+                integration_uri: updated.integration_uri.as_deref(),
+                integration_method: updated.integration_method.as_deref(),
+                payload_format_version: updated.payload_format_version.as_deref(),
+                connection_type: &updated.connection_type,
+                connection_id: updated.connection_id.as_deref(),
+                template_selection_expression: updated.template_selection_expression.as_deref(),
+            })
+        {
             return Err(bad_request(&message));
         }
 
@@ -556,6 +566,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(&message));
         }
 
+        // And which ACTION the merged record's subtype names, through the gate every writer
+        // of an integration shares (`crate::state::integration_subtype`).
+        if let Err(message) =
+            crate::state::validate_subtype_is_supported(updated.integration_subtype.as_deref())
+        {
+            return Err(bad_request(&message));
+        }
         // And to the same rule for the SUBTYPE the merged record would name: an integration
         // that takes on a first-class subtype, or that patches away a parameter its action
         // requires, is refused here exactly as the create refuses it, through the gate they
@@ -563,6 +580,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Err(message) = crate::state::validate_subtype_request_parameters(
             updated.integration_subtype.as_deref(),
             &updated.request_parameters,
+        ) {
+            return Err(bad_request(&message));
+        }
+        // And the ROLE the merged record's subtype integration invokes its action as, through
+        // the gate every writer shares (`crate::state::integration_subtype`).
+        if let Err(message) = crate::state::validate_subtype_credentials(
+            updated.integration_subtype.as_deref(),
+            updated.credentials_arn.as_deref(),
         ) {
             return Err(bad_request(&message));
         }

@@ -2177,7 +2177,12 @@ pub const AUTHORIZER_URI_REQUIRED_MESSAGE: &str =
 /// service accepts and that fails when the authorizer is INVOKED, not when it is created.
 ///
 /// Shared by every writer of an authorizer, so the requirement cannot differ between
-/// the create and a later update.
+/// the create and a later update — the GROWTH bound an `IdentitySource` list is held to
+/// ([`MAX_IDENTITY_SOURCES_PER_AUTHORIZER`]) included, stated here as the first clause so no
+/// writer of an authorizer can store a list the api's authorization step would then read the
+/// whole of on every request. A writer that weighs the bound itself answers its own modelled
+/// quota error before reaching this (`CreateAuthorizer`, `UpdateAuthorizer`, `ImportApi`); this
+/// clause is what makes the bound hold for any writer that does not.
 pub fn validate_authorizer_config(
     protocol_type: &str,
     authorizer_type: &str,
@@ -2187,6 +2192,9 @@ pub fn validate_authorizer_config(
     jwt_configuration: Option<&wire::JWTConfiguration>,
     identity_source: &[String],
 ) -> Result<(), String> {
+    if identity_source.len() > MAX_IDENTITY_SOURCES_PER_AUTHORIZER {
+        return Err(identity_source_limit_message());
+    }
     let is_websocket = protocol_type == WEBSOCKET_PROTOCOL_TYPE;
     // WHICH TYPES THE API ADMITS AT ALL comes first, because a type the api's protocol has no
     // implementation of carries no requirements of its own to check: a WebSocket api takes
@@ -2273,7 +2281,8 @@ pub use cors::{validate_cors_configuration, validate_cors_protocol, CORS_WILDCAR
 /// reaches both the way it reaches everything else in this module — which subtypes are
 /// first-class and which arguments each one requires live in [`integration_subtype`].
 pub use integration_subtype::{
-    unsupported_subtype_operation_message, validate_subtype_request_parameters,
+    unsupported_subtype_operation_message, validate_subtype_credentials,
+    validate_subtype_is_supported, validate_subtype_request_parameters,
 };
 
 /// `Ok(())`, or why this `IntegrationUri` does not name what an integration of this

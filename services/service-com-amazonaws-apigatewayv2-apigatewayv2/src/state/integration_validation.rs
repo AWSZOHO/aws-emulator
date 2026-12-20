@@ -95,9 +95,56 @@ pub fn unsupported_payload_format_version_for_type(version: &str, integration_ty
 /// endpoint without invoking any backend."
 pub const MOCK_INTEGRATION_TYPE: &str = "MOCK";
 
+/// The `IntegrationType` of a custom integration with an HTTP endpoint, from
+/// `INTEGRATION_TYPE_VALUES`: "HTTP: for integrating the route or method request with an HTTP
+/// endpoint" (`CreateIntegration$IntegrationType`).
+pub const HTTP_INTEGRATION_TYPE: &str = "HTTP";
+
+/// The `IntegrationType`s that invoke their endpoint over HTTP, so the integration CALLS that
+/// endpoint with a method of its own.
+///
+/// Both of them name "an HTTP endpoint" (`CreateIntegration$IntegrationType`, for `HTTP` and
+/// for `HTTP_PROXY`), which is reached by a method and a URL together: the URL is the endpoint
+/// and the method is the operation of it the integration performs. The other values name no
+/// endpoint to call with a method — a Lambda proxy integration is invoked through Lambda's own
+/// Invoke action, whose method the service supplies ([`default_integration_method`]), an
+/// integration naming an `IntegrationSubtype` or an `AWS` one invokes the service action its
+/// subtype or URI addresses, and `MOCK` invokes nothing at all.
+pub const HTTP_ENDPOINT_INTEGRATION_TYPES: &[&str] =
+    &[HTTP_INTEGRATION_TYPE, HTTP_PROXY_INTEGRATION_TYPE];
+
+/// How API Gateway words the refusal of an integration that calls an HTTP endpoint without
+/// stating the method it calls it with.
+///
+/// The FIXED text is "HttpMethod parameter method must be specified for integrationType "; the
+/// one variable part is the integration type, which THIS sentence spells without the separator
+/// the modelled enum writes it with — the service names the value rather than the member's
+/// spelling of it.
+pub fn missing_integration_method_message(integration_type: &str) -> String {
+    format!(
+        "HttpMethod parameter method must be specified for integrationType {}",
+        integration_type.replace(INTEGRATION_TYPE_SEPARATOR, "")
+    )
+}
+
+/// What separates the words of an `IntegrationType` value as the modelled enum writes it
+/// (`AWS_PROXY`, `HTTP_PROXY`), and which the refusal above drops.
+const INTEGRATION_TYPE_SEPARATOR: char = '_';
+
 /// The `ConnectionType` of a private integration, from `CONNECTION_TYPE_VALUES`: the
 /// one that connects through a VPC link and so needs the link's id.
 pub const VPC_LINK_CONNECTION_TYPE: &str = "VPC_LINK";
+
+/// How API Gateway words the refusal of a `ConnectionId` declared on a connection that is not
+/// a private one.
+///
+/// The FIXED text is " ConnectionType does not support connection ids."; the one variable part
+/// is the connection type the integration declares, named at the front and spelled as the
+/// request spelled it — so a caller is told which of the two members the service read as
+/// conflicting with the other.
+pub fn unsupported_connection_id_message(connection_type: &str) -> String {
+    format!("{connection_type} ConnectionType does not support connection ids.")
+}
 
 /// Every `IntegrationType` an api whose protocol is not WebSocket may be associated
 /// with: the values of the modelled enum that [`WEBSOCKET_ONLY_INTEGRATION_TYPES`] does
@@ -143,6 +190,28 @@ pub fn validate_integration_type_for_protocol(
     ))
 }
 
+/// The integration configuration a write would store, as the rules below read it: the members
+/// whose VALUES have to hold together, named rather than ordered so a caller cannot pass two of
+/// them the wrong way round.
+///
+/// A writer fills it from what the integration would END UP as — the create from its request
+/// and the defaults it resolves, the patch from the merged record — so every rule is weighed
+/// against the record the api would carry.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct IntegrationConfiguration<'a> {
+    /// One of `INTEGRATION_TYPE_VALUES`.
+    pub integration_type: &'a str,
+    pub integration_subtype: Option<&'a str>,
+    pub integration_uri: Option<&'a str>,
+    pub integration_method: Option<&'a str>,
+    pub payload_format_version: Option<&'a str>,
+    /// One of `CONNECTION_TYPE_VALUES`; [`DEFAULT_CONNECTION_TYPE`] where the request named
+    /// none.
+    pub connection_type: &'a str,
+    pub connection_id: Option<&'a str>,
+    pub template_selection_expression: Option<&'a str>,
+}
+
 /// `Ok(())`, or why this integration's configuration cannot hold together — the message
 /// for the operation's `BadRequestException`.
 ///
@@ -156,22 +225,28 @@ pub fn validate_integration_type_for_protocol(
 ///   half of that clause is the protocol gate's, this is the type half);
 /// * an `IntegrationUri` is needed only when the URI is what names what the integration
 ///   invokes: `MOCK` invokes nothing and a subtype names the action itself;
+/// * an integration that CALLS an HTTP endpoint names the method it calls it with
+///   ([`HTTP_ENDPOINT_INTEGRATION_TYPES`], [`missing_integration_method_message`]);
 /// * the payload format version is the one the type supports (see
 ///   [`validate_payload_format_version`]);
 /// * "The ID of the VPC link for a private integration" is what a `VPC_LINK` connection
-///   connects through, and it means nothing without one; what such a connection DELIVERS to
-///   is an endpoint of the account (see [`private_integration_uri`]);
+///   connects through, and it means nothing without one — and a connection of any OTHER type
+///   has no link to name, so an id declared beside it is refused
+///   ([`unsupported_connection_id_message`]); what such a connection DELIVERS to is an
+///   endpoint of the account (see [`private_integration_uri`]);
 /// * a template selection expression names only variables the service evaluates (see
 ///   [`validate_selection_expression`]).
-pub fn validate_integration(
-    integration_type: &str,
-    integration_subtype: Option<&str>,
-    integration_uri: Option<&str>,
-    payload_format_version: Option<&str>,
-    connection_type: &str,
-    connection_id: Option<&str>,
-    template_selection_expression: Option<&str>,
-) -> Result<(), String> {
+pub fn validate_integration(configured: &IntegrationConfiguration<'_>) -> Result<(), String> {
+    let IntegrationConfiguration {
+        integration_type,
+        integration_subtype,
+        integration_uri,
+        integration_method,
+        payload_format_version,
+        connection_type,
+        connection_id,
+        template_selection_expression,
+    } = *configured;
     if integration_subtype.is_some() && integration_type != AWS_PROXY_INTEGRATION_TYPE {
         return Err(format!(
             "IntegrationSubtype is supported only for integrations of type \
@@ -190,15 +265,32 @@ pub fn validate_integration(
     if let Some(uri) = integration_uri.filter(|uri| !uri.is_empty()) {
         validate_integration_uri(integration_type, uri)?;
     }
+    // An endpoint reached over HTTP is reached by a method and a URL together, so an
+    // integration that calls one states both ([`HTTP_ENDPOINT_INTEGRATION_TYPES`]).
+    if HTTP_ENDPOINT_INTEGRATION_TYPES.contains(&integration_type)
+        && integration_method.is_none_or(|method| method.trim().is_empty())
+    {
+        return Err(missing_integration_method_message(integration_type));
+    }
     validate_payload_format_version(
         integration_type,
         integration_subtype,
         payload_format_version,
     )?;
-    if connection_type == VPC_LINK_CONNECTION_TYPE && connection_id.is_none_or(str::is_empty) {
-        return Err(format!(
-            "ConnectionId must be set to vpcLinkId for ConnectionType {VPC_LINK_CONNECTION_TYPE}"
-        ));
+    if connection_type == VPC_LINK_CONNECTION_TYPE {
+        if connection_id.is_none_or(str::is_empty) {
+            return Err(format!(
+                "ConnectionId must be set to vpcLinkId for ConnectionType {VPC_LINK_CONNECTION_TYPE}"
+            ));
+        }
+    } else if connection_id.is_some_and(|id| !id.is_empty()) {
+        // ...and the converse: "the ID of the VPC link for a PRIVATE integration"
+        // (`Integration$ConnectionId`) is what a `VPC_LINK` connection connects through, so a
+        // connection of any other type has no link to name and an id declared beside it
+        // configures nothing. The pair is refused where it is written rather than stored as a
+        // connection half of whose configuration the service would never read
+        // ([`unsupported_connection_id_message`]).
+        return Err(unsupported_connection_id_message(connection_type));
     }
     // ...and what such a connection DELIVERS to is an endpoint of the account rather than an
     // address: an ELB listener or an AWS Cloud Map service ([`private_integration_uri`]).

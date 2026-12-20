@@ -56,6 +56,10 @@ const CARRIED_MEMBERS: &[(&str, &str)] = &[
     ("uri", "\"https://upstream.example.com\""),
 ];
 
+/// The extension member naming the method the integration CALLS its endpoint with, which an
+/// integration of an HTTP endpoint states.
+const CALLED_METHOD_KEY: &str = "httpMethod";
+
 /// One member of an integration extension: its key, and the raw JSON the document writes
 /// as its value.
 type Member<'a> = (&'a str, &'a str);
@@ -80,11 +84,18 @@ fn definition_of(name: &str, operations: &[Operation<'_>]) -> String {
     let paths = operations
         .iter()
         .map(|(method, path, members)| {
-            let written = members
+            let mut carried = members
                 .iter()
                 .map(|(key, value)| format!("\"{key}\": {value}"))
-                .collect::<Vec<String>>()
-                .join(", ");
+                .collect::<Vec<String>>();
+            // An integration that calls an HTTP endpoint names the method it calls it with,
+            // so a case writing none of its own carries the catch-all: every case here is
+            // about the extension's OTHER keys, and the method is written last so the order
+            // the case gave its own keys in is untouched.
+            if !members.iter().any(|(key, _)| *key == CALLED_METHOD_KEY) {
+                carried.push(format!("\"{CALLED_METHOD_KEY}\": \"ANY\""));
+            }
+            let written = carried.join(", ");
             let operation = format!("{{\"{INTEGRATION_EXTENSION}\": {{{written}}}}}");
             format!("\"{path}\": {{\"{method}\": {operation}}}")
         })

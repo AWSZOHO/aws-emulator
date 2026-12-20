@@ -70,6 +70,8 @@ fn subtype_integration(subtype: &str, version: &str) -> Value {
         "integrationType": "AWS_PROXY",
         "integrationSubtype": subtype,
         "payloadFormatVersion": version,
+        // The role the action is invoked as, which a subtype integration is written only with.
+        "credentialsArn": "arn:aws:iam::000000000000:role/apigw",
         "requestParameters": required_parameters(subtype)
     })
 }

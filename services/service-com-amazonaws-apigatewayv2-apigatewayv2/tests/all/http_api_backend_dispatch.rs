@@ -1676,6 +1676,7 @@ async fn given_proxy_api(
         json!({
             "integrationType": "HTTP_PROXY",
             "integrationUri": upstream,
+            "integrationMethod": "ANY",
             "payloadFormatVersion": "1.0"
         }),
         route_key,

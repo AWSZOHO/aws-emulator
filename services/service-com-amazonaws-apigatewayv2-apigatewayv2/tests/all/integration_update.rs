@@ -166,10 +166,6 @@ fn patch_rows() -> Vec<PatchRow> {
             patch: json!({ "requestParameters": {} }),
         },
         PatchRow {
-            case: "a structure member",
-            patch: json!({ "tlsConfig": { "serverNameToVerify": "upstream.example.com" } }),
-        },
-        PatchRow {
             case: "the credentials the integration assumes",
             patch: json!({ "credentialsArn": "arn:aws:iam::000000000000:role/apigw" }),
         },

@@ -86,6 +86,7 @@ fn proxy_request(index: usize) -> Value {
     json!({
         "integrationType": "HTTP_PROXY",
         "integrationUri": format!("https://example.com/upstream/{index}"),
+        "integrationMethod": "ANY",
         "payloadFormatVersion": "1.0"
     })
 }

@@ -185,6 +185,7 @@ fn rows() -> Vec<Row> {
                 json!({
                     "integrationType": "HTTP_PROXY",
                     "integrationUri": "https://upstream.example.com/",
+                    "integrationMethod": "ANY",
                     "payloadFormatVersion": "1.0"
                 }),
             )],
@@ -1113,6 +1114,7 @@ async fn wire_route(
         Some(json!({
             "integrationType": "HTTP_PROXY",
             "integrationUri": upstream,
+            "integrationMethod": "ANY",
             "payloadFormatVersion": "1.0"
         })),
     )

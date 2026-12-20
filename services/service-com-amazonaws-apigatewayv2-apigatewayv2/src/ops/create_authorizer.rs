@@ -288,6 +288,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // including that a JWT authorizer's issuer is an https URL a discovery endpoint
             // can be appended to (`crate::state::jwt_issuer`), which is what bounds the value
             // the fetch below is made for.
+            // The growth INSIDE one authorizer, weighed BEFORE the configuration gate so a
+            // list past the bound is answered the modelled QUOTA error rather than the
+            // refusal that gate words for a writer which does not weigh it itself:
+            // `IdentitySourceList` carries no modelled length constraint, and every request
+            // the api's authorization step serves reads the whole list, so the list one call
+            // stores is bounded here.
+            if input.identity_source.len() > crate::state::MAX_IDENTITY_SOURCES_PER_AUTHORIZER
+            {
+                return Err(CreateAuthorizerErrorModeled::TooManyRequestsException(
+                    TooManyRequestsException {
+                        limit_type: Some("IdentitySource".to_string()),
+                        message: Some(crate::state::identity_source_limit_message()),
+                    },
+                )
+                .into());
+            }
             if let Err(message) = crate::state::validate_authorizer_config(
                 &api.protocol_type,
                 &input.authorizer_type,
@@ -312,20 +328,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                              reached.",
                             crate::state::MAX_AUTHORIZERS_PER_API
                         )),
-                    },
-                )
-                .into());
-            }
-
-            // And the growth INSIDE one authorizer: `IdentitySourceList` carries no
-            // modelled length constraint, and every request the api's authorization step
-            // serves reads the whole list, so the list one call stores is bounded here.
-            if input.identity_source.len() > crate::state::MAX_IDENTITY_SOURCES_PER_AUTHORIZER
-            {
-                return Err(CreateAuthorizerErrorModeled::TooManyRequestsException(
-                    TooManyRequestsException {
-                        limit_type: Some("IdentitySource".to_string()),
-                        message: Some(crate::state::identity_source_limit_message()),
                     },
                 )
                 .into());

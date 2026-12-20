@@ -142,6 +142,7 @@ fn rows() -> Vec<Row> {
             integration: json!({
                 "type": "http_proxy",
                 "uri": "https://private.example.com",
+                "httpMethod": "ANY",
                 "connectionType": "VPC_LINK"
             }),
             reason: "ConnectionId must be set to vpcLinkId for ConnectionType VPC_LINK"
@@ -155,6 +156,7 @@ fn rows() -> Vec<Row> {
             integration: json!({
                 "type": "http_proxy",
                 "uri": "https://slow.example.com",
+                "httpMethod": "ANY",
                 "timeoutInMillis": 30_001_i64
             }),
             reason: "'x-amazon-apigateway-integration.timeoutInMillis' must be between 50 \
@@ -337,6 +339,7 @@ async fn an_extension_key_an_http_integration_has_no_member_for_is_reported_as_i
         let mut extension = serde_json::Map::new();
         extension.insert("type".to_string(), json!("http_proxy"));
         extension.insert("uri".to_string(), json!("https://upstream.example.com"));
+        extension.insert("httpMethod".to_string(), json!("ANY"));
         extension.insert(key.to_string(), value);
         let body = definition(case, method, path, Value::Object(extension));
 
@@ -412,7 +415,7 @@ async fn reimport_api_is_as_lenient_as_import_api() {
         "reimported",
         "get",
         "/items",
-        json!({ "type": "http_proxy", "uri": "https://items.example.com/items" }),
+        json!({ "type": "http_proxy", "uri": "https://items.example.com/items", "httpMethod": "ANY" }),
     );
     let (status, imported) = import(&router, "", &clean).await;
     assert_eq!(
@@ -477,7 +480,7 @@ async fn a_basepath_option_outside_the_documented_three_is_named_in_the_refusal(
         "basepath-api",
         "get",
         "/items",
-        json!({ "type": "http_proxy", "uri": "https://items.example.com/items" }),
+        json!({ "type": "http_proxy", "uri": "https://items.example.com/items", "httpMethod": "ANY" }),
     );
     for option in ["bogus", "Prepend", "IGNORE", "stage"] {
         let (status, refused) = import(&router, &format!("?basepath={option}"), &body).await;

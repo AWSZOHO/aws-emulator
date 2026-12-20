@@ -37,10 +37,10 @@
 //! (`Integration$PassthroughBehavior`) — so an HTTP api's subtype integration is configured
 //! the one way, by defining those parameters.
 //!
-//! A subtype OUTSIDE this catalog is left alone here: the required set of an action this
-//! emulator holds no model for is not a fact this service can state, so such a value is
-//! stored as the opaque string the member is (`StringWithLengthBetween1And128`, which is all
-//! the model constrains it to).
+//! A subtype OUTSIDE this catalog names no action API Gateway performs: the catalog IS the
+//! set of service actions an HTTP api's integration may invoke, so a value naming another is
+//! refused where it is written rather than stored as an integration whose action nothing
+//! serves ([`validate_subtype_is_supported`]).
 
 use std::collections::BTreeMap;
 
@@ -223,6 +223,74 @@ pub fn validate_subtype_request_parameters(
         subtype,
         known.required_parameters,
     ))
+}
+
+/// `Ok(())`, or why this `IntegrationSubtype` names no action the integration could invoke —
+/// the message for the writing operation's `BadRequestException`.
+///
+/// "Specifies the AWS service action to invoke" (`CreateIntegration$IntegrationSubtype`): the
+/// member names ONE action out of the set API Gateway performs ([`FIRST_CLASS_SUBTYPES`]), so a
+/// value naming another operation names nothing any invoke of this integration could reach. It
+/// is refused as the OPERATION it named, in the sentence every refusal about a subtype's
+/// operation is worded with ([`unsupported_subtype_operation_message`]), rather than stored as
+/// a configuration no request could be served through.
+///
+/// Shared by every writer of an integration, so the create, the patch and an import cannot
+/// disagree about which actions an integration may name.
+pub fn validate_subtype_is_supported(integration_subtype: Option<&str>) -> Result<(), String> {
+    let Some(subtype) = integration_subtype
+        .map(str::trim)
+        .filter(|subtype| !subtype.is_empty())
+    else {
+        return Ok(());
+    };
+    match first_class_subtype(subtype) {
+        Some(_) => Ok(()),
+        None => Err(unsupported_subtype_operation_message(subtype)),
+    }
+}
+
+/// How API Gateway words the refusal of a subtype integration that names no ROLE to invoke
+/// the action as.
+///
+/// The FIXED text is "Role ARN must be specified for AWS integration configuration with
+/// Subtype: "; the one variable part is the subtype the request named, spelled as the request
+/// spelled it.
+pub fn missing_subtype_credentials_message(subtype: &str) -> String {
+    format!(
+        "Role ARN must be specified for AWS integration configuration with Subtype: {subtype}"
+    )
+}
+
+/// `Ok(())`, or why this integration names an AWS service action it could not be allowed to
+/// invoke — the message for the writing operation's `BadRequestException`.
+///
+/// An `IntegrationSubtype` "specifies the AWS service action to invoke"
+/// (`CreateIntegration$IntegrationSubtype`), and API Gateway invokes a service action AS
+/// somebody: `CredentialsArn` "specifies the credentials required for the integration … to
+/// specify an IAM Role for API Gateway to assume, use the role's Amazon Resource Name"
+/// (`CreateIntegration$CredentialsArn`). A subtype integration that names no role therefore
+/// configures a call the gateway holds no identity to make, so it is refused where it is
+/// written rather than stored ([`missing_subtype_credentials_message`]).
+///
+/// The rule is about the SUBTYPE and not about the catalog this module holds models for: a
+/// subtype outside it still names a service action, which is still invoked as a role. An
+/// integration naming no subtype invokes a function or an endpoint of its own and is not held
+/// to it (resource-based permissions are "null" credentials, per the member's own doc).
+pub fn validate_subtype_credentials(
+    integration_subtype: Option<&str>,
+    credentials_arn: Option<&str>,
+) -> Result<(), String> {
+    let Some(subtype) = integration_subtype
+        .map(str::trim)
+        .filter(|subtype| !subtype.is_empty())
+    else {
+        return Ok(());
+    };
+    if credentials_arn.is_some_and(|arn| !arn.trim().is_empty()) {
+        return Ok(());
+    }
+    Err(missing_subtype_credentials_message(subtype))
 }
 
 #[cfg(test)]

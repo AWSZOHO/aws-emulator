@@ -419,6 +419,18 @@ fn refusal_of(
     protocol_type: &str,
     updated: &crate::state::Authorizer,
 ) -> Result<(), UpdateAuthorizerError> {
+    // The growth bound first, so the patch that exceeds it is answered the modelled QUOTA
+    // error rather than the configuration refusal the shared gate words for a writer that
+    // does not weigh it itself (`crate::state::validate_authorizer_config`).
+    if updated.identity_source.len() > crate::state::MAX_IDENTITY_SOURCES_PER_AUTHORIZER {
+        return Err(UpdateAuthorizerErrorModeled::TooManyRequestsException(
+            TooManyRequestsException {
+                limit_type: Some("IdentitySource".to_string()),
+                message: Some(crate::state::identity_source_limit_message()),
+            },
+        )
+        .into());
+    }
     if let Err(message) = crate::state::validate_authorizer_config(
         protocol_type,
         &updated.authorizer_type,
@@ -429,15 +441,6 @@ fn refusal_of(
         &updated.identity_source,
     ) {
         return Err(bad_request(&message));
-    }
-    if updated.identity_source.len() > crate::state::MAX_IDENTITY_SOURCES_PER_AUTHORIZER {
-        return Err(UpdateAuthorizerErrorModeled::TooManyRequestsException(
-            TooManyRequestsException {
-                limit_type: Some("IdentitySource".to_string()),
-                message: Some(crate::state::identity_source_limit_message()),
-            },
-        )
-        .into());
     }
     Ok(())
 }

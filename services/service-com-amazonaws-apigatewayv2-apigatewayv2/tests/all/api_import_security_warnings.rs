@@ -60,6 +60,7 @@ fn integration() -> Value {
     json!({
         "type": "http_proxy",
         "uri": "https://upstream.example.com",
+        "httpMethod": "ANY",
         "payloadFormatVersion": "1.0",
     })
 }

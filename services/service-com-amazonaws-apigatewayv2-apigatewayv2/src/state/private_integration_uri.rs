@@ -90,6 +90,23 @@ fn names_a_private_endpoint(uri: &str) -> bool {
         || (parsed.vendor == CLOUD_MAP_VENDOR && resource == CLOUD_MAP_SERVICE_RESOURCE)
 }
 
+/// Whether an integration over this connection KEEPS a `TlsConfig`.
+///
+/// "The TLS configuration for a PRIVATE integration. If you specify a TLS configuration,
+/// private integration traffic uses the HTTPS protocol"
+/// (`smithy_query(query="doc",shape="CreateIntegrationRequest",member="TlsConfig")`): what the
+/// configuration states is the server name the gateway verifies at the endpoint BEHIND a VPC
+/// link, so it is part of the configuration of a private connection and of no other. A
+/// connection over the public internet carries its own fully qualified URL, whose scheme states
+/// the transport, so a TLS configuration sent beside one configures nothing and the service
+/// keeps none: no later read of the integration reports a member it does not hold.
+///
+/// Read by every writer of an integration — the create, the patch and an import — so what one
+/// of them keeps another cannot drop.
+pub fn keeps_tls_config(connection_type: &str) -> bool {
+    connection_type == super::VPC_LINK_CONNECTION_TYPE
+}
+
 /// The VPC links the account HOLDS, by id: every link whose deletion has not been accepted.
 ///
 /// A link the account asked to delete is going away — it reports the status of a deletion from

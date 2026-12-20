@@ -1166,16 +1166,17 @@ impl ImportedIntegration {
             )
             .map(str::to_string)
         });
+        // "The default value is INTERNET" (`Integration$ConnectionType`).
+        let connection_type = self
+            .connection_type
+            .unwrap_or_else(|| crate::state::DEFAULT_CONNECTION_TYPE.to_string());
         crate::state::Integration {
             integration_id,
             integration_type: self.integration_type,
             integration_uri: self.integration_uri,
             integration_method,
             integration_subtype: self.integration_subtype,
-            // "The default value is INTERNET" (`Integration$ConnectionType`).
-            connection_type: self
-                .connection_type
-                .unwrap_or_else(|| crate::state::DEFAULT_CONNECTION_TYPE.to_string()),
+            connection_type: connection_type.clone(),
             connection_id: self.connection_id,
             // "Supported only for WebSocket APIs" — an imported api is an HTTP one, so
             // nothing here configures them.
@@ -1202,9 +1203,16 @@ impl ImportedIntegration {
             timeout_in_millis: self
                 .timeout_in_millis
                 .unwrap_or(crate::state::DEFAULT_HTTP_TIMEOUT_MILLIS),
-            tls_config: self.server_name_to_verify.map(|name| TlsConfig {
-                server_name_to_verify: Some(name),
-            }),
+            tls_config: self
+                .server_name_to_verify
+                .filter(|_| {
+                    // Only a PRIVATE integration keeps a TLS configuration, whatever wrote it
+                    // (`crate::state::private_integration_uri::keeps_tls_config`).
+                    crate::state::private_integration_uri::keeps_tls_config(&connection_type)
+                })
+                .map(|name| TlsConfig {
+                    server_name_to_verify: Some(name),
+                }),
             // The caller's own definition asked for this integration, so API Gateway does
             // not manage it (`Integration$ApiGatewayManaged`).
             api_gateway_managed: false,
@@ -2017,6 +2025,14 @@ fn read_integration(extension: &Node) -> Result<ImportedIntegration, String> {
     let payload_format_version = extension
         .string_member("payloadFormatVersion")
         .unwrap_or_else(|| DEFAULT_PAYLOAD_FORMAT_VERSION.to_string());
+    // The method the integration calls its endpoint with, as the record would carry it: the
+    // extension's own `httpMethod`, and otherwise the method the service supplies for an
+    // integration that invokes a function (`crate::state::default_integration_method`), exactly
+    // as `CreateIntegration` resolves it.
+    let integration_method = extension.string_member("httpMethod").or_else(|| {
+        crate::state::default_integration_method(&integration_type, integration_subtype.as_deref())
+            .map(str::to_string)
+    });
 
     // The rules an integration RECORD has to satisfy, whatever wrote it: which members
     // name what it invokes, the payload format its type supports, and the link a private
@@ -2025,17 +2041,18 @@ fn read_integration(extension: &Node) -> Result<ImportedIntegration, String> {
     // `UpdateIntegration` go through, so an imported integration cannot be a record a
     // caller could not have created. A template selection expression is not read here:
     // an imported api speaks HTTP and that member is supported only for WebSocket APIs.
-    crate::state::validate_integration(
-        &integration_type,
-        integration_subtype.as_deref(),
-        integration_uri.as_deref(),
-        Some(payload_format_version.as_str()),
-        connection_type
+    crate::state::validate_integration(&crate::state::IntegrationConfiguration {
+        integration_type: &integration_type,
+        integration_subtype: integration_subtype.as_deref(),
+        integration_uri: integration_uri.as_deref(),
+        integration_method: integration_method.as_deref(),
+        payload_format_version: Some(payload_format_version.as_str()),
+        connection_type: connection_type
             .as_deref()
             .unwrap_or(crate::state::DEFAULT_CONNECTION_TYPE),
-        connection_id.as_deref(),
-        ::std::option::Option::None,
-    )?;
+        connection_id: connection_id.as_deref(),
+        template_selection_expression: ::std::option::Option::None,
+    })?;
 
     let timeout_in_millis = extension
         .integer_member("timeoutInMillis")
@@ -2073,6 +2090,10 @@ fn read_integration(extension: &Node) -> Result<ImportedIntegration, String> {
         &request_parameters,
         &response_parameters,
     )?;
+    // And which ACTION a subtype names: a definition naming an operation this service does not
+    // perform is refused here exactly as `CreateIntegration` refuses it, through the gate they
+    // share (`crate::state::integration_subtype`).
+    crate::state::validate_subtype_is_supported(integration_subtype.as_deref())?;
     // And the same rule for a FIRST-CLASS SUBTYPE's own parameters: a definition naming a
     // subtype whose action it supplies no required argument of is refused here exactly as
     // `CreateIntegration` refuses it, through the gate they share
@@ -2082,11 +2103,18 @@ fn read_integration(extension: &Node) -> Result<ImportedIntegration, String> {
         integration_subtype.as_deref(),
         &request_parameters,
     )?;
+    // And the same rule for a subtype integration's ROLE: a definition naming a service action
+    // but no role to invoke it as is refused here exactly as `CreateIntegration` refuses it,
+    // through the gate they share (`crate::state::integration_subtype`).
+    crate::state::validate_subtype_credentials(
+        integration_subtype.as_deref(),
+        extension.string_member("credentials").as_deref(),
+    )?;
 
     Ok(ImportedIntegration {
         integration_type,
         integration_uri,
-        integration_method: extension.string_member("httpMethod"),
+        integration_method,
         integration_subtype,
         connection_type,
         connection_id,

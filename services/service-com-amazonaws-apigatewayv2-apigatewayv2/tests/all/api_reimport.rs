@@ -240,6 +240,7 @@ fn rows() -> Vec<Row> {
                     "/health": { "get": {
                         "x-amazon-apigateway-integration": {
                             "type": "http_proxy",
+                            "httpMethod": "GET",
                             "uri": "https://health.example.com/health"
                         }
                     } }

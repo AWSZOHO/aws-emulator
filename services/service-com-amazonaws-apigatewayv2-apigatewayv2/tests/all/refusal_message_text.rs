@@ -329,6 +329,9 @@ async fn an_unsupported_payload_format_version_is_refused_naming_the_operation_o
             integration_type: "AWS_PROXY",
             extra: json!({
                 "integrationSubtype": "SQS-SendMessage",
+                // The role that action is invoked as, which a subtype integration is written
+                // only with.
+                "credentialsArn": "arn:aws:iam::000000000000:role/apigw",
                 // The arguments that action requires, which a first-class subtype
                 // integration is written only with.
                 "requestParameters": {
@@ -359,7 +362,8 @@ async fn an_unsupported_payload_format_version_is_refused_naming_the_operation_o
             case: "a version no integration type supports",
             protocol_type: "HTTP",
             integration_type: "HTTP_PROXY",
-            extra: json!({ "integrationUri": "https://example.com/backend" }),
+            extra: json!({ "integrationUri": "https://example.com/backend",
+                           "integrationMethod": "GET" }),
             version: "3.0",
         },
         PayloadRow {
@@ -544,6 +548,8 @@ async fn an_integration_type_an_http_api_cannot_carry_is_refused_naming_the_perm
                 json!("arn:aws:lambda:eu-west-1:000000000000:function:handler");
         } else {
             request["integrationUri"] = json!("https://example.com/backend");
+            // An integration that CALLS an HTTP endpoint names the method it calls it with.
+            request["integrationMethod"] = json!("ANY");
         }
         let (status, body) = call(
             &emulator,
