@@ -169,7 +169,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // "Defaults to `ALL`, or to `SELF` when `managedApiId` is supplied."
+        // "Defaults to `ALL`, or to `SELF` when `managedApiId` is supplied." A value
+        // outside `ResourceOwner`'s set is a modelled enum constraint, which the
+        // validating walk ahead of this handler already refuses in AWS's own envelope,
+        // so there is one spelling of that rule rather than two.
         let resource_owner = input.resource_owner.clone().unwrap_or_else(|| {
             if input.managed_api_id.is_some() {
                 crate::state::RESOURCE_OWNER_SELF.to_string()
@@ -177,16 +180,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::RESOURCE_OWNER_ALL.to_string()
             }
         });
-        if !RESOURCE_OWNER_VALUES.contains(&resource_owner.as_str()) {
-            return Err(ListProductsErrorModeled::BadRequestException(BadRequestException {
-                message: format!(
-                    "The value of resourceOwner is not valid: {resource_owner}. Valid values \
-                     are {}.",
-                    RESOURCE_OWNER_VALUES.join(", ")
-                ),
-            })
-            .into());
-        }
         // This emulator presents exactly one account and holds only that account's
         // products, so no stored product is one another account shared:
         // `OTHER_ACCOUNTS` selects none of them.

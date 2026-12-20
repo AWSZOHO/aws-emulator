@@ -221,19 +221,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The selection mode can't be changed after the product is created."
         if let Some(configuration) = input.api_selection_configuration.as_ref() {
-            let stored_mode = product
-                .api_selection_configuration
-                .api_selection_mode
-                .clone();
-            if configuration.api_selection_mode != stored_mode {
+            if configuration.api_selection_mode
+                != product.api_selection_configuration.api_selection_mode
+            {
                 return Err(UpdateProductErrorModeled::BadRequestException(
                     BadRequestException {
-                        message: format!(
-                            "The value of apiSelectionConfiguration.apiSelectionMode is not \
-                             valid: the selection mode can't be changed after the product is \
-                             created. Product {} was created with {stored_mode}.",
-                            input.product_id
-                        ),
+                        message: crate::state::API_SELECTION_MODE_IMMUTABLE_MESSAGE.to_string(),
                     },
                 )
                 .into());

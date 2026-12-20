@@ -45,6 +45,18 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// The error code this service answers a request that broke one of the model's own
+/// constraints with.
+///
+/// `BadRequestException` is the ONE client-input error this service declares — "the
+/// request is not valid; the message identifies the field or value that failed
+/// validation" (`smithy_query(query="shape", shape="BadRequestException")`), modelled on
+/// every operation that takes input and `@httpError 400`. The model declares no
+/// `ValidationException` at all, so the framework's default code for a boundary refusal
+/// names a shape no client of this service can catch; restated here because
+/// `override_refusal` replaces the code and the message together.
+const BAD_REQUEST_EXCEPTION: &str = "BadRequestException";
+
 /// The `com-amazonaws-apiportal-apiportalcontrolservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -106,15 +118,26 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // service state it as this service states it.
+        //
+        // Only the CODE is this service's: the model declares no shape by the name the
+        // framework's default picks, so a client catching the error every operation here
+        // models would not catch that refusal at all and it would escape the client's
+        // validation branch. The MESSAGE stays the framework's own rendering of AWS's
+        // envelope (`N validation error(s) detected: ` over one clause per violation),
+        // word for word, so the clauses, the member paths, the requirements and the
+        // quoted values cannot drift from the one place that spells them. Both travel
+        // together, because a client branches on the code.
+        //
+        // An authentication refusal keeps the framework's wording and its 403: it is not
+        // an input-constraint failure, and this service models no error for it either.
+        match refusal {
+            Refusal::Invalid(violations) => Some(Refused {
+                code: BAD_REQUEST_EXCEPTION.to_string(),
+                message: ::aws_smithy_schema_server::constraints::envelope(violations)?,
+            }),
+            _ => None,
+        }
     }
 
     fn override_routing_error(

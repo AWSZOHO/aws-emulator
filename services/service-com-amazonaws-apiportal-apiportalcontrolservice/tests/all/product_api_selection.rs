@@ -94,9 +94,10 @@ struct SelectionCase {
     configuration: Value,
     status: u16,
     /// The wire error code a refusal must carry, or `None` for a create that succeeds.
-    /// A configuration the MODEL's own bounds reject is refused at the boundary, which
-    /// words it as `ValidationException`; one only the service's documented rule
-    /// rejects is the operation's own `BadRequestException`.
+    /// Every refusal of this service carries `BadRequestException`, the one client-input
+    /// error its model declares — whether the value broke one of the MODEL's own bounds,
+    /// which the validating walk ahead of the handler refuses, or the service's own
+    /// documented rule, which the handler refuses.
     error_code: Option<&'static str>,
     /// A member name the refusal must name, so the caller can fix the request.
     names_member: Option<&'static str>,
@@ -149,15 +150,15 @@ fn selection_cases() -> Vec<SelectionCase> {
             case: "RULE_BASED with an empty ruleFilters list, below the list's minimum",
             configuration: json!({"apiSelectionMode": "RULE_BASED", "ruleFilters": []}),
             status: 400,
-            error_code: None,
-            names_member: None,
+            error_code: Some("BadRequestException"),
+            names_member: Some("ruleFilters"),
         },
         SelectionCase {
             case: "a selection mode the model does not declare",
             configuration: json!({"apiSelectionMode": "EVERYTHING"}),
             status: 400,
-            error_code: None,
-            names_member: None,
+            error_code: Some("BadRequestException"),
+            names_member: Some("apiSelectionMode"),
         },
     ]
 }

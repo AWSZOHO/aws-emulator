@@ -15,10 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::pages::ProductPage;
 use super::sharing_policy::SharingPolicy;
-use crate::ops::types::{
-    ApiSelectionConfiguration, DisplayOrder, ProductSummary, RuleFilter,
-    API_SELECTION_MODE_VALUES,
-};
+use crate::ops::types::{ApiSelectionConfiguration, DisplayOrder, ProductSummary, RuleFilter};
 
 /// `ACTIVE` — the product's member APIs match its `apiSelectionConfiguration`.
 ///
@@ -96,6 +93,34 @@ pub fn is_emulator_account(account_id: &str) -> bool {
 /// rather than of the sentence.
 pub const PRODUCT_NOT_FOUND_MESSAGE: &str = "Product not found";
 
+/// The `BadRequestException` message for `ruleFilters` supplied in the mode that takes
+/// none.
+///
+/// `ruleFilters` is "Required for RULE_BASED, rejected for CUSTOM"
+/// (`smithy_query(query="doc", shape="ApiSelectionConfiguration", member="ruleFilters")`),
+/// and this control plane states that half of the rule as ONE fixed sentence naming the
+/// member and the mode the member belongs to. The whole message is fixed text: no member
+/// path wrapped around it, nothing of the request echoed into it, and no closing period —
+/// a client matching the sentence has to see exactly it.
+pub const RULE_FILTERS_ONLY_RULE_BASED_MESSAGE: &str =
+    "ruleFilters is only allowed when apiSelectionMode is RULE_BASED";
+
+/// The same sentence for the other half of that one rule: the mode that REQUIRES
+/// `ruleFilters` was named and none were supplied. Fixed text for the same reason.
+pub const RULE_FILTERS_REQUIRED_MESSAGE: &str =
+    "ruleFilters is required when apiSelectionMode is RULE_BASED";
+
+/// The `BadRequestException` message for an update that names a different
+/// `apiSelectionMode`.
+///
+/// "The selection mode can't be changed after the product is created"
+/// (`smithy_query(query="doc", shape="ApiSelectionConfiguration")`), and the refusal
+/// states that rule and nothing else: the product the request named and the mode it was
+/// created with are both already known to the caller, so neither is part of the sentence
+/// — which is what keeps one message for every product rather than one per request.
+pub const API_SELECTION_MODE_IMMUTABLE_MESSAGE: &str =
+    "apiSelectionMode cannot be changed after the product is created";
+
 /// The `productId` for the `sequence`-th product this store minted.
 ///
 /// `ProductId` is `@length(min: 10, max: 30)` with pattern `^[a-z0-9]+$`
@@ -150,40 +175,32 @@ fn rule_filters_match(left: Option<&Vec<RuleFilter>>, right: Option<&Vec<RuleFil
     key(left) == key(right)
 }
 
-/// Refuse an `apiSelectionConfiguration` the service's own rules reject, naming the
-/// member at fault; `Ok(())` when it is one the service accepts.
+/// Refuse an `apiSelectionConfiguration` this service's own documented rule rejects;
+/// `Ok(())` when it is one the service accepts.
 ///
 /// The rule is the model's own, from
 /// `smithy_query(query="doc", shape="ApiSelectionConfiguration", member="ruleFilters")`:
-/// "Required for RULE_BASED, rejected for CUSTOM."
+/// "Required for RULE_BASED, rejected for CUSTOM." Each half is stated as the one fixed
+/// sentence this control plane publishes for it ([`RULE_FILTERS_REQUIRED_MESSAGE`] and
+/// [`RULE_FILTERS_ONLY_RULE_BASED_MESSAGE`]).
+///
+/// `apiSelectionMode` itself is NOT judged here: it is a modelled enum, so a value
+/// outside its set is a constraint the validating walk ahead of every handler already
+/// refuses, in AWS's own constraint envelope. Restating it would be a second spelling of
+/// one rule, which is how two refusals of the same request come to read differently.
 pub fn validate_api_selection_configuration(
     configuration: &ApiSelectionConfiguration,
 ) -> Result<(), String> {
     let mode = configuration.api_selection_mode.as_str();
-    if !API_SELECTION_MODE_VALUES.contains(&mode) {
-        return Err(format!(
-            "The value of apiSelectionConfiguration.apiSelectionMode is not valid: {mode}. \
-             Valid values are {}.",
-            API_SELECTION_MODE_VALUES.join(", ")
-        ));
-    }
     let has_rule_filters = configuration
         .rule_filters
         .as_ref()
         .is_some_and(|filters| !filters.is_empty());
     if mode == API_SELECTION_MODE_RULE_BASED && !has_rule_filters {
-        return Err(
-            "The value of apiSelectionConfiguration.ruleFilters is not valid: ruleFilters is \
-             required when apiSelectionMode is RULE_BASED."
-                .to_string(),
-        );
+        return Err(RULE_FILTERS_REQUIRED_MESSAGE.to_string());
     }
-    if mode == API_SELECTION_MODE_CUSTOM && has_rule_filters {
-        return Err(
-            "The value of apiSelectionConfiguration.ruleFilters is not valid: ruleFilters is \
-             rejected when apiSelectionMode is CUSTOM."
-                .to_string(),
-        );
+    if mode != API_SELECTION_MODE_RULE_BASED && has_rule_filters {
+        return Err(RULE_FILTERS_ONLY_RULE_BASED_MESSAGE.to_string());
     }
     Ok(())
 }
