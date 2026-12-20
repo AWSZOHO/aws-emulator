@@ -626,11 +626,10 @@ pub fn record_build_reports(
             created: Some(datetime(created_millis)),
             expired: Some(datetime(created_millis + REPORT_RETENTION_MILLIS)),
             // "Information about where the raw data used to generate this report was
-            // exported": the group's own configuration is stated only where it exports the
-            // raw data NOWHERE, since this build put the raw data at no other destination.
-            export_config: group.export_config.filter(|export| {
-                export.export_config_type.as_deref() == Some(NO_EXPORT)
-            }),
+            // exported": a run's raw data goes where the group it belongs to is configured
+            // to export it, so the run states that group's own configuration — the same
+            // `ReportExportConfig` the group itself reports, whichever destination it names.
+            export_config: group.export_config,
             truncated: Some(run.truncated),
             test_summary: run.test_summary.clone(),
             code_coverage_summary: run.code_coverage_summary.clone(),
