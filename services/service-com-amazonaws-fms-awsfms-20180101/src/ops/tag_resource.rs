@@ -179,11 +179,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The ARN's FORM FIRST: a string that is not an ARN at all is a caller
         // programming error, refused before anything is looked up or written.
         // The modelled `ResourceArn` pattern cannot express this, so the service
-        // check does — with the modelled `InvalidInputException` this operation
-        // declares, the same channel the duplicate-key refusal below takes,
-        // never a shape the model declares for no operation and never a 501.
+        // check does — as the shared ARN-syntax refusal, which is a different
+        // channel from the duplicate-key refusal below: that one states a defect
+        // of this operation's own input semantics, which is what its modelled
+        // client-input error is for. Never a 501.
         if let Some(refusal) = crate::state::arn_format_refusal(&input.resource_arn) {
-            return Err(TagResourceErrorModeled::InvalidInputException(refusal).into());
+            return Err(refusal);
         }
 
         // One key cannot carry two values, so a request listing a key twice has

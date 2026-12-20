@@ -14,7 +14,8 @@
 //! global and account-less resources leave them so), and that single reading is
 //! what BOTH the tagging operations' `ResourceArn` form check and the resource-set
 //! membership classifier answer from: the tagging operations refuse a 400
-//! `InvalidInputException` — the client-input error their own models declare —
+//! `ValidationException` — the code this service states an ARN-SYNTAX defect with,
+//! whatever client-input error the refusing operation's own model declares —
 //! naming the one condition that failed for exactly the strings the batch
 //! operations report as `NOT_VALID_ARN`, and for no others.
 //!
@@ -257,10 +258,10 @@ async fn associate_every_row(router: &MultiServiceRouter) -> BTreeMap<String, St
 }
 
 /// Every operation that checks the FORM of a `ResourceArn` refuses exactly the
-/// values that are not ARNs, with the 400 `InvalidInputException` its own model
-/// declares naming the one condition that failed — and answers a value that IS an
-/// ARN from the store instead, which for an ARN naming no Firewall Manager
-/// resource is the modelled `ResourceNotFoundException`.
+/// values that are not ARNs, with the 400 `ValidationException` this service
+/// states an ARN-syntax defect with, naming the one condition that failed — and
+/// answers a value that IS an ARN from the store instead, which for an ARN naming
+/// no Firewall Manager resource is the modelled `ResourceNotFoundException`.
 #[tokio::test]
 async fn tagging_operations_refuse_exactly_the_values_that_are_not_arns() {
     let router = emulator();
@@ -272,9 +273,9 @@ async fn tagging_operations_refuse_exactly_the_values_that_are_not_arns() {
                 Some(defect) => {
                     assert_eq!(
                         (status, error_code(&answered).as_str()),
-                        (400, "InvalidInputException"),
+                        (400, "ValidationException"),
                         "case {label:?}: expected {operation}({:?}) to answer 400 \
-                         InvalidInputException, got {status} with {answered:?}",
+                         ValidationException, got {status} with {answered:?}",
                         case.value
                     );
                     let message = error_message(&answered);
@@ -295,6 +296,87 @@ async fn tagging_operations_refuse_exactly_the_values_that_are_not_arns() {
                 }
             }
         }
+    }
+}
+
+/// The fixed text of the refusal of a value carrying no `arn:` prefix at all.
+/// Everything after it is the offending value, taken from the request.
+const MISSING_PREFIX_TEXT: &str = "Incorrect arn format. error:ARNs must start with 'arn:': ";
+
+/// The condition [`cases`] marks the rows that break the prefix condition with.
+const MISSING_PREFIX_DEFECT: &str = "must start with 'arn:'";
+
+/// The ARN-syntax refusal is worded from the REQUEST: for a value carrying no
+/// `arn:` prefix the message is the fixed text followed by that value and
+/// nothing else, on every door onto a caller-supplied `ResourceArn` and for
+/// every row of the table that breaks that one condition — so a caller reading
+/// the message sees exactly which of its own values it has to correct.
+#[tokio::test]
+async fn the_arn_syntax_refusal_is_worded_from_the_request() {
+    let router = emulator();
+    let rows: Vec<Case> = cases()
+        .into_iter()
+        .filter(|case| case.defect == Some(MISSING_PREFIX_DEFECT))
+        .collect();
+    assert!(
+        rows.len() > 1,
+        "the table must carry more than one value breaking the prefix condition, got {}",
+        rows.len()
+    );
+
+    for case in rows {
+        for (operation, body) in tagging_calls(&case.value) {
+            let label = format!("{} / {operation}", case.name);
+            let (status, answered) = call(&router, operation, &body).await;
+            assert_eq!(
+                (status, error_code(&answered).as_str()),
+                (400, "ValidationException"),
+                "case {label:?}: expected 400 ValidationException, got {status} with {answered:?}"
+            );
+            assert_eq!(
+                error_message(&answered),
+                format!("{MISSING_PREFIX_TEXT}{}", case.value),
+                "case {label:?}: the refusal is the fixed text followed by the request's own \
+                 value, got {answered:?}"
+            );
+        }
+    }
+}
+
+/// The code says WHICH KIND of defect the request carries, not which operation
+/// found it: one operation answers a `ResourceArn` that is not an ARN with
+/// `ValidationException` and a defect of its own modelled input semantics — a
+/// `TagList` naming one key twice, which the service's own tag rule refuses — with
+/// the `InvalidInputException` its model declares, so a client branching on the
+/// code can tell an ARN typo from a Firewall Manager-semantic rejection.
+#[tokio::test]
+async fn an_arn_syntax_defect_and_a_modelled_input_defect_carry_different_codes() {
+    let router = emulator();
+    // Well formed, and names no stored resource: the `TagList` rule is weighed
+    // before the ARN is resolved, so this row reaches it.
+    let well_formed = format!("arn:aws:fms:{REGION}:{ACCOUNT}:policy/abc");
+    let duplicate_keys = json!([{ "Key": "a", "Value": "1" }, { "Key": "a", "Value": "2" }]);
+
+    let rows: Vec<(&str, Value, &str)> = vec![
+        (
+            "an ARN-syntax defect",
+            json!({ "ResourceArn": "this-is-not-an-arn-at-all", "TagList": &duplicate_keys }),
+            "ValidationException",
+        ),
+        (
+            "a defect of the operation's own input semantics",
+            json!({ "ResourceArn": &well_formed, "TagList": &duplicate_keys }),
+            "InvalidInputException",
+        ),
+    ];
+
+    for (case, body, expected) in rows {
+        let (status, answered) = call(&router, "TagResource", &body).await;
+        assert_eq!(
+            (status, error_code(&answered).as_str()),
+            (400, expected),
+            "case {case:?}: expected 400 {expected}, got {status} with {answered:?}"
+        );
     }
 }
 
@@ -360,7 +442,7 @@ async fn the_form_check_and_the_classifier_agree_on_every_value() {
             &json!({ "ResourceArn": &case.value }),
         )
         .await;
-        if error_code(&answered) == "InvalidInputException" {
+        if error_code(&answered) == "ValidationException" {
             refused_on_form.push(case.value.clone());
         }
         if reported.get(&case.value).map(String::as_str) == Some(NOT_VALID_ARN) {

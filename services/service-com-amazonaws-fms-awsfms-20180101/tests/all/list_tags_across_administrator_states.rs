@@ -7,7 +7,8 @@
 //! The rule asserted here, in one sentence: a Firewall Manager call whose only
 //! resource identifier is the model's generic `ResourceArn` is answered from
 //! that ARN alone — the ARN's FORM first (a string that is not an ARN is the
-//! modelled HTTP 400 `InvalidInputException`, whose message names the offending
+//! HTTP 400 `ValidationException` this service states an ARN-syntax defect with,
+//! whose message names the offending
 //! value), then its RESOLUTION against the resources this service stores (an ARN
 //! naming none of them is the modelled HTTP 400 `ResourceNotFoundException`),
 //! otherwise the tag set the named resource persists — so its answer does not
@@ -353,7 +354,7 @@ async fn assert_arn_decides(
             .await;
             assert_eq!(
                 (status, error_code(&body).as_str()),
-                (400, "InvalidInputException"),
+                (400, "ValidationException"),
                 "case {case:?}: a value that is not an ARN is refused on its form, got {status} \
                  with {body}"
             );

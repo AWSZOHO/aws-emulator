@@ -168,11 +168,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The ARN's FORM FIRST: a string that is not an ARN at all is a caller
         // programming error, refused before anything is looked up or written.
         // The modelled `ResourceArn` pattern cannot express this, so the service
-        // check does — with the modelled `InvalidInputException` this operation
-        // declares, never a shape the model declares for no operation and never
-        // a 501.
+        // check does — as the shared ARN-syntax refusal, which this operation's
+        // modelled client-input error is not: that one states a defect of its own
+        // input semantics. Never a 501.
         if let Some(refusal) = crate::state::arn_format_refusal(&input.resource_arn) {
-            return Err(UntagResourceErrorModeled::InvalidInputException(refusal).into());
+            return Err(refusal);
         }
 
         // A well-formed ARN that names no stored resource is not-found, and the

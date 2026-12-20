@@ -37,7 +37,7 @@ pub use third_party_firewall_policy_page::*;
 use crate::ops::types::{
     AccountScope, AdminAccountSummary, AdminScope, AppsListData, AppsListDataSummary,
     ComplianceViolator,
-    DiscoveredResource, EvaluationResult, InvalidInputException, InvalidOperationException,
+    DiscoveredResource, EvaluationResult, InvalidOperationException,
     OrganizationalUnitScope,
     Policy, PolicyComplianceDetail, PolicyComplianceStatus,
     PolicySummary, PolicyTypeScope, ProtocolsListData, ProtocolsListDataSummary, RegionScope,
@@ -2867,9 +2867,7 @@ pub fn duplicate_tag_key_message(tag_list: &[Tag]) -> Option<String> {
 /// accepts any string of letters, digits and punctuation), so this check lives
 /// here — a malformed ARN is a caller programming error, distinct from an ARN
 /// that is well formed but names nothing. It answers only the WORDING; which
-/// error shape carries it is the calling operation's own
-/// ([`arn_format_refusal`] for an operation whose model declares a client-input
-/// error).
+/// error shape carries it is [`arn_format_refusal`]'s to say.
 ///
 /// The form itself is NOT restated here: it is the one [`parse_arn_form`]
 /// applies, so a string these operations call an ARN and a string the
@@ -2879,22 +2877,28 @@ pub fn arn_format_error(arn: &str) -> Option<String> {
     parse_arn_form(arn).err().map(|defect| defect.message(arn))
 }
 
-/// The modelled refusal of a caller-supplied value that is not an Amazon
-/// Resource Name at all, or `None` when it is shaped like one.
+/// The refusal of a caller-supplied value that is not an Amazon Resource Name at
+/// all, or `None` when it is shaped like one.
 ///
-/// A caller programming error is reported with the client-input error the
-/// operation's OWN model declares — `InvalidInputException`, "The parameters of
-/// the request were invalid" — so a client matching on that operation's
-/// generated error union sees the refusal instead of falling through to a code
-/// the model declares for no operation. Every operation that declares it and
-/// checks the form of a caller-supplied ARN refuses from here; one whose union
-/// carries no client-input error words the same defect through
-/// [`arn_format_error`], so the two cannot disagree about which strings are ARNs
-/// or about how the defect reads.
-pub fn arn_format_refusal(arn: &str) -> Option<InvalidInputException> {
-    arn_format_error(arn).map(|message| InvalidInputException {
-        message: Some(message),
-    })
+/// A value whose ARN SYNTAX does not parse is refused with HTTP 400
+/// `ValidationException` and the wording [`arn_format_error`] gives it, on every
+/// operation that reads a caller-supplied ARN, whatever client-input error that
+/// operation's own model declares. A syntax defect and a defect of this
+/// service's own input semantics are different claims about the request, so they
+/// carry different codes: a client branching on the code can tell a plain ARN
+/// typo from a Firewall Manager-semantic rejection, and the modelled
+/// `InvalidInputException` stays for what the operation's own input rules cover
+/// (a `TagList` repeating a key, an unminted page token, an account id outside
+/// the organization).
+///
+/// `ValidationException` is declared for no operation of this service, so it is
+/// carried by the wrapper ([`crate::scaffolded::Scaffolded::validation`]) and
+/// this is generic over the calling operation's modelled error enum. Every door
+/// onto a caller-supplied ARN refuses from here, so none of them can disagree
+/// about which strings are ARNs, about how the defect reads, or about which code
+/// states it.
+pub fn arn_format_refusal<E>(arn: &str) -> Option<crate::scaffolded::Scaffolded<E>> {
+    arn_format_error(arn).map(crate::scaffolded::Scaffolded::validation)
 }
 
 /// Whether `value` is an `AWSAccountId` as this service's model declares it
@@ -3896,8 +3900,8 @@ impl ArnFormDefect {
 ///
 /// It answers the parsed fields, or the first condition the value breaks, so the
 /// operations that only need to know whether a value is an ARN ([`parse_arn`])
-/// and the one that must answer WHY it is not ([`arn_format_error`]) read the
-/// same rule rather than each re-deriving it: nothing can loosen the form for
+/// and the ones that must answer WHY it is not ([`arn_format_error`],
+/// [`arn_format_refusal`]) read the same rule rather than each re-deriving it: nothing can loosen the form for
 /// the resource-set membership classifier while the tagging operations still
 /// refuse the same string, or the other way round.
 fn parse_arn_form(value: &str) -> Result<ParsedArn<'_>, ArnFormDefect> {

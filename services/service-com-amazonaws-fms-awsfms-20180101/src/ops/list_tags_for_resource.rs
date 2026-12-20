@@ -7,9 +7,10 @@
 //!
 //! NOT administrator-gated. A resource-level tagging call names its target by
 //! the model's generic `ResourceArn` and nothing else, so the read is answered
-//! from that ARN alone: the ARN's FORM first (a string that is not an ARN is
-//! the modelled 400 `InvalidInputException`, the client-input error this
-//! operation's own union declares), then the ARN's RESOLUTION against the
+//! from that ARN alone: the ARN's FORM first (a string that is not an ARN is the
+//! 400 `ValidationException` every door onto a caller-supplied ARN states a
+//! syntax defect with, which this service's model declares for no operation),
+//! then the ARN's RESOLUTION against the
 //! resources this service stores (an ARN naming none of them is the modelled
 //! `ResourceNotFoundException`), and otherwise the tags the resource carries. No
 //! Firewall Manager administrator association is required or consulted — the
@@ -177,11 +178,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The ARN's FORM FIRST, ahead of any lookup: a string that is not an ARN
         // at all is a caller programming error, which is a different answer from
         // "that ARN names nothing". The modelled `ResourceArn` pattern accepts
-        // such a string, so the service-level check is what refuses it — with the
-        // modelled `InvalidInputException` this operation declares, never a shape
-        // the model declares for no operation.
+        // such a string, so the service-level check is what refuses it — as the
+        // ARN-syntax refusal every operation of this crate that reads a
+        // caller-supplied ARN shares, which is not this operation's modelled
+        // client-input error: that one states a defect of the operation's own
+        // input semantics.
         if let Some(refusal) = crate::state::arn_format_refusal(&input.resource_arn) {
-            return Err(ListTagsForResourceErrorModeled::InvalidInputException(refusal).into());
+            return Err(refusal);
         }
 
         // A read: it resolves the ARN and reports the tags the resource carries,

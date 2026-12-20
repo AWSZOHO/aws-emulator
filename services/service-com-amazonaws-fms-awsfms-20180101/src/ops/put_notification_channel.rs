@@ -22,8 +22,9 @@
 //!
 //! Both members are caller-supplied `ResourceArn`s documented as Amazon Resource
 //! Names, so each is checked for the ARN FORM
-//! ([`crate::state::arn_format_error`]) before anything is stored — the same
-//! single rule every other operation of this service that reads a caller-given
+//! ([`crate::state::arn_format_refusal`]) before anything is stored — the same
+//! single rule, and the same refusal, every other operation of this service that
+//! reads a caller-given
 //! `ResourceArn` applies, so a value that is not an ARN is refused with a 400
 //! `ValidationException` instead of being persisted and reported back as one.
 //!
@@ -245,8 +246,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // declares them, so a request that gets both wrong is answered about
         // the first of them.
         for value in [&input.sns_topic_arn, &input.sns_role_name] {
-            if let Some(reason) = crate::state::arn_format_error(value) {
-                return Err(crate::scaffolded::Scaffolded::validation(reason));
+            if let Some(refusal) = crate::state::arn_format_refusal(value) {
+                return Err(refusal);
             }
         }
 

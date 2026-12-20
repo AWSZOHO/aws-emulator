@@ -22,13 +22,18 @@
 //!    composed from the request, naming the calling account and the Region the
 //!    request was signed for — so it moves with the Region while the not-found
 //!    text does not move at all.
-//! 3. A request refused because the caller's input is wrong is answered with the
-//!    client-input error the refusing operation's OWN model declares
+//! 3. How a request refused because the caller's input is wrong is CLASSIFIED
+//!    follows the KIND of defect. A value that is not an Amazon Resource Name at
+//!    all is an ARN-syntax defect, and every door onto a caller-supplied ARN
+//!    states it with the one code this service answers it with
+//!    (`ValidationException`), whatever error union the refusing operation
+//!    declares. Every OTHER defect of the caller's input — one of the operation's
+//!    own input semantics, such as a page token naming no boundary — is answered
+//!    with the client-input error that operation's OWN model declares
 //!    (`InvalidInputException`, "The parameters of the request were invalid"),
-//!    and with the synthetic shape — which this service's model declares for no
-//!    operation at all — only where that operation's error union carries no
-//!    client-input error, so a client matching on an operation's generated error
-//!    union never falls through to an unmodelled code for a plain bad request.
+//!    and with the synthetic shape only where that union carries no client-input
+//!    error, so a client matching on an operation's generated error union never
+//!    falls through to an unmodelled code for a defect that union covers.
 //!
 //! The tables below are the classes those rules range over: the not-found table
 //! spans every operation that can answer not-found today and three kinds of
@@ -503,15 +508,16 @@ const MODELLED_CLIENT_INPUT_ERROR: &str = "InvalidInputException";
 
 /// The synthetic shape this service's model declares for NO operation, which is
 /// therefore all an operation modelling no client-input error can refuse a
-/// request's shape with.
+/// request's shape with — and the one code every door onto a caller-supplied ARN
+/// states an ARN-SYNTAX defect with, because that defect belongs to the ARN and
+/// not to the operation's own input rules.
 const SYNTHETIC_REFUSAL: &str = "ValidationException";
 
-/// The error code a request-shape refusal of `operation` carries: the
-/// client-input error that operation's OWN model declares, or the synthetic
-/// shape where its model declares none. Derived from the catalog rather than
-/// written per row, so the table asserts the rule and not a per-row
-/// expectation.
-fn request_shape_refusal_code(operation: &str) -> &'static str {
+/// The error code a refusal of `operation`'s OWN input semantics carries: the
+/// client-input error that operation's model declares, or the synthetic shape
+/// where its model declares none. Derived from the catalog rather than written
+/// per row, so the table asserts the rule and not a per-row expectation.
+fn own_input_refusal_code(operation: &str) -> &'static str {
     if DECLARES_A_CLIENT_INPUT_ERROR.contains(&operation) {
         MODELLED_CLIENT_INPUT_ERROR
     } else {
@@ -520,32 +526,37 @@ fn request_shape_refusal_code(operation: &str) -> &'static str {
 }
 
 /// One request this service refuses on its SHAPE: a name for the assertion
-/// messages, the operation, the request, and the text the refusal must name
-/// back, which is what the caller needs to correct the request.
+/// messages, the operation, the request, the code the refusal must carry, and
+/// the text it must name back, which is what the caller needs to correct the
+/// request.
 struct ShapeRefusal {
     case: String,
     operation: &'static str,
     body: Value,
+    code: &'static str,
     must_name: String,
 }
 
 impl ShapeRefusal {
-    /// The error code this refusal must carry, from the catalog.
+    /// The error code this refusal must carry.
     fn code(&self) -> &'static str {
-        request_shape_refusal_code(self.operation)
+        self.code
     }
 }
 
 /// Every request-shape refusal this service answers, spanning both sides of the
 /// channel rule and both kinds of defect: a `NextToken` naming no boundary of
-/// the page it was sent to, over four forms of unminted token, on six paginated
-/// listings whose model declares no client-input error and on one that declares
-/// `InvalidInputException` (`ListResourceSets`); and a `ResourceArn` that is not
-/// an Amazon Resource Name at all, over the three conditions of the ARN form, on
-/// each resource-level tagging operation — all three of which declare
-/// `InvalidInputException` — and on `PutNotificationChannel`, whose union
-/// declares no client-input error. Which code each row carries is
-/// [`request_shape_refusal_code`]'s to say.
+/// the page it was sent to — a defect of the operation's OWN input semantics,
+/// over four forms of unminted token, on six paginated listings whose model
+/// declares no client-input error and on one that declares
+/// `InvalidInputException` (`ListResourceSets`) — and a `ResourceArn` that is not
+/// an Amazon Resource Name at all, an ARN-SYNTAX defect, over the three
+/// conditions of the ARN form, on each resource-level tagging operation — all
+/// three of which declare `InvalidInputException` and none of which states this
+/// defect with it — and on `PutNotificationChannel`, whose union declares no
+/// client-input error at all. Which code each row carries is
+/// [`own_input_refusal_code`]'s to say for the token rows and the ARN rule's for
+/// the ARN rows.
 ///
 /// `policy_id` names a STORED policy: the policy-narrowed listing resolves its
 /// `PolicyId` before it examines the token, so a row of that operation reaches
@@ -582,6 +593,9 @@ fn request_shape_refusals(policy_id: &str) -> Vec<ShapeRefusal> {
                 case: format!("{operation} with the unminted NextToken {token:?}"),
                 operation,
                 body,
+                // A defect of the operation's own input semantics, so the code
+                // is the one its own model declares for that.
+                code: own_input_refusal_code(operation),
                 // The refusal names the member that was wrong; the token itself
                 // is the caller's own value and is not echoed.
                 must_name: "NextToken".to_string(),
@@ -602,13 +616,17 @@ fn request_shape_refusals(policy_id: &str) -> Vec<ShapeRefusal> {
                 case: format!("{operation} with the malformed ResourceArn {arn:?}"),
                 operation,
                 body,
+                // An ARN-syntax defect: one code on every door, whatever this
+                // operation's own union declares.
+                code: SYNTHETIC_REFUSAL,
                 must_name: (*arn).to_string(),
             });
         }
     }
     // The other door onto a caller-supplied `ResourceArn`, on an operation whose
-    // union declares NO client-input error: the same defect, the other side of
-    // the rule. `SnsRoleName` is well formed, so the refusal is about the member
+    // union declares NO client-input error: the same defect under the same code,
+    // which is what shows the code follows the defect and not the union.
+    // `SnsRoleName` is well formed, so the refusal is about the member
     // under test.
     for arn in MALFORMED_ARNS {
         rows.push(ShapeRefusal {
@@ -618,6 +636,7 @@ fn request_shape_refusals(policy_id: &str) -> Vec<ShapeRefusal> {
                 "SnsTopicArn": arn,
                 "SnsRoleName": format!("arn:aws:iam::{ACCOUNT}:role/FMS"),
             }),
+            code: SYNTHETIC_REFUSAL,
             must_name: (*arn).to_string(),
         });
     }
@@ -677,15 +696,17 @@ async fn the_request_shape_refusal_carries_its_message_under_the_declared_member
 }
 
 /// Rule 3: a request this service refuses because the caller's input is wrong is
-/// answered with the client-input error the refusing operation's OWN model
-/// declares, and with the synthetic shape — which this service's model declares
-/// for no operation at all — only where that union carries no client-input
-/// error. Asserted over the whole request-shape table, whose expected code comes
-/// from [`DECLARES_A_CLIENT_INPUT_ERROR`] and is not written per row, so a
-/// client matching on an operation's generated error union never falls through
-/// to an unmodelled code for a plain bad request.
+/// classified by the KIND of defect — an ARN-syntax defect under the one code
+/// every door onto a caller-supplied ARN states it with, every other defect under
+/// the client-input error the refusing operation's OWN model declares, and under
+/// the synthetic shape — which this service's model declares for no operation at
+/// all — only where that union carries no client-input error. Asserted over the
+/// whole request-shape table, whose expected code comes from the defect's own
+/// rule and [`DECLARES_A_CLIENT_INPUT_ERROR`] rather than being written per row,
+/// so a client matching on an operation's generated error union never falls
+/// through to an unmodelled code for a defect that union covers.
 #[tokio::test]
-async fn a_request_shape_refusal_carries_the_client_input_error_the_operation_models() {
+async fn a_request_shape_refusal_is_classified_by_the_kind_of_defect() {
     let router = emulator();
     associate_admin(&router).await;
     let policy_id =
@@ -700,8 +721,8 @@ async fn a_request_shape_refusal_carries_the_client_input_error_the_operation_mo
         assert_eq!(
             (status, code.as_str()),
             (400, row.code()),
-            "case {:?}: a refusal of the caller's own input carries the client-input error the \
-             operation models ({}), got {status} with {body}",
+            "case {:?}: a refusal of the caller's own input carries the code its KIND of defect \
+             is stated with ({}), got {status} with {body}",
             row.case,
             row.code()
         );
@@ -717,66 +738,59 @@ async fn a_request_shape_refusal_carries_the_client_input_error_the_operation_mo
     );
 }
 
-/// The channel belongs to the operation, not to the check: `TagResource` answers
-/// EVERY defect of its caller's input — a `ResourceArn` that is not an ARN and a
-/// `TagList` repeating a key, two refusals of the same class from two shared
-/// checks — under the one `InvalidInputException` its model declares.
+/// The code belongs to the DEFECT, not to the operation: one operation answers
+/// every ARN-syntax defect of its caller's input — a `ResourceArn` breaking each
+/// of the three conditions of the ARN form — under the one code that defect is
+/// stated with everywhere, and every defect of its own input semantics — a
+/// `TagList` repeating a key, which no modelled constraint can express — under
+/// the `InvalidInputException` its model declares, so a client can tell the two
+/// apart from the code alone.
 #[tokio::test]
-async fn one_operation_answers_every_client_input_defect_under_one_code() {
+async fn one_operation_classifies_each_kind_of_client_input_defect_on_its_own() {
     let router = emulator();
     associate_admin(&router).await;
     let arn = unknown_arn("policy/abc");
 
-    let defects: Vec<(&str, Value)> = vec![
-        (
-            "a ResourceArn that is not an ARN at all",
+    let mut defects: Vec<(String, Value, &str)> = Vec::new();
+    for malformed in MALFORMED_ARNS {
+        defects.push((
+            format!("a ResourceArn that is not an ARN at all: {malformed:?}"),
             json!({
-                "ResourceArn": MALFORMED_ARNS[0],
+                "ResourceArn": malformed,
                 "TagList": [{ "Key": "stage", "Value": "test" }],
             }),
-        ),
-        (
-            "a ResourceArn with too few fields",
-            json!({
-                "ResourceArn": MALFORMED_ARNS[1],
-                "TagList": [{ "Key": "stage", "Value": "test" }],
-            }),
-        ),
-        (
-            "a ResourceArn with an empty partition",
-            json!({
-                "ResourceArn": MALFORMED_ARNS[2],
-                "TagList": [{ "Key": "stage", "Value": "test" }],
-            }),
-        ),
-        (
-            "a TagList repeating a key",
-            json!({
-                "ResourceArn": &arn,
-                "TagList": [{ "Key": "a", "Value": "1" }, { "Key": "a", "Value": "2" }],
-            }),
-        ),
-        (
-            "a TagList repeating a key among other keys",
-            json!({
-                "ResourceArn": &arn,
-                "TagList": [
-                    { "Key": "a", "Value": "1" },
-                    { "Key": "b", "Value": "2" },
-                    { "Key": "a", "Value": "3" },
-                ],
-            }),
-        ),
-    ];
+            SYNTHETIC_REFUSAL,
+        ));
+    }
+    defects.push((
+        "a TagList repeating a key".to_string(),
+        json!({
+            "ResourceArn": &arn,
+            "TagList": [{ "Key": "a", "Value": "1" }, { "Key": "a", "Value": "2" }],
+        }),
+        MODELLED_CLIENT_INPUT_ERROR,
+    ));
+    defects.push((
+        "a TagList repeating a key among other keys".to_string(),
+        json!({
+            "ResourceArn": &arn,
+            "TagList": [
+                { "Key": "a", "Value": "1" },
+                { "Key": "b", "Value": "2" },
+                { "Key": "a", "Value": "3" },
+            ],
+        }),
+        MODELLED_CLIENT_INPUT_ERROR,
+    ));
 
-    for (case, body) in &defects {
+    for (case, body, expected) in &defects {
         let (status, got) = call(&router, "TagResource", body).await;
         let code = error_code(&got);
         assert_eq!(
             (status, code.as_str()),
-            (400, MODELLED_CLIENT_INPUT_ERROR),
-            "case {case:?}: expected the client-input error TagResource models, got {status} with \
-             {got}"
+            (400, *expected),
+            "case {case:?}: expected the code that kind of defect is stated with ({expected}), got \
+             {status} with {got}"
         );
     }
 }

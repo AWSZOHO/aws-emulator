@@ -11,11 +11,11 @@
 //! `SnsRoleName` (`smithy_query(operation="PutNotificationChannel")` reports both
 //! as required `ResourceArn`s, documented as the ARN of the SNS topic and of the
 //! IAM role) exactly as much as the `ResourceArn` the tagging operations read.
-//! WHICH 400 is the refusing operation's own: this operation's error union
-//! declares no client-input error, so its refusal is the synthetic
-//! `ValidationException`, while the tagging operations declare
-//! `InvalidInputException` and refuse the same values with that — one FORM read
-//! once, each door answering it through the error its own model declares.
+//! WHICH 400: an ARN-syntax defect is one defect, so every door onto a
+//! caller-supplied ARN states it with the one `ValidationException` this service
+//! answers it with — this operation and the tagging operations alike, whatever
+//! client-input error each one's own model declares for its own input semantics —
+//! one FORM read once, answered one way.
 //!
 //! Every case drives the service over the WIRE through the shared harness in
 //! `policy_lifecycle` (an awsJson1_1 `POST /` with an `X-Amz-Target` header and a
@@ -187,10 +187,9 @@ async fn designating_a_channel_refuses_exactly_the_values_that_are_not_arns() {
 
 /// There is ONE form rule: the values the channel designation refuses on form are
 /// exactly the values a tagging operation refuses on form, whatever either of
-/// them says about any single value — each refusing through the error ITS own
-/// model declares (the synthetic `ValidationException` here, the modelled
-/// `InvalidInputException` there), which is why each door is read under its own
-/// code.
+/// them says about any single value — and both state that one defect with the one
+/// code this service answers an ARN-syntax defect with, whatever client-input
+/// error the refusing operation's own model declares.
 #[tokio::test]
 async fn the_channel_designation_and_the_tagging_check_call_the_same_values_arns() {
     let (router, _engine) = emulator_with_engine();
@@ -211,7 +210,7 @@ async fn the_channel_designation_and_the_tagging_check_call_the_same_values_arns
             &json!({ "ResourceArn": &case.value }),
         )
         .await;
-        if error_code(&answered) == "InvalidInputException" {
+        if error_code(&answered) == "ValidationException" {
             refused_by_tagging.push(case.value.clone());
         }
     }
