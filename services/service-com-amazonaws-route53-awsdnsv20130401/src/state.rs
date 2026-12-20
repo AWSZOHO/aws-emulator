@@ -2996,9 +2996,19 @@ pub fn reported_target_dns_name(name: &str) -> String {
 /// shared reading of how a client addresses a data plane
 /// (`service_common::data_plane_addressing::host_only`), so an address with
 /// a port and the same address without one are read alike.
+///
+/// An address is an AUTHORITY and nothing else — a `host[:port]`, written with the
+/// characters a hostname, an address literal and a port carry
+/// (`service_common::data_plane_addressing::is_host_shaped`) — so a value carrying
+/// any further component of a URI, a path above all, names no address here. The
+/// authority is split at its first colon, which discards whatever follows it, so a
+/// value that is not an authority would otherwise be read as the address of its
+/// leading component and accepted as the endpoint of a resource nothing published
+/// there; it is a name instead, and is then held against the zone it was declared
+/// under like any other name ([`alias_target_zones`]).
 pub fn dns_name_address(name: &str) -> Option<::std::net::IpAddr> {
     let text = dns_name_text(name);
-    if text.is_empty() {
+    if text.is_empty() || !::service_common::data_plane_addressing::is_host_shaped(&text) {
         return None;
     }
     // An address written with no port at all, an IPv6 literal above all: its own
