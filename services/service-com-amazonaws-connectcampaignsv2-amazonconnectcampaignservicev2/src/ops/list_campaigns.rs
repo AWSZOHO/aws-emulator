@@ -13,7 +13,11 @@
 //! onboarding job has enabled for Campaigns in the region the request was signed for —
 //! is no campaign target, so the call is refused with
 //! the modelled `ValidationException` (HTTP 400) rather than answered with an empty
-//! page that would read as "this instance has no campaigns".
+//! page that would read as "this instance has no campaigns". The filter's own `operator`
+//! is held to the model's `InstanceIdFilterOperator` catalog first
+//! (`crate::state::enum_value_violation`, the one place this service weighs a scalar enum
+//! member), so a filter naming no operator the model declares is the modelled
+//! `ValidationException` (HTTP 400) rather than a listing read as an equality filter.
 //!
 //! ## Shape of an operation
 //!
@@ -150,6 +154,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The filter's `operator` is a scalar enum member of this request, so it is held
+        // to the model's own `InstanceIdFilterOperator` catalog before the listing is
+        // answered, through `crate::state::enum_value_violation` — the one place this
+        // service weighs such a member — rather than being read as the one operator the
+        // catalog holds whatever arrived. A request carrying no filter at all has nothing
+        // to weigh and lists the region's campaigns.
+        if let Some(message) = input
+            .filters
+            .as_ref()
+            .and_then(|filters| filters.instance_id_filter.as_ref())
+            .and_then(|filter| {
+                crate::state::enum_value_violation(
+                    "filters.instanceIdFilter.operator",
+                    INSTANCE_ID_FILTER_OPERATOR_VALUES,
+                    Some(filter.operator.as_str()),
+                )
+            })
+        {
+            return Err(
+                ListCampaignsErrorModeled::ValidationException(ValidationException {
+                    message,
+                    x_amz_error_type: None,
+                })
+                .into(),
+            );
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListCampaignsErrorModeled::InternalServerException(
                 InternalServerException {
@@ -160,8 +191,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `InstanceIdFilter` is the one filter the model declares, and `Eq` its one
-        // operator, so a filtered list is the campaigns of that Connect instance.
+        // `InstanceIdFilter` is the one filter the model declares, and `Eq` — the
+        // operator weighed above — its one operator, so a filtered list is the campaigns
+        // of that Connect instance.
         let instance_id = input
             .filters
             .as_ref()

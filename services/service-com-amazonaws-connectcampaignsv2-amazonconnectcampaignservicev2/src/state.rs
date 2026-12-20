@@ -579,12 +579,13 @@ pub fn enum_map_keys_violation<'k>(
 ///
 /// The scalar counterpart of [`enum_map_keys_violation`], and with it the one place
 /// this service weighs a value against an enum catalog itself: every operation that
-/// keeps its own contract for an enum member — the `channelSubtype` of the
-/// channel-subtype-config deletion, the `config` of the communication-limits and
-/// communication-time deletions, the `campaignDeletionPolicy` of the instance-config
-/// deletion and the encryption type of an onboarding job's encryption config — refuses
-/// an off-catalog value through here, so the one rule is worded one way however many
-/// operations hold to it, whether the member is required or optional: a member the
+/// keeps its own contract for an enum member — the `type` of the campaign create, the
+/// `channelSubtype` of the channel-subtype-config deletion, the `config` of the
+/// communication-limits and communication-time deletions, the `campaignDeletionPolicy`
+/// of the instance-config deletion, the encryption type of an onboarding job's
+/// encryption config and the operator of the campaign listing's instance filter —
+/// refuses an off-catalog value through here, so the one rule is worded one way however
+/// many operations hold to it, whether the member is required or optional: a member the
 /// request never sent is nothing to weigh.
 ///
 /// A backstop rather than the first line of defence: each of those members targets a

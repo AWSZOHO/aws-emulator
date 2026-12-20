@@ -7,29 +7,36 @@
 //! declares, so a request carrying any other value is refused with HTTP 400
 //! `ValidationException` naming the member and the value set it failed — in the
 //! validation envelope every constraint refusal in this emulator is worded with — and
-//! nothing is written. The rule is one rule, so every operation that carries such a
-//! member is held to it together rather than to a copy of it:
+//! nothing is written. The rule is one rule, so every operation whose handler keeps its
+//! own contract for such a member is held to it together rather than to a copy of it
+//! ([`ENUM_MEMBERS`] states what that set is):
 //!
+//! * `CreateCampaign`'s `type`, which the model leaves OPTIONAL, so a create that sends
+//!   no value at all has nothing to weigh,
 //! * `DeleteCampaignChannelSubtypeConfig`'s `channelSubtype`,
 //! * the `config` of `DeleteCampaignCommunicationLimits`,
 //! * the `config` of `DeleteCampaignCommunicationTime`,
 //! * `DeleteConnectInstanceConfig`'s `campaignDeletionPolicy`, which the model leaves
-//!   OPTIONAL, so a request that sends no value at all has nothing to weigh,
+//!   OPTIONAL too,
 //! * the `encryptionType` of `StartInstanceOnboardingJob`'s encryption config, a
-//!   member nested inside a structure and likewise optional.
+//!   member nested inside a structure and likewise optional,
+//! * the `operator` of `ListCampaigns`'s instance filter, a member nested inside a
+//!   structure and REQUIRED there, so a filter that sends no operator is no filter at
+//!   all.
 //!
 //! Two further halves of the same rule are asserted here: the value is weighed before
 //! the resource the request names is resolved, so an id nothing answers to is still
 //! the bad request the value makes it; and every value the model's own catalogs hold is
 //! SERVED, so the rule refuses only what a catalog leaves out. The last case holds the
-//! handlers' own shared check — the backstop behind the boundary walk, which the five
-//! operations now reach the same way — to that same rule for all five members.
+//! handlers' own shared check — the backstop behind the boundary walk, which every one
+//! of these operations reaches the same way — to that same rule for all of them at
+//! once.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::ops::types::{
     CAMPAIGN_DELETION_POLICY_VALUES, CHANNEL_SUBTYPE_VALUES,
     COMMUNICATION_LIMITS_CONFIG_TYPE_VALUES, COMMUNICATION_TIME_CONFIG_TYPE_VALUES,
-    ENCRYPTION_TYPE_VALUES,
+    ENCRYPTION_TYPE_VALUES, EXTERNAL_CAMPAIGN_TYPE_VALUES, INSTANCE_ID_FILTER_OPERATOR_VALUES,
 };
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::enum_value_violation;
 
@@ -69,6 +76,10 @@ enum Resource {
 /// `values` this mirrors), which is the order a refusal lists the value set in. The
 /// member paths are the ones `smithy_query(query="operation", operation="...")` reports
 /// for each request.
+///
+/// `optional` is whether the model lets the request leave the member out, which decides
+/// whether there is a "no value at all" case to drive at all: a member a request cannot
+/// omit addresses no served call without it.
 #[derive(Debug, Clone, Copy)]
 struct EnumMember {
     operation: &'static str,
@@ -76,16 +87,38 @@ struct EnumMember {
     member: &'static str,
     allowed: &'static [&'static str],
     declared: &'static [&'static str],
+    optional: bool,
 }
 
-/// Every operation of this service that carries a scalar enum member of its own.
+/// Every scalar enum member of this service's requests a HANDLER keeps its own contract
+/// for: each member targeting an enumerated string that an operation names itself,
+/// whether at the top level of its request (the kind of campaign a create mints, which
+/// configuration a deletion removes, which policy an instance-config deletion enacts) or
+/// inside a structure that operation's own handler reaches into (an onboarding job's
+/// encryption config, a listing's instance filter) — read off
+/// `smithy_query(query="closure", operation="...")` for each of them.
+///
+/// An enum member deeper inside a configuration document this service judges WHOLE
+/// against that document's generated schema — the `unit` of a communication limit, say —
+/// is held to its catalog by that walk rather than by a check naming it, which
+/// `crate::state::communication_limits_violation` states for every call site; those are
+/// that walk's to cover, not this table's.
 const ENUM_MEMBERS: &[EnumMember] = &[
+    EnumMember {
+        operation: "CreateCampaign",
+        resource: Resource::ConnectInstance,
+        member: "type",
+        allowed: EXTERNAL_CAMPAIGN_TYPE_VALUES,
+        declared: &["MANAGED", "JOURNEY"],
+        optional: true,
+    },
     EnumMember {
         operation: "DeleteCampaignChannelSubtypeConfig",
         resource: Resource::Campaign,
         member: "channelSubtype",
         allowed: CHANNEL_SUBTYPE_VALUES,
         declared: &["TELEPHONY", "SMS", "EMAIL", "WHATSAPP"],
+        optional: false,
     },
     EnumMember {
         operation: "DeleteCampaignCommunicationLimits",
@@ -93,6 +126,7 @@ const ENUM_MEMBERS: &[EnumMember] = &[
         member: "config",
         allowed: COMMUNICATION_LIMITS_CONFIG_TYPE_VALUES,
         declared: &["ALL_CHANNEL_SUBTYPES"],
+        optional: false,
     },
     EnumMember {
         operation: "DeleteCampaignCommunicationTime",
@@ -100,6 +134,7 @@ const ENUM_MEMBERS: &[EnumMember] = &[
         member: "config",
         allowed: COMMUNICATION_TIME_CONFIG_TYPE_VALUES,
         declared: &["TELEPHONY", "SMS", "EMAIL", "WHATSAPP"],
+        optional: false,
     },
     EnumMember {
         operation: "DeleteConnectInstanceConfig",
@@ -107,6 +142,7 @@ const ENUM_MEMBERS: &[EnumMember] = &[
         member: "campaignDeletionPolicy",
         allowed: CAMPAIGN_DELETION_POLICY_VALUES,
         declared: &["RETAIN_ALL", "DELETE_ALL"],
+        optional: true,
     },
     EnumMember {
         operation: "StartInstanceOnboardingJob",
@@ -114,6 +150,15 @@ const ENUM_MEMBERS: &[EnumMember] = &[
         member: "encryptionConfig.encryptionType",
         allowed: ENCRYPTION_TYPE_VALUES,
         declared: &["KMS"],
+        optional: true,
+    },
+    EnumMember {
+        operation: "ListCampaigns",
+        resource: Resource::ConnectInstance,
+        member: "filters.instanceIdFilter.operator",
+        allowed: INSTANCE_ID_FILTER_OPERATOR_VALUES,
+        declared: &["Eq"],
+        optional: false,
     },
 ];
 
@@ -162,6 +207,36 @@ async fn drive(
 ) -> (u16, Value) {
     let parameter = query(member.member, value);
     match member.operation {
+        "CreateCampaign" => {
+            // `type` travels in the create's BODY, and every other member of the
+            // request is well formed, so the value under test is the only thing a
+            // refusal could be about. `channelSubtypeConfig` is optional, which the
+            // create's own suites cover; this one sends the minimal campaign.
+            let mut body = json!({
+                "name": "enum-catalog-one-rule-created",
+                "connectInstanceId": target,
+            });
+            if let Some(value) = value {
+                body["type"] = json!(value);
+            }
+            call(router, REGION, "PUT", "/v2/campaigns", &body).await
+        }
+        "ListCampaigns" => {
+            // The operator sits inside the request's own `instanceIdFilter`, beside the
+            // instance id that filter selects by — which is what `target` names here.
+            let mut filter = json!({"value": target});
+            if let Some(value) = value {
+                filter["operator"] = json!(value);
+            }
+            call(
+                router,
+                REGION,
+                "POST",
+                "/v2/campaigns-summary",
+                &json!({"filters": {"instanceIdFilter": filter}}),
+            )
+            .await
+        }
         "DeleteCampaignChannelSubtypeConfig" => {
             call(
                 router,
@@ -296,8 +371,29 @@ async fn a_value_outside_its_catalog_is_refused_with_one_sentence() {
         }
     }
 
-    // Not one of those refusals wrote anything: the campaign is still there to read and
-    // the instance still holds the configuration its onboarding wrote.
+    // Not one of those refusals wrote anything: the campaign is still there to read, the
+    // refused creates minted none beside it, and the instance still holds the
+    // configuration its onboarding wrote.
+    let (status, listed) = call(&router, REGION, "POST", "/v2/campaigns-summary", &json!({})).await;
+    assert_eq!(
+        status, 200,
+        "case \"the campaigns after every refusal\": expected HTTP 200, got {status} {listed}"
+    );
+    let ids: Vec<&str> = listed["campaignSummaryList"]
+        .as_array()
+        .map(|summaries| {
+            summaries
+                .iter()
+                .filter_map(|summary| summary["id"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        ids,
+        vec![campaign.as_str()],
+        "case \"the campaigns after every refusal\": expected only the fixture campaign, \
+         got {ids:?}"
+    );
     let (status, body) = call(
         &router,
         REGION,
@@ -327,9 +423,11 @@ async fn a_value_outside_its_catalog_is_refused_with_one_sentence() {
 
 /// A router holding exactly what `member`'s operation needs to be SERVED, and the
 /// target id to drive it against: a campaign for the campaign-configuration deletions,
-/// an instance whose onboarding job has finished for the configuration deletion, and a
-/// Connect instance the account holds for the onboarding start — which is what there is
-/// to onboard.
+/// an instance whose onboarding job has finished for the configuration deletion, the
+/// campaign create and the filtered listing — a campaign is minted only for such an
+/// instance, and a listing filtered by one is a question about it — and a Connect
+/// instance the account holds for the onboarding start, which is what there is to
+/// onboard.
 ///
 /// The campaign the channel-subtype deletion is driven against is configured for TWO
 /// channels, so removing either of them is served: a campaign always keeps at least one
@@ -380,7 +478,7 @@ async fn served_fixture(member: &EnumMember) -> (Harness, String) {
 }
 
 /// Every value a catalog DOES hold is served, so the shared check refuses only what the
-/// catalog leaves out — asserted on every value of every one of the five catalogs,
+/// catalog leaves out — asserted on every value of every one of these catalogs,
 /// including the ones no refusal case above cited. Where the model leaves the member
 /// optional, a request that sends no value at all is served too.
 ///
@@ -400,11 +498,12 @@ async fn every_value_a_catalog_holds_is_served() {
             );
         }
 
-        // The two optional members: a request that carries no value has nothing to
-        // weigh, so leaving the member out is served as well. The required members
-        // (`channelSubtype`, and `config` on either deletion) address no route at all
-        // without their query parameter, so there is no such request to drive.
-        if member.member == "campaignDeletionPolicy" || member.member.ends_with("encryptionType") {
+        // Wherever the model leaves the member out of the request's requirements, a
+        // request that carries no value has nothing to weigh, so leaving the member out
+        // is served as well. A required member (`channelSubtype`, `config` on either
+        // deletion, the filter's `operator`) is not a request this rule has anything to
+        // say about: without it the request is incomplete rather than off-catalog.
+        if member.optional {
             let case = format!("{} with the member left out", member.operation);
             let (router, target) = served_fixture(member).await;
             let (status, body) = drive(&router, &target, member, None).await;
@@ -416,16 +515,16 @@ async fn every_value_a_catalog_holds_is_served() {
     }
 }
 
-/// The ONE refusal the five handlers now compose, asserted directly on the shared check
-/// each of them reaches it through.
+/// The ONE refusal every one of these handlers composes, asserted directly on the shared
+/// check each of them reaches it through.
 ///
 /// Over the wire the boundary walk answers first — every one of these members targets a
 /// modelled enum — so the handlers' own check is the backstop that keeps each
 /// operation's contract if that walk ever stops covering a member. This case is what
-/// holds that backstop to the rule for all five members at once: a value its catalog
-/// holds is nothing to refuse, a member the request left out is nothing to weigh, and
-/// anything else is the one validation-envelope sentence naming the member and its
-/// value set, stating no value.
+/// holds that backstop to the rule for every member of the table at once: a value its
+/// catalog holds is nothing to refuse, a member the request left out is nothing to
+/// weigh, and anything else is the one validation-envelope sentence naming the member and
+/// its value set, stating no value.
 #[test]
 fn the_shared_check_refuses_exactly_what_a_catalog_leaves_out() {
     for member in ENUM_MEMBERS {

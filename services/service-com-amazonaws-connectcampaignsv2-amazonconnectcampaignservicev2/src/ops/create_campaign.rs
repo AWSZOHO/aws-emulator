@@ -31,6 +31,14 @@
 //! refused. The member itself is optional (the model marks it so), and a create that
 //! carries none mints a campaign configured for no channel yet.
 //!
+//! The `type` the create carries is held to the model's own `ExternalCampaignType`
+//! catalog before anything is stored (`crate::state::enum_value_violation`, the one
+//! place this service weighs a scalar enum member), so the record a campaign is born
+//! with — and the `type` `DescribeCampaign` and `ListCampaigns` project from it — is a
+//! kind of campaign the API exposes. Anything else is the modelled `ValidationException`
+//! (HTTP 400); the member is optional, so a create that carries no type mints a campaign
+//! holding none.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -189,6 +197,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A `type` outside the model's own `ExternalCampaignType` catalog names no kind
+        // of campaign this service exposes, so there is no campaign it could describe:
+        // the value is weighed by `crate::state::enum_value_violation`, the one place
+        // this service holds a scalar enum member to its catalog, before the record that
+        // would carry it is stored — a create that carries no type at all has nothing to
+        // weigh and mints a campaign holding none. Without this the create's own contract
+        // for that member would rest on the boundary walk alone, and `DescribeCampaign` /
+        // `ListCampaigns` would project whatever the record came to hold.
+        if let Some(message) = crate::state::enum_value_violation(
+            "type",
+            EXTERNAL_CAMPAIGN_TYPE_VALUES,
+            input.r#type.as_deref(),
+        ) {
+            return Err(CreateCampaignErrorModeled::ValidationException(ValidationException {
+                message,
+                x_amz_error_type: None,
+            })
+            .into());
+        }
+
         // A campaign is configured for the channels its `channelSubtypeConfig` holds a
         // block for, and every member of that structure is optional, so a config
         // holding none of them configures no channel at all: a bad request, refused
