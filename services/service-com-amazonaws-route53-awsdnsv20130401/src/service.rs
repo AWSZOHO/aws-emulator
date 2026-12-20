@@ -109,6 +109,10 @@ pub mod key_signing_key_address;
 /// the framework's walk elided it.
 pub mod quoted_values;
 
+/// This front door's AUDIT leg: what this service contributes to the CloudTrail record of
+/// every call it serves, and the routing table those audited operations are served from.
+pub mod management_events;
+
 /// Whether THIS endpoint authenticated the request it is serving, by verifying the signature
 /// over the bytes its signed headers arrived with — the one class of request whose canonical
 /// form the emulator's own verifier cannot build as the sender did.

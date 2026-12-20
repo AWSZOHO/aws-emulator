@@ -169,9 +169,14 @@ pub fn with_body(mut resp: RtResponse, body: String) -> RtResponse {
 ///
 /// Identity, the protocol and the routing table come from the generated
 /// [`crate::ServiceDefinition`] untouched — nothing model-derived is restated here.
+/// Identity, the protocol and every framework-level error renderer come from the generated
+/// entry untouched. The ONE thing between this wrapper and that entry is the AUDIT leg
+/// ([`super::management_events`]): the table every request is routed from is the audited one,
+/// whose keys are the same modelled operation names, so no request can be served by a path
+/// that records nothing.
 pub struct Route53Definition<Eng: Send + Sync + 'static> {
     entry: ::service_common::authentication_refusal::AuthenticationRefusalDefinition<
-        crate::ServiceDefinition<Eng>,
+        super::management_events::AuditedDefinition<crate::ServiceDefinition<Eng>>,
     >,
     /// A table naming NO operation, answered while this endpoint is serving a request whose
     /// signature it verified ITSELF ([`super::sigv4_verification`]).
@@ -200,7 +205,10 @@ impl<Eng: Send + Sync + 'static> Route53Definition<Eng> {
     pub fn new(engine: ::std::sync::Arc<Eng>) -> Self {
         Self {
             entry: ::service_common::authentication_refusal::AuthenticationRefusalDefinition::new(
-                crate::ServiceDefinition::new(engine),
+                super::management_events::AuditedDefinition::new(
+                    crate::ServiceDefinition::new(::std::sync::Arc::clone(&engine)),
+                    super::management_events::audited_table(&engine),
+                ),
                 super::authentication_refusal::STATED,
             ),
             verified_here: OperationRoutingTable::new(),
