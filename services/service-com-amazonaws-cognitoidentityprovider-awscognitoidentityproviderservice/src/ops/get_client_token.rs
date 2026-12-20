@@ -232,8 +232,10 @@ struct Grant {
 /// "Your app client provides its client ID and secret" (this operation's own doc), and
 /// the grant either authenticates that pair or it does not: ONE fixed sentence that says
 /// which of the two was not accepted, without saying WHICH of them was wrong, and that
-/// names neither value.
-const INVALID_CLIENT_OR_SECRET: &str = "Invalid client or secret";
+/// names neither value. Stated once for every grant of this service that authenticates
+/// an app client by its own secret ([`crate::state::INVALID_CLIENT_OR_SECRET_MESSAGE`]),
+/// so no two of them can word it differently.
+const INVALID_CLIENT_OR_SECRET: &str = crate::state::INVALID_CLIENT_OR_SECRET_MESSAGE;
 
 /// The message a request whose `Scopes` name something no resource server of the pool
 /// defines is refused with.

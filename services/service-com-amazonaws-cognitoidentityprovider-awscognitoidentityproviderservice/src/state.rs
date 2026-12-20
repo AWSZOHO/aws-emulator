@@ -162,6 +162,9 @@ mod locators;
 /// Minting the TOKENS of one sign-in, and resolving the user an access token
 /// names.
 mod token_minting;
+/// The OAuth 2.0 token exchange of a pool: which app client may exchange a token,
+/// which presented token this service accepts for one, and the token it mints.
+mod token_exchange;
 /// The constraints a model declares on a map's KEY SHAPE, applied where a handler is the
 /// only layer that can apply them.
 mod map_key_constraints;
@@ -212,6 +215,7 @@ pub use scope_order::*;
 pub use ses_sender_gate::*;
 pub use sessions::*;
 pub use software_tokens::*;
+pub use token_exchange::*;
 pub use token_validity::*;
 pub use tokens::*;
 pub use user_import::*;

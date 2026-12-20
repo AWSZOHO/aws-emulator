@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetDerivedToken
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetDerivedToken`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetDerivedToken::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The OAuth 2.0 token-exchange grant of a user pool (RFC 8693): the app client the
+//! request names authenticates with its own stored secret, presents a token this service
+//! already issued, and gets back ONE token derived from it — scoped to what the exchange
+//! granted and bound to the audience it asked for.
+//!
+//! Everything the answer carries comes from stored state: the pool's signing key and
+//! issuer, the app client's configured token validity, the subject the presented token's
+//! record names, and the scopes that record carries.
+//!
+//! The app client's stored `ExplicitAuthFlows` decide whether it may exchange at all, and
+//! WHICH exchange: an `ActorToken` makes the request a delegation, which needs the
+//! delegation flow, and a request without one an impersonation, which needs the
+//! impersonation flow ([`crate::state::UserPoolClient::token_exchange_flow_needed`]).
+//! Beside them stands the app client's OAuth 2.0 configuration: the exchange is one of the
+//! pool's OAuth 2.0 grants, so an app client not allowed to use them serves none
+//! ([`crate::state::UserPoolClient::serves_oauth_grants`]).
 //!
 //! ## Shape of an operation
 //!
@@ -236,18 +244,253 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetDerivedToken` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetDerivedTokenErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetDerivedToken"))
+        // Request metadata only but for the Region it names, which decides whether this
+        // grant is served for the pool at all
+        // ([`crate::state::UserPool::region_withholds_pool_write`]): the app client in the
+        // body names the pool.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_error());
+        };
+        let region = crate::state::named_request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        let mut guard = state.lock();
+
+        // Every refusal this exchange owes is decided first, under the one lock, so
+        // nothing is minted for a request a later check refuses.
+        let exchange = resolve(&guard, &input, region.as_deref(), now)?;
+        let issued_token_type = exchange.issued_token_type;
+
+        let issued = guard
+            .issue_derived_token(&exchange, now)
+            .ok_or_else(internal_error)?;
+        Ok(GetDerivedTokenOutput {
+            issued_token: issued.token,
+            issued_token_type: issued_token_type.wire_value().to_string(),
+            // "The type of the issued token. For example, Bearer"
+            // (`GetDerivedToken.TokenType` in this service's model), which is the type a
+            // bearer token of this API is presented as.
+            token_type: crate::state::BEARER_TOKEN_TYPE.to_string(),
+            expires_in: issued.expires_in,
+            // "The scopes that Amazon Cognito granted in the issued token" (`Scopes`): a
+            // token authorized for none carries no list rather than an empty one, exactly
+            // as its `scope` claim is absent rather than empty.
+            scopes: (!issued.scopes.is_empty()).then_some(issued.scopes),
+        })
     }
+}
+
+/// This service's state, as the handler holds it under the lock.
+type State =
+    crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState;
+
+/// Resolve the request against stored state: the app client and its secret, the exchange
+/// its stored flows enable, the preconditions the request's own members owe each other,
+/// and the tokens it presented.
+///
+/// A PURE read — every refusal this operation owes is decided here, before anything is
+/// written, in the order a caller has to satisfy them: WHO is asking (the app client and
+/// its secret), WHETHER it may ask for this exchange (its stored flows), what the request
+/// itself has to carry, and only then the credentials it presented.
+fn resolve(
+    state: &State,
+    input: &GetDerivedTokenInput,
+    region: Option<&str>,
+    now: ::std::time::SystemTime,
+) -> Result<crate::state::TokenExchange, GetDerivedTokenError> {
+    // This operation models no `UserPoolId`: the app client the request names is what
+    // resolves the pool whose token is exchanged.
+    let pool = state
+        .pool_of_client(&input.client_id)
+        .ok_or_else(|| client_not_found(&input.client_id))?;
+    // A token of the pool's own app client is the pool's OWN data rather than one
+    // replica's configuration, so a Region holding a secondary replica of the pool does
+    // not serve this grant, exactly as it serves no other token grant of the pool
+    // ([`crate::state::UserPool::region_withholds_pool_write`]).
+    if pool.region_withholds_pool_write(region, now) {
+        return Err(operation_not_enabled_in_region());
+    }
+    let client = pool
+        .clients
+        .get(&input.client_id)
+        .ok_or_else(|| client_not_found(&input.client_id))?;
+
+    // "You must present the requesting app client's ClientId and, if the client has a
+    // secret, ClientSecret, in the request" (this operation's own doc), so the request is
+    // authenticated by the secret the STORED app client holds: a confidential client
+    // accepts only one of its stored secrets, and a public client — one that holds none —
+    // has nothing for a request to present
+    // ([`crate::state::UserPoolClient::accepts_client_secret`]).
+    if !client.accepts_client_secret(input.client_secret.as_deref()) {
+        return Err(not_authorized(
+            crate::state::INVALID_CLIENT_OR_SECRET_MESSAGE,
+        ));
+    }
+
+    // "The requesting app client must have ALLOW_TOKEN_EXCHANGE_IMPERSONATION or
+    // ALLOW_TOKEN_EXCHANGE_DELEGATION in its ExplicitAuthFlows (depending on whether you
+    // include an ActorToken), or the request fails" (this operation's own doc): an
+    // `ActorToken` is what makes this exchange a delegation, and the app client's stored
+    // flows are what say whether it may make that exchange — the refusal names the flow it
+    // has to be configured with.
+    let delegated = input.actor_token.is_some();
+    if let Some(needed) = client.token_exchange_flow_needed(delegated) {
+        return Err(not_authorized(
+            &crate::state::token_exchange_flow_not_supported_message(needed),
+        ));
+    }
+
+    // The exchange follows "the OAuth 2.0 Token Exchange grant type" (this operation's own
+    // doc), so it is one of the pool's OAuth 2.0 grants: an app client that is not allowed
+    // to use the pool's OAuth 2.0 features serves none of them
+    // ([`crate::state::UserPoolClient::serves_oauth_grants`]), however its authentication
+    // flows are configured.
+    if !client.serves_oauth_grants() {
+        return Err(not_authorized(
+            crate::state::CLIENT_FLOW_NOT_ENABLED_MESSAGE,
+        ));
+    }
+
+    // "The type of the ActorToken that you provide. Required when you provide an
+    // ActorToken" (`ActorTokenType`), so a delegation that states no type for the token
+    // it presents is missing a parameter this operation requires.
+    if delegated && input.actor_token_type.is_none() {
+        return Err(invalid_parameter(
+            crate::state::missing_required_parameter_message(ACTOR_TOKEN_TYPE_PARAMETER),
+        ));
+    }
+
+    // "You can't request both Audiences and Resources in the same request" (`Audiences`
+    // and `Resources`), so a request naming one of each asks for two different bindings
+    // of the one issued token.
+    let audiences = input.audiences.as_deref().unwrap_or_default();
+    let resources = input.resources.as_deref().unwrap_or_default();
+    if !audiences.is_empty() && !resources.is_empty() {
+        return Err(invalid_parameter(
+            crate::state::AUDIENCES_AND_RESOURCES_MESSAGE.to_string(),
+        ));
+    }
+
+    // The credentials the exchange was presented, the subject's first: it is the identity
+    // the issued token stands for, so a request whose subject token this service does not
+    // accept is refused before anything is read off the actor's.
+    let subject = state
+        .presented_exchange_token(&pool.id, &input.subject_token, &input.subject_token_type, now)
+        .map_err(token_rejected)?;
+    let actor = match input.actor_token.as_deref() {
+        Some(actor_token) => Some(
+            state
+                .presented_exchange_token(
+                    &pool.id,
+                    actor_token,
+                    input.actor_token_type.as_deref().unwrap_or_default(),
+                    now,
+                )
+                .map_err(token_rejected)?
+                .sub
+                .clone(),
+        ),
+        None => None,
+    };
+
+    Ok(crate::state::TokenExchange {
+        user_pool_id: pool.id.clone(),
+        client_id: input.client_id.clone(),
+        subject: subject.sub.clone(),
+        username: subject.username.clone(),
+        authentication: subject.authentication.clone(),
+        scopes: crate::state::exchanged_scopes(input.scopes.as_deref(), &subject.scopes, client),
+        issued_token_type: crate::state::IssuedTokenType::requested(
+            input.requested_token_type.as_deref(),
+        ),
+        // "The logical name of the target service where you intend to use the issued
+        // token" (`Audiences`) and "the identifier of a resource server in your user pool
+        // where you intend to use the issued token" (`Resources`) name the one place the
+        // issued token is bound to, and the two cannot both be asked for, so whichever
+        // was asked for is that binding. Both lists hold at most one entry (their
+        // modelled length), so the first is the whole of what was asked for.
+        audience: audiences
+            .first()
+            .or_else(|| resources.first())
+            .cloned(),
+        actor,
+    })
+}
+
+/// The `ActorTokenType` member, named in the refusal of a delegation that presents an
+/// `ActorToken` without stating its type.
+const ACTOR_TOKEN_TYPE_PARAMETER: &str = "ActorTokenType";
+
+/// This operation's answer to a `SubjectToken` or `ActorToken` it does not accept.
+///
+/// The rejection the shared token resolution hands back decides which modelled error THIS
+/// operation raises and carries the sentence it is worded with
+/// ([`crate::state::TokenRejection`], which states both once so that no two operations
+/// report the same state differently): a pool or an app client the token names and this
+/// service no longer holds is the resource that cannot be found, a name no user of the
+/// pool holds is the user that cannot be found, and every remaining rejection is of the
+/// token itself — `NotAuthorizedException`, which "is thrown when a user isn't authorized"
+/// (this service's model).
+fn token_rejected(rejection: crate::state::TokenRejection) -> GetDerivedTokenError {
+    let message = rejection.message();
+    match rejection {
+        crate::state::TokenRejection::PoolGone(_)
+        | crate::state::TokenRejection::ClientGone(_) => {
+            GetDerivedTokenErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: Some(message),
+            })
+            .into()
+        }
+        crate::state::TokenRejection::UserGone => {
+            GetDerivedTokenErrorModeled::UserNotFoundException(UserNotFoundException {
+                message: Some(message),
+            })
+            .into()
+        }
+        _ => not_authorized(&message),
+    }
+}
+
+/// This operation's `ResourceNotFoundException` for a `ClientId` no stored pool holds.
+fn client_not_found(client_id: &str) -> GetDerivedTokenError {
+    GetDerivedTokenErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::app_client_not_found_message(client_id)),
+    })
+    .into()
+}
+
+/// This operation's `NotAuthorizedException`, carrying `message`.
+fn not_authorized(message: &str) -> GetDerivedTokenError {
+    GetDerivedTokenErrorModeled::NotAuthorizedException(NotAuthorizedException {
+        message: Some(message.to_string()),
+    })
+    .into()
+}
+
+/// This operation's `InvalidParameterException`, carrying `message`.
+fn invalid_parameter(message: String) -> GetDerivedTokenError {
+    GetDerivedTokenErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(message),
+        reason_code: None,
+    })
+    .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a Region
+/// that holds only a SECONDARY replica of the pool, where this grant is not served. Its
+/// message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates neither
+/// the Region nor the pool.
+fn operation_not_enabled_in_region() -> GetDerivedTokenError {
+    GetDerivedTokenErrorModeled::OperationNotEnabledException(OperationNotEnabledException {
+        message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// The modelled server error for an engine this service cannot reach.
+fn internal_error() -> GetDerivedTokenError {
+    GetDerivedTokenErrorModeled::InternalErrorException(InternalErrorException {
+        message: Some("the cognito-idp emulator could not reach its state store".to_string()),
+    })
+    .into()
 }
