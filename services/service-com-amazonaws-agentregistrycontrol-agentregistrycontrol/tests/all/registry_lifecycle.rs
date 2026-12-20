@@ -3011,7 +3011,8 @@ async fn create_publisher_persists_the_domain_and_its_challenge_and_the_reads_re
             );
         }
 
-        // The delete leaves the publisher in DELETING and the clock owes its removal.
+        // The delete answers a success that carries no status, and the clock owes the
+        // removal: until it is due the publisher reads back exactly as the delete found it.
         let deleted = delete_publisher(&router, &arn).await;
         assert_eq!(
             deleted.status, 204,
@@ -3032,9 +3033,9 @@ async fn create_publisher_persists_the_domain_and_its_challenge_and_the_reads_re
             }
             assert_eq!(
                 polled.str_field("status"),
-                "DELETING",
-                "case {case:?}: a publisher being deleted reports DELETING until it is gone, \
-                 got {} {:?}",
+                "ACTIVE",
+                "case {case:?}: a publisher whose delete is in flight reports the status the \
+                 delete found it in until it is gone, got {} {:?}",
                 polled.status,
                 polled.body
             );

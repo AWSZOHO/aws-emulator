@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeletePublisher
-//! IMPLEMENTED: moves the publisher the ARN names into `DELETING` with the clock owing its
-//! removal, and refuses a publisher that still holds registry record associations.
+//! IMPLEMENTED: arms the removal of the publisher the ARN names, which the clock owes, and
+//! refuses a publisher that still holds registry record associations or whose delete is
+//! already in flight. The accepted delete changes nothing a read reports: the publisher
+//! reads back exactly as the delete found it until the removal takes it away.
 //!
 //! ## Shape of an operation
 //!
@@ -230,23 +232,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        if publisher.status == crate::state::PUBLISHER_DELETING {
+        if publisher.delete_in_progress() {
             return Err(DeletePublisherErrorModeled::ConflictException(ConflictException {
-                message: Some(crate::state::publisher_deleting_message(
+                message: Some(crate::state::publisher_delete_in_progress_message(
                     &input.publisher_arn,
                 )),
             })
             .into());
         }
 
-        // Deletion is asynchronous, the way the model's `DELETING` verification status says:
-        // the publisher sits in it and the clock owes its removal.
+        // Deletion is asynchronous — the publisher stays readable until the removal the clock
+        // owes takes it away — but this operation publishes NOTHING about it: its modelled
+        // success carries no output, so there is no status to report, and a read of a
+        // publisher whose delete is in flight answers the publisher as the delete found it or,
+        // once it is gone, not-found. Nothing a read reports is therefore rewritten here —
+        // not the status, not its reason, not `updatedAt`: only the removal is armed, which
+        // also drops the verification outcome the publisher was still waiting on, since a
+        // publisher on its way out settles at nothing.
         let pending = crate::state::DueTransition::after_async_span(
             crate::state::PublisherTransition::Removed,
         );
-        publisher.status = crate::state::PUBLISHER_DELETING.to_string();
-        publisher.status_reason = None;
-        publisher.updated_at = crate::state::now();
         let due_at = pending.due_at;
         publisher.pending = Some(pending);
         state.arm_transition(due_at);

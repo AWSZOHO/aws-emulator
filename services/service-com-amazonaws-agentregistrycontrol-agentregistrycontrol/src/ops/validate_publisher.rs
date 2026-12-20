@@ -227,6 +227,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // "...or the publisher is being deleted": a publisher whose delete this service has
+        // accepted is on its way out, so verification does not restart for it whatever status
+        // the delete found it in.
+        if publisher.delete_in_progress() {
+            return Err(ValidatePublisherErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::publisher_delete_in_progress_message(
+                        &input.publisher_arn,
+                    )),
+                },
+            )
+            .into());
+        }
+
         // Verification restarts from `FAILED` or `SUSPENDED` alone: "the request fails with
         // ConflictException when the publisher is ACTIVE, verification is already in
         // progress (ACTION_REQUIRED), or the publisher is being deleted."

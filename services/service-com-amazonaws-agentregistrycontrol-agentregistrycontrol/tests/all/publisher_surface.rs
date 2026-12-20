@@ -568,7 +568,8 @@ async fn a_created_publisher_is_reported_as_the_create_stored_it() {
              associations it holds, got {items:?}"
         );
 
-        // The delete leaves the publisher in DELETING and the clock owes its removal.
+        // The delete answers a success that carries no status, and the clock owes the
+        // removal: until it is due the publisher reads back exactly as the delete found it.
         let deleted = call(
             &router,
             "DELETE",
@@ -600,9 +601,9 @@ async fn a_created_publisher_is_reported_as_the_create_stored_it() {
             }
             assert_eq!(
                 polled.str_field("status"),
-                "DELETING",
-                "case {case:?}: a publisher being deleted reports DELETING until it is gone, got \
-                 {} {:?} with {:?}",
+                "ACTIVE",
+                "case {case:?}: a publisher whose delete is in flight reports the status the \
+                 delete found it in until it is gone, got {} {:?} with {:?}",
                 polled.status,
                 polled.code,
                 polled.body
@@ -1349,6 +1350,275 @@ async fn the_publisher_listings_page_through_their_collections() {
         refused.status,
         refused.code,
         refused.body
+    );
+}
+
+/// One row of the delete-transition table: a publisher to create, and whether the test waits
+/// for the domain verification the clock owes before deleting it. The rows differ along the
+/// status the delete finds the publisher in, the shape of its domain and whether it carries
+/// tags, because the rule is about the state a read reports and not about one publisher.
+struct DeleteCase {
+    case: &'static str,
+    domain: &'static str,
+    tags: Option<&'static str>,
+    verified_first: bool,
+}
+
+/// How this service states that the publisher an ARN named is not there. Fixed text that
+/// names the resource class and nothing else (`smithy_query(query="shape",
+/// shape="ResourceNotFoundException")` models the member; the wording is the service's).
+const PUBLISHER_NOT_FOUND: &str = "Publisher not found.";
+
+#[tokio::test]
+async fn an_accepted_publisher_delete_changes_nothing_a_read_reports_until_the_publisher_is_gone()
+{
+    // `DeletePublisher` answers a success that carries no output at all, so it publishes no
+    // status: the publisher reads back exactly as the delete found it until the removal the
+    // clock owes takes it away, and from then on every read of the ARN is not-found. A
+    // repeat delete is refused the whole way: a conflict while the delete is in flight, and
+    // not-found once it has taken effect.
+    let cases = [
+        DeleteCase {
+            case: "a publisher still waiting for its domain to verify",
+            domain: "acme.example",
+            tags: None,
+            verified_first: false,
+        },
+        DeleteCase {
+            case: "a publisher whose domain is verified",
+            domain: "tools.acme.example",
+            tags: None,
+            verified_first: true,
+        },
+        DeleteCase {
+            case: "a publisher that carries tags",
+            domain: "eu.west.acme.example",
+            tags: Some("catalog"),
+            verified_first: false,
+        },
+        DeleteCase {
+            case: "a verified publisher of a single-label domain",
+            domain: "a-very-long-label.example",
+            tags: Some("gold"),
+            verified_first: true,
+        },
+    ];
+
+    for DeleteCase {
+        case,
+        domain,
+        tags,
+        verified_first,
+    } in cases
+    {
+        let router = router();
+        let arn = if verified_first && tags.is_none() {
+            active_publisher(&router, case, domain).await
+        } else {
+            let mut body = json!({ "value": { "domain": domain } });
+            if let Some(team) = tags {
+                body["tags"] = json!({ "team": team });
+            }
+            let created = call(&router, "POST", "/publishers", Some(body)).await;
+            assert_eq!(
+                created.status, 201,
+                "case {case:?}: CreatePublisher answers 201, got {} {:?} with {:?}",
+                created.status, created.code, created.body
+            );
+            let arn = created.str_field("publisherArn").to_string();
+            if verified_first {
+                let started = std::time::Instant::now();
+                loop {
+                    let polled = call(
+                        &router,
+                        "GET",
+                        &format!("/publishers/{}", encode_label(&arn)),
+                        None,
+                    )
+                    .await;
+                    if polled.str_field("status") == "ACTIVE" {
+                        break;
+                    }
+                    assert!(
+                        started.elapsed() < TRANSITION_DEADLINE,
+                        "case {case:?}: a created publisher's domain verifies, last answer {} \
+                         {:?} with {:?}",
+                        polled.status,
+                        polled.code,
+                        polled.body
+                    );
+                    tokio::time::sleep(POLL_INTERVAL).await;
+                }
+            }
+            arn
+        };
+
+        // What the delete finds: everything a read reports about the publisher.
+        let before = call(
+            &router,
+            "GET",
+            &format!("/publishers/{}", encode_label(&arn)),
+            None,
+        )
+        .await;
+        assert_eq!(
+            before.status, 200,
+            "case {case:?}: the publisher reads back before the delete, got {} {:?} with {:?}",
+            before.status, before.code, before.body
+        );
+
+        let deleted = call(
+            &router,
+            "DELETE",
+            &format!("/publishers/{}", encode_label(&arn)),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (deleted.status, deleted.body.clone()),
+            (204, Value::Null),
+            "case {case:?}: DeletePublisher answers 204 and carries no output, got {} {:?} with \
+             {:?}",
+            deleted.status,
+            deleted.code,
+            deleted.body
+        );
+
+        // Wait on the CONDITION the removal is: every look until then reports the publisher
+        // the delete found, and the delete repeated in that window is refused rather than
+        // performed again.
+        let started = std::time::Instant::now();
+        loop {
+            let read = call(
+                &router,
+                "GET",
+                &format!("/publishers/{}", encode_label(&arn)),
+                None,
+            )
+            .await;
+            let again = call(
+                &router,
+                "DELETE",
+                &format!("/publishers/{}", encode_label(&arn)),
+                None,
+            )
+            .await;
+            let listed = call(&router, "GET", "/publishers", None).await;
+            let items = listed.body["items"].as_array().cloned().unwrap_or_default();
+            let listed_statuses: Vec<&str> = items
+                .iter()
+                .filter(|item| item["publisherArn"].as_str() == Some(arn.as_str()))
+                .map(|item| item["status"].as_str().unwrap_or_default())
+                .collect();
+
+            if read.status == 404 {
+                assert_eq!(
+                    (read.code.as_str(), read.str_field("message")),
+                    ("ResourceNotFoundException", PUBLISHER_NOT_FOUND),
+                    "case {case:?}: a removed publisher reads back as not found, got {} {:?} \
+                     with {:?}",
+                    read.status,
+                    read.code,
+                    read.body
+                );
+                assert_eq!(
+                    (again.status, again.code.as_str(), again.str_field("message")),
+                    (404, "ResourceNotFoundException", PUBLISHER_NOT_FOUND),
+                    "case {case:?}: a delete of a publisher that is gone is not found, got {} \
+                     {:?} with {:?}",
+                    again.status,
+                    again.code,
+                    again.body
+                );
+                assert!(
+                    listed_statuses.is_empty(),
+                    "case {case:?}: a removed publisher is listed no more, got {items:?}"
+                );
+                break;
+            }
+
+            assert_eq!(
+                read.body,
+                before.body,
+                "case {case:?}: a publisher whose delete is in flight reads back exactly as the \
+                 delete found it — status {:?}, not a status of its own — got {:?}",
+                before.str_field("status"),
+                read.body
+            );
+            assert_eq!(
+                listed_statuses,
+                vec![before.str_field("status")],
+                "case {case:?}: the listing reports the publisher in the status the delete found \
+                 it in while it is still there, got {items:?}"
+            );
+            assert!(
+                (again.status == 409 && again.code == "ConflictException")
+                    || (again.status == 404
+                        && again.code == "ResourceNotFoundException"
+                        && again.str_field("message") == PUBLISHER_NOT_FOUND),
+                "case {case:?}: a repeat delete is refused — a conflict while the delete is in \
+                 flight, not found once it has taken effect — got {} {:?} with {:?}",
+                again.status,
+                again.code,
+                again.body
+            );
+            assert!(
+                started.elapsed() < TRANSITION_DEADLINE,
+                "case {case:?}: a deleted publisher is removed, last answer {} {:?} with {:?}",
+                read.status,
+                read.code,
+                read.body
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_publisher_whose_delete_is_in_flight_takes_no_new_association() {
+    // "A delete is in progress. You can't associate registry records with the publisher"
+    // (`smithy_query(query="shape", shape="VerificationStatus")`): the publisher still reads
+    // back in the status the delete found it in, so the association is refused for the delete
+    // that is in flight and no association is ever created for it.
+    let case = "associate a record with a publisher whose delete is in flight";
+    let router = router();
+    let registry_id = ready_registry(&router, case, "catalog-delete-window").await;
+    let record_arn = approved_record(&router, case, &registry_id, "checkout", "MCP").await;
+    let publisher = active_publisher(&router, case, "acme.example").await;
+
+    let deleted = call(
+        &router,
+        "DELETE",
+        &format!("/publishers/{}", encode_label(&publisher)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        deleted.status, 204,
+        "case {case:?}: DeletePublisher answers 204, got {} {:?} with {:?}",
+        deleted.status, deleted.code, deleted.body
+    );
+
+    let refused = call(
+        &router,
+        "POST",
+        "/associations",
+        Some(json!({ "publisherArn": publisher, "recordArn": record_arn })),
+    )
+    .await;
+    assert!(
+        (refused.status == 409 && refused.code == "ConflictException")
+            || (refused.status == 400 && refused.code == "ValidationException"),
+        "case {case:?}: an association for a publisher on its way out is refused — a conflict \
+         while the delete is in flight, a field that resolves to nothing once it is gone — got \
+         {} {:?} with {:?}",
+        refused.status,
+        refused.code,
+        refused.body
+    );
+    assert!(
+        listed_associations(&router, case, None).await.is_empty(),
+        "case {case:?}: no association is created for a publisher whose delete was accepted"
     );
 }
 

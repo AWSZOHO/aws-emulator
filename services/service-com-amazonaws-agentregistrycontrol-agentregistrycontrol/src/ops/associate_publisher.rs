@@ -334,6 +334,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // A publisher whose delete this service has accepted is on its way out: "a delete is
+        // in progress. You can't associate registry records with the publisher." It still
+        // reads back in the status the delete found it in, so the delete is asked about
+        // rather than read off the status.
+        if publisher.delete_in_progress() {
+            return Err(AssociatePublisherErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::publisher_delete_in_progress_message(
+                        &publisher.publisher_arn,
+                    )),
+                },
+            )
+            .into());
+        }
         if publisher.status != crate::state::PUBLISHER_ACTIVE {
             return Err(AssociatePublisherErrorModeled::ConflictException(
                 ConflictException {

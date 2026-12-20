@@ -33,8 +33,6 @@ pub const PUBLISHER_ACTIVE: &str = "ACTIVE";
 pub const PUBLISHER_SUSPENDED: &str = "SUSPENDED";
 /// `VerificationStatus` of a publisher whose verification did not succeed.
 pub const PUBLISHER_FAILED: &str = "FAILED";
-/// `VerificationStatus` of a publisher whose delete is in progress.
-pub const PUBLISHER_DELETING: &str = "DELETING";
 
 /// The statuses domain verification can be RESTARTED from: a publisher whose verification
 /// did not succeed, and one whose verified domain stopped verifying. Every other status is
@@ -122,6 +120,21 @@ impl Publisher {
         Identifier::Domain(self.domain.clone())
     }
 
+    /// Whether a delete of this publisher has been accepted and the removal the clock owes
+    /// it has not happened yet.
+    ///
+    /// A delete in flight is held as the pending REMOVAL and nothing else: `DeletePublisher`
+    /// answers a success that carries no output at all, so there is no status for it to
+    /// publish, and a read of a publisher whose delete is in flight reports the publisher
+    /// exactly as the delete found it until the removal takes it away. The operations that
+    /// would act on a publisher on its way out ask this rather than reading a status.
+    pub fn delete_in_progress(&self) -> bool {
+        matches!(
+            self.pending.as_ref().map(|pending| pending.to),
+            Some(PublisherTransition::Removed)
+        )
+    }
+
     /// This publisher's tags as the modelled map, or `None` where it carries none — an
     /// absent member rather than an empty map, so a read reports a tag set only where one
     /// was written.
@@ -136,7 +149,8 @@ pub enum PublisherTransition {
     /// `ACTION_REQUIRED` -> `ACTIVE`: the registry found the challenge record, so the
     /// domain is verified.
     Verified,
-    /// `DELETING` -> gone: the publisher is removed.
+    /// Accepted delete -> gone: the publisher is removed. Until it is due the publisher is
+    /// still there and reads report it unchanged ([`Publisher::delete_in_progress`]).
     Removed,
 }
 
@@ -362,13 +376,14 @@ pub fn publisher_has_associations_message(publisher_arn: &str, associations: usi
     )
 }
 
-/// How this service refuses a change to a publisher whose delete is already in flight: the
-/// publisher's ARN and the status that delete left it in.
-pub fn publisher_deleting_message(publisher_arn: &str) -> String {
-    format!(
-        "Publisher '{publisher_arn}' is in status {PUBLISHER_DELETING}; a delete is already in \
-         progress"
-    )
+/// How this service refuses a request about a publisher whose delete is already in flight:
+/// the publisher's ARN, and the delete that is holding the request up.
+///
+/// The ONE wording for it, so the delete, the verification restart and the association all
+/// state the same thing the same way. It names no status, because an accepted delete changes
+/// none: the publisher reads back as the delete found it until it is removed.
+pub fn publisher_delete_in_progress_message(publisher_arn: &str) -> String {
+    format!("A delete is already in progress for publisher '{publisher_arn}'.")
 }
 
 /// How this service refuses a restart of verification for a publisher that is not in a
