@@ -22,20 +22,22 @@
 //! while the output prefix is a location the job WRITES, so its BUCKET is what has to be
 //! there, the object under it not being there yet.
 //!
-//! The write member's question is put with Amazon S3's `HeadBucket`, which S3 documents for
-//! exactly it ("You can use this operation to determine if a bucket exists and if you have
-//! permission to access it"), over the in-process callback every cross-service call of an
-//! emulated service is made over ([`::service_common::s3_client`]): no socket is opened, no
-//! name is resolved and nothing outside this process is reachable from it, and the caller's
-//! value reaches it only as a bucket name. The read member's is the tree's one reading of
-//! whether an object is there ([`super::s3_location::object_is_absent`]), over that same hop.
+//! NEITHER question is asked here: both are the tree's one reading of them, reached through
+//! this crate's single home for an S3 location — whether an object is there
+//! ([`super::s3_location::object_is_absent`]) and whether the place a job writes into is
+//! ([`super::s3_location::location_is_absent`]) — so this service's two submissions resolve a
+//! location they both name exactly alike. Each is put over the in-process callback every
+//! cross-service call of an emulated service is made over ([`::service_common::s3_client`]):
+//! no socket is opened, no name is resolved and nothing outside this process is reachable
+//! from it, and the caller's value reaches it only as a bucket name and a key.
 //!
 //! A refusal has to be GROUNDED in what the object store answered: only S3 itself reporting
-//! that it holds no such bucket refuses the submission. An emulator assembled with no
+//! that it holds nothing there refuses the submission. An emulator assembled with no
 //! object store to ask, or any other answer, leaves the submission admitted — nothing is
-//! then known about the bucket and it is not the caller's request that is at fault. This is
+//! then known about the location and it is not the caller's request that is at fault. This is
 //! the same reading of a cross-service answer the rest of this emulator's bucket
-//! pre-conditions follow.
+//! pre-conditions follow, because it is the SAME reading: the one classification of what an
+//! object store's answer establishes.
 
 use ::smithy_server_runtime::EmbeddedEmulator;
 
@@ -97,14 +99,12 @@ pub async fn unusable_location<'a>(
             SubmittedLocation::Read(s3_uri) => {
                 super::s3_location::object_is_absent(callback, region, s3_uri).await
             }
-            // What the job WRITES has to have its bucket there, and only of a value that
-            // names a bucket at all: a value that is not an `s3://` URI names nothing for any
-            // store to hold, and the member's own `@pattern` refuses such a value before the
-            // handler runs.
-            SubmittedLocation::Written(s3_uri) => match bucket_of(s3_uri) {
-                Some(bucket) => bucket_absent(callback, region, bucket).await,
-                None => false,
-            },
+            // What the job WRITES has to have its BUCKET there, the object under it not
+            // being there yet: the same one reading, which this service's optimization
+            // submission asks of its own output location.
+            SubmittedLocation::Written(s3_uri) => {
+                super::s3_location::location_is_absent(callback, region, s3_uri).await
+            }
         };
         if unheld {
             return Some(location.s3_uri());
@@ -113,102 +113,9 @@ pub async fn unusable_location<'a>(
     None
 }
 
-/// The bucket an `s3://` URI names: its first path segment, with everything under it being
-/// the key or prefix the location addresses inside that bucket.
-///
-/// `None` for a value that is not an `s3://` URI or that names no bucket — there is then no
-/// bucket to ask the object store about.
-#[must_use]
-pub fn bucket_of(s3_uri: &str) -> Option<&str> {
-    let rest = s3_uri.trim().strip_prefix("s3://")?;
-    let bucket = rest.split_once('/').map_or(rest, |(bucket, _)| bucket);
-    (!bucket.is_empty()).then_some(bucket)
-}
-
-/// Whether this emulator's own Amazon S3 reports that this account holds no bucket named
-/// `bucket`.
-///
-/// `false` means the submission may proceed, which includes every answer that is NOT S3
-/// reporting the bucket absent (an emulator with no object store mounted, or any other
-/// failure to ask): nothing is then known about the bucket, and a refusal has to be
-/// grounded in what S3 answered rather than assumed. Such an answer is warned about,
-/// because an emulator where this pre-condition cannot be decided is worth noticing.
-async fn bucket_absent(callback: &EmbeddedEmulator, region: &str, bucket: &str) -> bool {
-    let answer = ::service_common::s3_client::s3_client(callback, region)
-        .head_bucket()
-        .bucket(bucket)
-        .send()
-        .await;
-    match answer {
-        // The object store holds the bucket, so the location is one it can serve.
-        Ok(_) => false,
-        // S3 says this account holds no such bucket: the refusal is grounded.
-        Err(error) if bucket_reported_absent(&error) => true,
-        Err(error) => {
-            // The caller's own value is rendered in its escaped `Debug` form, so a bucket
-            // name carrying a newline cannot forge a log line.
-            ::tracing::warn!(
-                bucket = ?bucket,
-                detail = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                "an ingestion submission's bucket could not be resolved against this \
-                 emulator's Amazon S3"
-            );
-            false
-        }
-    }
-}
-
-/// Whether an Amazon S3 `HeadBucket` failure is S3 reporting that the bucket does not exist
-/// (`NotFound`, the only error that operation models), as opposed to the call not reaching
-/// an object store at all.
-fn bucket_reported_absent(
-    error: &::aws_sdk_s3::error::SdkError<
-        ::aws_sdk_s3::operation::head_bucket::HeadBucketError,
-        ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
-    >,
-) -> bool {
-    error
-        .as_service_error()
-        .is_some_and(::aws_sdk_s3::operation::head_bucket::HeadBucketError::is_not_found)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// RULE: the bucket an `s3://` URI names is its first path segment, whatever follows
-    /// it, and a value naming no bucket names nothing for the object store to hold.
-    #[test]
-    fn the_bucket_is_the_first_segment_of_an_s3_uri() {
-        let rows: &[(&str, &str, Option<&str>)] = &[
-            ("a bucket root", "s3://ingestion-bucket", Some("ingestion-bucket")),
-            (
-                "a bucket root with a trailing separator",
-                "s3://ingestion-bucket/",
-                Some("ingestion-bucket"),
-            ),
-            (
-                "a prefix under the bucket",
-                "s3://ingestion-bucket/library/output/",
-                Some("ingestion-bucket"),
-            ),
-            (
-                "an object under the bucket",
-                "s3://ingestion-bucket/library/entities.json",
-                Some("ingestion-bucket"),
-            ),
-            ("no scheme at all", "ingestion-bucket/output", None),
-            ("another scheme", "https://example.invalid/output", None),
-            ("a scheme naming no bucket", "s3:///output", None),
-        ];
-        for (case, s3_uri, expected) in rows {
-            let actual = bucket_of(s3_uri);
-            assert_eq!(
-                actual, *expected,
-                "case {case:?}: expected {expected:?}, got {actual:?}"
-            );
-        }
-    }
 
     /// RULE: the locations a submission names are the output prefix and, only when the
     /// submission reads an object, that object — each carrying the question the job's use of

@@ -28,10 +28,7 @@
 //! shape and the wording); nothing about which locations exist is decided per service.
 //!
 //! The per-service copies that predate this module are the ones to be RETIRED onto it, each
-//! in the change that owns its service: the `s3://` readings in
-//! `service-com-amazonaws-bedrockdataautomation-amazonbedrockkeystonebuildtimeservice`
-//! (`state::ingestion_locations`, which asks about a bucket alone for the ingestion job's
-//! own recorded refusal) and
+//! in the change that owns its service: the `s3://` reading in
 //! `service-com-amazonaws-bedrockdataautomationruntime-amazonbedrockkeystoneruntimeservice`
 //! (`state::s3_object_address`/`s3_bucket_and_tail`, with its own reading of an absent
 //! object), the splitters in `service-com-amazonaws-bedrockagent-…`
