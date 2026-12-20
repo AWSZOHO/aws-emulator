@@ -735,6 +735,11 @@ async fn deleting_the_stack_deletes_the_task_set_it_created() {
     // one `ClientException` carrying that fixed sentence. Waited for as the CONDITION, under a
     // deadline generous enough that a loaded host cannot decide the outcome.
     let cluster_not_active = "Cluster was not ACTIVE.";
+    // The one answer that is neither: the teardown passes THROUGH the state the service's own
+    // delete leaves it in — "the service status moves from ACTIVE to DRAINING" — and Amazon ECS
+    // refuses a task-set read of a service that is not ACTIVE under its own error class. That
+    // says nothing about the task set, so the read is made again rather than judged on it.
+    let service_not_active = "ServiceNotActiveException";
     let deadline = Instant::now() + SETTLE_DEADLINE;
     loop {
         let (status, answer) = ecs(
@@ -759,7 +764,7 @@ async fn deleting_the_stack_deletes_the_task_set_it_created() {
             break;
         }
         assert!(
-            status == 200,
+            status == 200 || reported.ends_with(service_not_active),
             "case {case:?}: expected Amazon ECS to answer the read or refuse it as a service \
              it no longer holds, got {status} with {answer}"
         );

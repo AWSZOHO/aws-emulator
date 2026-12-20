@@ -497,7 +497,8 @@ pub(super) async fn delete_ecs_service(
 }
 
 /// Whether Amazon ECS has finished removing the service a stack deleted: whether every task
-/// that service was holding has reached its terminal `STOPPED`.
+/// that service was holding has reached its terminal `STOPPED`, and whether the service's own
+/// record has reached the terminal status its deletion leads to.
 ///
 /// `DeleteService` only STARTS the removal — "When you delete a service, if there are still
 /// running tasks that require cleanup, the service status moves from `ACTIVE` to `DRAINING`"
@@ -509,8 +510,12 @@ pub(super) async fn delete_ecs_service(
 /// the service into while the service's tasks are still in it — a delete Amazon EC2 would
 /// refuse for a dependency this very teardown is removing.
 ///
-/// A service whose drain had nothing to clean up is gone as its delete answers, and so is one
-/// Amazon ECS — or the cluster that held it — no longer holds at all.
+/// The tasks being gone is where the DRAIN ends; the removal ends where Amazon ECS reports the
+/// service in the status that drain leads to ("the service status moves from `DRAINING` to
+/// `INACTIVE`", [`SERVICE_INACTIVE`]), so a service it still reports `DRAINING` is one whose
+/// deletion it has not finished ([`reported_service_status`]).
+///
+/// A service Amazon ECS — or the cluster that held it — no longer holds at all is gone.
 pub(super) async fn ecs_service_removal(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -573,9 +578,61 @@ pub(super) async fn ecs_service_removal(
             .filter(|token| !token.is_empty())
             .map(str::to_string);
         if next_token.is_none() {
-            return Ok(Removal::Gone);
+            break;
         }
     }
+    // Every task the drain was cleaning up has stopped. What says the DELETION is over is the
+    // service's own record: the status it ends in is the terminal `INACTIVE`, and a service
+    // still reported in the transient status the delete left it in is one Amazon ECS is still
+    // removing. A stack that reported the resource deleted before then publishes a teardown a
+    // client cannot confirm — the ARN it deleted reads back mid-removal rather than in the
+    // state a deleted service keeps.
+    match reported_service_status(ctx, region, &cluster, &service).await? {
+        Some(status) if status != SERVICE_INACTIVE => Ok(Removal::Pending(status)),
+        _ => Ok(Removal::Gone),
+    }
+}
+
+/// The status Amazon ECS reports one service in, for a removal probe, and `None` where it
+/// reports no such service at all.
+///
+/// `Service$status`: "The status of the service. The valid values are `ACTIVE`, `DRAINING`, or
+/// `INACTIVE`." A reference `DescribeServices` answers under `failures` rather than `services`
+/// — and a cluster or a service it no longer holds — is a record that is gone, which is what
+/// `None` reports.
+async fn reported_service_status(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    cluster: &str,
+    service: &str,
+) -> Result<Option<String>, Refusal> {
+    let mut request = Map::new();
+    request.insert("cluster".to_string(), Value::String(cluster.to_string()));
+    request.insert(
+        "services".to_string(),
+        Value::Array(vec![Value::String(service.to_string())]),
+    );
+    let answered = match call_json_rpc(
+        ctx,
+        ECS_SIGNING_NAME,
+        region,
+        AWS_JSON_1_1,
+        &format!("{ECS_TARGET_PREFIX}.DescribeServices"),
+        &Value::Object(request),
+    )
+    .await
+    {
+        Ok(answered) => answered,
+        Err(refusal) if refusal.code == SERVICE_NOT_FOUND || refusal.code == CLUSTER_NOT_FOUND => {
+            return Ok(None);
+        }
+        Err(refusal) => return Err(refusal),
+    };
+    Ok(answered
+        .get("services")
+        .and_then(Value::as_array)
+        .and_then(|services| services.first())
+        .and_then(|reported| reported_text(reported, "status")))
 }
 
 /// The `lastStatus` of a task of `arns` that has NOT reached its terminal `STOPPED`, and `None`
