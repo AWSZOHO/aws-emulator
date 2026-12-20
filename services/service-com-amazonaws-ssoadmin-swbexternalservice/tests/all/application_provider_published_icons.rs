@@ -80,6 +80,8 @@ const PUBLISHED_HEAD: &[(&str, Option<&str>)] = &[
     ("catalog/Dmarcian", Some("e033e0abe6cf11d2")),
     ("catalog/Buildkite", None),
     ("athena", Some("ef2b73498322a6ec")),
+    ("catalog/Jamf", Some("6609afc77952eb2a")),
+    ("codewhisperer", Some("2c5d6d7f36b1cdfa")),
 ];
 
 /// The access scopes the published catalog reports on an entry's resource server:

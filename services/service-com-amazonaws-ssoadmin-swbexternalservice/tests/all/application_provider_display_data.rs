@@ -25,6 +25,12 @@
 //!    operation="DescribeApplicationProvider")`) — carrying exactly what those members
 //!    carry, under the ARN the caller asked about, and a REFUSED read carries no
 //!    provider at all.
+//! 3. An entry's `DisplayData$DisplayName` is the label the catalog publishes FOR THAT
+//!    ENTRY — per-entry published data, taken as the catalog publishes it and never
+//!    composed from the entry's id by spelling out the Amazon Web Services service the id
+//!    names under a product prefix — and the entry is enumerated at its published POSITION,
+//!    carrying its published `FederationProtocol` and the icon of its published asset, and
+//!    is describable under its own ARN rather than refused.
 //!
 //! The tables span what the rules generalise over: the catalog ENTRY (every row of the
 //! catalog, read from the crate so the test tracks it rather than restating it — `custom`
@@ -41,6 +47,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_ssoadmin_swbexternalservice::state;
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::application_provider_published_icons::published_icon_url;
 use crate::application_providers::assert_display_data;
 use crate::ssoadmin_permission_sets::{call, error_code, router};
 
@@ -62,6 +69,77 @@ const PROVIDER_MEMBERS: &[&str] = &[
     "DisplayData",
     "ResourceServerConfig",
 ];
+
+/// The head of the catalog as the service PUBLISHES it:
+/// `(position, id, FederationProtocol, DisplayName, recorded icon asset id)`.
+///
+/// SOURCE: recorded behaviour — the model carries no catalog at all, only the
+/// `ApplicationProviderArn` pattern and the per-entry `ApplicationProvider` structure
+/// (`smithy_query(query="shape",shape="ApplicationProvider")`), so an entry's position, the
+/// label a portal shows it under and the asset its icon is published under are the service's
+/// own data. These are the entries the recorded `ListApplicationProviders` page publishes
+/// first, in the order it publishes them.
+///
+/// The rows span both id forms, both `FederationProtocol` values, a label of one word and of
+/// several, a label that is the entry's own name spelled out (`Statuspage`), one carrying a
+/// product prefix (`AWS Glue`) and one carrying none (`Athena`), a label unrelated to the id
+/// altogether (`codewhisperer` published as `Kiro`), entries with and without published
+/// access scopes, and an entry whose published asset the catalog records none for.
+const PUBLISHED_ENTRIES: &[(usize, &str, &str, &str, Option<&str>)] = &[
+    (
+        0,
+        "catalog/Statuspage",
+        "SAML",
+        "Statuspage",
+        Some("d77638588eff9057"),
+    ),
+    (
+        1,
+        "catalog/DuoNetworkGateway",
+        "SAML",
+        "Duo Network Gateway",
+        Some("d26e3c96d66ddb5c"),
+    ),
+    (
+        2,
+        "catalog/DruvaInSync",
+        "SAML",
+        "DruvaInSync",
+        Some("8a46821382494630"),
+    ),
+    (3, "glue", "OAUTH", "AWS Glue", Some("f6f06139684c6ff5")),
+    (
+        4,
+        "catalog/AdobeConnect",
+        "SAML",
+        "Adobe Connect",
+        Some("8169e7e8bc808e26"),
+    ),
+    (5, "catalog/CMNTY", "SAML", "CMNTY", Some("f30329fdb4bfce81")),
+    (
+        6,
+        "catalog/Dmarcian",
+        "SAML",
+        "Dmarcian",
+        Some("e033e0abe6cf11d2"),
+    ),
+    (7, "catalog/Buildkite", "SAML", "Buildkite", None),
+    (8, "athena", "OAUTH", "Athena", Some("ef2b73498322a6ec")),
+    (9, "catalog/Jamf", "SAML", "Jamf", Some("6609afc77952eb2a")),
+    (
+        10,
+        "codewhisperer",
+        "OAUTH",
+        "Kiro",
+        Some("2c5d6d7f36b1cdfa"),
+    ),
+];
+
+/// The product prefixes an Amazon Web Services service's full name carries. A published label
+/// that carries one carries it because the catalog publishes that label for the entry, never
+/// because the entry's id names that service: the labels of the service-slug entries stand in
+/// no one relationship to their ids.
+const PRODUCT_PREFIXES: &[&str] = &["Amazon ", "AWS "];
 
 /// The ARN of the built-in provider `id` in `partition`.
 fn provider_arn(partition: &str, id: &str) -> String {
@@ -353,4 +431,144 @@ async fn reporting_a_provider_changes_nothing() {
         before, after,
         "a read must not change what a later caller sees"
     );
+}
+
+/// RULE 3 — each published entry is enumerated at its published POSITION carrying the label,
+/// the protocol and the icon asset the catalog publishes for it, and the describe of the same
+/// ARN reports the identical record: a provider the catalog publishes is resolvable, not
+/// refused.
+///
+/// The rows are [`PUBLISHED_ENTRIES`], which span the class the rule generalises over.
+#[tokio::test]
+async fn a_published_entry_is_enumerated_at_its_published_position_with_its_published_label() {
+    let router = router();
+    let listed = list_all(&router).await;
+
+    for (index, id, federation_protocol, display_name, recorded_asset_id) in PUBLISHED_ENTRIES {
+        let case = format!("position {index} ({id})");
+        let arn = provider_arn("aws", id);
+        let entry = listed
+            .get(*index)
+            .unwrap_or_else(|| panic!("case {case:?}: the enumeration must report {arn}"));
+        assert_eq!(
+            entry["ApplicationProviderArn"].as_str(),
+            Some(arn.as_str()),
+            "case {case:?}: expected the published entry {arn}, got {entry}"
+        );
+        assert_eq!(
+            entry["FederationProtocol"].as_str(),
+            Some(*federation_protocol),
+            "case {case:?}: expected FederationProtocol {federation_protocol:?}, got {:?}",
+            entry["FederationProtocol"]
+        );
+
+        let (status, described) = describe(&router, &arn).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a published entry must be describable, got {status} {described}"
+        );
+        assert_eq!(
+            described["DisplayData"], entry["DisplayData"],
+            "case {case:?}: the described DisplayData must be the listed one, got {} vs {}",
+            described["DisplayData"], entry["DisplayData"]
+        );
+
+        let description = format!("{display_name} {DESCRIPTION_SUFFIX}");
+        let expected_asset = match recorded_asset_id {
+            // The catalog records this entry's published asset, so the entry's icon is
+            // published under THAT asset.
+            Some(asset_id) => (*asset_id).to_string(),
+            // It records none, so the entry publishes the icon of the asset this emulator
+            // derives for it — still the entry's own, and still an address it serves.
+            None => state::built_in_application_provider(&arn)
+                .unwrap_or_else(|| panic!("case {case:?}: the catalog must hold {arn}"))
+                .icon_asset_id(),
+        };
+        for (read, display_data) in [
+            ("listed", &entry["DisplayData"]),
+            ("described", &described["DisplayData"]),
+        ] {
+            let case = format!("{case} {read}");
+            assert_eq!(
+                display_data["DisplayName"].as_str(),
+                Some(*display_name),
+                "case {case:?}: expected the published DisplayName {display_name:?}, got {:?}",
+                display_data["DisplayName"]
+            );
+            assert_eq!(
+                display_data["Description"].as_str(),
+                Some(description.as_str()),
+                "case {case:?}: expected the published Description {description:?}, got {:?}",
+                display_data["Description"]
+            );
+            assert_eq!(
+                display_data["IconUrl"].as_str(),
+                Some(published_icon_url(&expected_asset).as_str()),
+                "case {case:?}: expected the icon of asset {expected_asset:?}, got {:?}",
+                display_data["IconUrl"]
+            );
+            // The modelled bounds of the two labels: `DisplayName` is a `Name` (1..100) and
+            // `Description` 1..128.
+            assert!(
+                (1..=100).contains(&display_name.chars().count()),
+                "case {case:?}: a DisplayName is 1..100 characters, got {display_name:?}"
+            );
+            assert!(
+                (1..=128).contains(&description.chars().count()),
+                "case {case:?}: a Description is 1..128 characters, got {description:?}"
+            );
+        }
+    }
+}
+
+/// RULE 3 — a published label belongs to the ENTRY, so the labels of the entries whose id is
+/// a service slug stand in no one relationship to their ids: one is the id under a product
+/// prefix, one is the id itself and one is a name the id does not spell at all, so no
+/// composition of an id could produce the set the service publishes.
+#[tokio::test]
+async fn a_published_label_is_not_composed_from_the_entry_id() {
+    let router = router();
+    let listed = list_all(&router).await;
+    let mut prefixed = 0usize;
+    let mut the_id_itself = 0usize;
+    let mut unrelated = 0usize;
+
+    for (index, id, _, display_name, _) in PUBLISHED_ENTRIES {
+        // Only a service-slug entry could have its label composed from its id; a
+        // `catalog/<Name>` entry names no Amazon Web Services service.
+        if id.contains('/') {
+            continue;
+        }
+        let case = format!("position {index} ({id})");
+        let reported = listed[*index]["DisplayData"]["DisplayName"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a reported DisplayName"));
+        assert_eq!(
+            reported, *display_name,
+            "case {case:?}: expected the published label {display_name:?}, got {reported:?}"
+        );
+
+        if PRODUCT_PREFIXES
+            .iter()
+            .any(|prefix| reported.eq_ignore_ascii_case(&format!("{prefix}{id}")))
+        {
+            prefixed += 1;
+        } else if reported.eq_ignore_ascii_case(id) {
+            the_id_itself += 1;
+        } else if !reported.to_ascii_lowercase().contains(&id.to_ascii_lowercase()) {
+            unrelated += 1;
+        }
+    }
+
+    for (case, covered) in [
+        ("a label that is the id under a product prefix", prefixed),
+        ("a label that is the id itself", the_id_itself),
+        ("a label the id does not spell at all", unrelated),
+    ] {
+        assert!(
+            covered > 0,
+            "case {case:?}: the published labels must span this relationship to the id for \
+             the rule to be asserted over the class, got {covered}"
+        );
+    }
 }

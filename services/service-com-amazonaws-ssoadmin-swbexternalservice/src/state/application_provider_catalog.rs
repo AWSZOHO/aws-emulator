@@ -396,9 +396,13 @@ const fn published_consent_text(
 /// here leads with the entries the recorded catalog publishes first
 /// (`catalog/Statuspage`, `catalog/DuoNetworkGateway`, `catalog/DruvaInSync`, the Glue
 /// provider, `catalog/AdobeConnect`, `catalog/CMNTY`, `catalog/Dmarcian`,
-/// `catalog/Buildkite` and the Athena provider), so the first page a client sees is the
+/// `catalog/Buildkite`, the Athena provider, `catalog/Jamf` and the `codewhisperer`
+/// provider a portal displays as `Kiro`), so the first page a client sees is the
 /// published one; the entries after them are the ones this emulator publishes, in the order
 /// written here, which is not the published order of any larger catalog.
+/// An entry's DISPLAY NAME is per-entry published data too — the label a portal shows,
+/// written out as the catalog publishes it (`Athena`, `Kiro`) and never composed from the
+/// entry's id — and so is the asset its icon is published under.
 /// What IS a rule — every entry carries a `DisplayData` whose `Description` is its display
 /// name as an application ([`BuiltInApplicationProvider::description`]) and whose `IconUrl`
 /// is the icon of the entry's own asset, reported for EVERY entry at the address this
@@ -420,7 +424,9 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
     // the Glue provider's under `app-f6f06139684c6ff5`, the Adobe Connect entry's under
     // `app-8169e7e8bc808e26`, the CMNTY entry's under `app-f30329fdb4bfce81`, the Dmarcian
     // entry's under `app-e033e0abe6cf11d2`, the Athena provider's under
-    // `app-ef2b73498322a6ec` and the custom provider's under `app-efbe0dd582ec4f87`. An asset
+    // `app-ef2b73498322a6ec`, the Jamf entry's under `app-6609afc77952eb2a`, the Kiro
+    // provider's under `app-2c5d6d7f36b1cdfa` and the custom provider's under
+    // `app-efbe0dd582ec4f87`. An asset
     // id is per-entry data, so an entry whose published asset id is not written out here is
     // published under the asset derived from its own id
     // (`BuiltInApplicationProvider::icon_asset_id`).
@@ -461,10 +467,15 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
     // the access scope of its WorkGroup resource server with the consent text written out
     // here — recorded behavior, which the propagation sentence does not state because the
     // scope grants a request on a WorkGroup rather than an identity propagation.
+    //
+    // Its DISPLAY NAME is the label the published catalog carries for the entry — `Athena`,
+    // the name a portal shows it under — and not the full product name of the Amazon Web
+    // Services service its id names: a display name is per-entry published data, written out
+    // as the catalog publishes it rather than composed from the id under a product prefix.
     recorded_icon(
         aws_managed_provider(
             "athena",
-            "Amazon Athena",
+            "Athena",
             &[published_consent_text(
                 propagation_scope("athena:workgroup:read_write", "Athena"),
                 "Details on make workgroup related request to Amazon Athena",
@@ -472,6 +483,18 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
             )],
         ),
         "ef2b73498322a6ec",
+    ),
+    // The two entries the recorded catalog publishes immediately after the Athena provider: a
+    // pre-integrated application of the catalog, and an Amazon Web Services managed provider
+    // whose published display name is the name of the product a portal shows rather than
+    // anything its service slug spells — the same per-entry rule the Athena entry states.
+    recorded_icon(
+        catalog_application("catalog/Jamf", "Jamf"),
+        "6609afc77952eb2a",
+    ),
+    recorded_icon(
+        aws_managed_provider("codewhisperer", "Kiro", &[]),
+        "2c5d6d7f36b1cdfa",
     ),
     // ---- AWS managed providers -------------------------------------------------------
     aws_managed_provider("emr", "Amazon EMR", &[]),
