@@ -203,14 +203,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::settle_due(&state, ctx.callback(), now).await;
         let store = state.lock();
 
-        let key = (input.plan_arn.clone(), input.execution_id.clone());
-        let Some(execution) = store.executions.get(&key) else {
-            return Err(GetPlanExecutionErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::execution_not_found_message(&input.execution_id),
-                },
-            )
-            .into());
+        // The pair addresses an execution OF a plan, so the plan is resolved first: an
+        // ARN no plan is stored under is a miss of the plan, not of the execution.
+        let execution = match store.execution_addressed(&input.plan_arn, &input.execution_id) {
+            Ok(execution) => execution,
+            Err(miss) => {
+                return Err(GetPlanExecutionErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: miss.message(&input.plan_arn, &input.execution_id),
+                    },
+                )
+                .into())
+            }
         };
 
         let total = execution.step_states.len();

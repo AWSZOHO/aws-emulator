@@ -1604,6 +1604,33 @@ pub enum CancelOutcome {
     NoSuchExecution,
 }
 
+/// Which of the two resources a `(planArn, executionId)` pair addresses this emulator
+/// holds nothing under, as
+/// [`ComAmazonawsArcregionswitchArcregionswitchState::execution_addressed`] resolves it.
+///
+/// The two misses are DIFFERENT refusals: a request whose `planArn` names no plan is
+/// answered about the plan, and only a request whose plan IS stored, but holds no
+/// execution under the id, is answered about the execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionMiss {
+    /// This emulator holds no plan under that ARN.
+    NoSuchPlan,
+    /// The plan is stored, and holds no execution with that id.
+    NoSuchExecution,
+}
+
+impl ExecutionMiss {
+    /// The `ResourceNotFoundException` message this miss renders, built from the ARN and
+    /// the id the REQUEST carried: [`plan_not_found_message`] for the plan that is not
+    /// there, [`execution_not_found_message`] for the execution of a plan that is.
+    pub fn message(self, plan_arn: &str, execution_id: &str) -> String {
+        match self {
+            Self::NoSuchPlan => plan_not_found_message(plan_arn),
+            Self::NoSuchExecution => execution_not_found_message(execution_id),
+        }
+    }
+}
+
 /// What `UpdatePlanExecutionStep` asks of ONE step of an execution, parsed from the
 /// modelled `UpdatePlanExecutionStepAction` the request carries
 /// (`smithy_query(query="shape", shape="UpdatePlanExecutionStepAction", model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`:
@@ -1708,6 +1735,29 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
         self.plans
             .get(arn)
             .filter(|record| record.is_available_in_region(region))
+    }
+
+    /// The execution a `(planArn, executionId)` pair addresses, or which of the two
+    /// resources this emulator holds nothing under.
+    ///
+    /// Resolving the PLAN first is what distinguishes the two misses: an ARN no plan is
+    /// stored under is a miss of the plan, whatever execution id the request carried, and
+    /// only a stored plan that holds no execution under the id is a miss of the
+    /// execution. One function so every operation addressed at an execution by that pair
+    /// — the readers `GetPlanExecution` and `ListPlanExecutionEvents` here, and the
+    /// operator calls through their own state methods — tells the two apart alike and
+    /// renders each in this service's one wording for it ([`ExecutionMiss::message`]).
+    pub fn execution_addressed(
+        &self,
+        plan_arn: &str,
+        execution_id: &str,
+    ) -> Result<&StoredExecution, ExecutionMiss> {
+        if !self.plans.contains_key(plan_arn) {
+            return Err(ExecutionMiss::NoSuchPlan);
+        }
+        self.executions
+            .get(&(plan_arn.to_string(), execution_id.to_string()))
+            .ok_or(ExecutionMiss::NoSuchExecution)
     }
 
     /// One page of the plans this account holds, projected as `AbbreviatedPlan` in ARN
