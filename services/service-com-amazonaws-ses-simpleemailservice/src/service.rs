@@ -52,6 +52,7 @@
 //! notification topics as the absent members they are
 //! ([`unset_notification_topics`]).
 
+use service_common::audited_operation::AuditedDefinition;
 use service_common::query_error_envelope::{
     with_request_id, RequestIdEnvelopeDefinition, RequestIdReportedOperation,
 };
@@ -67,6 +68,10 @@ pub mod validation;
 /// Whether IAM lets a request SEND the message it carries: the request-authorization
 /// decision every send of this service takes before it reads the account's identities.
 pub mod authorization;
+
+/// Every call this service serves is a MANAGEMENT EVENT of this account, recorded in the
+/// shared event history CloudTrail reports and a logging trail delivers from.
+pub mod management_events;
 
 /// A notification topic an identity does NOT have is ABSENT from the attributes this service
 /// reports, rather than reported as an empty value — the one report that states it, because the
@@ -112,12 +117,17 @@ const WIRE_PATH_SEGMENTS: &[&str] = &[emulator_server::ROOT_PATH_SEGMENT];
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    /// The generated entry, behind the `awsQuery` error-envelope wrapper: the failures the
-    /// router renders OUTSIDE the dispatch path — a routing failure, a transport failure
-    /// and a pre-dispatch refusal — name the request they answer in the envelope's
-    /// `<RequestId>`, as every other error of this service does. Identity, the protocol
-    /// and the routing table are the generated entry's, untouched.
-    entry: RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
+    /// The generated entry, behind the AUDIT wrapper and the `awsQuery` error-envelope
+    /// wrapper: every call this service serves is recorded as a management event of
+    /// `ses.amazonaws.com` (see [`management_events`]), and the failures the router renders
+    /// OUTSIDE the dispatch path — a routing failure, a transport failure and a
+    /// pre-dispatch refusal — name the request they answer in the envelope's `<RequestId>`,
+    /// as every other error of this service does. Identity and the protocol are the
+    /// generated entry's, untouched.
+    ///
+    /// The audit wrapper sits INSIDE, so the routing table every layer resolves an
+    /// operation from — the router itself and the report wrapper below — is the audited one.
+    entry: RequestIdEnvelopeDefinition<AuditedDefinition<crate::ServiceDefinition<Eng>>>,
     /// The report wrapper every modelled operation of this service is served through, so a
     /// handler-returned modelled error and a constraint refusal raised while an operation was
     /// being served carry that same element — and so an identity's unset notification topics are
@@ -132,7 +142,12 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: RequestIdEnvelopeDefinition::new(crate::ServiceDefinition::new(engine)),
+            entry: RequestIdEnvelopeDefinition::new(AuditedDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+                // Every modelled operation, each constructed from this same shared engine
+                // and served behind the audit recorder.
+                management_events::audited_table(&engine),
+            )),
             envelope: RequestIdReportedOperation::new(reported),
         }
     }

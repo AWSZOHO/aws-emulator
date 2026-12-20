@@ -217,6 +217,7 @@ pub const ADVANCED_DATA_RESOURCE_TYPES: &[&str] = &[
     "AWS::SCN::Instance",
     "AWS::ServiceDiscovery::Namespace",
     "AWS::ServiceDiscovery::Service",
+    "AWS::SES::ConfigurationSet",
     "AWS::SNS::PlatformEndpoint",
     "AWS::SNS::Topic",
     "AWS::SQS::Queue",
