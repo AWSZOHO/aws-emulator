@@ -19,15 +19,20 @@
 //! The rows differ along what the rule generalises over: which namespaces are paired, the order
 //! their legs are driven in, the resource type inside one namespace (a table and a global
 //! secondary index), which half of a two-part capacity specification the dimension names, the
-//! capacity the resource starts at and the floor it is raised to. Each row also carries a
-//! target-tracking policy per leg, the estate the scenario this pins drives the change in, so
-//! "exactly one activity" is asserted on a target that has a policy watching it.
+//! capacity the resource starts at, the floor it is raised to and the cooldowns the legs' policies
+//! are put with. Each row also carries a target-tracking policy per leg, the estate the scenario
+//! this pins drives the change in, so "exactly one activity" is asserted on a target that has a
+//! policy watching it — and that policy's configuration reads back exactly as it was sent,
+//! cooldowns included, in every namespace. The `ecs` legs also differ in the CAPACITY their
+//! service runs on — Fargate in the row the recorded scenario pairs, a container instance
+//! registered into the cluster in the others — because that is the estate the owning service
+//! places the tasks of a new count on, and the arm has to settle on either.
 
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 
-use crate::emulator::{resource_id_for, service_linked_role_suffix, Emulator, ACCOUNT};
+use crate::emulator::{resource_id_for, service_linked_role_suffix, Emulator, ACCOUNT, REGION};
 
 /// How long a row keeps re-reading for the movement it made to have settled in both legs.
 ///
@@ -64,6 +69,32 @@ struct Row {
     starting: i64,
     ceiling: i64,
     floor: i64,
+    /// The `(ScaleOutCooldown, ScaleInCooldown)` each leg's target-tracking policy is put with,
+    /// or `None` for a policy that specifies neither.
+    ///
+    /// Both members are optional and carry no default
+    /// (`smithy_query(query="shape", shape="TargetTrackingScalingPolicyConfiguration")`), so
+    /// what `DescribeScalingPolicies` reports is exactly what the request sent — including
+    /// nothing at all.
+    cooldowns: Option<(i64, i64)>,
+    /// The capacity the row's `ecs` leg runs its tasks on, which is what the ECS scheduler
+    /// places the tasks of a raised count onto.
+    ecs_capacity: EcsCapacity,
+}
+
+/// The capacity an `ecs` leg's service runs its tasks on.
+///
+/// Both are capacity the ECS scheduler places a service's own tasks on, so a raised count is
+/// realised on either: "The FARGATE launch type runs your tasks on Fargate On-Demand
+/// infrastructure", while "the EC2 launch type runs your tasks on Amazon EC2 instances
+/// registered to your cluster"
+/// (`smithy_query(query="doc", shape="CreateServiceRequest", member="launchType")`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EcsCapacity {
+    /// Capacity Amazon ECS owns, with no container instance registered into the cluster.
+    Fargate,
+    /// One Amazon EC2 container instance registered into the cluster.
+    RegisteredInstance,
 }
 
 const ROWS: &[Row] = &[
@@ -86,6 +117,10 @@ const ROWS: &[Row] = &[
         starting: 1,
         ceiling: 20,
         floor: 5,
+        // The form the scenario this pins sends: a target-tracking policy with no cooldown
+        // specified at all, on an ECS service running on Fargate.
+        cooldowns: None,
+        ecs_capacity: EcsCapacity::Fargate,
     },
     Row {
         // The same two namespaces in the OTHER order, on the write half of the throughput and
@@ -106,6 +141,8 @@ const ROWS: &[Row] = &[
         starting: 2,
         ceiling: 9,
         floor: 7,
+        cooldowns: Some((60, 120)),
+        ecs_capacity: EcsCapacity::RegisteredInstance,
     },
     Row {
         // Another resource type inside one of the namespaces: the capacity of a global
@@ -126,6 +163,9 @@ const ROWS: &[Row] = &[
         starting: 1,
         ceiling: 10,
         floor: 3,
+        // Cooldowns of no seconds at all, which are still cooldowns the request sent.
+        cooldowns: Some((0, 0)),
+        ecs_capacity: EcsCapacity::RegisteredInstance,
     },
 ];
 
@@ -145,6 +185,129 @@ fn identity(leg: &Leg) -> Value {
         "ResourceId": resource_id_for(leg.dimension),
         "ScalableDimension": leg.dimension,
     })
+}
+
+/// One Amazon EC2 call that must answer, read for the text of its first `<name>` element: the
+/// `ec2Query` protocol answers XML, and the ids this suite needs are minted by that service.
+async fn ec2_element(
+    emulator: &Emulator,
+    action: &str,
+    params: &[(&str, &str)],
+    name: &str,
+    case: &str,
+) -> String {
+    let (status, body) = emulator.call_ec2(action, params).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected Amazon EC2 to answer {action} with 200, got {status} {body}"
+    );
+    crate::emulator::xml_element(&body, name)
+        .unwrap_or_else(|| panic!("case {case:?}: expected a <{name}> in {body}"))
+}
+
+/// One Amazon ECS call that must answer 200.
+async fn ecs_ok(emulator: &Emulator, operation: &str, request: Value, case: &str) {
+    let (status, body) = emulator.call_ecs(operation, request).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected Amazon ECS to answer {operation} with 200, got {status} {body:?}"
+    );
+}
+
+/// The subnet a Fargate service's tasks take their network interface in, created through
+/// Amazon VPC's own API: an `awsvpc` task gets its own interface, so a placement names the
+/// subnet it is created in and is resolved against the account's own records.
+async fn given_subnet(emulator: &Emulator, case: &str) -> String {
+    let vpc = ec2_element(
+        emulator,
+        "CreateVpc",
+        &[("CidrBlock", "10.80.0.0/16")],
+        "vpcId",
+        case,
+    )
+    .await;
+    let zone = format!("{REGION}a");
+    ec2_element(
+        emulator,
+        "CreateSubnet",
+        &[
+            ("VpcId", vpc.as_str()),
+            ("CidrBlock", "10.80.0.0/20"),
+            ("AvailabilityZone", zone.as_str()),
+        ],
+        "subnetId",
+        case,
+    )
+    .await
+}
+
+/// Create the ECS service an `ecs` `ResourceId` names on FARGATE capacity: no container
+/// instance is registered into its cluster, because that launch type runs the tasks on
+/// capacity Amazon ECS owns.
+///
+/// "For Amazon ECS tasks on Fargate, the `awsvpc` network mode is required"
+/// (`smithy_query(query="doc", shape="RegisterTaskDefinitionRequest", member="networkMode")`),
+/// so the revision declares it beside a task size of the Fargate catalog, and the service
+/// names the subnet its tasks' interfaces are created in.
+async fn given_fargate_service(
+    emulator: &Emulator,
+    resource_id: &str,
+    desired_count: i64,
+    case: &str,
+) {
+    let (cluster, service) = resource_id
+        .strip_prefix("service/")
+        .and_then(|rest| rest.split_once('/'))
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected {resource_id:?} to name a cluster and service")
+        });
+    ecs_ok(emulator, "CreateCluster", json!({"clusterName": cluster}), case).await;
+    let family = format!("{service}-task");
+    ecs_ok(
+        emulator,
+        "RegisterTaskDefinition",
+        json!({
+            "family": family,
+            "networkMode": "awsvpc",
+            "cpu": "256",
+            "memory": "512",
+            "requiresCompatibilities": ["FARGATE"],
+            "containerDefinitions": [
+                {"name": "web", "image": "public.ecr.aws/nginx/nginx:latest", "essential": true},
+            ],
+        }),
+        case,
+    )
+    .await;
+    let subnet = given_subnet(emulator, case).await;
+    ecs_ok(
+        emulator,
+        "CreateService",
+        json!({
+            "cluster": cluster,
+            "serviceName": service,
+            "taskDefinition": family,
+            "launchType": "FARGATE",
+            "desiredCount": desired_count,
+            "networkConfiguration": {"awsvpcConfiguration": {"subnets": [subnet]}},
+        }),
+        case,
+    )
+    .await;
+}
+
+/// Create the resource a leg's target scales, in the estate its row names: a Fargate ECS
+/// service where the row runs the `ecs` leg on Fargate, and the resource the shared harness
+/// creates otherwise.
+async fn given_leg_resource(emulator: &Emulator, leg: &Leg, row: &Row) {
+    let resource_id = resource_id_for(leg.dimension);
+    if namespace_of(leg.dimension) == "ecs" && row.ecs_capacity == EcsCapacity::Fargate {
+        given_fargate_service(emulator, &resource_id, row.starting, row.case).await;
+        return;
+    }
+    emulator
+        .given_resource(namespace_of(leg.dimension), &resource_id, row.starting)
+        .await;
 }
 
 /// `RegisterScalableTarget` for a leg with the window `(min, max)`, asserting it answered.
@@ -273,16 +436,32 @@ fn service_linked_role_arn(namespace: &str) -> String {
     )
 }
 
-/// Put a target-tracking policy on a leg, tracking its namespace's own predefined metric: the
-/// estate the bounds change below is made in.
-async fn given_policy(emulator: &Emulator, leg: &Leg, case: &str) {
-    let mut request = identity(leg);
-    request["PolicyName"] = json!(format!("{}-tracker", namespace_of(leg.dimension)));
-    request["PolicyType"] = json!("TargetTrackingScaling");
-    request["TargetTrackingScalingPolicyConfiguration"] = json!({
+/// The name the policy a leg carries is put under.
+fn policy_name(leg: &Leg) -> String {
+    format!("{}-tracker", namespace_of(leg.dimension))
+}
+
+/// The target-tracking configuration a leg's policy is put with: its namespace's own predefined
+/// metric, and the row's cooldowns when the row sends any.
+fn policy_configuration(leg: &Leg, cooldowns: Option<(i64, i64)>) -> Value {
+    let mut config = json!({
         "TargetValue": 50.0,
         "PredefinedMetricSpecification": {"PredefinedMetricType": leg.metric_type},
     });
+    if let Some((scale_out, scale_in)) = cooldowns {
+        config["ScaleOutCooldown"] = json!(scale_out);
+        config["ScaleInCooldown"] = json!(scale_in);
+    }
+    config
+}
+
+/// Put a target-tracking policy on a leg, tracking its namespace's own predefined metric: the
+/// estate the bounds change below is made in.
+async fn given_policy(emulator: &Emulator, leg: &Leg, cooldowns: Option<(i64, i64)>, case: &str) {
+    let mut request = identity(leg);
+    request["PolicyName"] = json!(policy_name(leg));
+    request["PolicyType"] = json!("TargetTrackingScaling");
+    request["TargetTrackingScalingPolicyConfiguration"] = policy_configuration(leg, cooldowns);
     let (status, body) = emulator.call("PutScalingPolicy", request).await;
     assert_eq!(
         status, 200,
@@ -292,25 +471,43 @@ async fn given_policy(emulator: &Emulator, leg: &Leg, case: &str) {
     );
 }
 
+/// The one scaling policy of a leg, as `DescribeScalingPolicies` reports it.
+async fn described_policy(emulator: &Emulator, leg: &Leg, case: &str) -> Value {
+    let mut request = identity(leg);
+    request["PolicyNames"] = json!([policy_name(leg)]);
+    let (status, body) = emulator.call("DescribeScalingPolicies", request).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected DescribeScalingPolicies for the {} leg to answer 200, got \
+         {status} {body:?}",
+        leg.dimension
+    );
+    let listed = body["ScalingPolicies"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        listed.len(),
+        1,
+        "case {case:?}: expected exactly one policy for the {} leg, got {body:?}",
+        leg.dimension
+    );
+    listed[0].clone()
+}
+
 #[tokio::test]
 async fn a_bounds_change_is_parameterised_by_namespace_in_both_legs_of_one_emulator() {
     for row in ROWS {
         let case = row.case;
-        let emulator = Emulator::empty();
+        let emulator = Emulator::with_ec2();
 
         // Each leg's resource, where this emulator holds the service that owns it, and the
         // target registered on it inside a window its starting capacity already sits in — so
         // nothing has moved yet.
         for leg in row.legs {
-            emulator
-                .given_resource(
-                    namespace_of(leg.dimension),
-                    &resource_id_for(leg.dimension),
-                    row.starting,
-                )
-                .await;
+            given_leg_resource(&emulator, leg, row).await;
             register(&emulator, leg, row.starting, row.ceiling, case).await;
-            given_policy(&emulator, leg, case).await;
+            given_policy(&emulator, leg, row.cooldowns, case).await;
         }
 
         // Each leg reports the window it registered and the service-linked role of its OWN
@@ -343,6 +540,19 @@ async fn a_bounds_change_is_parameterised_by_namespace_in_both_legs_of_one_emula
             roles.windows(2).all(|pair| pair[0] != pair[1]),
             "case {case:?}: expected each namespace's own service-linked role, got {roles:?}"
         );
+
+        // And each leg's policy reads back the configuration it was put with, literally: the
+        // cooldowns the request sent, and no cooldown member at all where it sent none.
+        for leg in row.legs {
+            let policy = described_policy(&emulator, leg, case).await;
+            assert_eq!(
+                policy["TargetTrackingScalingPolicyConfiguration"],
+                policy_configuration(leg, row.cooldowns),
+                "case {case:?}: expected the {} leg's policy to echo the configuration it was \
+                 put with, got {policy:?}",
+                leg.dimension
+            );
+        }
 
         // The identical window again, on both legs: an idempotent apply that answers and moves
         // nothing at all.
