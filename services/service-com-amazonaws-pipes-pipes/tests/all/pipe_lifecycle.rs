@@ -318,7 +318,11 @@ async fn describe_pipe_reports_every_member_create_pipe_stored() {
                 "EnrichmentParameters": {"InputTemplate": "$.detail"},
                 "TargetParameters": {
                     "InputTemplate": "$.detail",
-                    "SqsQueueParameters": {"MessageGroupId": "g1"},
+                    // The member that configures the kind of target this pipe names: a
+                    // function's. A member for another kind of target configures nothing this
+                    // pipe could ever deliver under and is refused
+                    // (`tests/all/pipe_target_parameter_refusal.rs`).
+                    "LambdaFunctionParameters": {"InvocationType": "REQUEST_RESPONSE"},
                 },
             }),
         ),

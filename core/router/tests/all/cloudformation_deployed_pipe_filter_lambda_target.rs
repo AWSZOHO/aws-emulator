@@ -25,10 +25,10 @@
 //! delivers nothing leaves that queue empty and the row fails.
 //!
 //! The rows differ along what the rule generalises over: WHICH form the filter clause takes (a
-//! field of the record's JSON body, the body as the text it was sent as, a `prefix` match, two
-//! patterns of which either admits, and no filter at all), how many of the records it admits
-//! (one of two, two of three, every one, none of them beyond the control) and the `BatchSize`
-//! the records are polled under (one per batch and the whole backlog in one).
+//! field of the record's JSON body, a field NESTED inside one, the body as the text it was sent
+//! as, a `prefix` match, two patterns of which either admits, and no filter at all), how many of
+//! the records it admits (one of two, two of three, every one, none of them beyond the control)
+//! and the `BatchSize` the records are polled under (one per batch and the whole backlog in one).
 //!
 //! `crate::cloudformation_deployed_pipe_delivery` asks what the execution role of a declared
 //! pipe decides; `crate::pipes_filtered_sqs_delivery` asks the filter question of an
@@ -675,6 +675,20 @@ const ROWS: &[Row] = &[
             (r#"{"marker":"first"}"#, true),
             (r#"{"marker":"second"}"#, true),
             (r#"{"marker":"third"}"#, false),
+        ],
+    },
+    Row {
+        // A clause one level further down the record's JSON body: the payload is read as the
+        // document it spells, so a clause may name a field inside a field of it.
+        case: "a clause on a NESTED field of the record's JSON body, one of two admitted",
+        prefix: "cfn-pipe-filter-nested",
+        patterns: &[r#"{"body":{"order":{"marker":["keep"]}}}"#],
+        spelling: Spelling::Verbatim,
+        marker: "keep",
+        batch_size: 10,
+        records: &[
+            (r#"{"order":{"marker":"keep","id":7}}"#, true),
+            (r#"{"order":{"marker":"drop","id":8}}"#, false),
         ],
     },
     Row {

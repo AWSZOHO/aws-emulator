@@ -4,7 +4,7 @@
 //! configuration does not supply, or when a target parameter is written as a JSON path into
 //! the event that is not one, end to end over the wire.
 //!
-//! Three rules, and each is about the WORDING of the refusal as much as about which
+//! Four rules, and each is about the WORDING of the refusal as much as about which
 //! configurations are refused:
 //!
 //! * a target parameter the target RESOURCE requires and the configuration does not supply is
@@ -25,7 +25,11 @@
 //!   target omits it;
 //! * a target parameter whose value is written as a JSON path into the event has to take the
 //!   form the model states for a path-valued target parameter, and one that does not is
-//!   refused naming the LEAF member that carried it and echoing the submitted path.
+//!   refused naming the LEAF member that carried it and echoing the submitted path;
+//! * a parameters member a configuration carries has to configure the kind of resource the
+//!   pipe's own `Source` or `Target` names — each member of `PipeSourceParameters` and
+//!   `PipeTargetParameters` configures exactly one kind of resource — so one for another kind
+//!   is refused naming that member, because no delivery of this pipe could ever apply it.
 //!
 //! So this is where those rules' whole table lives: both which configurations they refuse and
 //! what the refusal says, over both writes that can configure a pipe.
@@ -709,6 +713,369 @@ async fn an_update_into_a_target_configuration_the_rules_refuse_is_refused() {
             &reported_target_parameters(&created_parameters),
             "case {case:?}: a refused update must leave the stored TargetParameters as they \
              were, got {described:?}"
+        );
+    }
+}
+
+/// The sentence a parameters member that configures ANOTHER kind of resource is refused with,
+/// one for each half of the pipe: fixed text whose only variable part is the kind of resource
+/// the pipe's own `Source`/`Target` resolves to — the service namespace of that resource's ARN
+/// — so a row that changes the resource's name or account changes nothing in the refusal.
+///
+/// The source side's spelling is the one `tests/all/pipe_refusal_bodies.rs` already pins for
+/// the same class on `UpdatePipe`; the target side states it in the same words.
+fn mismatch_source_message(source_type: &str) -> String {
+    format!("Invalid source parameter provided for source {source_type}.")
+}
+
+fn mismatch_target_message(target_type: &str) -> String {
+    format!("Invalid target parameter provided for target {target_type}.")
+}
+
+/// The members such a refusal names, as the model names them: the member that carried the
+/// parameters, which is how this service already reports the source side of this rule. Source:
+/// the members of `PipeSourceParameters` and `PipeTargetParameters` in
+/// `smithy-model/com-amazonaws-pipes-pipes.json` — each configures exactly ONE kind of
+/// resource, which is what makes a member for another kind inapplicable.
+const QUEUE_PARAMETERS_MEMBER: &str = "SqsQueueParameters";
+const FUNCTION_PARAMETERS_MEMBER: &str = "LambdaFunctionParameters";
+const STREAM_PARAMETERS_MEMBER: &str = "KinesisStreamParameters";
+const BUS_PARAMETERS_MEMBER: &str = "EventBridgeEventBusParameters";
+const LOGS_PARAMETERS_MEMBER: &str = "CloudWatchLogsParameters";
+
+/// The resources the rows below name, beside the ones the suite already declares.
+const SOURCE_KINESIS: &str = "arn:aws:kinesis:us-west-2:000000000000:stream/events";
+const TARGET_LAMBDA: &str = "arn:aws:lambda:us-west-2:000000000000:function:handler";
+const TARGET_QUEUE: &str = "arn:aws:sqs:us-west-2:000000000000:results";
+const TARGET_STREAM: &str = "arn:aws:kinesis:us-west-2:000000000000:stream/results";
+const TARGET_EVENT_BUS: &str = "arn:aws:events:us-west-2:000000000000:event-bus/default";
+const TARGET_API_DESTINATION: &str =
+    "arn:aws:events:us-west-2:000000000000:api-destination/partner/1a2b3c";
+const TARGET_LOG_GROUP: &str = "arn:aws:logs:us-west-2:000000000000:log-group:/aws/pipes/demo";
+
+/// Which member a row's refusal names, and the kind of resource the pipe resolves to that
+/// makes the member inapplicable: a `SourceParameters` member against the source's kind, or a
+/// `TargetParameters` member against the target's.
+enum Refusal {
+    Source(&'static str, &'static str),
+    Target(&'static str, &'static str),
+}
+
+impl Refusal {
+    /// The field the refusal names and the sentence it states.
+    fn entry(&self) -> (&'static str, String) {
+        match self {
+            Refusal::Source(member, source_type) => {
+                (member, mismatch_source_message(source_type))
+            }
+            Refusal::Target(member, target_type) => {
+                (member, mismatch_target_message(target_type))
+            }
+        }
+    }
+}
+
+/// One row of the mismatched-parameters table: the pipe's two halves, the parameters each of
+/// them carries, and the refusal the configuration must be answered with.
+struct Mismatch {
+    /// Also the pipe's name, so every row is independent.
+    case: &'static str,
+    source: &'static str,
+    /// The `SourceParameters` the request carries, or `Value::Null` for none at all.
+    source_parameters: Value,
+    target: &'static str,
+    /// The `TargetParameters` the request carries, or `Value::Null` for none at all.
+    target_parameters: Value,
+    /// The refusal the write must answer with, or `None` for a configuration that is accepted.
+    refused: Option<Refusal>,
+}
+
+/// The `CreatePipe` body of one row.
+fn mismatch_body(row: &Mismatch) -> Value {
+    let mut extra = json!({});
+    if !row.source_parameters.is_null() {
+        extra["SourceParameters"] = row.source_parameters.clone();
+    }
+    if !row.target_parameters.is_null() {
+        extra["TargetParameters"] = row.target_parameters.clone();
+    }
+    create_body(row.source, row.target, extra)
+}
+
+/// RULE: every member of `SourceParameters` and of `TargetParameters` configures exactly ONE
+/// kind of resource, so a configuration carrying a member for a kind of resource the pipe's own
+/// `Source` or `Target` does not name is refused with `ValidationException` (400) naming that
+/// member and the kind of resource the pipe resolves to — the same entry in the exception's
+/// `ValidationErrorFields` document and in the modelled `fieldList` — and no pipe is stored; a
+/// configuration whose members all configure the kinds of resource the pipe does name is
+/// accepted and reads back.
+///
+/// The rows differ along what the rule generalises over: which half of the pipe carries the
+/// stray member (the source's, the target's), which member it is (a queue's, a function's, a
+/// stream's, an event bus's, a log stream's), which kind of resource the pipe actually names
+/// (a function, a queue, a stream, an event bus, an API destination, a log group), whether the
+/// configuration carries the member for its OWN kind beside the stray one, the identity of the
+/// resource (name, account, region — none of which the refusal may echo), and the two members
+/// that belong to no kind at all and are therefore never refused (`TargetParameters`'
+/// `InputTemplate`, which any target may be handed instead of the event, and
+/// `SourceParameters`' `FilterCriteria`, which applies to a pipe over any source).
+#[tokio::test]
+async fn parameters_for_another_kind_of_resource_are_refused_naming_that_member() {
+    let rows = vec![
+        Mismatch {
+            case: "function-target-given-a-queues-parameters",
+            source: SOURCE_SQS,
+            source_parameters: Value::Null,
+            target: TARGET_LAMBDA,
+            target_parameters: json!({"SqsQueueParameters": {"MessageGroupId": "g1"}}),
+            refused: Some(Refusal::Target(QUEUE_PARAMETERS_MEMBER, "lambda")),
+        },
+        Mismatch {
+            // Another account, another region, another function name: the refusal states the
+            // same member and the same sentence, because neither comes from the request.
+            case: "other-account-function-target-given-a-queues-parameters",
+            source: SOURCE_SQS,
+            source_parameters: Value::Null,
+            target: "arn:aws:lambda:eu-west-1:111122223333:function:eu-handler",
+            target_parameters: json!({"SqsQueueParameters": {"MessageGroupId": "g1"}}),
+            refused: Some(Refusal::Target(QUEUE_PARAMETERS_MEMBER, "lambda")),
+        },
+        Mismatch {
+            case: "queue-target-given-a-functions-parameters",
+            source: SOURCE_SQS,
+            source_parameters: Value::Null,
+            target: TARGET_QUEUE,
+            target_parameters: json!({
+                "LambdaFunctionParameters": {"InvocationType": "REQUEST_RESPONSE"},
+            }),
+            refused: Some(Refusal::Target(FUNCTION_PARAMETERS_MEMBER, "sqs")),
+        },
+        Mismatch {
+            case: "function-target-given-a-streams-parameters",
+            source: SOURCE_SQS,
+            source_parameters: Value::Null,
+            target: TARGET_LAMBDA,
+            target_parameters: json!({"KinesisStreamParameters": {"PartitionKey": "orders"}}),
+            refused: Some(Refusal::Target(STREAM_PARAMETERS_MEMBER, "lambda")),
+        },
+        Mismatch {
+            case: "event-bus-target-given-a-log-streams-parameters",
+            source: SOURCE_SQS,
+            source_parameters: Value::Null,
+            target: TARGET_EVENT_BUS,
+            target_parameters: json!({"CloudWatchLogsParameters": {"LogStreamName": "stream"}}),
+            refused: Some(Refusal::Target(LOGS_PARAMETERS_MEMBER, "events")),
+        },
+        Mismatch {
+            case: "log-group-target-given-an-event-buss-parameters",
+            source: SOURCE_SQS,
+            source_parameters: Value::Null,
+            target: TARGET_LOG_GROUP,
+            target_parameters: json!({"EventBridgeEventBusParameters": {"DetailType": "order"}}),
+            refused: Some(Refusal::Target(BUS_PARAMETERS_MEMBER, "logs")),
+        },
+        Mismatch {
+            // The member for the target's OWN kind beside one for another kind: the pipe could
+            // deliver under the first and never under the second, so the second is refused.
+            case: "stream-target-given-its-own-and-a-queues-parameters",
+            source: SOURCE_SQS,
+            source_parameters: Value::Null,
+            target: TARGET_STREAM,
+            target_parameters: json!({
+                "KinesisStreamParameters": {"PartitionKey": "orders"},
+                "SqsQueueParameters": {"MessageGroupId": "g1"},
+            }),
+            refused: Some(Refusal::Target(QUEUE_PARAMETERS_MEMBER, "kinesis")),
+        },
+        Mismatch {
+            case: "queue-source-given-a-streams-parameters",
+            source: SOURCE_SQS,
+            source_parameters: json!({
+                "KinesisStreamParameters": {"StartingPosition": "LATEST"},
+            }),
+            target: TARGET_LAMBDA,
+            target_parameters: Value::Null,
+            refused: Some(Refusal::Source(STREAM_PARAMETERS_MEMBER, "sqs")),
+        },
+        Mismatch {
+            case: "stream-source-given-its-own-and-a-queues-parameters",
+            source: SOURCE_KINESIS,
+            source_parameters: json!({
+                "KinesisStreamParameters": {"StartingPosition": "LATEST"},
+                "SqsQueueParameters": {"BatchSize": 1},
+            }),
+            target: TARGET_LAMBDA,
+            target_parameters: Value::Null,
+            refused: Some(Refusal::Source(QUEUE_PARAMETERS_MEMBER, "kinesis")),
+        },
+        Mismatch {
+            case: "function-target-given-a-functions-parameters",
+            source: SOURCE_SQS,
+            source_parameters: Value::Null,
+            target: TARGET_LAMBDA,
+            target_parameters: json!({
+                "LambdaFunctionParameters": {"InvocationType": "REQUEST_RESPONSE"},
+            }),
+            refused: None,
+        },
+        Mismatch {
+            case: "queue-target-given-a-queues-parameters",
+            source: SOURCE_SQS,
+            source_parameters: Value::Null,
+            target: TARGET_QUEUE,
+            target_parameters: json!({"SqsQueueParameters": {"MessageGroupId": "g1"}}),
+            refused: None,
+        },
+        Mismatch {
+            case: "event-bus-target-given-an-event-buss-parameters",
+            source: SOURCE_SQS,
+            source_parameters: Value::Null,
+            target: TARGET_EVENT_BUS,
+            target_parameters: json!({"EventBridgeEventBusParameters": {"DetailType": "order"}}),
+            refused: None,
+        },
+        Mismatch {
+            // An API destination is the other resource `HttpParameters` is documented for, and
+            // it is named by an EventBridge ARN — so the member belongs to that target.
+            case: "api-destination-target-given-http-parameters",
+            source: SOURCE_SQS,
+            source_parameters: Value::Null,
+            target: TARGET_API_DESTINATION,
+            target_parameters: json!({
+                "HttpParameters": {"PathParameterValues": ["orders"]},
+            }),
+            refused: None,
+        },
+        Mismatch {
+            case: "log-group-target-given-a-log-streams-parameters",
+            source: SOURCE_SQS,
+            source_parameters: Value::Null,
+            target: TARGET_LOG_GROUP,
+            target_parameters: json!({"CloudWatchLogsParameters": {"LogStreamName": "stream"}}),
+            refused: None,
+        },
+        Mismatch {
+            // `InputTemplate` belongs to no kind of target: any target may be handed a template
+            // instead of the event, so it is never the member this rule refuses.
+            case: "function-target-given-only-an-input-template",
+            source: SOURCE_SQS,
+            source_parameters: Value::Null,
+            target: TARGET_LAMBDA,
+            target_parameters: json!({"InputTemplate": "<$.body>"}),
+            refused: None,
+        },
+        Mismatch {
+            // And `FilterCriteria` belongs to no kind of source, for the same reason.
+            case: "queue-source-given-only-filter-criteria",
+            source: SOURCE_SQS,
+            source_parameters: json!({
+                "FilterCriteria": {"Filters": [{"Pattern": r#"{"body":{"type":["keep"]}}"#}]},
+            }),
+            target: TARGET_LAMBDA,
+            target_parameters: Value::Null,
+            refused: None,
+        },
+    ];
+
+    for row in &rows {
+        let router = router();
+        let created = create(&router, row.case, mismatch_body(row)).await;
+
+        let Some(refusal) = row.refused.as_ref() else {
+            assert_eq!(
+                created.status, 200,
+                "case {:?}: this configuration must be accepted, got {created:?}",
+                row.case
+            );
+            let described = describe(&router, row.case).await;
+            assert_eq!(
+                described.string("Target"),
+                row.target,
+                "case {:?}: the accepted pipe must read back its target, got {described:?}",
+                row.case
+            );
+            continue;
+        };
+
+        let (field, message) = refusal.entry();
+        assert_refused(row.case, &created, field, &message);
+        let described = describe(&router, row.case).await;
+        assert_eq!(
+            described.status, 404,
+            "case {:?}: a refused CreatePipe must have stored no pipe, got {described:?}",
+            row.case
+        );
+    }
+}
+
+/// RULE: the same rule is checked against the configuration an UPDATE would leave the pipe
+/// with, so a stored pipe can never be moved into one either — whether the update supplies the
+/// stray member itself or moves the `Target` to a kind of resource the parameters the pipe
+/// already carries do not configure — and a refused update stores nothing.
+#[tokio::test]
+async fn an_update_into_parameters_for_another_kind_of_resource_is_refused() {
+    let function_parameters = json!({
+        "LambdaFunctionParameters": {"InvocationType": "REQUEST_RESPONSE"},
+    });
+    // (case, the update body, the refusal it must be answered with)
+    let rows: Vec<(&str, Value, Refusal)> = vec![
+        (
+            "target-parameters-replaced-by-a-queues",
+            json!({
+                "RoleArn": ROLE,
+                "TargetParameters": {"SqsQueueParameters": {"MessageGroupId": "g1"}},
+            }),
+            Refusal::Target(QUEUE_PARAMETERS_MEMBER, "lambda"),
+        ),
+        (
+            "moved-to-a-queue-target-under-the-functions-parameters",
+            json!({"RoleArn": ROLE, "Target": TARGET_QUEUE}),
+            Refusal::Target(FUNCTION_PARAMETERS_MEMBER, "sqs"),
+        ),
+        (
+            "source-parameters-replaced-by-a-streams",
+            json!({
+                "RoleArn": ROLE,
+                "SourceParameters": {"KinesisStreamParameters": {"StartingPosition": "LATEST"}},
+            }),
+            Refusal::Source(STREAM_PARAMETERS_MEMBER, "sqs"),
+        ),
+    ];
+
+    for (case, body, refusal) in rows {
+        let router = router();
+        let created = create(
+            &router,
+            case,
+            create_body(
+                SOURCE_SQS,
+                TARGET_LAMBDA,
+                json!({"TargetParameters": function_parameters.clone()}),
+            ),
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: the fixture pipe must be created, got {created:?}"
+        );
+        tokio::time::sleep(PAST_SETTLE).await;
+
+        let refused = update(&router, case, body).await;
+        let (field, message) = refusal.entry();
+        assert_refused(case, &refused, field, &message);
+
+        let described = describe(&router, case).await;
+        assert_eq!(
+            (
+                described.string("Target").to_string(),
+                described.member("TargetParameters").clone()
+            ),
+            (
+                TARGET_LAMBDA.to_string(),
+                reported_target_parameters(&function_parameters)
+            ),
+            "case {case:?}: a refused update must leave the stored target configuration as it \
+             was, got {described:?}"
         );
     }
 }

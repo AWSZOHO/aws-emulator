@@ -6,7 +6,9 @@
 //! `ConflictException` (409); a configuration the resources the pipe names cannot hold —
 //! a `Target` naming a kind of resource that is not a pipe target (an Amazon SNS FIFO
 //! topic), a source with no `SourceParameters` for the kind of resource its `Source` names, a
-//! target with no `TargetParameters` for the kind of resource its `Target` names, a target
+//! target with no `TargetParameters` for the kind of resource its `Target` names, a source or
+//! target parameters member that configures a kind of resource the pipe's own `Source` or
+//! `Target` does not name, a target
 //! parameter written as a JSON path into the event that does not parse, a batch size past
 //! what the target takes per delivery, a FIFO queue target with no
 //! message group id, a filter that is not an event pattern — is refused with the modelled

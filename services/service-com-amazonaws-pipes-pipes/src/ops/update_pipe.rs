@@ -6,7 +6,8 @@
 //! it just wrote. An unknown name is `NotFoundException` (404); a pipe already
 //! mid-transition is `ConflictException` (409); `SourceParameters` the pipe's source
 //! cannot have, and a configuration the resources it names cannot hold (a `Target` naming a
-//! kind of resource that is not a pipe target, a batch size past
+//! kind of resource that is not a pipe target, a parameters member that configures a kind of
+//! resource the pipe's own `Source` or `Target` does not name, a batch size past
 //! what the target takes per delivery, a FIFO queue target with no message group id, a
 //! filter that is not an event pattern), are `ValidationException` (400), as is a
 //! `KmsKeyIdentifier` naming a customer managed key KMS holds none for
@@ -668,7 +669,7 @@ fn invalid_source_parameter(member: &str, source_type: &str) -> UpdatePipeError 
     UpdatePipeErrorModeled::ValidationException(crate::state::validation_error(vec![
         crate::state::validation_field(
             member,
-            format!("Invalid source parameter provided for source {source_type}."),
+            crate::state::invalid_source_parameter_reason(source_type),
         ),
     ]))
     .into()

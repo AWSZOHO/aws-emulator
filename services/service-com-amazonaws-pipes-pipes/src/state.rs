@@ -780,6 +780,34 @@ const MALFORMED_INPUT_TEMPLATE_MESSAGE: &str = "Invalid JSON format for Input Te
 const MISSING_PARAMETER_MESSAGE: &str = "Missing required parameter.";
 const MISSING_TARGET_PARAMETER_MESSAGE: &str = "Missing required target parameter.";
 
+/// What this service reports for a `SourceParameters` member the pipe's SOURCE cannot have —
+/// one that configures another kind of source: ONE sentence whose only variable part is the
+/// kind of source the pipe resolves to ([`source_type_of`]), which is what makes the member
+/// inapplicable. Nothing else of the request is echoed; which member was refused is the
+/// field's own to say.
+///
+/// RECORDED for the source side, as `tests/all/pipe_refusal_bodies.rs` pins it.
+///
+/// `pub(crate)` because `UpdatePipe` refuses the same class while it MERGES a replacement
+/// source configuration over the stored one, where it holds the member and the type and no
+/// whole configuration yet — so both paths state the refusal in these same words rather than
+/// in two spellings of it.
+pub(crate) fn invalid_source_parameter_reason(source_type: &str) -> String {
+    format!("Invalid source parameter provided for source {source_type}.")
+}
+
+/// The same for the other half of the pipe: a `TargetParameters` member that configures
+/// another kind of target, with the kind of target the `Target` resolves to as its one
+/// variable part — the kind read off the `Target` ARN exactly as the target token of the
+/// batch-size refusal above is.
+///
+/// AWS publishes no wording of its own for the target side of this class, so it is stated in
+/// the words this service's RECORDED source-side sentence uses, with `target` for `source`:
+/// one sentence, the same grammar, and the kind of resource as its only variable part.
+fn invalid_target_parameter_reason(target_type: &str) -> String {
+    format!("Invalid target parameter provided for target {target_type}.")
+}
+
 /// The member a `Target` naming no supported pipe target is reported at: the one that
 /// carried the ARN, as the model names it.
 const TARGET_MEMBER: &str = "Target";
@@ -1003,64 +1031,138 @@ pub struct TargetTypeMember {
     /// The target type it belongs to: the service namespace of the resource ARN such a
     /// target is named by, as [`::service_common::arn`] reads one.
     pub target_type: &'static str,
+    /// Whether a target of that type has a legal configuration that OMITS this member.
+    /// `false` where the member's own shape declares a `@required` member, so no
+    /// configuration of such a target can leave the member out — the mirror of
+    /// [`SourceTypeMember::omittable`].
+    pub omittable: bool,
     /// Whether a target configuration carries this member. The ONE place the member's name
     /// and the field that holds it are paired, so a rule about the member reads it off the
     /// table rather than naming the field again.
     pub carried: fn(&PipeTargetParameters) -> bool,
 }
 
-/// Every `TargetParameters` member whose own shape declares a `@required` member, beside the
-/// kind of target it configures.
+/// Every member of `PipeTargetParameters` that configures ONE kind of target, beside the kind
+/// it configures and whether a target of that kind can be configured without it.
 ///
 /// Source: the members of `PipeTargetParameters` in
-/// `smithy-model/com-amazonaws-pipes-pipes.json` whose parameters shape declares at least one
-/// `@required` member — `PipeTargetKinesisStreamParameters` (`PartitionKey`),
+/// `smithy-model/com-amazonaws-pipes-pipes.json`, each paired with the service namespace of the
+/// resource ARN a target it configures is named by — `LambdaFunctionParameters` a Lambda
+/// function, `StepFunctionStateMachineParameters` a Step Functions state machine,
+/// `KinesisStreamParameters` a Kinesis data stream, `EcsTaskParameters` an Amazon ECS task,
+/// `BatchJobParameters` a Batch job, `SqsQueueParameters` an Amazon SQS queue,
+/// `RedshiftDataParameters` a Redshift cluster or serverless workgroup,
+/// `SageMakerPipelineParameters` a SageMaker pipeline, `EventBridgeEventBusParameters` an
+/// EventBridge event bus, `CloudWatchLogsParameters` a CloudWatch Logs log stream,
+/// `TimestreamParameters` a Timestream table, and `HttpParameters` the two destinations its
+/// own documentation names ("an API Gateway REST APIs or EventBridge ApiDestinations"), which
+/// are reached by an API Gateway ARN and by an EventBridge api-destination ARN. `InputTemplate`
+/// is deliberately absent: it belongs to no target type, because any target may be handed a
+/// template instead of the event.
+///
+/// `omittable` is read off the member's own shape in that model: a parameters shape declaring
+/// at least one `@required` member — `PipeTargetKinesisStreamParameters` (`PartitionKey`),
 /// `PipeTargetEcsTaskParameters` (`TaskDefinitionArn`), `PipeTargetBatchJobParameters`
 /// (`JobDefinition`, `JobName`), `PipeTargetRedshiftDataParameters` (`Database`, `Sqls`) and
-/// `PipeTargetTimestreamParameters` (`TimeValue`, `VersionValue`, `DimensionMappings`) —
-/// paired with the service namespace of the resource ARN such a target carries. No legal
-/// configuration of such a target leaves the member out: the parameters it would have to
-/// carry have no value to default to.
+/// `PipeTargetTimestreamParameters` (`TimeValue`, `VersionValue`, `DimensionMappings`) — has no
+/// legal configuration with the member absent, because the parameters it would have to carry
+/// have no value to default to. Every other target has a legal configuration carrying no
+/// parameters whatever; the ONE requirement a queue target can have is the FIFO one, which is a
+/// property of the queue rather than of the member's shape and is stated with the other
+/// cross-member rules ([`cross_resource_field`]).
 ///
-/// A target whose parameters shape declares no required member at all (an Amazon SQS queue,
-/// an EventBridge event bus, a Lambda function, a Step Functions state machine, a CloudWatch
-/// Logs log stream, a SageMaker pipeline, an API destination) is deliberately absent: such a
-/// target has a legal configuration carrying no parameters whatever. The ONE requirement a
-/// queue target can have is the FIFO one, which is a property of the queue rather than of the
-/// member's shape and is stated with the other cross-member rules
-/// ([`cross_resource_field`]).
-///
-/// The Amazon Redshift Data API target is reached by two kinds of ARN — a provisioned cluster
-/// and a serverless workgroup — and ONE member configures both, so it appears once per type.
+/// A member reached by SEVERAL kinds of ARN — the Redshift Data API target (a provisioned
+/// cluster and a serverless workgroup) and the HTTP target — appears once per type, so a rule
+/// that asks which types a member configures reads them all off this one table.
 pub const TARGET_TYPE_MEMBERS: &[TargetTypeMember] = &[
+    TargetTypeMember {
+        member: "LambdaFunctionParameters",
+        target_type: "lambda",
+        omittable: true,
+        carried: |parameters| parameters.lambda_function_parameters.is_some(),
+    },
+    TargetTypeMember {
+        member: "StepFunctionStateMachineParameters",
+        target_type: "states",
+        omittable: true,
+        carried: |parameters| parameters.step_function_state_machine_parameters.is_some(),
+    },
+    TargetTypeMember {
+        member: "SqsQueueParameters",
+        target_type: PIPES_SERVICE_SQS,
+        omittable: true,
+        carried: |parameters| parameters.sqs_queue_parameters.is_some(),
+    },
+    TargetTypeMember {
+        member: "EventBridgeEventBusParameters",
+        target_type: "events",
+        omittable: true,
+        carried: |parameters| parameters.event_bridge_event_bus_parameters.is_some(),
+    },
+    TargetTypeMember {
+        member: "CloudWatchLogsParameters",
+        target_type: "logs",
+        omittable: true,
+        carried: |parameters| parameters.cloud_watch_logs_parameters.is_some(),
+    },
+    TargetTypeMember {
+        member: "SageMakerPipelineParameters",
+        target_type: "sagemaker",
+        omittable: true,
+        carried: |parameters| parameters.sage_maker_pipeline_parameters.is_some(),
+    },
+    TargetTypeMember {
+        member: "HttpParameters",
+        target_type: "apigateway",
+        omittable: true,
+        carried: |parameters| parameters.http_parameters.is_some(),
+    },
+    TargetTypeMember {
+        member: "HttpParameters",
+        target_type: "execute-api",
+        omittable: true,
+        carried: |parameters| parameters.http_parameters.is_some(),
+    },
+    TargetTypeMember {
+        member: "HttpParameters",
+        target_type: "events",
+        omittable: true,
+        carried: |parameters| parameters.http_parameters.is_some(),
+    },
     TargetTypeMember {
         member: "KinesisStreamParameters",
         target_type: "kinesis",
+        omittable: false,
         carried: |parameters| parameters.kinesis_stream_parameters.is_some(),
     },
     TargetTypeMember {
         member: "EcsTaskParameters",
         target_type: "ecs",
+        omittable: false,
         carried: |parameters| parameters.ecs_task_parameters.is_some(),
     },
     TargetTypeMember {
         member: "BatchJobParameters",
         target_type: "batch",
+        omittable: false,
         carried: |parameters| parameters.batch_job_parameters.is_some(),
     },
     TargetTypeMember {
         member: "RedshiftDataParameters",
         target_type: "redshift",
+        omittable: false,
         carried: |parameters| parameters.redshift_data_parameters.is_some(),
     },
     TargetTypeMember {
         member: "RedshiftDataParameters",
         target_type: "redshift-serverless",
+        omittable: false,
         carried: |parameters| parameters.redshift_data_parameters.is_some(),
     },
     TargetTypeMember {
         member: "TimestreamParameters",
         target_type: "timestream",
+        omittable: false,
         carried: |parameters| parameters.timestream_parameters.is_some(),
     },
 ];
@@ -1084,7 +1186,7 @@ fn missing_target_parameters_field(
     let target_type = ::service_common::arn::vendor(target)?;
     let entry = TARGET_TYPE_MEMBERS
         .iter()
-        .find(|entry| entry.target_type == target_type)?;
+        .find(|entry| !entry.omittable && entry.target_type == target_type)?;
     let carried = target_parameters.is_some_and(|parameters| (entry.carried)(parameters));
     (!carried).then(|| {
         validation_field(
@@ -1092,6 +1194,64 @@ fn missing_target_parameters_field(
             MISSING_TARGET_PARAMETER_MESSAGE,
         )
     })
+}
+
+/// The field a configuration carrying a `TargetParameters` member that configures a kind of
+/// target its `Target` does NOT name is refused at, or `None` when every member it carries
+/// configures the kind of target the pipe delivers to.
+///
+/// Each member of `PipeTargetParameters` configures exactly one kind of target
+/// ([`TARGET_TYPE_MEMBERS`]), so a member for another kind can never be applied to this pipe's
+/// deliveries: the configuration asks for behaviour the target cannot have. The model makes
+/// every member optional and no boundary constraint spans two members, so this is the service's
+/// own rule, and it is decided from the `Target` and the parameters alone — before anything is
+/// stored, by both writes that can configure a pipe.
+///
+/// Reported at the member that carried the parameters, with the one sentence this service
+/// refuses a parameters member for another kind of resource with
+/// ([`invalid_target_parameter_reason`]) — the same words, and the same field spelling, as the
+/// source side of this rule. The `InputTemplate` a target of any kind may carry belongs to no
+/// type and is never reported here.
+fn mismatched_target_parameters_field(
+    target: &str,
+    target_parameters: Option<&PipeTargetParameters>,
+) -> Option<ValidationExceptionField> {
+    let parameters = target_parameters?;
+    let target_type = ::service_common::arn::vendor(target)?;
+    TARGET_TYPE_MEMBERS
+        .iter()
+        .filter(|entry| (entry.carried)(parameters))
+        .find(|entry| {
+            !TARGET_TYPE_MEMBERS
+                .iter()
+                .any(|other| other.member == entry.member && other.target_type == target_type)
+        })
+        .map(|entry| {
+            validation_field(entry.member, invalid_target_parameter_reason(target_type))
+        })
+}
+
+/// The same rule for the other half of a pipe: the field a configuration carrying a
+/// `SourceParameters` member that configures a kind of source its `Source` does NOT name is
+/// refused at, or `None` when every member it carries configures the kind of source the pipe
+/// polls.
+///
+/// `FilterCriteria` belongs to no source type — a pipe over any source may filter — so it is
+/// never reported here ([`SOURCE_TYPE_MEMBERS`] leaves it out). `UpdatePipe` refuses the same
+/// class as it merges a replacement configuration over the stored one, in the same words.
+fn mismatched_source_parameters_field(
+    source: &str,
+    source_parameters: Option<&PipeSourceParameters>,
+) -> Option<ValidationExceptionField> {
+    let parameters = source_parameters?;
+    let source_type = source_type_of(source);
+    SOURCE_TYPE_MEMBERS
+        .iter()
+        .filter(|entry| (entry.carried)(parameters))
+        .find(|entry| entry.source_type != source_type)
+        .map(|entry| {
+            validation_field(entry.member, invalid_source_parameter_reason(&source_type))
+        })
 }
 
 /// The field a target parameter written as a JSON PATH into the event that is no such path
@@ -1159,7 +1319,10 @@ fn invalid_json_path_reason(path: &str) -> String {
 /// needs is the one for the kind of resource its
 /// `Source` names ([`missing_source_parameters_fields`]), the `TargetParameters` member a
 /// target needs is the one for the kind of resource its `Target` names
-/// ([`missing_target_parameters_field`]), a target parameter written as a path into the event
+/// ([`missing_target_parameters_field`]), a parameters member a configuration carries has to
+/// configure the kind of resource the pipe's own `Source` or `Target` names
+/// ([`mismatched_source_parameters_field`], [`mismatched_target_parameters_field`]), a target
+/// parameter written as a path into the event
 /// has to be a path this service resolves ([`invalid_target_path_field`]), the batch size the
 /// source reads is bounded by what the TARGET accepts per delivery ([`target_batch_size_cap`]),
 /// a FIFO queue target needs the message group id its sends are ordered by, and a filter
@@ -1183,6 +1346,12 @@ pub fn cross_resource_violation(
     let missing = missing_source_parameters_fields(source, source_parameters);
     if !missing.is_empty() {
         return Some(validation_error(missing));
+    }
+    // Then whether the members the configuration DOES carry belong to the source it names: a
+    // member for another kind of source configures nothing this pipe polls, whatever values it
+    // holds.
+    if let Some(field) = mismatched_source_parameters_field(source, source_parameters) {
+        return Some(validation_error(vec![field]));
     }
     let field = cross_resource_field(source_parameters, target, target_parameters)?;
     Some(validation_error(vec![field]))
@@ -1282,6 +1451,14 @@ fn cross_resource_field(
                 ),
             ));
         }
+    }
+
+    // Whether the `TargetParameters` members the configuration carries belong to the kind of
+    // target it names at all, before any rule about what such a target REQUIRES: a member that
+    // configures another kind of target can never be applied to this pipe's deliveries, so
+    // that is what the caller has to change.
+    if let Some(field) = mismatched_target_parameters_field(target, target_parameters) {
+        return Some(field);
     }
 
     // A FIFO queue orders its messages by message group, and `SendMessage` to one requires
