@@ -45,13 +45,25 @@
 //! asserts nothing new; what is asserted below is the COMPOSITION itself — a path appended to a
 //! value handed out for another repository, read back and followed — which is the reading every
 //! consumer of the member makes and which none of those suites performs.
+//!
+//! The second test holds the other half of the member for the same client: the LABELS the value
+//! it is handed carries, spelled out here rather than read through this service's own reader of a
+//! registry host, over the authority this emulator ANSWERS that registry at. The registry URL
+//! format the model writes down (`AuthorizationData$proxyEndpoint`: "The Amazon ECR registry URL
+//! format is `https://aws_account_id.dkr.ecr.region.amazonaws.com`") is the FIXED part of the
+//! template — the owning account's registry id, then the literal labels `dkr` and `ecr`, then the
+//! Region — and the zone and port that stands over are an address of this process, because the
+//! value is published AND served. A repository minted under a cache rule's prefix is the case
+//! where that matters most: its name is itself `<prefix>/<upstream path>`, so a consumer feeding
+//! the value to a task definition, a pod spec or a `docker pull` has to recover the registry from
+//! the authority ahead of a multi-segment path.
 
 use serde_json::json;
 
 use crate::wire::{
-    assert_published_registry_authority, at, dialled_repository_reference, emulator_with_engine,
-    ok_in_region, published_registry_authority, published_repository_uri, registry_get,
-    registry_region_served_at, REGISTRY_ID,
+    assert_published_registry_authority, at, dialled_repository_reference, dialled_repository_uri,
+    emulator_with_engine, ok_in_region, published_registry_authority, published_repository_uri,
+    registry_connect_and_get, registry_get, registry_region_served_at, REGISTRY_ID,
 };
 
 /// The upstream these rules cache from, and the `UpstreamRegistry` value that URL belongs to
@@ -279,6 +291,191 @@ async fn a_reference_composed_on_a_published_uri_names_the_cache_repository_it_p
             json!(body),
             "case {case:?}: expected the API to report the very manifest the pull served, got \
              {held}"
+        );
+    }
+}
+
+/// The two fixed labels an Amazon ECR registry host carries between the owning account's registry
+/// id and the registry's Region, as the registry URL format the model documents spells them
+/// (`AuthorizationData$proxyEndpoint`: "The Amazon ECR registry URL format is
+/// `https://aws_account_id.dkr.ecr.region.amazonaws.com`"). Spelled out here rather than read
+/// through this service's own reader of a registry host, so a published value spelling, ordering
+/// or scoping them any other way fails these rows even where that reader were taught to accept it.
+const FIXED_REGISTRY_LABELS: [&str; 2] = ["dkr", "ecr"];
+
+/// One repository minted under a cache rule's prefix: the Region its registry lives in, the rule's
+/// `ecrRepositoryPrefix`, and the upstream image path the repository's own name carries under it.
+struct Mirrored {
+    case: &'static str,
+    region: &'static str,
+    prefix: &'static str,
+    /// The upstream image's own path, which follows the prefix in the repository's name — so the
+    /// value published for it carries a path of more than one segment after its authority.
+    upstream_path: &'static str,
+}
+
+/// The rows the labelling test drives: the Region (and so the partition), how deep the rule's
+/// prefix is and how deep the upstream image path under it is — what the rule generalises over.
+/// None of them is the Region or the prefix any recorded run used.
+const MIRRORED: &[Mirrored] = &[
+    Mirrored {
+        case: "a three-level upstream path under a single-label prefix",
+        region: "us-west-2",
+        prefix: "mirror",
+        upstream_path: "docker/library/redis",
+    },
+    Mirrored {
+        case: "a one-segment upstream path under a nested prefix",
+        region: "ap-south-1",
+        prefix: "team/upstream",
+        upstream_path: "alpine",
+    },
+    Mirrored {
+        case: "a Region of a partition publishing its own DNS suffix",
+        region: "cn-northwest-1",
+        prefix: "cache",
+        upstream_path: "library/nginx",
+    },
+    Mirrored {
+        case: "a GovCloud Region",
+        region: "us-gov-west-1",
+        prefix: "ptc",
+        upstream_path: "docker/library/hello-world",
+    },
+];
+
+/// RULE: the `Repository$repositoryUri` published for a repository minted under a pull through
+/// cache rule's prefix is the registry's own name — the owning account's registry id, then the
+/// literal labels `dkr` and `ecr`, then the holding Region — over an address this emulator ANSWERS
+/// that registry's registry API at, followed by one `/` and exactly the repository's own name,
+/// however many segments that name carries. So a consumer that splits the value on the first `/`
+/// recovers the registry holding the mirror ahead of the multi-segment path, and a client holding
+/// nothing but the value opens a connection to it and is served that registry.
+#[tokio::test]
+async fn a_repository_minted_under_a_cache_rule_is_published_on_its_registrys_labelled_authority() {
+    for row in MIRRORED {
+        let (router, engine) = emulator_with_engine();
+        let case = format!("{}, in {}", row.case, row.region);
+        let cached = format!("{}/{}", row.prefix, row.upstream_path);
+
+        ok_in_region(
+            &router,
+            &case,
+            row.region,
+            "CreatePullThroughCacheRule",
+            &json!({
+                "ecrRepositoryPrefix": row.prefix,
+                "upstreamRegistry": UPSTREAM.0,
+                "upstreamRegistryUrl": UPSTREAM.1,
+            }),
+        )
+        .await;
+        let created = ok_in_region(
+            &router,
+            &case,
+            row.region,
+            "CreateRepository",
+            &json!({"repositoryName": cached}),
+        )
+        .await;
+        let uri = at(&created, "/repository/repositoryUri")
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a repositoryUri, got {created}"))
+            .to_string();
+
+        // Read the way a container client reads it: the authority ahead of the first `/`, and
+        // then exactly the repository the registry is asked for.
+        let (authority, path) = dialled_repository_uri(&case, &uri);
+        assert_eq!(
+            path, cached,
+            "case {case:?}: expected the repository's own name as the whole path of {uri:?}, got \
+             {path:?}"
+        );
+
+        // The NAME half: the labels, walked here rather than through this service's own reader.
+        // The port is the address half, which `assert_published_registry_authority` holds.
+        let host = ::service_common::data_plane_addressing::host_only(&authority).to_string();
+        let labels: Vec<&str> = host.split('.').collect();
+        assert!(
+            labels.len() > 4,
+            "case {case:?}: expected <registryId>.dkr.ecr.<region>.<zone> ahead of {cached:?} in \
+             {uri:?}, got {host:?}"
+        );
+        assert_eq!(
+            labels[0], REGISTRY_ID,
+            "case {case:?}: expected the authority of {uri:?} to lead with the account owning the \
+             registry, got {host:?}"
+        );
+        assert_eq!(
+            [labels[1], labels[2]],
+            FIXED_REGISTRY_LABELS,
+            "case {case:?}: expected the fixed `dkr` and `ecr` labels between the account and the \
+             Region of {uri:?}, got {host:?}"
+        );
+        assert_eq!(
+            labels[3], row.region,
+            "case {case:?}: expected the Region holding the mirror after those labels in {uri:?}, \
+             got {host:?}"
+        );
+        assert!(
+            labels[4..].iter().all(|label| !label.is_empty()),
+            "case {case:?}: expected a zone this emulator answers that registry in after the \
+             Region label of {uri:?}, got {host:?}"
+        );
+        assert_published_registry_authority(&case, &authority);
+        assert_eq!(
+            authority,
+            published_registry_authority(&engine, row.region),
+            "case {case:?}: expected {uri:?} to carry the authority the registry of {:?} publishes \
+             its repositories at, got {authority:?}",
+            row.region
+        );
+        assert_eq!(
+            uri,
+            published_repository_uri(&engine, row.region, &cached),
+            "case {case:?}: expected the published URI of {cached:?}, got {uri:?}"
+        );
+
+        // PUBLISHED and SERVED: the address those labels stand over serves the registry of this
+        // Region, and a client holding nothing but the value opens a connection to it and is
+        // answered the version check every registry client makes first.
+        assert_eq!(
+            registry_region_served_at(&engine, &authority).as_deref(),
+            Some(row.region),
+            "case {case:?}: expected the address {authority:?} of {uri:?} to serve the registry of \
+             {:?}",
+            row.region
+        );
+        let issued =
+            ok_in_region(&router, &case, row.region, "GetAuthorizationToken", &json!({})).await;
+        let token = at(&issued, "/authorizationData/0/authorizationToken")
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected an authorizationToken, got {issued}"))
+            .to_string();
+        let (status, body) =
+            registry_connect_and_get(&engine, &case, &authority, "/v2/", &token, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the registry API to answer a connection opened to the \
+             published {authority:?}, got HTTP {status} with {body:?}"
+        );
+
+        // Read back through the API: the repository is reported at the value the create
+        // published, so what a task definition built on the create's answer names is the
+        // repository this registry holds.
+        let described = ok_in_region(
+            &router,
+            &case,
+            row.region,
+            "DescribeRepositories",
+            &json!({"repositoryNames": [cached]}),
+        )
+        .await;
+        assert_eq!(
+            at(&described, "/repositories/0/repositoryUri"),
+            json!(uri),
+            "case {case:?}: expected the read to report the value the create published, got \
+             {described}"
         );
     }
 }
