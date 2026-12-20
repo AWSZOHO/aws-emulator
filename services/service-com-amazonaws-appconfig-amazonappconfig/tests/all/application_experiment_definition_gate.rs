@@ -148,6 +148,20 @@ async fn given_definition(
 /// Take the environment and the configuration profile out of `scope`'s application, so the
 /// only children left under it are its experiment definitions.
 async fn remove_the_other_children(router: &MultiServiceRouter, case: &str, scope: &Scope) {
+    // The profile holds the hosted version its configuration was delivered from, and a
+    // profile is only deletable once it holds none, so that version goes first.
+    assert_deleted(
+        case,
+        "DeleteHostedConfigurationVersion",
+        &delete(
+            router,
+            &format!(
+                "/applications/{}/configurationprofiles/{}/hostedconfigurationversions/1",
+                scope.application, scope.profile
+            ),
+        )
+        .await,
+    );
     assert_deleted(
         case,
         "DeleteConfigurationProfile",
@@ -432,6 +446,22 @@ async fn the_refusal_names_each_kind_of_child_in_turn() {
     );
 
     for profile in [scope.profile.clone(), spare_profile] {
+        // The scope's profile holds the hosted version its configuration was delivered
+        // from, and a profile is only deletable once it holds none.
+        let version = delete(
+            &router,
+            &format!(
+                "/applications/{application}/configurationprofiles/{profile}\
+                 /hostedconfigurationversions/1"
+            ),
+        )
+        .await;
+        assert!(
+            [204, 404].contains(&version.status),
+            "case {case:?}: DeleteHostedConfigurationVersion expected 204 or 404, got {} / {}",
+            version.status,
+            String::from_utf8_lossy(&version.body)
+        );
         assert_deleted(
             case,
             "DeleteConfigurationProfile",

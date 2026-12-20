@@ -59,6 +59,18 @@ const PROFILE: &str = "Profile";
 const DEFINITION: &str = "Definition";
 const RUN: &str = "Run";
 
+/// The logical ids of the ROLLOUT the run's configuration needs: a run is admitted only where
+/// the configuration its definition experiments on has been deployed into the definition's
+/// environment, so every template below hosts that configuration and deploys it before the run.
+const VERSION: &str = "Version";
+const STRATEGY: &str = "Strategy";
+const ROLLOUT: &str = "Rollout";
+
+/// The configuration the profile hosts: one feature flag, in the document shape AppConfig's
+/// feature-flag profile type stores.
+const FEATURE_FLAGS: &str = "{\"version\":\"1\",\"flags\":{\"checkoutflag\":{\"name\":\
+                             \"checkoutflag\"}},\"values\":{\"checkoutflag\":{\"enabled\":true}}}";
+
 /// One row of the table: which of the optional members the declared run states, and how.
 struct RunShape {
     case: &'static str,
@@ -154,7 +166,42 @@ fn run_template(properties: Value) -> String {
                     "Treatments": [treatment(true)]
                 }
             },
-            RUN: { "Type": "AWS::AppConfig::ExperimentRun", "Properties": properties }
+            VERSION: {
+                "Type": "AWS::AppConfig::HostedConfigurationVersion",
+                "Properties": {
+                    "ApplicationId": { "Ref": APPLICATION },
+                    "ConfigurationProfileId": { "Ref": PROFILE },
+                    "ContentType": "application/json",
+                    "Content": FEATURE_FLAGS
+                }
+            },
+            STRATEGY: {
+                "Type": "AWS::AppConfig::DeploymentStrategy",
+                "Properties": {
+                    "DeploymentDurationInMinutes": 0,
+                    "FinalBakeTimeInMinutes": 0,
+                    "GrowthFactor": 100,
+                    "ReplicateTo": "NONE"
+                }
+            },
+            ROLLOUT: {
+                "Type": "AWS::AppConfig::Deployment",
+                "Properties": {
+                    "ApplicationId": { "Ref": APPLICATION },
+                    "EnvironmentId": { "Ref": ENVIRONMENT },
+                    "ConfigurationProfileId": { "Ref": PROFILE },
+                    "ConfigurationVersion": { "Ref": VERSION },
+                    "DeploymentStrategyId": { "Ref": STRATEGY }
+                }
+            },
+            // The run and the rollout deploy into the SAME environment, which takes one
+            // deployment at a time, so the template orders them — and the run needs that
+            // rollout to have delivered the configuration it experiments on.
+            RUN: {
+                "Type": "AWS::AppConfig::ExperimentRun",
+                "DependsOn": ROLLOUT,
+                "Properties": properties
+            }
         },
         "Outputs": {
             "AppId": { "Value": { "Ref": APPLICATION } },

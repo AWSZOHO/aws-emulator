@@ -32,7 +32,7 @@ use service_com_amazonaws_cloudformation_cloudformation::state::status;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::appconfig_estate_provisioning::{
-    appconfig, id_of, is_appconfig_id, output, outputs, physical_ids,
+    appconfig, deliver_flag_configuration, id_of, is_appconfig_id, output, outputs, physical_ids,
 };
 use crate::stack_lifecycle::{
     call, create_stack, deploy, describe_stack, member, router, wait_for_the_transition, xml_text,
@@ -431,6 +431,17 @@ async fn a_run_starts_on_the_published_experiment_definition() {
     let published = outputs(&router, case, stack).await;
     let application_id = output(case, &published, "ApplicationId");
     let definition_id = output(case, &published, "ExperimentDefinitionId");
+
+    // A run is admitted only where the definition's configuration has been deployed into its
+    // environment, so the configuration the stack declared is delivered there first.
+    let (status, document) =
+        get_experiment_definition(&router, &application_id, &definition_id).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected GetExperimentDefinition to answer 200, got {status} with \
+         {document}"
+    );
+    deliver_flag_configuration(&router, case, &application_id, &document).await;
 
     let (status, document) = appconfig(
         &router,

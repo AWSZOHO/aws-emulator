@@ -893,8 +893,16 @@ async fn the_listing_reports_what_the_writes_and_deletes_before_it_left() {
         );
 
         // The next write heads the listing with a number past every one ever assigned to
-        // this profile, so the deleted number cannot reappear.
-        let next = create_version(&router, &application, &profile, case, &table[0]).await;
+        // this profile, so the deleted number cannot reappear. It carries no `VersionLabel`:
+        // a label is a handle on ONE version, so re-using the first row's label would be
+        // refused wherever the version holding it was not the one deleted.
+        let next_write = Write {
+            content_type: "application/json",
+            content: br#"{"enabled":true,"after":"the delete"}"#.to_vec(),
+            description: None,
+            label: None,
+        };
+        let next = create_version(&router, &application, &profile, case, &next_write).await;
         let answer = list(&router, &application, &profile, &[]).await;
         let page = items(&answer, case);
         assert_eq!(

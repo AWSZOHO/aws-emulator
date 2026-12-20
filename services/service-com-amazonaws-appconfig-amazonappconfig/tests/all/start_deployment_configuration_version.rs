@@ -11,7 +11,10 @@
 //! that does not exist. A hosted configuration version is named "either the version number
 //! or version label" (`smithy_query(query="operation", operation="StartDeployment")` for
 //! `ConfigurationVersion`, and `ResourceNotFoundException` among its errors), so both
-//! spellings resolve; a profile whose configuration lives in another store — Parameter Store,
+//! spellings resolve, and the refusal names the handle the request was written in — a
+//! version NUMBER for a value of nothing but digits, a version LABEL for every other value,
+//! which is the only form a label can take (`VersionLabel`, `pattern [^0-9]`); a profile
+//! whose configuration lives in another store — Parameter Store,
 //! Secrets Manager — holds no version here to resolve against, so this service makes no such
 //! lookup for it. A profile whose configuration is an Amazon S3 object has its version
 //! resolved at the OBJECT STORE as the deployment is started, which needs that store's own
@@ -108,8 +111,14 @@ async fn list_deployments(
 }
 
 /// The refusal AppConfig states for a configuration version a profile does not hold.
-fn expected_message(configuration_name: &str, configuration_version: &str) -> String {
-    format!("Could not find configuration {configuration_name} with version number {configuration_version}")
+///
+/// `handle` is the clause naming WHICH of the two spellings of a hosted version the request
+/// was written in — `number` or `label` — which each row states for itself.
+fn expected_message(configuration_name: &str, configuration_version: &str, handle: &str) -> String {
+    format!(
+        "Could not find configuration {configuration_name} with version {handle} \
+         {configuration_version}"
+    )
 }
 
 /// RULE: a `ConfigurationVersion` the named profile's hosted store never issued is refused
@@ -137,22 +146,45 @@ async fn a_version_the_profile_does_not_hold_is_refused_and_deploys_nothing() {
     // Values that resolve to none of the versions the profile holds, differing along the
     // form of the value a caller can send: past the versions created, before the first one,
     // not a number at all, a label nothing carries, and a value at the member's declared
-    // `@length` maximum (`Version`, len 1..1024).
+    // `@length` maximum (`Version`, len 1..1024). The third column is the handle the refusal
+    // must name: a value of nothing but digits can only be a version NUMBER, and every other
+    // value can only be a version LABEL, which the model constrains to carry a character a
+    // number cannot (`VersionLabel`, `pattern [^0-9]`).
     let rejected = [
-        ("a version number past the ones created", "7".to_string()),
-        ("the version number zero", "0".to_string()),
-        ("a negative version number", "-1".to_string()),
-        ("a version number that is not a number", "one".to_string()),
+        (
+            "a version number past the ones created",
+            "7".to_string(),
+            "number",
+        ),
+        ("the version number zero", "0".to_string(), "number"),
+        (
+            "a version number written with leading zeros",
+            "00012".to_string(),
+            "number",
+        ),
+        ("a negative version number", "-1".to_string(), "label"),
+        (
+            "a version number that is not a number",
+            "one".to_string(),
+            "label",
+        ),
+        (
+            "a label that starts with digits",
+            "12a".to_string(),
+            "label",
+        ),
         (
             "a version label the profile does not carry",
             "release-two".to_string(),
+            "label",
         ),
         (
             "a value as long as the member allows",
             "v".repeat(1024),
+            "label",
         ),
     ];
-    for (case, version) in &rejected {
+    for (case, version, handle) in &rejected {
         let answer =
             start_deployment(&router, &application, &environment, &profile, &strategy, version)
                 .await;
@@ -168,7 +200,7 @@ async fn a_version_the_profile_does_not_hold_is_refused_and_deploys_nothing() {
             code.contains("ResourceNotFoundException"),
             "case {case:?}: expected the modelled ResourceNotFoundException, got {code:?}"
         );
-        let expected = expected_message(profile_name, version);
+        let expected = expected_message(profile_name, version, handle);
         assert_eq!(
             answer.string("Message").unwrap_or_default(),
             expected,

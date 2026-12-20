@@ -59,6 +59,10 @@ pub mod deployment_admission;
 /// The one in-process task that carries a started deployment through the stages, and the
 /// extension action points, AppConfig's own schedule owes it — without a further call.
 pub mod deployment_clock;
+/// What has to be in place before an experiment run of a definition can deliver anything:
+/// the configuration it experiments on, deployed into the environment it is scoped to.
+mod experiment_delivery;
+pub use experiment_delivery::*;
 pub mod extension_actions;
 /// The extension and extension-association records an account holds, with the store
 /// methods every operation reaches them through.
@@ -67,6 +71,10 @@ pub mod feature_flags;
 /// Resolving an application, environment or configuration-profile identifier by id or by
 /// the resource's name, which every operation taking one of those members does.
 mod identifiers;
+/// The rules AppConfig's own hosted configuration store holds a write to: which store a
+/// profile's `LocationUri` selects, and the version label that is a handle on one version.
+mod hosted_store;
+pub use hosted_store::*;
 pub mod rollout;
 /// Whether AppConfig can REACH the configuration an `s3://` location names through the
 /// configuration profile's retrieval role, and whether that object carries a version id and a
@@ -588,6 +596,23 @@ pub const MAX_TAG_VALUE_LENGTH: usize = 256;
 /// (same member doc as [`MAX_TAG_KEY_LENGTH`]).
 pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
 
+/// The message AppConfig refuses a tag key under [`RESERVED_TAG_KEY_PREFIX`] with.
+///
+/// A FIXED service-owned sentence with no variable part: the refusal names neither the
+/// offending key nor the resource, so the emulator echoes nothing of the request here. Prose
+/// of the emulator's own — or the key itself — would be text AppConfig never sends, and a
+/// client matching the service's response would not recognise the refusal.
+pub const RESERVED_TAG_KEY_MESSAGE: &str = "Internal error";
+
+/// The message a tag write that would leave a resource carrying more than
+/// [`MAX_TAGS_PER_RESOURCE`] user tags is refused with.
+///
+/// Its only variable part is the ceiling itself: the resource, the keys submitted and the
+/// count the write would have produced are NOT named, so nothing of the request is echoed.
+pub fn too_many_user_tags_message() -> String {
+    format!("The resultant tag set must not have more than {MAX_TAGS_PER_RESOURCE} user tags.")
+}
+
 /// Why `key` is not a tag key this service stores, or `None` when it is.
 ///
 /// This is only what the schema walk does NOT already refuse. `TagMap`'s VALUE is a
@@ -607,10 +632,7 @@ pub fn tag_key_rejection(key: &str) -> Option<String> {
         return Some("A tag key must not be empty.".to_string());
     }
     if key.starts_with(RESERVED_TAG_KEY_PREFIX) {
-        return Some(format!(
-            "Tag key {key:?} starts with {RESERVED_TAG_KEY_PREFIX:?}, which Amazon Web \
-             Services reserves for its own tags."
-        ));
+        return Some(RESERVED_TAG_KEY_MESSAGE.to_string());
     }
     let key_length = key.chars().count();
     if key_length > MAX_TAG_KEY_LENGTH {
@@ -3735,13 +3757,22 @@ pub fn configuration_version_not_hosted(
 /// Its template is its own, not [`not_found_message`]'s: the subject is the CONFIGURATION
 /// rather than a resource kind with labelled identifiers, so it names the profile by the
 /// name it is stored under and the version as the request spelled it, and ends without
-/// punctuation.
+/// punctuation. WHICH of the two handles the request named the version by is part of the
+/// clause ([`names_a_version_number`]).
 pub fn configuration_version_not_found(
     configuration_name: &str,
     configuration_version: &str,
 ) -> String {
+    // WHICH handle the caller used is what the clause names: `ConfigurationVersion` accepts
+    // "either the version number or version label" of a hosted version, and a lookup that
+    // resolved neither reports the one the request was written in.
+    let handle = if names_a_version_number(configuration_version) {
+        "number"
+    } else {
+        "label"
+    };
     format!(
-        "Could not find configuration {configuration_name} with version number \
+        "Could not find configuration {configuration_name} with version {handle} \
          {configuration_version}"
     )
 }

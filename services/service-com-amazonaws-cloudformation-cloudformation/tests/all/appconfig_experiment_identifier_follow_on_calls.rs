@@ -34,7 +34,7 @@ use service_com_amazonaws_cloudformation_cloudformation::state::status;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::appconfig_estate_provisioning::{
-    appconfig, id_of, is_appconfig_id, output, outputs, physical_ids,
+    appconfig, deliver_flag_configuration, id_of, is_appconfig_id, output, outputs, physical_ids,
 };
 use crate::stack_lifecycle::{create_stack, member, router, settled_stack, xml_text};
 
@@ -489,7 +489,10 @@ async fn every_follow_on_call_resolves_on_the_published_identifier() {
         );
 
         // `StartExperimentRun`: the run it mints names the published definition, and the
-        // definition itself reports the status a definition with a run in flight holds.
+        // definition itself reports the status a definition with a run in flight holds. A run
+        // is admitted only where the definition's configuration has been deployed into its
+        // environment, so that configuration is delivered there first.
+        deliver_flag_configuration(&router, case, &identity.application_id, &document).await;
         let (status_code, document) = appconfig(
             &router,
             "POST",

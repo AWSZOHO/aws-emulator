@@ -225,12 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .filter(|key| !tags.contains_key(*key))
                 .count();
         if merged_entries > crate::state::MAX_TAGS_PER_RESOURCE {
-            return Err(bad_request(format!(
-                "A resource keeps at most {} tags; tagging {} with these keys would give it \
-                 {merged_entries}.",
-                crate::state::MAX_TAGS_PER_RESOURCE,
-                input.resource_arn
-            )));
+            return Err(bad_request(crate::state::too_many_user_tags_message()));
         }
 
         // Metadata is ASSIGNED, not replaced: the named keys are added or overwritten in

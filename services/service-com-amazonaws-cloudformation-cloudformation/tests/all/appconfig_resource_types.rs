@@ -148,8 +148,11 @@ const PARENT_VERSION: &str = "ParentVersion";
 /// The logical id of the extension an ASSOCIATION row attaches to the application beside it.
 const PARENT_EXTENSION: &str = "ParentExtension";
 
-/// The logical id of the experiment definition a RUN row is started on.
+/// The logical id of the experiment definition a RUN row is started on, and of the rollout that
+/// delivers the configuration it experiments on: AppConfig admits a run only where the
+/// definition's configuration has been deployed into the definition's environment.
 const PARENT_EXPERIMENT: &str = "ParentExperiment";
+const PARENT_ROLLOUT: &str = "ParentRollout";
 
 /// A one-resource template declaring `resource_type` under the logical id `Subject`.
 ///
@@ -245,17 +248,25 @@ fn one_resource_template(resource_type: &str) -> String {
             })
         }
         // `StartExperimentRun` requires the application and the experiment definition it runs,
-        // so the whole estate that definition needs is declared with it.
+        // so the whole estate that definition needs is declared with it — including the rollout
+        // that delivers the configuration the run experiments on, which AppConfig requires to
+        // have reached the definition's environment before it admits a run.
         "AWS::AppConfig::ExperimentRun" => {
             resources.insert(PARENT.to_string(), parent_application());
             resources.insert(PARENT_PROFILE.to_string(), parent_feature_flag_profile());
             resources.insert(PARENT_ENVIRONMENT.to_string(), parent_environment());
+            resources.insert(PARENT_STRATEGY.to_string(), parent_strategy());
+            resources.insert(PARENT_VERSION.to_string(), parent_flag_version());
+            resources.insert(PARENT_ROLLOUT.to_string(), parent_rollout());
             resources.insert(
                 PARENT_EXPERIMENT.to_string(),
                 parent_experiment_definition(),
             );
             json!({
                 "Type": resource_type,
+                // The run and the rollout deploy into the SAME environment, which takes one
+                // deployment at a time, so the template orders them.
+                "DependsOn": PARENT_ROLLOUT,
                 "Properties": {
                     "ApplicationIdentifier": { "Ref": PARENT },
                     "ExperimentDefinitionIdentifier": { "Ref": PARENT_EXPERIMENT }
@@ -341,6 +352,37 @@ fn parent_strategy() -> Value {
             "FinalBakeTimeInMinutes": 0,
             "GrowthFactor": 100,
             "ReplicateTo": "NONE"
+        }
+    })
+}
+
+/// The hosted configuration version a deployment of the FEATURE-FLAG profile deploys: a profile
+/// of that type stores a feature-flag document rather than arbitrary bytes, so the version the
+/// experiment's rollout delivers carries the flag the definition varies.
+fn parent_flag_version() -> Value {
+    json!({
+        "Type": "AWS::AppConfig::HostedConfigurationVersion",
+        "Properties": {
+            "ApplicationId": { "Ref": PARENT },
+            "ConfigurationProfileId": { "Ref": PARENT_PROFILE },
+            "ContentType": "application/json",
+            "Content": "{\"version\":\"1\",\"flags\":{\"checkoutflag\":{\"name\":\"checkoutflag\"}},\
+                        \"values\":{\"checkoutflag\":{\"enabled\":true}}}"
+        }
+    })
+}
+
+/// The rollout that delivers a hosted version into the environment, which an experiment run over
+/// that configuration needs to have happened.
+fn parent_rollout() -> Value {
+    json!({
+        "Type": "AWS::AppConfig::Deployment",
+        "Properties": {
+            "ApplicationId": { "Ref": PARENT },
+            "EnvironmentId": { "Ref": PARENT_ENVIRONMENT },
+            "ConfigurationProfileId": { "Ref": PARENT_PROFILE },
+            "ConfigurationVersion": { "Ref": PARENT_VERSION },
+            "DeploymentStrategyId": { "Ref": PARENT_STRATEGY }
         }
     })
 }

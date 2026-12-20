@@ -120,6 +120,123 @@ pub(crate) async fn appconfig_payload(
     (status, body)
 }
 
+/// Deploy the feature-flag configuration the definition `definition` experiments on into the
+/// environment it is scoped to.
+///
+/// AppConfig admits an experiment run only where the definition's configuration profile has
+/// been deployed into the definition's environment — a run splits the traffic of that
+/// environment between the treatments of one flag of that configuration — so a suite that
+/// starts a run over a stack-declared definition delivers that configuration first, through
+/// AppConfig's own operations. The strategy paces nothing, so the deployment is finished when
+/// it is started and the environment is free to take the run.
+///
+/// The profile, the environment and the flag are read out of the definition AppConfig
+/// reports, so nothing here restates what the template declared.
+pub(crate) async fn deliver_flag_configuration(
+    router: &MultiServiceRouter,
+    case: &str,
+    application_id: &str,
+    definition: &Value,
+) {
+    let member_of = |name: &str| {
+        definition
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the definition reports no {name}: {definition}")
+            })
+            .to_string()
+    };
+    let profile_id = member_of("ConfigurationProfileId");
+    let environment_id = member_of("EnvironmentId");
+    let flag_key = member_of("FlagKey");
+
+    // The authoring form a profile of the feature-flag type stores, declaring the flag the
+    // experiment varies.
+    let flag = Value::Object(
+        [
+            ("version".to_string(), Value::from("1")),
+            (
+                "flags".to_string(),
+                Value::Object(
+                    [(
+                        flag_key.clone(),
+                        json!({ "name": flag_key.clone() }),
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+            ),
+            (
+                "values".to_string(),
+                Value::Object(
+                    [(flag_key.clone(), json!({ "enabled": true }))]
+                        .into_iter()
+                        .collect(),
+                ),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let (status, document) = appconfig(
+        router,
+        "POST",
+        &format!(
+            "/applications/{application_id}/configurationprofiles/{profile_id}\
+             /hostedconfigurationversions"
+        ),
+        Some(&flag),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case {case:?}: expected CreateHostedConfigurationVersion to answer 201, got {status} \
+         with {document}"
+    );
+
+    let (status, strategy) = appconfig(
+        router,
+        "POST",
+        "/deploymentstrategies",
+        Some(&json!({
+            "Name": format!("instant-{profile_id}"),
+            "DeploymentDurationInMinutes": 0,
+            "GrowthFactor": 100.0,
+            "GrowthType": "LINEAR",
+            "FinalBakeTimeInMinutes": 0,
+            "ReplicateTo": "NONE",
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case {case:?}: expected CreateDeploymentStrategy to answer 201, got {status} with \
+         {strategy}"
+    );
+    let strategy_id = strategy
+        .get("Id")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: CreateDeploymentStrategy answered no Id"))
+        .to_string();
+
+    let (status, deployed) = appconfig(
+        router,
+        "POST",
+        &format!("/applications/{application_id}/environments/{environment_id}/deployments"),
+        Some(&json!({
+            "DeploymentStrategyId": strategy_id,
+            "ConfigurationProfileId": profile_id,
+            "ConfigurationVersion": "1",
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case {case:?}: expected StartDeployment to answer 201, got {status} with {deployed}"
+    );
+}
+
 /// How CloudFormation joins the parts of a COMPOSITE primary identifier, which is what the
 /// physical resource id of an AppConfig resource identified by a triple is built with: the
 /// separator this service itself joins with, re-exported here for the sibling AppConfig suites so

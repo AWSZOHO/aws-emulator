@@ -327,13 +327,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if profile.location_uri != crate::state::HOSTED_LOCATION_URI {
             return Err(CreateHostedConfigurationVersionErrorModeled::BadRequestException(
                 BadRequestException {
-                    message: Some(format!(
-                        "Configuration profile {} has LocationUri {}, not {}, so it does not use \
-                         the AppConfig hosted configuration store.",
-                        configuration_profile_id,
-                        profile.location_uri,
-                        crate::state::HOSTED_LOCATION_URI
-                    )),
+                    // The service's own clause: it states the URI the profile holds and the
+                    // one value this operation's store is selected by, and names neither the
+                    // profile nor anything else of the request.
+                    message: Some(crate::state::invalid_location_uri(&profile.location_uri)),
                     reason: None,
                     details: None,
                 },
@@ -383,6 +380,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             };
             content = stamped;
+        }
+
+        // A version label is a HANDLE on ONE version of this profile: a deployment names a
+        // version by "either the version number or version label", so a label two versions
+        // carried would resolve to either of them. A write that would duplicate a label
+        // another version of this profile already holds is refused — before anything is
+        // stored, and before any extension sees the content — rather than leaving the
+        // profile with a label that resolves two ways.
+        if let Some(label) = input.version_label.as_deref() {
+            if let Some(message) = crate::state::duplicate_version_label(profile, label, &content) {
+                return Err(CreateHostedConfigurationVersionErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
         }
 
         // `LatestVersionNumber` is the model's optimistic lock: "an optional locking
@@ -654,6 +668,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(message) =
                 crate::state::hosted_configuration_version_lock_refusal(profile, expected)
             {
+                return Err(CreateHostedConfigurationVersionErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // The label's uniqueness, re-read for the same reason the lock above is: a writer
+        // that took this label while the action-point invocation was in flight already holds
+        // it, and the bytes compared are the ones this write would now store — a replacement
+        // the action answered included.
+        if let Some(label) = input.version_label.as_deref() {
+            if let Some(message) = crate::state::duplicate_version_label(profile, label, &content) {
                 return Err(CreateHostedConfigurationVersionErrorModeled::ConflictException(
                     ConflictException {
                         message: Some(message),

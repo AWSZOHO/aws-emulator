@@ -45,7 +45,7 @@ use crate::appconfig_workflow::{
     TERMINAL_DEPLOYMENT_STATES,
 };
 use crate::deployment_wire_fidelity::{create_strategy, Row};
-use crate::experiment_definitions::Scope;
+use crate::experiment_definitions::{flag_document, Scope};
 use service_common::query_error_envelope::is_request_id;
 use crate::resource_tags::pct;
 use crate::start_experiment_run::{
@@ -243,18 +243,6 @@ fn assert_relayed_conflict(case: &str, answer: &Answer, environment: &str, state
     request_id
 }
 
-/// The feature-flag document the configuration profile hosts, in the authoring form a
-/// profile of the feature-flag type stores.
-fn flag_document() -> Vec<u8> {
-    json!({
-        "version": "1",
-        "flags": { "checkout-flow": { "name": "checkout-flow" } },
-        "values": { "checkout-flow": { "enabled": true } },
-    })
-    .to_string()
-    .into_bytes()
-}
-
 /// The `Message` of a refusal, or a panic carrying the body.
 fn message(case: &str, answer: &Answer) -> String {
     answer.string("Message").unwrap_or_else(|| {
@@ -315,6 +303,19 @@ async fn fixture(router: &MultiServiceRouter, label: &str) -> Fixture {
         environment: environment.clone(),
         profile: profile.clone(),
     };
+    // A run can only start where the configuration it experiments on is deployed, so the
+    // version hosted above is deployed FIRST, by a strategy that paces nothing: that
+    // deployment is finished when it is started, which leaves the environment free for the
+    // one each row then holds it with.
+    let settled = instant_deployment_strategy(router, &format!("settled-{label}")).await;
+    let delivered = start_deployment(router, &application, &environment, &profile, &settled).await;
+    assert_eq!(
+        delivered.status,
+        201,
+        "case {label:?}: the configuration the runs experiment on must deploy, got {} / {}",
+        delivered.status,
+        String::from_utf8_lossy(&delivered.body)
+    );
 
     let running_name = format!("running-{label}");
     let running = create_test_definition(router, &scope, &running_name).await;

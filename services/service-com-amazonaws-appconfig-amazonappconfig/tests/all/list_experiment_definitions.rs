@@ -235,6 +235,16 @@ async fn define(
 /// Start a run of `seeded`, which is what moves its definition to the status an experiment
 /// in flight holds.
 async fn make_active(router: &MultiServiceRouter, seeded: &mut Seeded) {
+    // A run only starts where the definition's configuration is deployed into its
+    // environment, so the configuration is delivered there first.
+    crate::experiment_definitions::deliver_flag_configuration(
+        router,
+        &seeded.application,
+        &seeded.environment,
+        &seeded.profile,
+        &seeded.name,
+    )
+    .await;
     let started = start_run(router, &seeded.application, &seeded.id, &json!({})).await;
     assert_eq!(
         started.status,

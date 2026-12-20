@@ -20,6 +20,13 @@ Issue-Commit: cfa1fbcd4a08f417dd8f60cc3b0897aad458f307
 
 > _Note: this issue was identified against the code base at commit `cfa1fbcd4a08f417dd8f60cc3b0897aad458f307`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _Resolution note: causes 2 to 8 are fixed here. Cause 1's own recorded cause
+> (`appconfigdata|GetLatestConfiguration|ResourceNotFoundException`) no longer fails, but the
+> data-plane behaviour it describes is still carried by the open report
+> `issues/things-that-do-not-work/20261217T190910Z-appconfig-startconfigurationsession-is-refused-404-after-the-deployed.md`:
+> that report asks for the same change — a completed deployment holding its own copy of the
+> delivered bytes — on `StartConfigurationSession`, which is where that unit now diverges._
+
 ## Operation
 StartDeployment, CreateHostedConfigurationVersion, TagResource, ListConfigurationProfiles, StartExperimentRun
 

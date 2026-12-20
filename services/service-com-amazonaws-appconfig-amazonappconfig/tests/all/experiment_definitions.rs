@@ -33,8 +33,8 @@ use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::appconfig_workflow::{
-    create_application, create_environment, create_flags_profile, is_modelled_id, json_call,
-    router, Answer,
+    create_application, create_environment, create_flags_profile, host_version,
+    instant_deployment_strategy, is_modelled_id, json_call, router, Answer,
 };
 use crate::resource_tags::pct;
 
@@ -81,11 +81,68 @@ pub(crate) async fn scope(router: &MultiServiceRouter, label: &str) -> Scope {
     let application = create_application(router, &format!("app-{label}")).await;
     let environment = create_environment(router, &application, &format!("env-{label}")).await;
     let profile = create_flags_profile(router, &application, &format!("profile-{label}")).await;
+    deliver_flag_configuration(
+        router,
+        &application,
+        &environment,
+        &profile,
+        &format!("scope-{label}"),
+    )
+    .await;
     Scope {
         application,
         environment,
         profile,
     }
+}
+
+/// Deploy `profile`'s feature-flag configuration into `environment`.
+///
+/// A run of a definition scoped to them splits the traffic of that environment between the
+/// treatments of one flag of that configuration, so the configuration has to be deployed
+/// there before a run is admitted (`crate::experiment_run_requires_a_deployment` pins that
+/// rule). The strategy paces nothing, so the deployment is finished when it is started and
+/// the environment is free for whatever the suite does next.
+pub(crate) async fn deliver_flag_configuration(
+    router: &MultiServiceRouter,
+    application: &str,
+    environment: &str,
+    profile: &str,
+    label: &str,
+) {
+    host_version(router, application, profile, label, &flag_document(), None).await;
+    let strategy = instant_deployment_strategy(router, &format!("deliver-{label}")).await;
+    let deployed = json_call(
+        router,
+        "POST",
+        &format!("/applications/{application}/environments/{environment}/deployments"),
+        &json!({
+            "DeploymentStrategyId": strategy,
+            "ConfigurationProfileId": profile,
+            "ConfigurationVersion": "1",
+        }),
+    )
+    .await;
+    assert_eq!(
+        deployed.status,
+        201,
+        "case {label:?}: the configuration a run experiments on must deploy, got {} / {}",
+        deployed.status,
+        String::from_utf8_lossy(&deployed.body)
+    );
+}
+
+/// The feature-flag document a scope's profile hosts, in the authoring form a profile of
+/// the feature-flag type stores. `pub(crate)` because the suites that build a scope of their
+/// own deploy the same document.
+pub(crate) fn flag_document() -> Vec<u8> {
+    json!({
+        "version": "1",
+        "flags": { "checkout-flow": { "name": "checkout-flow" } },
+        "values": { "checkout-flow": { "enabled": true } },
+    })
+    .to_string()
+    .into_bytes()
 }
 
 /// `POST` an experiment definition under `application`.

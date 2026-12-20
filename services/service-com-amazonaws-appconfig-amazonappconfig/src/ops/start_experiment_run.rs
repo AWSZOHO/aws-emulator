@@ -326,6 +326,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A run delivers the treatments of ONE flag of the definition's configuration to the
+        // clients of the definition's environment, so that configuration has to be deployed
+        // THERE: a definition whose configuration profile nothing ever deployed into its
+        // environment — a profile deployed only into a sibling environment of the same
+        // application included — has no audience to split, so the start conflicts with the
+        // state those records are in and no run number is issued.
+        if let Some(message) = crate::state::undelivered_configuration(application, definition) {
+            return Err(StartExperimentRunErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // A definition delivers one experiment at a time: while a run of it is still
         // running, a start of another conflicts with the state of the definition that
         // holds it and writes nothing, so the duplicate starter can stop the run that won

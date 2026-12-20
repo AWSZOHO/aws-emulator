@@ -98,6 +98,16 @@ async fn a_float_members_clause_states_its_value_and_bound_as_decimals() {
     let environment = create_environment(&router, &application, "prod").await;
     let profile = create_flags_profile(&router, &application, "flags").await;
     let definition = create_definition(&router, &application, &environment, &profile).await;
+    // The accepted row below starts a run, which only goes through where the definition's
+    // configuration is deployed into its environment.
+    crate::experiment_definitions::deliver_flag_configuration(
+        &router,
+        &application,
+        &environment,
+        &profile,
+        "decimal-bounds",
+    )
+    .await;
 
     // The bounds are the MODEL's: `GrowthFactor` is a float `@range` 1.0-100.0, `Weight` a
     // float with minimum 0.0, `NullablePercentage` a float `@range` 0.0-100.0, and

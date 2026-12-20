@@ -44,7 +44,9 @@ use crate::appconfig_workflow::{
 };
 use crate::deployment_state_wire_form::is_a_published_deployment_state;
 use crate::deployment_wire_fidelity::{create_strategy, member, Row};
-use crate::experiment_definitions::{body, create_definition, flag, treatment, Scope};
+use crate::experiment_definitions::{
+    body, create_definition, flag, flag_document, treatment, Scope,
+};
 use crate::experiment_run_treatment_assignment::{defined_keys, expected_message};
 use crate::start_experiment_run::{assert_refused, get_run, id_of, start_run};
 use crate::stop_deployment::{environment_state, get_deployment, start};
@@ -86,18 +88,6 @@ struct Case {
     label: &'static str,
     strategy: Row,
     never_defined: NeverDefined,
-}
-
-/// A feature-flag document declaring the flag the experiment definitions below target, in
-/// the authoring form a profile of the feature-flag type stores.
-fn flag_document() -> Vec<u8> {
-    json!({
-        "version": "1",
-        "flags": { "checkout-flow": { "name": "checkout-flow" } },
-        "values": { "checkout-flow": { "enabled": true } },
-    })
-    .to_string()
-    .into_bytes()
 }
 
 /// An inline `TreatmentOverrides` payload assigning one entity to `treatment`.
