@@ -512,6 +512,83 @@ pub fn log_group_of(configuration: &crate::ops::types::LoggingConfiguration) -> 
     (!name.is_empty()).then_some((region, name))
 }
 
+/// The member CloudWatch Logs reports a refusal about the IDENTIFIER of the resource a
+/// delivery is being set up for at, as a clause names the member.
+pub const DELIVERY_RESOURCE_MEMBER: &str = "resourceId";
+
+/// The expression the identifier of the resource a CloudWatch Logs delivery is set up for
+/// must satisfy, spelled as a character class the whole identifier is read against.
+///
+/// The identifier is the state machine's ARN, and an ARN of this service is made of its
+/// separators and of segments that are letters, digits, `_` and `-`: the partition, the
+/// Region and the account are, the resource type is, and the only segment a CALLER writes
+/// is the name — which is what `name`'s own documentation restricts for exactly this
+/// reason, "To enable logging with CloudWatch Logs, the name should only contain 0-9,
+/// A-Z, a-z, - and _" (the member's own text, in this operation's contract). So a name
+/// inside that set keeps the ARN inside this class, and a name outside it — of any other
+/// script, or carrying ASCII punctuation this service's name rule itself admits — puts the
+/// ARN outside it.
+///
+/// The text is what the refusal QUOTES as the expression the identifier failed, and the
+/// anchors written around the whole value are dropped by the one place this service quotes
+/// an expression ([`super::pattern_violation_message`]); the CHECK is
+/// [`names_a_deliverable_resource`], which reads the same class without a regex engine.
+pub const DELIVERY_RESOURCE_ID_PATTERN: &str = r"^[\w\-:]*$";
+
+/// Whether `value` is an identifier a CloudWatch Logs delivery can be set up for — the
+/// character class [`DELIVERY_RESOURCE_ID_PATTERN`] declares, read exactly as that
+/// expression is written: `\w` is an ASCII letter, digit or `_`, beside the `-` a segment
+/// may carry and the `:` an ARN separates its segments with.
+#[must_use]
+pub fn names_a_deliverable_resource(value: &str) -> bool {
+    value
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | ':'))
+}
+
+/// Why a logging configuration that DELIVERS cannot be applied to the state machine
+/// `state_machine_arn`, or `None` when it can — the last clause of the modelled
+/// `InvalidLoggingConfiguration` [`super::invalid_logging_reason`] states.
+///
+/// Turning a state machine's logging on sets a DELIVERY up with CloudWatch Logs for that
+/// state machine, and the resource a delivery is set up for is identified to CloudWatch
+/// Logs by its ARN — so a state machine whose ARN carries a character outside the class
+/// that service admits in such an identifier ([`DELIVERY_RESOURCE_ID_PATTERN`]) is one no
+/// delivery can be set up for, however well-formed the configuration's own members are.
+/// The name is the only part of the ARN a caller writes, which is what `name`'s own
+/// documentation is about: "To enable logging with CloudWatch Logs, the name should only
+/// contain 0-9, A-Z, a-z, - and _" — a name outside that set is still a name this service
+/// HOLDS, since the modelled `Name` carries a length bound and no pattern, it just cannot
+/// carry log delivery.
+///
+/// The refusal states the identifier's own constraint clause, in the standard validation
+/// envelope the service that could not take the identifier words it in
+/// ([`super::pattern_violation_message`]), behind the opening every refusal of a logging
+/// configuration carries: the value is the state machine's ARN, quoted at the member
+/// CloudWatch Logs reports it at.
+///
+/// A configuration that delivers nothing sets no delivery up, so nothing is decided for
+/// it: `OFF` — the level a configuration that states none is in force at — is served for
+/// any name at all.
+#[must_use]
+pub fn undeliverable_resource_reason(
+    configuration: &crate::ops::types::LoggingConfiguration,
+    state_machine_arn: &str,
+) -> Option<String> {
+    let level = configuration.level.as_deref().unwrap_or(super::LOG_LEVEL_OFF);
+    if level == super::LOG_LEVEL_OFF || names_a_deliverable_resource(state_machine_arn) {
+        return None;
+    }
+    Some(format!(
+        "Invalid Logging Configuration: {}",
+        super::pattern_violation_message(
+            DELIVERY_RESOURCE_MEMBER,
+            DELIVERY_RESOURCE_ID_PATTERN,
+            state_machine_arn,
+        )
+    ))
+}
+
 /// The IAM actions that give a state machine's own role ACCESS to the log destination
 /// its logging configuration names.
 ///

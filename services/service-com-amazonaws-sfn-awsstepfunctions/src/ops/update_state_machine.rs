@@ -413,7 +413,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         if let Some(configuration) = input.logging_configuration.as_ref() {
-            if let Some(why) = crate::state::invalid_logging_reason(configuration) {
+            if let Some(why) =
+                crate::state::invalid_logging_reason(configuration, &input.state_machine_arn)
+            {
                 return Err(UpdateStateMachineErrorModeled::InvalidLoggingConfiguration(
                     InvalidLoggingConfiguration { message: Some(why) },
                 )

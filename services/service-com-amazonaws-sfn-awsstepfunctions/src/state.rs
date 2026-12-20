@@ -4528,10 +4528,19 @@ pub const LOG_GROUP_ARN_NEEDS_QUALIFIER: &str =
 /// * `logGroupArn` is the ARN of a CloudWatch Logs log group and "must end with
 ///   `:*`" ([`LOG_GROUP_ARN_NEEDS_QUALIFIER`]).
 ///
+/// And one condition of the STATE MACHINE the configuration would be applied to, which
+/// is why `state_machine_arn` is given: a configuration that delivers sets a delivery up
+/// with CloudWatch Logs for that state machine, which no identifier outside the class
+/// that service admits can name
+/// ([`observability::undeliverable_resource_reason`]).
+///
 /// `level` is a modelled enum, so the centralized walk has already refused a value
 /// outside it. Every operation that accepts a `loggingConfiguration` reads this, so
 /// one rule covers them all.
-pub fn invalid_logging_reason(configuration: &LoggingConfiguration) -> Option<String> {
+pub fn invalid_logging_reason(
+    configuration: &LoggingConfiguration,
+    state_machine_arn: &str,
+) -> Option<String> {
     let level = configuration.level.as_deref().unwrap_or(LOG_LEVEL_OFF);
     let destinations = configuration.destinations.as_deref().unwrap_or_default();
     if destinations.len() > MAX_LOG_DESTINATIONS
@@ -4556,7 +4565,7 @@ pub fn invalid_logging_reason(configuration: &LoggingConfiguration) -> Option<St
             return Some(LOG_GROUP_ARN_NEEDS_QUALIFIER.to_string());
         }
     }
-    None
+    observability::undeliverable_resource_reason(configuration, state_machine_arn)
 }
 
 /// Whether `value` is the ARN of a CloudWatch Logs log group, which `logGroupArn`

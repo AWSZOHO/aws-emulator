@@ -428,10 +428,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A `loggingConfiguration` is the same kind of rule: `destinations` is
         // "limited to size 1" and "required, if your log level is not set to OFF",
-        // and a destination names a CloudWatch Logs log group. None of that is
-        // modelled, so it lives in `crate::state` beside the encryption rule.
+        // a destination names a CloudWatch Logs log group, and a configuration that
+        // DELIVERS sets a delivery up for this state machine with CloudWatch Logs,
+        // which no identifier outside the class that service admits can name — the
+        // name this create would mint the ARN from is what decides it. None of that
+        // is modelled, so it lives in `crate::state` beside the encryption rule.
         if let Some(configuration) = input.logging_configuration.as_ref() {
-            if let Some(why) = crate::state::invalid_logging_reason(configuration) {
+            if let Some(why) = crate::state::invalid_logging_reason(configuration, &arn) {
                 return Err(CreateStateMachineErrorModeled::InvalidLoggingConfiguration(
                     InvalidLoggingConfiguration { message: Some(why) },
                 )
