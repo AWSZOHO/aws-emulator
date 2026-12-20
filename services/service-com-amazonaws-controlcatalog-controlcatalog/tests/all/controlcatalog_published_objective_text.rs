@@ -78,8 +78,8 @@ const INCIDENT_MANAGEMENT: &str = "acslzu9jr992jv4hjejegjnf0";
 
 /// The published identifier of the objective the catalog publishes the investigation of an
 /// incident under, and the common controls this project publishes beneath it: the records
-/// that objective's published paragraph names — the evidence an investigation preserves and
-/// the root cause it establishes afterwards.
+/// that objective's published paragraph names — the evidence an investigation preserves, the
+/// analysis it performs on it and the remediation it implements afterwards.
 const INCIDENT_INVESTIGATION: &str = "h9ksc6g04mhzx2ewthrtktco";
 
 /// The published objectives this project holds the identity of, spanning four published
@@ -271,20 +271,33 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
              damage to the organization and assets.",
         ),
     },
-    // Two rows whose published paragraph this project holds only in part or not at all, so
-    // only their identity is pinned: the publication's quote for the first is clipped after
-    // its opening sentence, and no source in this project states the second's paragraph.
+    // Two further rows of the same domain, whose published paragraph a recorded
+    // `ListObjectives` page quotes in full: the investigation of an incident — two
+    // sentences, the second of which states what the investigation enables — and the
+    // reporting of and communication about one.
     PublishedObjective {
         identifier: "h9ksc6g04mhzx2ewthrtktco",
         domain: INCIDENT_MANAGEMENT,
         name: "Incident investigation and response",
-        paragraph: None,
+        paragraph: Some(
+            "This control objective focuses on investigating security incidents, including \
+             preserving and analyzing evidence, conducting interviews, performing root \
+             cause analysis, and implementing remediation measures. This enables \
+             organizations to take corrective actions to prevent recurrence and \
+             demonstrates the organization's commitment to protect the well-being of \
+             people.",
+        ),
     },
     PublishedObjective {
         identifier: "a6ihee17qsvu28p9orr72ri00",
         domain: INCIDENT_MANAGEMENT,
         name: "Incident reporting and communication",
-        paragraph: None,
+        paragraph: Some(
+            "This control objective focuses on reporting potential security incidents to \
+             appropriate security personnel and communicating security incidents to \
+             relevant stakeholders to improve risk management, take necessary response \
+             actions, and track incident progress to help determine business impacts.",
+        ),
     },
 ];
 

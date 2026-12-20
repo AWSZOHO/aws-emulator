@@ -1363,33 +1363,38 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // The library publishes the REPORTING of an incident and the communication
             // that surrounds it as an objective of this domain, under the identifier
             // recorded in PUBLISHED_CATALOG_IDENTIFIERS below: a recorded `ListObjectives`
-            // page carries that identifier under the name below, with this domain. The
-            // entry this table already held for that subject is served UNDER that
-            // identifier rather than beside a second entry for it, so the records it
-            // publishes — the monitoring that raises a report, the channel it is raised on
-            // and the severity it is classified at — keep the objective they are published
-            // under. Its published paragraph this crate does not hold, so the entry keeps
-            // this table's own one-line account of the subject, which is plainly not a
-            // quotation of the library's.
+            // page carries that identifier under the name below, with this domain, and
+            // quotes the paragraph below for it in full.
+            //
+            // Its published common-control set is the TWO identifiers a recorded
+            // `ListCommonControls` page narrowed to this objective carries (recorded in
+            // PUBLISHED_CATALOG_IDENTIFIERS below), and that page names the record served
+            // under each of them: the reporting of a suspected incident to the security
+            // personnel who act on it, and the communication that keeps everyone affected
+            // informed while it runs and once it closes. The set is that page's, so a
+            // subject this table once published beside them — classifying an incident's
+            // severity, and watching telemetry for the signals that start one — is not
+            // served here at all: the page this objective answers with is the library's,
+            // and a record the library does not put under it has no identifier of the
+            // library's to be served under.
             (
                 "incident-reporting-and-communication",
                 "Incident reporting and communication",
-                "Report an incident to the people, customers and authorities who must be told of it, and keep them informed until it is closed.",
+                "This control objective focuses on reporting potential security incidents to appropriate security personnel and communicating security incidents to relevant stakeholders to improve risk management, take necessary response actions, and track incident progress to help determine business impacts.",
                 &[
                     (
-                        "incident-reporting-channel",
-                        "Incident reporting channel",
-                        "Publish a channel on which staff and customers report a suspected incident.",
+                        "incident-reporting",
+                        "Incident reporting",
+                        "Define, document, and implement procedures to communicate potential security incidents to appropriate security personnel.",
                     ),
+                    // The library's paragraph for this record is quoted only as far as the
+                    // clause below, which is therefore all of it this crate holds: the
+                    // words served are the library's, and the rest of its paragraph — the
+                    // parties it goes on to enumerate — is simply not held here.
                     (
-                        "incident-severity-classification",
-                        "Incident severity classification",
-                        "Classify an incident's severity, so that the response matches its impact.",
-                    ),
-                    (
-                        "incident-detection-monitoring",
-                        "Incident detection monitoring",
-                        "Watch security telemetry for the signals that start an incident.",
+                        "incident-response-communications",
+                        "Incident response communications",
+                        "Define, document, and implement procedures and protocols to regularly communicate incident status and communicate final incident outcome to relevant stakeholders and affected parties.",
                     ),
                 ],
             ),
@@ -1462,27 +1467,41 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // of this domain, under the identifier recorded in
             // PUBLISHED_CATALOG_IDENTIFIERS below: a recorded `ListObjectives` page carries
             // that identifier under the name below, with this domain, and quotes the
-            // paragraph below for it as far as that quote reaches — the library's own
-            // opening sentence, which is the wording this crate holds for the entry; the
-            // rest of its paragraph it does not. The records published under it are the ones
-            // that paragraph names: the evidence an investigation preserves and analyses,
-            // and the root cause it establishes afterwards, which is why the entry this
-            // table holds for each is published under THIS objective rather than under the
-            // containment objective above.
+            // paragraph below for it in full — both of its sentences.
+            //
+            // The records published under it are the ones that paragraph names, and a
+            // recorded `ListCommonControls` page narrowed to this objective carries their
+            // identifiers (recorded in PUBLISHED_CATALOG_IDENTIFIERS below) and names the
+            // record served under each: the evidence an investigation preserves, the
+            // analysis it performs on that evidence, and the remediation it implements
+            // afterwards. The library puts one further record under this objective whose
+            // name and subject no source in this project states; it is not served, because
+            // a record whose publication this table cannot name has nothing to be served
+            // with, and the review this table once published beside these records is not
+            // served either — the page is the library's, not this table's.
             (
                 "incident-investigation-and-response",
                 "Incident investigation and response",
-                "This control objective focuses on investigating security incidents, including preserving and analyzing evidence, conducting interviews, performing root cause analysis, and implementing remediation measures.",
+                "This control objective focuses on investigating security incidents, including preserving and analyzing evidence, conducting interviews, performing root cause analysis, and implementing remediation measures. This enables organizations to take corrective actions to prevent recurrence and demonstrates the organization's commitment to protect the well-being of people.",
                 &[
+                    // The library's own name for this record this crate does not hold, so
+                    // the entry keeps the name this table has always carried, with its
+                    // subject — the evidence an investigation identifies, preserves and
+                    // keeps a chain of custody for — as the recorded page states it.
                     (
                         "forensic-evidence-preservation",
                         "Forensic evidence preservation",
-                        "Preserve the logs, images and artifacts needed to investigate an incident.",
+                        "Identify and preserve the digital and physical evidence collected during incident response, and maintain the chain of custody over it.",
                     ),
                     (
-                        "post-incident-review",
-                        "Post-incident review",
-                        "Review a closed incident, and record the corrective actions it produced.",
+                        "evidence-analysis",
+                        "Evidence analysis",
+                        "Define, document, and implement techniques for the analysis of systems, devices, and evidence collected during incident response, including forensic analysis.",
+                    ),
+                    (
+                        "incident-remediation-measures",
+                        "Incident remediation measures",
+                        "Define, document, and implement the remediation measures an incident calls for, so that its cause is corrected and the incident does not recur.",
                     ),
                 ],
             ),
@@ -2401,6 +2420,38 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         COMMON_CONTROL,
         "root-cause-mitigation",
         "ep7zosvj6gg2vuascya563pts",
+    ),
+    // The common controls the library publishes under the two remaining objectives of the
+    // incident management domain: TWO under `incident-reporting-and-communication` and
+    // THREE of the four it puts under `incident-investigation-and-response` (the fourth it
+    // names by an identifier whose record no source in this project states). A recorded
+    // `ListCommonControls` page narrowed to each objective carries exactly these
+    // identifiers, and names the record served under each of them, so each is recorded
+    // against the identifier that page keys THAT record to.
+    (
+        COMMON_CONTROL,
+        "incident-reporting",
+        "5j4xcurtuph26uwk18jdaup5v",
+    ),
+    (
+        COMMON_CONTROL,
+        "incident-response-communications",
+        "5faq4ylu6ir80rp91fh70eus1",
+    ),
+    (
+        COMMON_CONTROL,
+        "forensic-evidence-preservation",
+        "62rkueuxm8sp2x7q91ipkft6a",
+    ),
+    (
+        COMMON_CONTROL,
+        "evidence-analysis",
+        "4wx2pl6xtkg0ughh18kg8tbyi",
+    ),
+    (
+        COMMON_CONTROL,
+        "incident-remediation-measures",
+        "8gmrhp0xmc5azuccgm97ghztz",
     ),
     // The three common controls published under the `disaster-recovery` objective.
     (

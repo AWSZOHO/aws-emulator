@@ -120,3 +120,41 @@ Model citation: smithy_query query=operation operation=ListCommonControls,ListOb
 5. Run controlcatalog-catalog-list-objectives step task#1 and list Objectives[].Arn plus Description. objective/h9ksc6g04mhzx2ewthrtktco's Description is truncated after 'remediation measures.'; objective/a6ihee17qsvu28p9orr72ri00's Description is replaced wholesale; objective/710tiwdcbaqxcewwfhpfu40xx and many other published objectives are missing; ~25 minted 25-hex-digit objective ids are present.
 6. Note that the minted ids satisfy the modelled ARN patterns ([0-9a-z]+ admits hex), so schema validation does not catch them — only comparing against the recorded page does.
 7. Re-replay ALL THREE steps (two fixtures) to confirm a fix; replaying only the representative leaves the second common-controls page and the whole objectives page unexercised.
+
+## Resolution note (what this fix closed, and what it did not)
+
+Closed, cause 1: the page of `objective/a6ihee17qsvu28p9orr72ri00` is now exactly the two
+records this report shows the publication puts under it —
+`common-control/5faq4ylu6ir80rp91fh70eus1` "Incident response communications" (carrying the
+library's wording as far as this report quotes it) and
+`common-control/5j4xcurtuph26uwk18jdaup5v` "Incident reporting" — and the three records this
+project had published beside them, which the publication does not put under that objective,
+are served nowhere: a record the publication does not name has no identifier of the
+publication's to be served under, so it is not served under one derived here either.
+
+Closed, cause 2: the page of `objective/h9ksc6g04mhzx2ewthrtktco` now carries
+`common-control/4wx2pl6xtkg0ughh18kg8tbyi` "Evidence analysis",
+`common-control/8gmrhp0xmc5azuccgm97ghztz` "Incident remediation measures" and
+`common-control/62rkueuxm8sp2x7q91ipkft6a` (the evidence an investigation identifies,
+preserves and keeps a chain of custody over), and no record beside them.
+
+Closed, cause 3, in the part this report states: the `Description` of
+`objective/h9ksc6g04mhzx2ewthrtktco` and of `objective/a6ihee17qsvu28p9orr72ri00` are the
+paragraphs this report quotes in full, byte for byte, in place of the clipped and the
+emulator-authored one.
+
+Still open, and why: `common-control/2bszf09njsuc63yca8q0adybi` is the fourth record the
+publication puts under the investigation objective, and no source in this project states its
+name or its subject; `Name` and `Description` are both `@required`, so serving it would mean
+publishing invented text under a published ARN — the defect this report is about. The same
+holds for `objective/710tiwdcbaqxcewwfhpfu40xx` (this report names it but states neither its
+paragraph nor the common controls published under it), for the `Description` of
+`objective/14qj3s9axkdma059lhktc14dx`, and for the ~30 further published objective ARNs this
+report lists without a name. The objectives this project holds no published identifier for
+are still served under identifiers derived from their slugs: dropping them would leave 7 of
+the 13 published domains with no objectives at all and most published controls with no
+common-control mapping, which is a larger divergence than the one it removes — the same
+conclusion the resolution note of
+`20261216T134439Z-controlcatalog-listobjectives-omits-published-objectives-and-serves-hex.md`
+records. A recording that names those entries turns each into one more row of
+`PUBLISHED_CATALOG_IDENTIFIERS` and of the ontology table.
