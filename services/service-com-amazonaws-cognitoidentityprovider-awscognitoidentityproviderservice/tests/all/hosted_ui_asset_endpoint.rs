@@ -5,15 +5,19 @@
 //! AWSCognitoIdentityProviderService.<Op>`, then an anonymous `GET` of the
 //! published URL at the authority it carries).
 //!
-//! The rule under test: a URL this emulator publishes for a caller to FETCH
-//! LATER — `UICustomizationType.ImageUrl` and the `CSSUrl` beside it — is rooted
-//! at an endpoint this emulator answers on, so the browser that follows it
-//! reaches the process that holds the bytes. That endpoint is the one the
+//! The rule under test: `UICustomizationType.ImageUrl` addresses the logo blob a
+//! `SetUICustomization` uploaded, which only this emulator holds, so it is
+//! rooted at an endpoint this emulator answers on and the browser that follows
+//! it reaches the process that holds the bytes. That endpoint is the one the
 //! request itself reached when the request reached one of this emulator's own
 //! addresses; a caller that addressed a host AWS publishes this service at
 //! reaches no endpoint of this emulator and is published the CloudFront
 //! distribution that fronts the pool's hosted UI assets, which is the authority
-//! AWS itself reports there.
+//! AWS itself reports there. The `CSSUrl` beside it addresses the pool's hosted
+//! UI style sheet, which is published under that same asset distribution for
+//! EVERY caller (`hosted_ui_style_sheet_distribution` holds that rule); this
+//! suite asserts of it only that the locator each answer publishes serves the
+//! stored document.
 //!
 //! The rows differ along what the rule generalises over: the FORM of the
 //! endpoint the request reached (loopback by address and by name, with and
@@ -44,6 +48,23 @@ const ALL_CLIENTS: &str = "ALL";
 
 /// The two members a rendered UI customization publishes a locator in.
 const LOCATOR_MEMBERS: [&str; 2] = ["ImageUrl", "CSSUrl"];
+
+/// The authority `member` is owed for a call that reached `endpoint`: the logo
+/// blob is served by this emulator, so its locator names the endpoint the call
+/// reached, while the style sheet is published under the pool's asset
+/// `distribution` whatever the call reached.
+fn expected_authority(
+    member: &str,
+    own_endpoint: bool,
+    endpoint: &str,
+    distribution: &str,
+) -> String {
+    if member == "ImageUrl" && own_endpoint {
+        endpoint.to_string()
+    } else {
+        distribution.to_string()
+    }
+}
 
 /// One emulator with just this service mounted.
 fn router() -> MultiServiceRouter {
@@ -290,11 +311,6 @@ async fn a_published_asset_locator_leads_back_to_an_endpoint_that_serves_it() {
         .await;
         let distribution =
             asset_domain(&router, case, &user_pool_id, &format!("asset-endpoint-{index}")).await;
-        let expected_authority = if row.own_endpoint {
-            row.endpoint.to_string()
-        } else {
-            distribution.clone()
-        };
 
         let level = if row.client_level {
             app_client.clone()
@@ -346,11 +362,13 @@ async fn a_published_asset_locator_leads_back_to_an_endpoint_that_serves_it() {
                 let url = rendered[member].as_str().unwrap_or_else(|| {
                     panic!("case {case:?}: {answered_by} publishes {member}, got {rendered}")
                 });
+                let expected =
+                    expected_authority(member, row.own_endpoint, row.endpoint, &distribution);
                 assert_eq!(
                     authority(case, url),
-                    expected_authority,
+                    expected,
                     "case {case:?}: {answered_by} must publish {member} at \
-                     {expected_authority:?}, got {url}"
+                     {expected:?}, got {url}"
                 );
                 let expected_bytes = if member == "CSSUrl" {
                     css.clone().into_bytes()
@@ -373,9 +391,10 @@ async fn a_published_asset_locator_leads_back_to_an_endpoint_that_serves_it() {
     }
 }
 
-/// The authority follows the ENDPOINT, not the pool: one pool read at two
-/// endpoints publishes the locator each caller can reach, and the path — the
-/// pool, the level and the stored document's version — is the same in both.
+/// The LOGO's authority follows the endpoint, not the pool: one pool read at two
+/// endpoints publishes the logo locator each caller can reach, while the style
+/// sheet stays under the pool's distribution for both, and the path — the pool,
+/// the level and the stored document's version — is the same in both.
 #[tokio::test]
 async fn one_pool_publishes_each_caller_the_endpoint_it_reached() {
     let case = "two endpoints, one pool";
@@ -394,10 +413,7 @@ async fn one_pool_publishes_each_caller_the_endpoint_it_reached() {
     .await;
 
     let mut paths: Vec<(String, String)> = Vec::new();
-    for (endpoint, expected_authority) in [
-        (AWS_ENDPOINT, distribution.as_str()),
-        (own_endpoint, own_endpoint),
-    ] {
+    for (endpoint, own) in [(AWS_ENDPOINT, false), (own_endpoint, true)] {
         let read = ok_on(
             &router,
             case,
@@ -412,11 +428,12 @@ async fn one_pool_publishes_each_caller_the_endpoint_it_reached() {
             let url = rendered[member].as_str().unwrap_or_else(|| {
                 panic!("case {case:?}: the read at {endpoint} publishes {member}, got {rendered}")
             });
+            let expected = expected_authority(member, own, endpoint, &distribution);
             assert_eq!(
                 authority(case, url),
-                expected_authority,
+                expected,
                 "case {case:?}: the read at {endpoint} must publish {member} at \
-                 {expected_authority:?}, got {url}"
+                 {expected:?}, got {url}"
             );
             row.push(path(case, url));
         }
@@ -425,7 +442,7 @@ async fn one_pool_publishes_each_caller_the_endpoint_it_reached() {
 
     assert_eq!(
         paths[0], paths[1],
-        "case {case:?}: the endpoint decides the authority alone, so both callers are \
+        "case {case:?}: the authority alone follows the caller, so both callers are \
          published one path per asset, got {paths:?}"
     );
 }

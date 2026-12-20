@@ -2414,25 +2414,30 @@ impl UserPool {
     }
 
     /// The modelled view of the stored classic hosted UI branding
-    /// `customization` of this pool, rendered from what is stored, with its
-    /// stored logo image and its stored style sheet located at the endpoint of
-    /// THIS emulator the request being served reached
-    /// ([`reached_endpoint_authority`], passed in as `reached_endpoint`).
+    /// `customization` of this pool, rendered from what is stored.
     ///
-    /// Both locators are URLs a BROWSER then fetches, so each has to lead back
-    /// to this emulator — which serves the stored bytes on the published path
-    /// (`crate::service`) — rather than at a host only AWS's own content
-    /// delivery network answers at. A caller that resolves AWS's own hostnames
-    /// reaches no endpoint of this emulator (`reached_endpoint` is `None`), and
-    /// is published the CloudFront distribution that fronts this pool's hosted
-    /// UI assets ([`UserPool::hosted_ui_asset_distribution`]) — the asset domain
-    /// a read of this pool's Amazon Cognito domain reports as its
-    /// `DomainDescriptionType.CloudFrontDistribution`, which is the authority
-    /// AWS itself publishes there.
+    /// The two locators it publishes are rooted at DIFFERENT authorities,
+    /// because the two addresses answer different questions:
+    ///
+    /// * `CSSUrl` is the published address of the pool's hosted UI STYLE SHEET,
+    ///   which the managed login infrastructure serves, so it carries the
+    ///   CloudFront distribution that fronts this pool's hosted UI assets
+    ///   ([`UserPool::hosted_ui_asset_distribution`]) — the asset domain a read
+    ///   of this pool's Amazon Cognito domain reports as its
+    ///   `DomainDescriptionType.CloudFrontDistribution` — whatever authority the
+    ///   request being served reached, so the style sheet of one level has ONE
+    ///   published address and it is the one the pool's domain announces.
+    /// * `ImageUrl` addresses the logo BLOB a `SetUICustomization` uploaded,
+    ///   which only this emulator holds, so it leads back to the endpoint of
+    ///   this emulator the request reached ([`reached_endpoint_authority`],
+    ///   passed in as `reached_endpoint`) — the process serving those bytes
+    ///   (`crate::service`) — and falls back to the same asset distribution for
+    ///   the caller that resolves AWS's own hostnames and so reached no endpoint
+    ///   of this emulator.
     ///
     /// Everything else in both locators — the pool and the level — comes from
     /// STATE, so the write's own answer and every later read of the same level
-    /// published at one endpoint address one level's assets.
+    /// address one level's assets.
     ///
     /// How the CSS locator names the VERSION is `css_locator`'s to say: a read
     /// locates the revision it is answering, and a write publishes the template
@@ -2444,6 +2449,7 @@ impl UserPool {
         css_locator: CssLocator,
     ) -> crate::ops::types::UICustomizationType {
         let assets = reached_endpoint.unwrap_or(self.hosted_ui_asset_distribution.as_str());
+        let style_sheets = self.hosted_ui_asset_distribution.as_str();
         crate::ops::types::UICustomizationType {
             user_pool_id: Some(self.id.clone()),
             client_id: Some(customization.client_id.clone()),
@@ -2458,13 +2464,13 @@ impl UserPool {
             // a level holding no stylesheet publishes none to fetch.
             css_url: customization.css.as_ref().and_then(|_| match css_locator {
                 CssLocator::AtStoredVersion => hosted_css_url(
-                    assets,
+                    style_sheets,
                     &self.id,
                     &customization.client_id,
                     &customization.css_version,
                 ),
                 CssLocator::Templated => {
-                    hosted_css_url_template(assets, &self.id, &customization.client_id)
+                    hosted_css_url_template(style_sheets, &self.id, &customization.client_id)
                 }
             }),
         }

@@ -745,8 +745,8 @@ pub fn default_branding_settings() -> ::aws_smithy_types::Document {
                         },
                         "defaults": {
                             "backgroundColor": "0f1b2aff",
-                            "borderColor": "539fe5ff",
-                            "textColor": "539fe5ff"
+                            "borderColor": "c6c6cdff",
+                            "textColor": "c6c6cdff"
                         },
                         "hover": {
                             "backgroundColor": "192534ff",
@@ -762,8 +762,8 @@ pub fn default_branding_settings() -> ::aws_smithy_types::Document {
                         },
                         "defaults": {
                             "backgroundColor": "ffffffff",
-                            "borderColor": "0972d3ff",
-                            "textColor": "0972d3ff"
+                            "borderColor": "424650ff",
+                            "textColor": "424650ff"
                         },
                         "hover": {
                             "backgroundColor": "f2f8fdff",
@@ -780,14 +780,14 @@ pub fn default_branding_settings() -> ::aws_smithy_types::Document {
             },
             "pageFooter": {
                 "backgroundImage": { "enabled": false },
-                "darkMode": { "background": { "color": "0f1b2aff" }, "borderColor": "424650ff" },
-                "lightMode": { "background": { "color": "fafafaff" }, "borderColor": "d1d5dbff" },
+                "darkMode": { "background": { "color": "0f141aff" }, "borderColor": "424650ff" },
+                "lightMode": { "background": { "color": "fafafaff" }, "borderColor": "d5dbdbff" },
                 "logo": { "enabled": false, "location": "START" }
             },
             "pageHeader": {
                 "backgroundImage": { "enabled": false },
-                "darkMode": { "background": { "color": "0f1b2aff" }, "borderColor": "424650ff" },
-                "lightMode": { "background": { "color": "fafafaff" }, "borderColor": "d1d5dbff" },
+                "darkMode": { "background": { "color": "0f141aff" }, "borderColor": "424650ff" },
+                "lightMode": { "background": { "color": "fafafaff" }, "borderColor": "d5dbdbff" },
                 "logo": { "enabled": false, "location": "START" }
             },
             "pageText": {
@@ -808,8 +808,8 @@ pub fn default_branding_settings() -> ::aws_smithy_types::Document {
                     "active": { "backgroundColor": "539fe5ff", "textColor": "000716ff" },
                     "defaults": { "backgroundColor": "539fe5ff", "textColor": "000716ff" },
                     "disabled": {
-                        "backgroundColor": "5f6b7aff",
-                        "borderColor": "5f6b7aff",
+                        "backgroundColor": "ffffffff",
+                        "borderColor": "ffffffff",
                         "textColor": "000716ff"
                     },
                     "hover": { "backgroundColor": "89bdeeff", "textColor": "000716ff" }
@@ -818,8 +818,8 @@ pub fn default_branding_settings() -> ::aws_smithy_types::Document {
                     "active": { "backgroundColor": "033160ff", "textColor": "ffffffff" },
                     "defaults": { "backgroundColor": "0972d3ff", "textColor": "ffffffff" },
                     "disabled": {
-                        "backgroundColor": "d1d5dbff",
-                        "borderColor": "d1d5dbff",
+                        "backgroundColor": "ffffffff",
+                        "borderColor": "ffffffff",
                         "textColor": "ffffffff"
                     },
                     "hover": { "backgroundColor": "033160ff", "textColor": "ffffffff" }
@@ -884,8 +884,9 @@ pub fn default_branding_settings() -> ::aws_smithy_types::Document {
 /// order the managed login configuration lays a style out in
 /// ([`PROVIDED_ASSET_CATEGORIES`]), and each category's `DARK` file immediately
 /// before its `LIGHT` one, which is the order a style's files read back in, and
-/// then the per-provider button icons in the order this module declares those
-/// provider types in, each provider's `DARK` icon before its `LIGHT` one. Every
+/// then the per-provider button icons in the order the service serves them
+/// ([`PROVIDED_BUTTON_ICON_PROVIDERS`]), each provider's `DARK` icon immediately
+/// before its `LIGHT` one. Every
 /// index of `Assets` therefore addresses the same role on every read.
 ///
 /// Each file names the role it fills, the display mode it is for and the file
@@ -908,7 +909,7 @@ pub fn default_branding_assets() -> Vec<crate::ops::types::AssetType> {
                 provided_asset(
                     BUTTON_ICON_CATEGORY,
                     color_mode,
-                    Some(provided_button_icon_id(provider, color_mode)),
+                    Some(provided_button_icon_id(provider)),
                 )
             })
         }))
@@ -921,9 +922,10 @@ pub fn default_branding_assets() -> Vec<crate::ops::types::AssetType> {
 const BUTTON_ICON_CATEGORY: &str = "IDP_BUTTON_ICON";
 
 /// The federated providers the catalogue provides a button icon for, in the
-/// order this module declares those provider-type constants in — a fixed
-/// sequence of the service's own artwork, not a projection of the identity
-/// providers a pool happens to have installed.
+/// order the service serves their icons in — a fixed sequence of the service's
+/// own artwork, not a projection of the identity providers a pool happens to
+/// have installed, and not the order this service's model happens to declare
+/// the provider types in.
 ///
 /// "Managed login has asset categories for different types of logos,
 /// backgrounds, and icons" (`AssetType.Category`) and `IDP_BUTTON_ICON` is the
@@ -936,25 +938,34 @@ const BUTTON_ICON_CATEGORY: &str = "IDP_BUTTON_ICON";
 /// provider is one an operator installs under a name and an icon of their own,
 /// which no catalogue of this service's can hold.
 const PROVIDED_BUTTON_ICON_PROVIDERS: [&str; 4] = [
-    PROVIDER_TYPE_FACEBOOK,
-    PROVIDER_TYPE_GOOGLE,
     PROVIDER_TYPE_LOGIN_WITH_AMAZON,
     PROVIDER_TYPE_SIGN_IN_WITH_APPLE,
+    PROVIDER_TYPE_FACEBOOK,
+    PROVIDER_TYPE_GOOGLE,
 ];
 
-/// The `ResourceId` the provided button icon of `provider` in `color_mode`
-/// carries: "The ID of the asset" (`AssetType.ResourceId`), which is what tells
-/// two files of one category and one display mode apart.
+/// The `ResourceId` the provided button icon of `provider` carries: "The ID of
+/// the asset" (`AssetType.ResourceId`), which is what tells two files of one
+/// category apart.
+///
+/// The id names the PROVIDER whose sign-in button the icon sits on, and nothing
+/// else: the display mode the file is for is the file's own `ColorMode` and the
+/// format it is published in is its `Extension`, so the two files of one
+/// provider are one addressable asset in two display modes rather than two
+/// differently named assets. That is what makes the id the key a client replaces
+/// an icon by — a submitted file carrying it and a display mode replaces that
+/// provider's file for that mode ([`updated_branding_assets`]) — and it leaves
+/// every file of the catalogue addressable: the icons share a category, and a
+/// category, a display mode and this id together name exactly one of them.
 ///
 /// Every other file of the catalogue is the only file of its category and display
-/// mode, so its role is its `Category` and `ColorMode` and it needs no id; the
-/// button icons share both, so each one names the provider whose button it sits
-/// on and the display mode it is for. The id is derived from the file's own role,
-/// so it is the same on every read and in every pool — the artwork is the
-/// service's own rather than a per-caller upload — and it stays inside
-/// `ResourceIdType`'s modelled length 1..40 and `^[\w\- ]+$` pattern.
-fn provided_button_icon_id(provider: &str, color_mode: &str) -> String {
-    format!("{provider}-{color_mode}")
+/// mode, so its role is its `Category` and `ColorMode` and it needs no id. The id
+/// is derived from the file's own role, so it is the same on every read and in
+/// every pool — the artwork is the service's own rather than a per-caller
+/// upload — and it stays inside `ResourceIdType`'s modelled length 1..40 and
+/// `^[\w\- ]+$` pattern.
+fn provided_button_icon_id(provider: &str) -> String {
+    provider.to_string()
 }
 
 /// One file of the catalogue: the role it fills, the display mode it is for and
@@ -971,9 +982,10 @@ fn provided_asset(
         extension: provided_asset_extension(category).to_string(),
         bytes: None,
         // "The ID of the asset" (`AssetType.ResourceId`) is carried by the files
-        // that share a category and a display mode with another file of the
-        // catalogue ([`provided_button_icon_id`]); the file that is the only one
-        // of its role needs none to be addressed by.
+        // that share their category with another file of the catalogue, and
+        // names the provider whose button icon it is
+        // ([`provided_button_icon_id`]); the file that is the only one of its
+        // role needs none to be addressed by.
         resource_id,
     }
 }

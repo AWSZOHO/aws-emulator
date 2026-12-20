@@ -13,9 +13,9 @@
 //!   each `AssetCategoryType` category in each display mode an image is served
 //!   for, and, because `IDP_BUTTON_ICON` is the one category of the icon a
 //!   federated sign-in button wears, one icon per federated provider the pages
-//!   can offer a button for, told apart by "the ID of the asset"
-//!   (`AssetType.ResourceId`), the member that distinguishes two files of one
-//!   category and display mode;
+//!   can offer a button for, addressed by "the ID of the asset"
+//!   (`AssetType.ResourceId`), which names that provider, in each display mode an
+//!   image is served for;
 //! * its `Settings` define an option for BOTH display modes wherever they define
 //!   it for one, so a client that reads an option for `darkMode` finds the same
 //!   option under `lightMode`;
@@ -206,10 +206,12 @@ async fn the_provided_style_holds_a_file_for_every_role_the_pages_draw() {
         );
     }
 
-    // The icons of the federated providers share a category and a display mode,
-    // so each one is addressed by its own asset id, inside the modelled bounds
-    // of `ResourceIdType`.
-    let mut identifiers = BTreeSet::new();
+    // The icons of the federated providers share a category, so each one is
+    // addressed by the asset id of the provider whose button it sits on, inside
+    // the modelled bounds of `ResourceIdType`, and that id addresses one file per
+    // display mode an image is served for
+    // (`managed_login_provided_icon_ids` holds that rule end to end).
+    let mut identifiers: BTreeSet<(String, String)> = BTreeSet::new();
     for file in &held {
         let Some(resource_id) = file.get("ResourceId").and_then(Value::as_str) else {
             continue;
@@ -229,15 +231,23 @@ async fn the_provided_style_holds_a_file_for_every_role_the_pages_draw() {
             "case {resource_id:?}: an asset id stays inside ResourceIdType's modelled length \
              {least}..{most} and pattern, got {file}"
         );
+        let color_mode = file["ColorMode"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a provided file names its display mode, got {file}"))
+            .to_string();
         assert!(
-            identifiers.insert(resource_id.to_string()),
-            "case {resource_id:?}: each provided icon is addressed by its own asset id, got it \
-             twice in {merged}"
+            identifiers.insert((resource_id.to_string(), color_mode.clone())),
+            "case {resource_id:?}: an asset id addresses one file per display mode, got \
+             {color_mode} twice in {merged}"
         );
     }
+    let addressed: BTreeSet<&String> = identifiers.iter().map(|(id, _)| id).collect();
     assert_eq!(
-        identifiers.len(),
-        BUTTON_ICON_PROVIDERS.len() * SERVED_MODES.len(),
+        (addressed.len(), identifiers.len()),
+        (
+            BUTTON_ICON_PROVIDERS.len(),
+            BUTTON_ICON_PROVIDERS.len() * SERVED_MODES.len()
+        ),
         "the provided icons cover every federated provider in every served display mode, got \
          {identifiers:?}"
     );

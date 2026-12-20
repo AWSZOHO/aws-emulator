@@ -217,10 +217,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // applied at either level "returns an empty object" (this operation).
         // This read changes nothing.
         //
-        // The locators it publishes are URLs a browser then fetches, so they
-        // name the endpoint of this emulator this request reached
+        // The LOGO locator it publishes is a URL a browser then fetches from the
+        // process holding the uploaded bytes, so it names the endpoint of this
+        // emulator this request reached
         // (`crate::state::reached_endpoint_authority`), which is where this
-        // service serves the stored bytes.
+        // service serves them; the style-sheet locator beside it is rooted at the
+        // pool's hosted UI asset distribution instead
+        // ([`crate::state::UserPool::to_ui_customization_type`]).
         let reached_endpoint =
             crate::state::reached_endpoint_authority(ctx.parts(), ctx.endpoint().as_str());
         let ui_customization = pool
