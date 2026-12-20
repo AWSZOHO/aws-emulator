@@ -2018,6 +2018,58 @@ pub fn credit_id_number(value: &str) -> Option<u128> {
     value.parse::<u128>().ok()
 }
 
+/// The largest number a credit ID can denote.
+///
+/// A credit's id is carried as a `Long` by
+/// `GetCreditAllocationHistory$creditId` (`smithy_query(query="operation",
+/// operation="GetCreditAllocationHistory")`), the one member of this service
+/// that types the same id numerically, so the ids this service can ISSUE are the
+/// ones that type holds. The modelled `CreditId` string admits up to
+/// [`CREDIT_ID_MAX_LEN`] digits, which reaches far beyond that, so the string
+/// shape alone does not decide whether a value denotes a credit ID.
+pub const MAX_CREDIT_ID_NUMBER: u128 = i64::MAX as u128;
+
+/// Whether `value` denotes a credit ID this service can ISSUE: a modelled
+/// `CreditId` ([`is_credit_id`]) whose digits denote a number no larger than
+/// [`MAX_CREDIT_ID_NUMBER`].
+///
+/// The magnitude is what decides, not the spelling: a 32-character value padded
+/// with leading zeros denotes the same small number as its short spelling and is
+/// an id, while 32 digits of nines is a number no credit ID can be.
+pub fn is_issuable_credit_id(value: &str) -> bool {
+    credit_id_number(value).is_some_and(|number| number <= MAX_CREDIT_ID_NUMBER)
+}
+
+/// The refusal of an input member that carries no credit ID at all: the whole
+/// sentence is fixed for this error class, and its only variable part is the
+/// member whose value failed — which is also what the accompanying
+/// `ValidationExceptionField` names.
+pub fn not_a_credit_id_message(member: &str) -> String {
+    format!("{member} is not a valid credit ID.")
+}
+
+/// The sentence a credit operation refuses a caller with no claim on the credit
+/// it names with. Fixed for this error class: it names nothing from the request
+/// and nothing from the store, which is what keeps a caller from learning
+/// whether the credit exists or merely belongs to someone else.
+const NOT_AUTHORIZED_FOR_CREDIT_MESSAGE: &str = "Not authorized to perform this credit operation.";
+
+/// The modelled `AccessDeniedException` payload (HTTP 403) a credit operation
+/// refuses a `creditId` the caller cannot be shown to be entitled to with —
+/// neither a credit it owns nor one of an account whose bill it pays, a credit
+/// this ledger does not hold included.
+///
+/// The decision is about the CALLER's claim rather than the ledger's contents,
+/// so it is the same refusal either way; the modelled
+/// `ResourceNotFoundException` answers the ARN-addressed paths its own
+/// documentation describes ("the specified ARN in the request doesn't exist"),
+/// and a `creditId` is no ARN.
+pub fn not_authorized_for_credit_operation() -> AccessDeniedException {
+    AccessDeniedException {
+        message: NOT_AUTHORIZED_FOR_CREDIT_MESSAGE.to_string(),
+    }
+}
+
 /// The canonical spelling of a `CreditId`: the digits of the number it denotes,
 /// with no leading zeros (`0007` -> `7`, `000` -> `0`).
 ///

@@ -7,9 +7,11 @@
 //! `GetCredits` reports from. Only the owning account changes: the credit keeps its
 //! id, its balances, its validity period and its applicable products, and the
 //! transfer removes the credit's sharing settings wherever this service holds them
-//! (see the `credit_transfers` module of `crate::state`). A caller that is not the
+//! (see the `credit_transfers` module of `crate::state`). A `creditId` that denotes
+//! no credit ID this service can issue, a caller that is not the
 //! payer of the family, a destination outside the family or already owning the
-//! credit, a credit this ledger does not hold, and a credit that has ended or has no
+//! credit, a credit this ledger does not hold — which is a credit no caller can be
+//! shown a claim on — and a credit that has ended or has no
 //! available balance are each refused with the error the model declares for them. A
 //! `dryRun` reports the same answer and changes nothing, and a `clientToken` makes a
 //! retry answer with the transfer it already performed. A performed transfer changes
@@ -202,6 +204,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that relies on it.
         let now = std::time::SystemTime::now();
         let caller = crate::state::caller_account_id();
+        // `creditId` IDENTIFIES a credit, so a value that denotes no credit ID this
+        // service can issue identifies nothing: it is the member's own value that
+        // is at fault, which is what the modeled `ValidationException` reports, and
+        // the fault is in the request rather than in the ledger — so it is decided
+        // before the ledger is consulted at all
+        // (`crate::state::is_issuable_credit_id`).
+        if !crate::state::is_issuable_credit_id(&input.credit_id) {
+            return Err(field_validation_failed(
+                CREDIT_ID_FIELD,
+                &crate::state::not_a_credit_id_message(CREDIT_ID_FIELD),
+            ));
+        }
         let dry_run = input.dry_run.unwrap_or(false);
 
         let state = crate::state::service_state(&*self.engine)
@@ -253,7 +267,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request, so a caller cannot learn from the wording which account the
         // service thinks it is.
         if !store.is_billing_family_management_account(caller) {
-            return Err(not_the_payer());
+            return Err(not_entitled_to_the_credit());
         }
 
         // "The account must be in your consolidated billing family and must not be
@@ -274,13 +288,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // denote, so a spelling differing only in leading zeros names the same
         // credit (`ComAmazonawsBillingAwsbillingState::credit_of_id`).
         let Some(credit) = store.credit_of_id(&input.credit_id) else {
-            return Err(credit_not_found(&input.credit_id));
+            // "You must be the payer of both accounts": a credit this ledger does
+            // not hold is a credit no caller can be shown a claim on, so it is the
+            // documented authorization requirement that refuses it, with the one
+            // answer that tells a caller nothing about which credits other accounts
+            // hold. The modeled `ResourceNotFoundException` answers the
+            // ARN-addressed paths its own documentation describes ("the specified
+            // ARN in the request doesn't exist"), and this input carries no ARN.
+            return Err(not_entitled_to_the_credit());
         };
         // The account that owns the credit is the OTHER of the two accounts the
         // payer must pay for, so a credit owned by an account outside the family is
         // not this caller's to move — the same refusal, for the same reason.
         if store.family_account_name(&credit.account_id).is_none() {
-            return Err(not_the_payer());
+            return Err(not_entitled_to_the_credit());
         }
         if credit.account_id == input.destination_account_id {
             return Err(field_validation_failed(
@@ -445,6 +466,9 @@ const CLIENT_TOKEN_FIELD: &str = "clientToken";
 /// The `destinationAccountId` member name, for the same purpose.
 const DESTINATION_ACCOUNT_ID_FIELD: &str = "destinationAccountId";
 
+/// The `creditId` member name, for the same purpose.
+const CREDIT_ID_FIELD: &str = "creditId";
+
 /// The `fieldValidationFailed` member of the modeled `ValidationExceptionReason`
 /// enum (`smithy_query(query="shape",shape="ValidationExceptionReason")`): the
 /// reason the value of a member broke one of this operation's rules.
@@ -455,11 +479,6 @@ const REASON_FIELD_VALIDATION_FAILED: &str = "fieldValidationFailed";
 /// request fails with a ValidationException".
 const CLIENT_TOKEN_REUSED_MESSAGE: &str =
     "clientToken was already used for a request with different parameters";
-
-/// The refusal of a caller that is not the payer of the two accounts a transfer
-/// moves a credit between — the operation's own documented requirement, stated as
-/// AWS words it.
-const NOT_THE_PAYER_MESSAGE: &str = "You must be the payer of both accounts.";
 
 /// The refusal of a destination outside the caller's consolidated billing family,
 /// from the modeled `destinationAccountId` constraint: "the account must be in your
@@ -500,24 +519,14 @@ fn field_validation_failed(field: &str, message: &str) -> TransferCreditError {
     .into()
 }
 
-/// Refuse the request with the modeled 403 `AccessDeniedException`: the caller does
-/// not pay for the accounts this transfer would move a credit between.
-fn not_the_payer() -> TransferCreditError {
-    TransferCreditErrorModeled::AccessDeniedException(AccessDeniedException {
-        message: NOT_THE_PAYER_MESSAGE.to_string(),
-    })
-    .into()
-}
-
-/// The modeled 404 `ResourceNotFoundException` for a `creditId` this ledger holds no
-/// credit under, reporting the id that resolved to nothing and the resource type it
-/// names.
-fn credit_not_found(credit_id: &str) -> TransferCreditError {
-    TransferCreditErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: format!("credit {credit_id} does not exist"),
-        resource_id: credit_id.to_string(),
-        resource_type: crate::state::CREDIT_RESOURCE_TYPE.to_string(),
-    })
+/// Refuse the request with the modeled 403 `AccessDeniedException`: the caller
+/// cannot be shown to be entitled to the credit it names — it does not pay for the
+/// accounts this transfer would move a credit between, or the ledger holds no credit
+/// under the id at all (`crate::state::not_authorized_for_credit_operation`).
+fn not_entitled_to_the_credit() -> TransferCreditError {
+    TransferCreditErrorModeled::AccessDeniedException(
+        crate::state::not_authorized_for_credit_operation(),
+    )
     .into()
 }
 

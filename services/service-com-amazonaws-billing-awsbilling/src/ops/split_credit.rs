@@ -8,8 +8,10 @@
 //! the amount reserved for a bill that isn't finalized. The new credits keep the
 //! original's end date and applicable products, and a portion that carries no
 //! description gets the original's description followed by its position in the request
-//! (see the `credit_splits` module of `crate::state`). A caller that neither owns the
-//! credit nor pays for the account that owns it, a credit this ledger does not hold, a
+//! (see the `credit_splits` module of `crate::state`). A `creditId` that denotes no
+//! credit ID this service can issue, a caller that neither owns the credit nor pays
+//! for the account that owns it — a credit this ledger does not hold included, since
+//! no caller can be shown a claim on one — a
 //! credit a split already cancelled, a credit whose validity period has already
 //! closed, portions that do not add up to exactly the
 //! available balance or fall below the documented minimum, and a split that would take
@@ -199,6 +201,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // applicable at the instant the original was cancelled.
         let now = std::time::SystemTime::now();
         let caller = crate::state::caller_account_id();
+        // `creditId` IDENTIFIES a credit, so a value that denotes no credit ID this
+        // service can issue identifies nothing: it is the member's own value that
+        // is at fault, which is what the modeled `ValidationException` reports, and
+        // the fault is in the request rather than in the ledger — so it is decided
+        // before the ledger is consulted at all
+        // (`crate::state::is_issuable_credit_id`).
+        if !crate::state::is_issuable_credit_id(&input.credit_id) {
+            return Err(field_validation_failed(
+                CREDIT_ID_FIELD,
+                crate::state::not_a_credit_id_message(CREDIT_ID_FIELD),
+            ));
+        }
         let dry_run = input.dry_run.unwrap_or(false);
         // The portions as the request stated them: the parameters a retry carrying
         // the same `clientToken` has to repeat to be a retry of this split.
@@ -251,8 +265,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // in this crate resolves one: an id is the number its digits denote, so a
         // spelling differing only in leading zeros names the same credit
         // (`ComAmazonawsBillingAwsbillingState::credit_of_id`).
+        //
+        // "You must own the credit or be the payer of the account that owns it": a
+        // credit this ledger does not hold is a credit no caller can be shown a
+        // claim on, so it is the documented authorization requirement that refuses
+        // it, with the one answer that tells a caller nothing about which credits
+        // other accounts hold. The modeled `ResourceNotFoundException` answers the
+        // ARN-addressed paths its own documentation describes ("the specified ARN
+        // in the request doesn't exist"), and this input carries no ARN.
         let Some(credit) = store.credit_of_id(&input.credit_id) else {
-            return Err(credit_not_found(&input.credit_id));
+            return Err(not_entitled_to_the_credit());
         };
         // The credit keeps its id through the split, so the `parentCreditId` the
         // answer reports is the one the ledger holds it under rather than the spelling
@@ -279,7 +301,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let pays_for_the_owner = store.is_billing_family_management_account(caller)
             && store.family_account_name(&owner_account_id).is_some();
         if !owns_the_credit && !pays_for_the_owner {
-            return Err(not_the_owner_or_payer());
+            return Err(not_entitled_to_the_credit());
         }
 
         // A credit's end date is "the date the credit expires", so the clock
@@ -482,6 +504,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// it.
 const CLIENT_TOKEN_FIELD: &str = "clientToken";
 
+/// The `creditId` member name, for the same purpose.
+const CREDIT_ID_FIELD: &str = "creditId";
+
 /// The `portions` member name, for the same purpose.
 const PORTIONS_FIELD: &str = "portions";
 
@@ -495,11 +520,6 @@ const REASON_FIELD_VALIDATION_FAILED: &str = "fieldValidationFailed";
 /// request fails with a ValidationException".
 const CLIENT_TOKEN_REUSED_MESSAGE: &str =
     "clientToken was already used for a request with different parameters";
-
-/// The refusal of a caller that neither owns the credit nor pays for the account
-/// that does — the operation's own documented requirement, stated as AWS words it.
-const NOT_THE_OWNER_OR_PAYER_MESSAGE: &str =
-    "You must own the credit or be the payer of the account that owns it.";
 
 /// The refusal of a credit a split has already cancelled — "after a split, you
 /// can't split or transfer the original credit", which `TransferCredit`'s own doc
@@ -554,24 +574,14 @@ fn field_validation_failed(field: &str, message: String) -> SplitCreditError {
     .into()
 }
 
-/// Refuse the request with the modeled 403 `AccessDeniedException`: the caller
-/// neither owns the credit nor pays for the account that owns it.
-fn not_the_owner_or_payer() -> SplitCreditError {
-    SplitCreditErrorModeled::AccessDeniedException(AccessDeniedException {
-        message: NOT_THE_OWNER_OR_PAYER_MESSAGE.to_string(),
-    })
-    .into()
-}
-
-/// The modeled 404 `ResourceNotFoundException` for a `creditId` this ledger holds no
-/// credit under, reporting the id that resolved to nothing and the resource type it
-/// names.
-fn credit_not_found(credit_id: &str) -> SplitCreditError {
-    SplitCreditErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: format!("credit {credit_id} does not exist"),
-        resource_id: credit_id.to_string(),
-        resource_type: crate::state::CREDIT_RESOURCE_TYPE.to_string(),
-    })
+/// Refuse the request with the modeled 403 `AccessDeniedException`: the caller is
+/// neither the owner of the credit it names nor the payer of the account that owns
+/// it — which is what a `creditId` this ledger holds no credit under leaves it as
+/// well (`crate::state::not_authorized_for_credit_operation`).
+fn not_entitled_to_the_credit() -> SplitCreditError {
+    SplitCreditErrorModeled::AccessDeniedException(
+        crate::state::not_authorized_for_credit_operation(),
+    )
     .into()
 }
 

@@ -14,7 +14,8 @@
 //! order of the portions. Portions that do not add up to exactly the available
 //! balance, a portion below the documented minimum or finer than the credit's
 //! currency, a caller that neither owns the credit nor pays for the account that
-//! does, an id no credit is held under, a credit a split already cancelled, and
+//! does — an id no credit is held under included — a credit a split already
+//! cancelled, and
 //! a split that would take the credit's split family past its credit limit are
 //! each refused with the error the model declares, and nothing is created. A
 //! `dryRun` reports the same amounts without ids and changes nothing; a
@@ -667,9 +668,9 @@ fn refusals() -> Vec<Refusal> {
             stored: vec![credit_of("1", ACCOUNT_ID, "USD", "400.00")],
             requested_id: "7",
             portions: vec![portion("200.00"), portion("200.00")],
-            status: 404,
-            code: "ResourceNotFoundException",
-            message: "credit 7 does not exist".to_string(),
+            status: 403,
+            code: "AccessDeniedException",
+            message: "Not authorized to perform this credit operation.".to_string(),
         },
         Refusal {
             case: "a credit owned by an account outside the consolidated billing family",
@@ -678,8 +679,7 @@ fn refusals() -> Vec<Refusal> {
             portions: vec![portion("200.00"), portion("200.00")],
             status: 403,
             code: "AccessDeniedException",
-            message: "You must own the credit or be the payer of the account that owns it."
-                .to_string(),
+            message: "Not authorized to perform this credit operation.".to_string(),
         },
         Refusal {
             case: "portions adding up to less than the available balance",

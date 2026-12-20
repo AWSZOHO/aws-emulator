@@ -597,9 +597,9 @@ fn refusals() -> Vec<Refusal> {
             stored: credit("23", ACCOUNT_ID),
             requested_id: "999",
             destination: MEMBER_A,
-            status: 404,
-            code: "ResourceNotFoundException",
-            states: "999",
+            status: 403,
+            code: "AccessDeniedException",
+            states: "Not authorized to perform this credit operation.",
         },
         Refusal {
             case: "a destination outside the consolidated billing family",
@@ -653,7 +653,7 @@ fn refusals() -> Vec<Refusal> {
             destination: MEMBER_A,
             status: 403,
             code: "AccessDeniedException",
-            states: "payer of both accounts",
+            states: "Not authorized to perform this credit operation.",
         },
     ]
 }
@@ -732,8 +732,8 @@ async fn only_the_payer_of_the_billing_family_may_transfer_a_credit() {
         );
         assert_eq!(
             message(&body),
-            "You must be the payer of both accounts.",
-            "case {case:?}: expected the documented sentence for this refusal"
+            "Not authorized to perform this credit operation.",
+            "case {case:?}: expected the fixed sentence of this error class"
         );
         assert_eq!(
             stored_owner(&engine, "1").as_deref(),
