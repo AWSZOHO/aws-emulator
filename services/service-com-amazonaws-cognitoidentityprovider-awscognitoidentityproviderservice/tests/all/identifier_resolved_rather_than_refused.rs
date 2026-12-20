@@ -19,7 +19,9 @@
 //!   performs, and a value outside the published class is refused for its form with the
 //!   clause quoting that class. An operation with no such publication — a read of one app
 //!   client — holds the member to the MODELLED class,
-//!   and refuses a hyphen-bearing value quoting that one.
+//!   and refuses a hyphen-bearing value quoting that one; so does the self-service password
+//!   reset, whose publication states the text a clause quotes for a value outside it and
+//!   leaves the modelled class deciding the request.
 //!
 //! The rows differ along what the rules generalise over: the OPERATION (an app client's
 //! read, update and delete, its two secret operations, the branding create and the branding
@@ -75,7 +77,7 @@ const POOL_ID_PATTERN: &str = r"[\w-]+_[0-9a-zA-Z]+";
 const CLIENT_ID_PATTERN: &str = r"[\w+]+";
 
 /// And the hyphen-admitting class this API PUBLISHES for that member on the operations that
-/// resolve an app client, the self-service password reset among them.
+/// resolve an app client, and for the self-service password reset's clause alone.
 const CLIENT_ID_CLASS_PUBLISHED: &str = r"[\w+-]+";
 
 /// The one sentence the self-service password reset words for a `Username`/`ClientId` pair
@@ -332,19 +334,36 @@ async fn a_client_id_the_published_class_admits_fails_the_app_client_lookup() {
             });
         }
         rows.push(Row {
-            // The self-service reset publishes the same hyphen-admitting class, so each of these
-            // values reaches the lookup of the username and the client id together and earns
-            // that pair's own fixed sentence.
+            // The self-service reset publishes the same hyphen-admitting class, but what that
+            // publication decides there is the TEXT a clause quotes and not the request: the
+            // reset holds the member to the modelled class, so each of these values is refused
+            // for its form with that class quoted, before the lookup of the username and the
+            // client id together.
             case: format!("ForgotPassword on the client id {asked_client:?}"),
             operation: "ForgotPassword",
             body: json!({ "ClientId": &asked_client, "Username": "alice" }),
-            class: NOT_FOUND,
-            expected: PAIR_NOT_FOUND.to_string(),
+            class: INVALID_PARAMETER,
+            expected: format!(
+                "1 validation error detected: Value '{asked_client}' at 'clientId' failed to \
+                 satisfy constraint: Member must satisfy regular expression pattern: \
+                 {CLIENT_ID_PATTERN}"
+            ),
         });
     }
     // The reset's other side: a client id the published class refuses for its FORM is refused
-    // with the clause quoting that class, so the rows above are about the lookup and not about
-    // the route.
+    // with the clause quoting THAT class, and one the modelled class admits reaches the lookup
+    // of the username and the client id together, so the rows above are about the form these
+    // two classes disagree on.
+    rows.push(Row {
+        case: "ForgotPassword on a client id the modelled class admits".to_string(),
+        operation: "ForgotPassword",
+        body: json!({ "ClientId": "1h57kf5cpq17m0eml12EXAMPLE", "Username": "alice" }),
+        class: NOT_FOUND,
+        expected: PAIR_NOT_FOUND.to_string(),
+    });
+    // The reset's other side: a client id the published class refuses for its FORM is refused
+    // with the clause quoting that class, so the rows above are about the two classes rather
+    // than about the route.
     rows.push(Row {
         case: "ForgotPassword on a client id outside the published class".to_string(),
         operation: "ForgotPassword",

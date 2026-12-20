@@ -2443,8 +2443,8 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         }
     }
 
-    /// Forget every session and passkey registration issued in `user_pool_id`.
-    /// Called when the pool they belong to is deleted.
+    /// Forget every passkey registration issued in `user_pool_id`. Called when the
+    /// pool they belong to is deleted.
     ///
     /// The tokens already ISSUED in that pool stay stored and keep naming it,
     /// exactly as the tokens of a deleted USER do
@@ -2456,9 +2456,14 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// the token itself. What bounds the record map is the same thing that bounds
     /// it for a live pool: [`Self::mint_tokens`] sweeps every record the clock
     /// has expired and evicts the oldest at [`MAX_ISSUED_TOKENS`].
+    ///
+    /// A challenge SESSION is the same kind of value — a credential the caller
+    /// holds that names the pool it was issued in — so it stays stored too, and a
+    /// call presenting one after the pool is gone resolves it and finds that pool
+    /// missing, which is again a refusal for the pool rather than a value this
+    /// service denies ever issuing. The session store is bounded by its own
+    /// expiry sweep and eviction ceiling ([`Self::start_session`]).
     pub fn forget_pool_credentials(&mut self, user_pool_id: &str) {
-        self.auth_sessions
-            .retain(|_, s| s.user_pool_id != user_pool_id);
         self.web_authn_registrations
             .retain(|_, r| r.user_pool_id != user_pool_id);
         self.web_authn_authentications

@@ -96,6 +96,10 @@
 //! * `SoftwareTokenMFANotFoundException` (HTTP 400) — This exception is thrown when the
 //!   software token time-based one-time password (TOTP) multi-factor authentication (MFA)
 //!   isn't activated for the user pool.
+//! * `UserNotConfirmedException` (HTTP 400) — widened in through `extra_errors` (see below):
+//!   This exception is thrown when a user isn't confirmed successfully. This operation's own
+//!   error list omits it; the SERVICE models it, and it is the class this API reports a
+//!   caller whose registration was never confirmed with.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -111,7 +115,15 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cognitoidentityprovider
 // here — hence the `AssociateSoftwareTokenError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.cognitoidentityprovider#AssociateSoftwareToken")]
+// `UserNotConfirmedException` is widened in through `extra_errors`: this SERVICE models the
+// shape — every self-service operation that resolves an access token and declares it reports
+// an unconfirmed registration with it — and this operation's own error list omits it, while
+// the registration state it reports is one this call reaches through the same token
+// resolution ([`crate::state::TokenRejection::UserNotConfirmed`]).
+#[smithy_macros::operation_error(
+    "com.amazonaws.cognitoidentityprovider#AssociateSoftwareToken",
+    extra_errors = ["UserNotConfirmedException"]
+)]
 #[derive(Debug)]
 pub enum AssociateSoftwareTokenErrorModeled {
     ConcurrentModificationException(ConcurrentModificationException),
@@ -122,6 +134,7 @@ pub enum AssociateSoftwareTokenErrorModeled {
     OperationNotEnabledException(OperationNotEnabledException),
     ResourceNotFoundException(ResourceNotFoundException),
     SoftwareTokenMFANotFoundException(SoftwareTokenMFANotFoundException),
+    UserNotConfirmedException(UserNotConfirmedException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -304,6 +317,12 @@ fn caller_rejected(refusal: crate::state::SoftwareTokenRefusal) -> AssociateSoft
                 // This operation models no `UserNotFoundException`, so a user that is
                 // gone is reported as the resource that cannot be found.
                 crate::state::TokenRejection::UserGone => resource_not_found(&message),
+                // A user whose registration nothing confirmed is reported with the class
+                // this API models for exactly that state, as every other self-service
+                // operation that resolves an access token reports it: the sentence says the
+                // registration is unconfirmed, so the class has to name that condition
+                // rather than the generic unauthorized one.
+                crate::state::TokenRejection::UserNotConfirmed => user_not_confirmed(&message),
                 _ => not_authorized(&message),
             }
         }
@@ -332,6 +351,13 @@ fn caller_rejected(refusal: crate::state::SoftwareTokenRefusal) -> AssociateSoft
         crate::state::SoftwareTokenRefusal::SessionNotForThisRequest => {
             not_authorized(crate::state::SESSION_NOT_FOR_THIS_REQUEST_MESSAGE)
         }
+        // The session IS this request's and the POOL it was issued in is what is
+        // gone, so the refusal names that pool — the resource this operation
+        // models an error for — exactly as a live access token naming a deleted
+        // pool is refused ([`crate::state::TokenRejection::PoolGone`]).
+        crate::state::SoftwareTokenRefusal::SessionPoolGone(user_pool_id) => {
+            resource_not_found(&crate::state::user_pool_not_found_message(&user_pool_id))
+        }
         // The session IS this request's and the user it was started for is what is
         // gone, so the refusal reports that user rather than the session. This
         // operation models no `UserNotFoundException`, so the user that is gone is
@@ -341,6 +367,16 @@ fn caller_rejected(refusal: crate::state::SoftwareTokenRefusal) -> AssociateSoft
             resource_not_found(crate::state::USER_NOT_FOUND_MESSAGE)
         }
     }
+}
+
+/// This operation's `UserNotConfirmedException` — "thrown when a user isn't confirmed
+/// successfully" (this service's model) — carrying `message`, for a caller whose own
+/// registration was never confirmed.
+fn user_not_confirmed(message: &str) -> AssociateSoftwareTokenError {
+    AssociateSoftwareTokenErrorModeled::UserNotConfirmedException(UserNotConfirmedException {
+        message: Some(message.to_string()),
+    })
+    .into()
 }
 
 /// This operation's `NotAuthorizedException`, carrying `message`.

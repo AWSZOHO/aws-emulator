@@ -769,7 +769,12 @@ fn states_a_blobs_byte_count(violation: &Violation) -> bool {
 fn requirement_as_stated(operation: &str, violation: &Violation) -> Violation {
     match &violation.kind {
         ViolationKind::Pattern(pattern) => Violation {
-            kind: ViolationKind::Pattern(pattern_as_stated(operation, &violation.path, pattern)),
+            kind: ViolationKind::Pattern(pattern_as_stated(
+                operation,
+                &violation.path,
+                pattern,
+                violation.value.as_deref(),
+            )),
             ..violation.clone()
         },
         // The SET first — the values this API publishes for the type, where they are not the
@@ -999,8 +1004,10 @@ fn published_expression(path: &str, pattern: &str) -> Option<&'static str> {
 /// another expression for entirely — that expression:
 ///
 /// * for a member one OPERATION publishes a grammar of its own for
-///   ([`published_constraints::expression`]) that grammar, which is also the one that member
-///   admits and is refused by there;
+///   ([`published_constraints::expression`]) that grammar, where it is the one that refused
+///   the value — which on most of those operations is the grammar that member admits and is
+///   refused by, and on the rest the wider text their validation layer advertises for a value
+///   outside it, the modelled pattern still deciding the request;
 /// * for a member this API publishes an expression of its own for
 ///   ([`published_expression`]) that expression, which the model does not declare — a user's
 ///   password, and the name of a user attribute;
@@ -1023,8 +1030,13 @@ fn published_expression(path: &str, pattern: &str) -> Option<&'static str> {
 /// the shape it targets rather than by the position it sat at; a map ENTRY's path ends in the
 /// collection step rather than in a member name, so a key's clause keeps the common
 /// rendering.
-fn pattern_as_stated(operation: &str, path: &str, pattern: &str) -> String {
-    if let Some(published) = published_constraints::expression(operation, path) {
+fn pattern_as_stated(
+    operation: &str,
+    path: &str,
+    pattern: &str,
+    submitted: Option<&str>,
+) -> String {
+    if let Some(published) = published_constraints::expression(operation, path, submitted) {
         return published.to_string();
     }
     let member = path.split('.').next_back().unwrap_or(path);
@@ -3114,18 +3126,18 @@ mod tests {
                      quoting it as written is what distinguishes this member; got {pattern:?}"
                 );
                 assert_eq!(
-                    super::pattern_as_stated(ANY_OPERATION, member, pattern),
+                    super::pattern_as_stated(ANY_OPERATION, member, pattern, None),
                     pattern,
                     "case {member:?}: its clause quotes the modelled expression as written, got \
                      {:?}",
-                    super::pattern_as_stated(ANY_OPERATION, member, pattern)
+                    super::pattern_as_stated(ANY_OPERATION, member, pattern, None)
                 );
                 assert_eq!(
-                    super::pattern_as_stated(ANY_OPERATION, "userPoolId", pattern),
+                    super::pattern_as_stated(ANY_OPERATION, "userPoolId", pattern, None),
                     super::unanchored(pattern),
                     "case {member:?}: the same expression on a member outside the set loses the \
                      whole-value pair, got {:?}",
-                    super::pattern_as_stated(ANY_OPERATION, "userPoolId", pattern)
+                    super::pattern_as_stated(ANY_OPERATION, "userPoolId", pattern, None)
                 );
             }
         }

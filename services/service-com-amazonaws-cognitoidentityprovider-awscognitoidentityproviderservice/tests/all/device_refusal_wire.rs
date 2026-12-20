@@ -265,8 +265,9 @@ async fn every_device_refusal_is_a_400_naming_its_error_shape_in_the_errortype_h
             class: "UserNotFoundException",
         },
         Refusal {
-            // The DEVICE is resolved first, so the user refusal needs a device key the
-            // pool holds: this one is a key a sign-in of another user minted.
+            // The device is resolved WITHIN the named user's own devices, so a key the pool
+            // holds for another user is no device of this name: the refusal reports the
+            // device and says nothing about whether the pool holds that user.
             case: "AdminForgetDevice for a user the pool does not hold",
             operation: "AdminForgetDevice",
             body: json!({
@@ -274,7 +275,7 @@ async fn every_device_refusal_is_a_400_naming_its_error_shape_in_the_errortype_h
                 "Username": UNHELD_USERNAME,
                 "DeviceKey": &alice_unconfirmed,
             }),
-            class: "UserNotFoundException",
+            class: "ResourceNotFoundException",
         },
         Refusal {
             // A key the pool holds no device under names the device that does not exist,

@@ -201,22 +201,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !pool.remembers_devices() {
             return Err(device_remembering_not_configured());
         }
-        // The DEVICE the request names is resolved before the user it names: a
-        // `DeviceKey` is minted by a sign-in and names one device of the pool
-        // ([`crate::state::UserPool::holds_device`]), so a key the pool holds no device
-        // under names a device that does not exist whatever username the request carries
-        // — and a caller telling a stale device key from a stale username has to be told
-        // which of the two it is holding.
-        if !pool.holds_device(&input.device_key) {
+        // The `DeviceKey` is resolved WITHIN the devices of the user the request
+        // names, and the pair is what this operation addresses: a name that holds
+        // no device of that key — one the pool does not hold at all, and one
+        // holding another user's device — addresses no device of this pool, which
+        // is what the refusal reports. The username is never resolved on its own
+        // here, so this write tells no caller whether a name exists in the pool —
+        // the same reading its sibling device write gives the pair
+        // ([`crate::ops::admin_update_device_status`]).
+        if pool
+            .user_mut(&input.username)
+            .and_then(|user| user.devices.remove(&input.device_key))
+            .is_none()
+        {
             return Err(device_not_found());
         }
-        let user = pool.user_mut(&input.username).ok_or_else(user_not_found)?;
-        // The key resolves a device of the POOL; forgetting it is still a write to the
-        // user the request names, so a device another user of the pool holds is no device
-        // of this one.
-        user.devices
-            .remove(&input.device_key)
-            .ok_or_else(device_not_found)?;
 
         Ok(AdminForgetDeviceOutput)
     }
@@ -226,16 +225,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn user_pool_not_found(user_pool_id: &str) -> AdminForgetDeviceError {
     AdminForgetDeviceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(format!("User pool {user_pool_id} does not exist.")),
-    })
-    .into()
-}
-
-/// This operation's `UserNotFoundException` for an absent user. Carries the
-/// fixed message of [`crate::state::USER_NOT_FOUND_MESSAGE`], which names no
-/// username.
-fn user_not_found() -> AdminForgetDeviceError {
-    AdminForgetDeviceErrorModeled::UserNotFoundException(UserNotFoundException {
-        message: Some(crate::state::USER_NOT_FOUND_MESSAGE.to_string()),
     })
     .into()
 }

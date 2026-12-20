@@ -194,7 +194,11 @@ fn element_clause<O: Operation>(
 fn stated_requirement(operation: &str, collection: &str, kind: ViolationKind) -> String {
     match kind {
         ViolationKind::Pattern(expression) => requirement(ViolationKind::Pattern(
-            super::pattern_as_stated(operation, collection, &expression),
+            // A clause about the COLLECTION states the element shape's requirement over
+            // every entry rather than one submitted value, so no value decides which
+            // expression it quotes: the published text is stated, the direction a member
+            // whose value the renderers hold back takes too.
+            super::pattern_as_stated(operation, collection, &expression, None),
         )),
         ViolationKind::EnumValue(declared) => requirement(ViolationKind::EnumValue(
             hashed_enum_order(&declared)

@@ -246,6 +246,12 @@ pub enum SoftwareTokenRefusal {
     /// ([`SESSION_NOT_FOR_THIS_REQUEST_MESSAGE`]).
     SessionNotForThisRequest,
     /// The `Session` resolves a session of this request's own exchange, started
+    /// in a pool this emulator no longer holds, by the id of that pool: the
+    /// session is this request's, and the POOL behind it is what is gone, so the
+    /// refusal names it ([`user_pool_not_found_message`]) exactly as a live
+    /// access token naming a deleted pool does ([`TokenRejection::PoolGone`]).
+    SessionPoolGone(String),
+    /// The `Session` resolves a session of this request's own exchange, started
     /// for a user the pool no longer holds: the session is this request's, and
     /// the USER it names is what is gone ([`USER_NOT_FOUND_MESSAGE`]).
     SessionUserGone,
@@ -457,14 +463,21 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 if !accepted.contains(&stored.issued_by) {
                     return Err(SoftwareTokenRefusal::SessionNotForThisRequest);
                 }
-                // The user the session was started for may have been deleted
-                // since. The session is still one of THIS request's exchange —
-                // the value resolves, and the app client it was issued for is
-                // this one — so what the call cannot resolve is the user, which
-                // is the resource the refusal then reports.
-                let username = self
-                    .pool(&stored.user_pool_id)
-                    .and_then(|pool| pool.user(&stored.username))
+                // The pool the session was issued in, and the user it was started
+                // for, may both have gone since. The session is still one of THIS
+                // request's exchange — the value resolves, and the call this
+                // operation's `Session` comes from handed it out — so what the call
+                // cannot resolve is the resource behind it, and the refusal reports
+                // the FIRST of those that no longer answers: the pool by its id, as a
+                // presented access token naming a deleted pool does
+                // ([`TokenRejection::PoolGone`]), and otherwise the user.
+                let Some(pool) = self.pool(&stored.user_pool_id) else {
+                    return Err(SoftwareTokenRefusal::SessionPoolGone(
+                        stored.user_pool_id.clone(),
+                    ));
+                };
+                let username = pool
+                    .user(&stored.username)
                     .ok_or(SoftwareTokenRefusal::SessionUserGone)?
                     .username
                     .clone();

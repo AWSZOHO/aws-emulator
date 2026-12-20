@@ -1451,21 +1451,6 @@ impl UserPool {
         self.device_configuration.is_some()
     }
 
-    /// Whether this pool holds a device registered under `device_key`, for any user of
-    /// it.
-    ///
-    /// A `DeviceKey` is minted by a sign-in and names ONE device of the pool — it is "an
-    /// identifier used in generating the `DEVICE_PASSWORD_VERIFIER`" (`DeviceSecretVerifier`
-    /// in this service's model), not a name a caller chooses — so the key alone says whether
-    /// the pool has such a device, before any username the request carries is resolved. That
-    /// is what lets a device operation report a key that names no device as the device that
-    /// does not exist, whoever the request names as its user.
-    pub fn holds_device(&self, device_key: &str) -> bool {
-        self.users
-            .values()
-            .any(|user| user.devices.contains_key(device_key))
-    }
-
     /// The names of this pool's groups `user` belongs to, in stored (name) order.
     ///
     /// Only groups the pool still HOLDS are reported: `DeleteGroup` documents that

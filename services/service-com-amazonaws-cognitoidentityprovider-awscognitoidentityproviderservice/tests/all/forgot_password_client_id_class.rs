@@ -4,24 +4,27 @@
 //! all, over the wire (`POST /` with
 //! `X-Amz-Target: AWSCognitoIdentityProviderService.ForgotPassword`).
 //!
-//! RULE under test: `ForgotPassword` holds its `ClientId` to the class this API PUBLISHES for
-//! that member of that operation — the word characters and the plus sign `ClientIdType`
-//! declares (`smithy_query(query="operation",operation="ForgotPassword")`) and the HYPHEN
-//! beside them — in both directions: a value outside that class is refused as an invalid
-//! parameter (HTTP 400, `__type` `InvalidParameterException`, and the constraint report this
-//! endpoint words a refused member with, quoting the submitted value and the PUBLISHED
-//! expression), and a value the class admits is carried through to the lookup instead. This
-//! operation models no `UserPoolId`, so it resolves the `Username` and the `ClientId` TOGETHER
-//! and answers a pair that resolves to nothing with one fixed sentence, whichever half of the
-//! pair failed.
+//! RULE under test: `ForgotPassword` holds its `ClientId` to the class the MODEL declares for
+//! it — the word characters and the plus sign of `ClientIdType`
+//! (`smithy_query(query="operation",operation="ForgotPassword")`) — and refuses a value
+//! outside it as an invalid parameter (HTTP 400, `__type` `InvalidParameterException`, and the
+//! constraint report this endpoint words a refused member with, quoting the submitted value),
+//! before any client lookup. The expression that report QUOTES is the one that refused the
+//! value: this operation's validation layer advertises a WIDER class of its own — the word
+//! characters and the plus sign with the HYPHEN beside them — so a value outside that wider
+//! class is reported with it, and a value it admits and the modelled class refuses is reported
+//! with the modelled text. A `ClientId` the modelled class admits is carried through to the
+//! lookup instead; this operation models no `UserPoolId`, so it resolves the `Username` and
+//! the `ClientId` TOGETHER and answers a pair that resolves to nothing with one fixed
+//! sentence, whichever half of the pair failed.
 //!
-//! The rows span what the rule generalises over — WHICH character takes a value outside the
-//! published class (a full stop, a space, an equals sign, a slash and a percent sign), and the
-//! ways a value the class admits can resolve to nothing (an app client nothing minted, a
-//! hyphenated value, the hyphen-and-underscore form a user pool id is issued in, which a caller
-//! sends when it mistakes a pool for an app client, and a username the client's own pool holds
-//! no user for) — plus the boundaries the class draws: the plus sign and the hyphen it admits
-//! are served, not refused.
+//! The rows span what the rule generalises over — WHICH character takes a value outside each
+//! of the two classes (a full stop, a space, an equals sign, a slash and a percent sign
+//! outside both; a hyphen, several hyphens and the hyphen-and-underscore form a user pool id
+//! is issued in, which a caller sends when it mistakes a pool for an app client, outside the
+//! modelled one alone) — and the ways a value the modelled class admits can resolve to nothing
+//! (an app client nothing minted, a single word character, the plus sign the class names, and
+//! a username the client's own pool holds no user for).
 //!
 //! The harness is the one `error_wire.rs` builds for this service, reached through the test
 //! crate root rather than copied.
@@ -41,10 +44,13 @@ const NOT_FOUND: &str = "ResourceNotFoundException";
 /// The class a username the resolved app client's pool holds no user for is refused with.
 const USER_NOT_FOUND: &str = "UserNotFoundException";
 
-/// The expression this API publishes for this operation's `ClientId`, as a clause of this
-/// service quotes one: `ClientIdType`'s word characters and plus sign with the hyphen beside
-/// them, written without whole-value anchors.
-const CLIENT_ID_PATTERN: &str = r"[\w+-]+";
+/// The expression `ClientIdType` declares in this model, as a clause of this service quotes
+/// one: written without the whole-value anchors the model writes it with.
+const MODELLED_PATTERN: &str = r"[\w+]+";
+
+/// The wider expression this operation's own validation layer advertises: the modelled class
+/// with the hyphen beside it, which a clause quotes for a value outside it.
+const PUBLISHED_PATTERN: &str = r"[\w+-]+";
 
 /// The one sentence this operation words for a `Username`/`ClientId` pair that resolves to
 /// nothing, written out here rather than read off the service so the WORDING is what the
@@ -63,11 +69,12 @@ fn message(payload: &Value) -> &str {
         .unwrap_or("<no message>")
 }
 
-/// The constraint report a refused `clientId` earns, as this endpoint words one.
-fn pattern_report(submitted: &str) -> String {
+/// The constraint report a refused `clientId` earns, as this endpoint words one, quoting
+/// `expression`.
+fn pattern_report(submitted: &str, expression: &str) -> String {
     format!(
         "1 validation error detected: Value '{submitted}' at 'clientId' failed to satisfy \
-         constraint: Member must satisfy regular expression pattern: {CLIENT_ID_PATTERN}"
+         constraint: Member must satisfy regular expression pattern: {expression}"
     )
 }
 
@@ -101,63 +108,89 @@ async fn assert_refused(
     );
 }
 
-/// RULE: a `ClientId` outside the class this operation publishes is refused as an invalid
-/// parameter, with the constraint report quoting the value and that published expression.
+/// RULE: a `ClientId` outside the MODELLED class is refused as an invalid parameter before any
+/// lookup, with the constraint report quoting the value and the expression that refused it —
+/// the wider class this operation advertises for a value outside that class too, and the
+/// modelled class for a value only the modelled class refuses.
 #[tokio::test]
-async fn a_client_id_outside_the_published_class_is_refused_for_its_form() {
+async fn a_client_id_outside_the_modelled_class_is_refused_for_its_form() {
     let router = router();
 
-    // (case, the `ClientId` submitted) — one row per way a value leaves the published class.
-    let rows: Vec<(&str, String)> = vec![
-        ("a value carrying a full stop", "4fj2n8.p0xw6t3c".to_string()),
-        ("a value carrying a space", "client id".to_string()),
-        ("a value carrying an equals sign", "client=id".to_string()),
-        ("a value carrying a slash", "client/id".to_string()),
+    // (case, the `ClientId` submitted, the expression the clause quotes) — the first rows
+    // leave both classes, the rest leave the modelled class alone.
+    let rows: Vec<(&str, String, &str)> = vec![
+        (
+            "a value carrying a full stop",
+            "4fj2n8.p0xw6t3c".to_string(),
+            PUBLISHED_PATTERN,
+        ),
+        (
+            "a value carrying a space",
+            "client id".to_string(),
+            PUBLISHED_PATTERN,
+        ),
+        (
+            "a value carrying an equals sign",
+            "client=id".to_string(),
+            PUBLISHED_PATTERN,
+        ),
+        (
+            "a value carrying a slash",
+            "client/id".to_string(),
+            PUBLISHED_PATTERN,
+        ),
         (
             "a value carrying a percent sign at the member's declared maximum width",
             format!("%{}", "c".repeat(127)),
+            PUBLISHED_PATTERN,
+        ),
+        (
+            "a well-formed client id with one hyphen in it",
+            "1h57kf5cpq17m0-EXAMPLE".to_string(),
+            MODELLED_PATTERN,
+        ),
+        (
+            "a hyphenated name",
+            "not-a-client-id".to_string(),
+            MODELLED_PATTERN,
+        ),
+        (
+            "a user pool id, as a caller that mistook a pool for an app client sends",
+            "us-west-2_a1b2c3d4e".to_string(),
+            MODELLED_PATTERN,
         ),
     ];
 
-    for (case, client_id) in &rows {
+    for (case, client_id, expression) in &rows {
         assert_refused(
             &router,
             case,
             &json!({ "ClientId": client_id, "Username": USERNAME }),
             INVALID_PARAMETER,
-            &pattern_report(client_id),
+            &pattern_report(client_id, expression),
         )
         .await;
     }
 }
 
-/// The rule's other side: a `ClientId` the published class ADMITS is carried through to the
+/// The rule's other side: a `ClientId` the MODELLED class admits is carried through to the
 /// lookup, which answers the pair it could not resolve with one fixed sentence — so the form
 /// refusal above is a decision about the VALUE's characters and not a blanket refusal of the
 /// route.
 #[tokio::test]
-async fn a_client_id_the_published_class_admits_reaches_the_lookup() {
+async fn a_client_id_the_modelled_class_admits_reaches_the_lookup() {
     let router = router();
 
-    // Admitted by `[\w+-]+`: word characters, the plus sign the modelled expression names
-    // beside them, and the hyphen this operation publishes. None names an app client, so each
-    // fails the pair lookup.
+    // Admitted by `[\w+]+`: word characters and the plus sign the class names beside them.
+    // None names an app client, so each fails the pair lookup.
     for (case, client_id) in [
         ("an app client nothing minted", "1h57kf5cpq17m0eml12EXAMPLE"),
         (
-            "the same value carrying the plus sign the modelled class admits",
+            "the same value carrying the plus sign the class admits",
             "1h57kf5cpq17m0+EXAMPLE",
         ),
         ("a single word character", "c"),
-        ("a hyphenated name", "not-a-client-id"),
-        (
-            "a well-formed client id with one hyphen in it",
-            "1h57kf5cpq17m0-EXAMPLE",
-        ),
-        (
-            "a user pool id, as a caller that mistook a pool for an app client sends",
-            "us-west-2_a1b2c3d4e",
-        ),
+        ("a value of underscores and digits", "pool_1849d1553"),
     ] {
         assert_refused(
             &router,

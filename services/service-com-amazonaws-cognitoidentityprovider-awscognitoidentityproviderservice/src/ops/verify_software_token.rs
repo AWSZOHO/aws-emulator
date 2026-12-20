@@ -413,6 +413,18 @@ fn caller_rejected(refusal: crate::state::SoftwareTokenRefusal) -> VerifySoftwar
             not_authorized(crate::state::SESSION_NOT_FOR_THIS_REQUEST_MESSAGE)
         }
         // The session IS this request's — it resolves, and the call this operation's
+        // `Session` comes from handed it out — and the POOL it was issued in is what is
+        // gone, so the refusal names that pool, exactly as a presented access token
+        // naming a deleted pool does.
+        crate::state::SoftwareTokenRefusal::SessionPoolGone(user_pool_id) => {
+            VerifySoftwareTokenErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::user_pool_not_found_message(&user_pool_id)),
+                },
+            )
+            .into()
+        }
+        // The session IS this request's — it resolves, and the call this operation's
         // `Session` comes from handed it out — and the user it was started for is what
         // is gone, so the refusal reports that user rather than the session, in the one
         // sentence this service reports an unresolved user with.

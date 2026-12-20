@@ -13,10 +13,10 @@
 //!   exist.`, the pool id taken from the token's issuer — not as a credential that was not
 //!   accepted, which would send the caller back to authenticate against a pool it would
 //!   have to recreate first;
-//! * an administrative device call resolves the `DeviceKey` against the pool before the
-//!   `Username`, so a key the pool holds no device under is `ResourceNotFoundException`
-//!   with `Device does not exist.` whoever the request names as its user, and a username
-//!   the pool does not hold is `UserNotFoundException` with `User does not exist.`;
+//! * an administrative device call resolves the `DeviceKey` WITHIN the devices of the
+//!   `Username` it names, so a key that is not a device of that name is
+//!   `ResourceNotFoundException` with `Device does not exist.` — whether the pool holds no
+//!   device under the key, holds it for another user, or holds no such user at all;
 //! * a `SecretHash` presented to an app client configured with NO client secret is
 //!   `InvalidParameterException` with `App client <ClientId> is not configured for secret
 //!   but secret hash was received`, decided before the user and before any code;
@@ -282,7 +282,7 @@ enum Device {
     Unminted,
 }
 
-/// The rows differ along the two facts the refusal depends on — whether the `Username`
+/// The rows differ along the two facts a caller can get wrong — whether the `Username`
 /// resolves and whether the `DeviceKey` resolves a device of the pool — so every
 /// combination of the two is covered. The row that IS served comes last, because it
 /// forgets the device the rows before it name.
@@ -291,7 +291,7 @@ const DEVICE_ROWS: &[DeviceRow] = &[
         case: "a device key the pool holds, for a user the pool does not hold",
         held_user: false,
         device: Device::OfTheNamedUser,
-        refusal: Some(("UserNotFoundException", "User does not exist.")),
+        refusal: Some(("ResourceNotFoundException", "Device does not exist.")),
     },
     DeviceRow {
         case: "a device key nothing minted, for a user the pool does not hold",
@@ -319,10 +319,11 @@ const DEVICE_ROWS: &[DeviceRow] = &[
     },
 ];
 
-/// RULE: `AdminForgetDevice` resolves the `DeviceKey` against the pool BEFORE the
-/// `Username`, so a key the pool holds no device under reports the device that does not
-/// exist whoever the request names as its user, and a username the pool does not hold is
-/// reported as the user that does not exist.
+/// RULE: `AdminForgetDevice` resolves the `DeviceKey` WITHIN the devices of the user the
+/// request names, and the pair is what it addresses: a key that is not a device of that name
+/// reports the device that does not exist — whether the pool holds no device under the key,
+/// holds it for another user, or holds no such user at all — so the forget tells no caller
+/// whether a name exists in the pool.
 #[tokio::test]
 async fn an_administrative_forget_resolves_the_device_before_the_user() {
     let emulator = emulator();

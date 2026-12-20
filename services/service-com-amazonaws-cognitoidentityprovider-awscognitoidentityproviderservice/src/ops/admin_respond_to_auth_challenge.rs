@@ -487,11 +487,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
         // ([`crate::state::challenge_continues_in_secret_block`]).
         let srp_continuation = input.challenge_name == crate::state::PASSWORD_VERIFIER_CHALLENGE;
         let presented_session = input.session.clone();
-        if presented_session.is_none()
-            && !crate::state::challenge_continues_in_secret_block(&input.challenge_name)
-        {
-            return Err(missing_parameter("Session"));
-        }
+        // Whether the challenge this response NAMES is one the sign-in was handed a
+        // session with, so a response presenting none answers nothing. Reported below,
+        // once the user this administrative call names has been resolved: a name the
+        // pool holds nobody under is reported as the user that does not exist whether or
+        // not the response also left out the session.
+        let session_required = presented_session.is_none()
+            && !crate::state::challenge_continues_in_secret_block(&input.challenge_name);
         let responses = input.challenge_responses.clone().unwrap_or_default();
         // Every challenge response names the user it answers for: "all of the following
         // challenges require USERNAME and, when the app client has a client secret,
@@ -552,6 +554,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                 ) {
                     return Err(secret_hash_refused(defect, &input.client_id));
                 }
+                // A response that presents NO `Session` has no stored session to resolve
+                // the user it acts for from: the only name it carries is the `USERNAME`
+                // entry every challenge requires (`ChallengeResponses` in this service's
+                // model), and this ADMINISTRATIVE surface reports a name the pool holds
+                // nobody under as the user that does not exist — the refusal the
+                // administrative sign-in gives such a name too
+                // ([`crate::ops::admin_initiate_auth`]) — rather than as a claim that did
+                // not verify or as the session the response left out: the pool holds no
+                // user for either to be about. Resolved before the claim is scored and
+                // before the absent session is reported, so such a response moves no
+                // stored state. A response that DOES present a session is resolved by that
+                // session as before
+                // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::challenge_session`]),
+                // which judges the name it carries against the one its own sign-in was
+                // started for. An app client whose `PreventUserExistenceErrors` is
+                // `ENABLED` "suppresses messages that might indicate a valid user exists"
+                // (that member in this service's model), so for one the name is not
+                // reported at all and the response is judged exactly as before.
+                if presented_session.is_none()
+                    && !client.hides_user_existence()
+                    && pool
+                        .user(responses.get(USERNAME).map_or("", String::as_str))
+                        .is_none()
+                {
+                    return Err(user_not_found());
+                }
+            }
+            // `Session` is "the session identifier that maintains the state of
+            // authentication requests and challenge responses": a challenge the sign-in
+            // was handed one with is answered ON it, so a response that presents none
+            // answers nothing.
+            if session_required {
+                return Err(missing_parameter("Session"));
             }
 
             // The `PASSWORD_VERIFIER` challenge of the secure-remote-password
