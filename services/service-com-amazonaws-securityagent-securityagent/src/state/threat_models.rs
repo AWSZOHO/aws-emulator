@@ -200,9 +200,9 @@ pub fn service_role_not_listed(service_role: &str) -> String {
 pub fn agent_space_lists_role(space: &AgentSpaceRecord, service_role: &str) -> bool {
     space
         .aws_resources
-        .as_ref()
-        .and_then(|resources| resources.iam_roles.as_ref())
-        .is_some_and(|roles| roles.iter().any(|role| role == service_role))
+        .iam_roles
+        .iter()
+        .any(|role| role == service_role)
 }
 
 /// The CloudWatch Logs configuration a threat model logs under when the request that

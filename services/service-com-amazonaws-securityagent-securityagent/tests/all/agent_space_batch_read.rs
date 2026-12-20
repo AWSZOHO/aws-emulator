@@ -556,6 +556,20 @@ async fn a_read_reports_the_record_as_the_last_write_left_it() {
                 panic!("case {case:?}: expected the record in {view}: {payload}")
             });
             for (name, written) in patch.as_object().expect("the patch is an object") {
+                // `awsResources` is the one member no response echoes verbatim: the
+                // service keeps ONE reference per resource and reports every category by
+                // name AND by ARN, so what a read must report of the patch's resources is
+                // the bucket it named, under the bare name an S3 call takes.
+                // `crate::agent_space_aws_resources` owns that rule.
+                if name == "awsResources" {
+                    assert_eq!(
+                        record.get(name).and_then(|resources| resources.get("s3Buckets")),
+                        Some(&json!(["sec-agent-read"])),
+                        "case {case:?}: expected {view} to report the written bucket by \
+                         its bare name, got {record}"
+                    );
+                    continue;
+                }
                 assert_eq!(
                     record.get(name),
                     Some(written),

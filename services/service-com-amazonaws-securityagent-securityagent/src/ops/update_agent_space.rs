@@ -175,7 +175,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // The region the ARN companions of this space's resources are derived in comes
+        // from the request's own credential scope, as the create's do, so it is read
+        // before the store is locked.
+        let region = crate::state::request_region(ctx.parts());
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateAgentSpaceErrorModeled::InternalServerException(InternalServerException {
                 message: "the agent space store is unavailable".to_string(),
@@ -251,7 +254,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 mutated = true;
             }
             if let Some(aws_resources) = input.aws_resources {
-                record.aws_resources = Some(aws_resources);
+                // Normalised into the store the way the create normalises it: one
+                // reference per resource, by the bare name the owning service addresses
+                // it by, whichever form this request wrote it in.
+                record.aws_resources =
+                    crate::state::AgentSpaceResources::stored(&region, Some(&aws_resources));
                 mutated = true;
             }
             if let Some(target_domain_ids) = input.target_domain_ids {

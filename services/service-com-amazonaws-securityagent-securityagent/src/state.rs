@@ -83,6 +83,14 @@ mod aws_managed_requirements;
 
 pub use aws_managed_requirements::*;
 
+/// The AWS resources an agent space is associated with: how a supplied reference is
+/// normalised into the stored record, and the one projection every agent space response
+/// reports them through. Re-exported, so a handler reaches them through this one module
+/// like every other part of an agent space.
+mod agent_space_resources;
+
+pub use agent_space_resources::*;
+
 /// The code review configurations an agent space holds, their stored record and the one
 /// projection every code review response is answered from. Re-exported, so a handler
 /// reaches them through this one module like every other resource of this service.
@@ -134,7 +142,7 @@ mod tags;
 pub use tags::*;
 
 use crate::ops::types::{
-    AWSResources, AgentSpace, AgentSpaceSummary, ApplicationSummary, Artifact, ArtifactMetadataItem,
+    AgentSpace, AgentSpaceSummary, ApplicationSummary, Artifact, ArtifactMetadataItem,
     ArtifactSummary, Assets, BatchCreateSecurityRequirementResult,
     BatchGetSecurityRequirementResult, CodeReviewSettings, DnsVerification, HttpVerification,
     IdCConfiguration, PrivateConnectionSummary, SecurityRequirementPackSummary,
@@ -783,7 +791,11 @@ pub struct AgentSpaceRecord {
     pub arn: String,
     pub name: String,
     pub description: Option<String>,
-    pub aws_resources: Option<AWSResources>,
+    /// The AWS resources this agent space is associated with, NORMALISED: one reference
+    /// per resource, in the form the owning service names it by, whichever form the
+    /// request wrote it in ([`AgentSpaceResources`]). Not an `Option`: a space that names
+    /// no resource holds the empty one, which is the state its response reports.
+    pub aws_resources: AgentSpaceResources,
     pub target_domain_ids: Option<Vec<String>>,
     pub code_review_settings: Option<CodeReviewSettings>,
     pub kms_key_id: Option<String>,
@@ -809,6 +821,10 @@ impl AgentSpaceRecord {
     /// the stored list is capped at create time, so this projection's size is bounded by
     /// [`MAX_AGENT_SPACE_TARGET_DOMAINS`] however long a list the caller sent.
     ///
+    /// `awsResources` is the stored resources projected through
+    /// [`AgentSpaceResources::modelled`]: every resource category present, each resource
+    /// reported by name AND by ARN.
+    ///
     /// `id`, `ownerId` and `arn` are recorded-but-unmodelled members (see
     /// `crate::ops::types::wire_shape`): the id again under the name the service's own
     /// record uses, the account every resource of this emulator belongs to, and the
@@ -828,7 +844,7 @@ impl AgentSpaceRecord {
             agent_space_id: self.agent_space_id.clone(),
             name: self.name.clone(),
             description: self.description.clone(),
-            aws_resources: self.aws_resources.clone(),
+            aws_resources: self.aws_resources.modelled(),
             target_domain_ids: associated.map(<[String]>::to_vec),
             code_review_settings: self.code_review_settings.clone(),
             kms_key_id: self.kms_key_id.clone(),

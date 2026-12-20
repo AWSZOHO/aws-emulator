@@ -28,11 +28,14 @@ use crate::support::{call, emulator, member, ok};
 ///
 /// Source: the intersection of this operation's input and output signatures
 /// (`smithy_query(query="operation",operation="UpdateAgentSpace")`): `agentSpaceId`
-/// names the record, and these five are the mutable members.
+/// names the record, and five members are mutable. `awsResources` is one of those five
+/// and is NOT here: it is the member no response echoes verbatim, because the service
+/// keeps one reference per resource and reports every category by name AND by ARN
+/// (`crate::agent_space_aws_resources` owns that rule), so the case below checks what the
+/// patch did to it through the resources it named rather than member for member.
 const PATCHABLE_MEMBERS: &[&str] = &[
     "name",
     "description",
-    "awsResources",
     "targetDomainIds",
     "codeReviewSettings",
 ];
@@ -278,6 +281,24 @@ async fn update_writes_the_supplied_members_and_leaves_the_rest() {
                 value(&patched, name)
             );
         }
+        // `awsResources` is a wholesale REPLACEMENT, not a merge: a patch that carries it
+        // leaves the record holding only the resources that patch named — none of the
+        // rows names the baseline's bucket — and a patch that omits it leaves the
+        // baseline's resources in place. The bucket is read under its bare name because
+        // that is the form a response reports a stored reference by.
+        let kept = value(&patch, "awsResources").is_none();
+        let expected_buckets = if kept {
+            json!(["sec-agent-baseline"])
+        } else {
+            json!([])
+        };
+        assert_eq!(
+            value(&patched, "awsResources").and_then(|resources| value(&resources, "s3Buckets")),
+            Some(expected_buckets.clone()),
+            "case {case:?}: expected UpdateAgentSpace to answer the buckets \
+             {expected_buckets:?}, got {:?}",
+            value(&patched, "awsResources")
+        );
         // `tags` is a member of no agent space response shape, so a response that
         // carries one is inventing a member.
         assert!(
@@ -304,6 +325,14 @@ async fn update_writes_the_supplied_members_and_leaves_the_rest() {
             "case {case:?}: expected the update to leave kmsKeyId as {:?}, got {:?}",
             value(&stored, "kmsKeyId"),
             value(&read_back, "kmsKeyId")
+        );
+        assert_eq!(
+            value(&read_back, "awsResources"),
+            value(&patched, "awsResources"),
+            "case {case:?}: expected the stored awsResources to be what the update \
+             answered {:?}, got {:?}",
+            value(&patched, "awsResources"),
+            value(&read_back, "awsResources")
         );
 
         // An update is not a re-creation: the identity the create minted is the identity

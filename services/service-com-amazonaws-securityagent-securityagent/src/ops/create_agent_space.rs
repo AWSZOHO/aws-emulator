@@ -83,7 +83,8 @@
 //! same value as `agentSpaceId`), `ownerId` (the owning account) and `arn` — plus
 //! `targetDomains`, the association echoed RESOLVED: the stored record of each target
 //! domain the request named. `createdAt`/`updatedAt` are `@timestampFormat("date-time")`
-//! members, so they go out as RFC 3339 strings. The wire form, and the evidence for it,
+//! members, so they go out as RFC 3339 strings. `awsResources` reports every resource
+//! category, each resource by name AND by ARN. The wire form, and the evidence for it,
 //! live on `CreateAgentSpaceOutput` in `src/ops/types/create_agent_space_types.rs`.
 
 #[allow(unused_imports)]
@@ -257,7 +258,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             agent_space_id,
             name: input.name,
             description: input.description,
-            aws_resources: input.aws_resources,
+            // The resources the request named are NORMALISED into the store: one
+            // reference per resource, by the bare name the owning service addresses it
+            // by, whichever form the request wrote it in. The response below reports
+            // each of them in both forms, derived from that one stored reference.
+            aws_resources: crate::state::AgentSpaceResources::stored(
+                &region,
+                input.aws_resources.as_ref(),
+            ),
             target_domain_ids: input.target_domain_ids,
             code_review_settings: input.code_review_settings,
             kms_key_id: input.kms_key_id,

@@ -29,12 +29,14 @@ use crate::support::{call, emulator, member, ok};
 ///
 /// Source: the `CreateAgentSpace` input and output signatures and the `AgentSpace`
 /// shape (`smithy_query(query="operation",operation="CreateAgentSpace,BatchGetAgentSpaces")`,
-/// `smithy_query(query="shape",shape="AgentSpace")`), whose intersection is exactly
-/// these six members.
+/// `smithy_query(query="shape",shape="AgentSpace")`), whose intersection is six members.
+/// `awsResources` is the sixth and is NOT here: it is the one member no response echoes
+/// verbatim, because the service keeps one reference per resource and reports every
+/// category by name AND by ARN (`crate::agent_space_aws_resources` owns that rule); what
+/// this suite pins of it is that a create and a read project it alike.
 const PASS_THROUGH_MEMBERS: &[&str] = &[
     "name",
     "description",
-    "awsResources",
     "targetDomainIds",
     "codeReviewSettings",
     "kmsKeyId",
@@ -341,6 +343,16 @@ async fn create_then_batch_get_reads_back_the_stored_agent_space() {
             (created_at, updated_at),
             "case {case:?}: expected the stored timestamps to be stable across reads, got \
              {read}"
+        );
+        // The create answers the resources the record now holds, so the read reports the
+        // same projection of them, member for member.
+        assert_eq!(
+            value(read, "awsResources"),
+            value(&created, "awsResources"),
+            "case {case:?}: expected the stored awsResources to be what the create \
+             answered {:?}, got {:?}",
+            value(&created, "awsResources"),
+            value(read, "awsResources")
         );
 
         // A read must not change what a later caller sees: the same call again answers

@@ -602,6 +602,11 @@ pub struct JiraResourceCapabilities {
     pub comment_issue: Option<bool>,
 }
 
+/// `AWSResources` as an agent space REQUEST carries it: the six members the model
+/// declares, each optional, read off the wire exactly as the caller wrote them.
+///
+/// The RESPONSE form is [`AWSResourcesView`] beside it, which the model cannot derive:
+/// a reference may arrive by name or by ARN, and the response reports both forms of it.
 #[smithy_macros::smithy(shape = "com.amazonaws.securityagent#AWSResources")]
 #[derive(Debug, Clone, Default)]
 pub struct AWSResources {
@@ -612,6 +617,81 @@ pub struct AWSResources {
     pub lambda_function_arns: Option<Vec<String>>,
     pub iam_roles: Option<Vec<String>>,
 }
+
+/// `AWSResources` as every agent space RESPONSE carries it, with its schema and
+/// serializer written out instead of derived — the machinery lives in `super::wire_shape`
+/// and the normalisation behind the values in `crate::state::AgentSpaceResources`.
+///
+/// WHY it is not the derived [`AWSResources`] the request is read into:
+///
+/// 1. BOTH FORMS OF EVERY REFERENCE. The recorded 200 reports each resource by its bare
+///    NAME and by its ARN, in two members: `logGroups` beside `logGroupArns`, `s3Buckets`
+///    beside `s3BucketArns`, `secretIds` beside `secretArns`, `lambdaFunctionNames`
+///    beside `lambdaFunctionArns`. Four of those eight — the recorded half — are members
+///    the model does not declare at all, and a derived struct cannot carry a field that
+///    matches no Smithy member.
+/// 2. EVERY LIST, ALWAYS. The service materialises its resource lists on every answer, so
+///    a client iterates one without a null guard and "no resource of this kind" is an
+///    empty array rather than a member that was not returned. The eight are therefore
+///    plain `Vec`s, not `Option`s: there is no state of this response in which one is
+///    absent. `vpcs` is the same.
+/// 3. `iamRoles` IS THE EXCEPTION. It is the one category with no name/ARN pair, and the
+///    recorded answer leaves it out for a space that lists no role, so it stays an
+///    `Option`.
+#[derive(Debug, Clone, Default)]
+pub struct AWSResourcesView {
+    pub vpcs: Vec<VpcConfig>,
+    pub log_groups: Vec<String>,
+    pub s3_buckets: Vec<String>,
+    pub secret_arns: Vec<String>,
+    pub lambda_function_arns: Vec<String>,
+    pub iam_roles: Option<Vec<String>>,
+    /// Recorded, not modelled: the ARN of each log group in `log_groups`, carrying the
+    /// trailing wildcard the policy form of a log group ARN has.
+    pub log_group_arns: Vec<String>,
+    /// Recorded, not modelled: the ARN of each bucket in `s3_buckets`.
+    pub s3_bucket_arns: Vec<String>,
+    /// Recorded, not modelled: the bare id of each secret in `secret_arns`.
+    pub secret_ids: Vec<String>,
+    /// Recorded, not modelled: the bare name of each function in `lambda_function_arns`.
+    pub lambda_function_names: Vec<String>,
+}
+
+sa_schema_and_codec!(
+    AWSResourcesView,
+    AWS_RESOURCES_VIEW_SCHEMA,
+    "com.amazonaws.securityagent#AWSResources",
+    "com.amazonaws.securityagent",
+    "AWSResources",
+    modelled: [
+        (M_VPCS, vpcs, "vpcs", 0, req, list_of_struct(VpcConfig)),
+        (M_LOG_GROUPS, log_groups, "logGroups", 1, req, list_of_string),
+        (M_S3_BUCKETS, s3_buckets, "s3Buckets", 2, req, list_of_string),
+        (M_SECRET_ARNS, secret_arns, "secretArns", 3, req, list_of_string),
+        (
+            M_LAMBDA_FUNCTION_ARNS,
+            lambda_function_arns,
+            "lambdaFunctionArns",
+            4,
+            req,
+            list_of_string
+        ),
+        (M_IAM_ROLES, iam_roles, "iamRoles", 5, opt, list_of_string),
+    ],
+    recorded: [
+        (M_LOG_GROUP_ARNS, log_group_arns, "logGroupArns", 6, req, list_of_string),
+        (M_S3_BUCKET_ARNS, s3_bucket_arns, "s3BucketArns", 7, req, list_of_string),
+        (M_SECRET_IDS, secret_ids, "secretIds", 8, req, list_of_string),
+        (
+            M_LAMBDA_FUNCTION_NAMES,
+            lambda_function_names,
+            "lambdaFunctionNames",
+            9,
+            req,
+            list_of_string
+        ),
+    ],
+);
 
 #[smithy_macros::smithy(shape = "com.amazonaws.securityagent#CodeReviewSettings")]
 #[derive(Debug, Clone, Default)]
