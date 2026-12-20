@@ -1850,6 +1850,10 @@ fn road_index_at(coordinate: f64) -> f64 {
     (coordinate - CARRIAGEWAY_OFFSET_DEG) / ROAD_SPACING_DEG
 }
 
+/// The furthest grid index a position of the WGS 84 domain sits at: half a turn of
+/// longitude in multiples of [`ROAD_SPACING_DEG`].
+pub const GRID_INDEX_BOUND: i64 = 360_000;
+
 /// The grid cell a position falls in.
 fn cell_of(pos: Position) -> (i64, i64) {
     (
@@ -2026,6 +2030,21 @@ pub fn snap_ambiguity_m(latitude: f64) -> f64 {
     (ROAD_SPACING_DEG * metres_per_lon.min(metres_per_lat) / 2.0).max(f64::MIN_POSITIVE)
 }
 
+/// How far from the carriageway a position the road-snap matcher PUBLISHES can lie purely
+/// because of the grid it publishes a position on ([`SNAP_POSITION_PRECISION`]), in metres at
+/// `latitude`: reading a position off that grid moves it by up to half a step in each axis,
+/// so by up to half the diagonal of one step of it.
+///
+/// It is the resolution of the whole answer, so a match nearer its road than this is not a
+/// displacement the answer can express: the position was observed where the road is. That is
+/// what makes the matcher's own output already matched — a position it reported on a road,
+/// submitted again, is a point of that road and not an observation beside it.
+pub fn snap_grid_m(latitude: f64) -> f64 {
+    let step = i32::try_from(SNAP_POSITION_PRECISION).map_or(0.0, |digits| 10_f64.powi(-digits));
+    let (metres_per_lon, metres_per_lat) = metres_per_degree(latitude);
+    (step / 2.0 * metres_per_lon).hypot(step / 2.0 * metres_per_lat)
+}
+
 /// The path ALONG THE ROADS from one matched position to another: the geometry a traveller
 /// following the network covers between the two points.
 ///
@@ -2067,13 +2086,13 @@ pub fn road_path_between(from: &SnappedPosition, to: &SnappedPosition) -> Vec<Po
             }
             None => {
                 // The two roads run parallel. The axis they both run along is where a
-                // crossing road sits every grid spacing, so the one nearest the far end
-                // connects them with no detour past it.
+                // crossing road sits every grid spacing, so one of them connects the two
+                // ends; which one is [`crossing_road_between`].
                 let axis = from.road.orientation.axis();
                 let across = from.road.orientation.crossing().axis();
                 let crossing = road_coordinate(
                     from.road.orientation.crossing(),
-                    road_index_at(end[axis]).round() as i64,
+                    crossing_road_between(start[axis], end[axis]),
                 );
                 // Travel leaves the one road and joins the other in the JUNCTIONS that
                 // crossing road makes with them, where both carriageways sit on their own
@@ -2101,6 +2120,61 @@ pub fn road_path_between(from: &SnappedPosition, to: &SnappedPosition) -> Vec<Po
     }
     path.dedup_by(|a, b| positions_equal(*a, *b));
     path
+}
+
+/// The grid index of the crossing road travel uses to get from one road to another running
+/// PARALLEL to it, where `from` and `to` are the two ends' coordinates on the axis both
+/// roads run along.
+///
+/// Two parallel roads never meet, so travel between them crosses onto a road of the other
+/// orientation and back. The one it uses is the LAST such road before the far end: a
+/// crossing road between the two ends carries travel from the one to the other without ever
+/// taking it past where it is going, so the line runs from end to end as one progression. A
+/// crossing road BEYOND the far end would take travel past that end and bring it back over
+/// the same stretch of carriageway, and would put that doubling into every line reported
+/// along the network — reporting a point observed between two junctions as a place travel
+/// reached, left and reached again.
+///
+/// Where the two ends lie between ONE pair of crossing roads there is none between them, and
+/// travel has to reach one of the two bracketing them and come back; the one it reaches is
+/// then the NEARER of those two — the shorter detour out and back — which is the network's own
+/// geometry rather than a choice.
+fn crossing_road_between(from: f64, to: f64) -> i64 {
+    let (start, end) = (road_index_at(from), road_index_at(to));
+    let ascending = end >= start;
+    // The crossing road travel reaches last before the far end, and the first one it reaches
+    // past the near end: the two that bracket the pair when none lies between them.
+    let (before_end, past_start) = if ascending {
+        (end.floor(), start.ceil())
+    } else {
+        (end.ceil(), start.floor())
+    };
+    let between = if ascending {
+        before_end >= past_start
+    } else {
+        before_end <= past_start
+    };
+    let index = if between {
+        // A crossing road between the two ends carries travel across without ever taking it
+        // past where it is going.
+        before_end
+    } else if (before_end - start).abs() <= (past_start - end).abs() {
+        // None lies between them, so travel reaches one of the two that bracket the pair and
+        // comes back over the metres it covered to get there: it reaches whichever of the two
+        // costs the shorter way out and back, which is the one nearer the end it sits past.
+        before_end
+    } else {
+        past_start
+    };
+    // Every coordinate this is reached with lies inside the WGS 84 domain, so its index lies
+    // inside the grid's own bound; a value no index can express is held to that bound rather
+    // than left to a float-to-integer cast.
+    let bound = GRID_INDEX_BOUND as f64;
+    if index.is_finite() {
+        index.clamp(-bound, bound) as i64
+    } else {
+        0
+    }
 }
 
 /// Most shape points a line this service reports carries along ONE road of the network.

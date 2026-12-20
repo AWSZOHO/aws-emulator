@@ -42,7 +42,12 @@
 //! from the first of them to the last ([`matched_geometry`], published by
 //! [`published_geometry`]); a point with no road of its own contributes no vertex to it — it
 //! is placed ON that line rather than bending it — and a trace with fewer than two matched
-//! points reports no geometry at all.
+//! points reports no geometry at all. Between two matched points it is the stretch of the
+//! network that JOINS them ([`state::road_path_between`]), which crosses between the two
+//! where the network offers a crossing there, so the line does not travel past a matched
+//! point and come back; where the two lie between one pair of crossing roads the network
+//! leaves travel no way across between them, and the line reports the metres it covers twice
+//! as the travel it is.
 //!
 //! `TracePoints[].Timestamp`, `Speed` and `Heading` are read but have nothing to act on:
 //! the network carries no one-way or direction data for a heading to disambiguate and no
@@ -546,6 +551,9 @@ fn bracketing_matches(
 /// * its RESIDUAL — how far the point had to move to reach the road. A point already on a
 ///   road was observed where the road is, so its match is certain and scores the range's
 ///   own maximum, and the further off a point lay the less of an explanation its road is.
+///   "On the road" is read at the resolution the answer itself has ([`state::snap_grid_m`]):
+///   a residual the answer cannot express as a displacement is not one, so a position this
+///   matcher has already reported on a road is a certain match when it comes back in.
 /// * how much better that road explains the point than the next road does. The residual
 ///   alone cannot say: a point 7 m from its road and 70 m from any other can only have
 ///   been on the first, while the same point with a second road 8 m away could have been
@@ -570,9 +578,9 @@ fn bracketing_matches(
 /// confident or not depending on how much slack the caller left, and would never signal a
 /// poor match at a generous radius.
 fn match_confidence(position: Position, offset_m: f64, runner_up_m: Option<f64>) -> f64 {
-    if offset_m <= 0.0 {
-        // The point lies ON the carriageway: it was observed where the road is, whatever
-        // else runs nearby.
+    if offset_m <= state::snap_grid_m(position[1]) {
+        // The point lies ON the carriageway, as near it as this answer can express: it was
+        // observed where the road is, whatever else runs nearby.
         return 1.0;
     }
     // A Gaussian error model on the distance from the observed point to the road: the

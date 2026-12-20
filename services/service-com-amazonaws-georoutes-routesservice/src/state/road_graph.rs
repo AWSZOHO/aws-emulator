@@ -503,10 +503,6 @@ fn grid_index(coordinate: f64) -> i64 {
     road_index_at(coordinate).round().clamp(-bound, bound) as i64
 }
 
-/// The furthest grid index a position of the WGS 84 domain sits at: half a turn of
-/// longitude in multiples of [`ROAD_SPACING_DEG`].
-const GRID_INDEX_BOUND: i64 = 360_000;
-
 /// Whether a journey of `separation_m`, running near `latitude`, can join the NUMBERED
 /// roads that run `orientation`: whether it is at least as long as the spacing of their
 /// access points ([`access_spacing_m`]), so that one of them lies within the journey's own
