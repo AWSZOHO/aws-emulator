@@ -347,14 +347,20 @@ pub(super) fn synced(
 /// read as the one stating no moment: the member is dropped, and with it the selection on the
 /// moment of each row's last change, while everything else the caller asked for — its filter, its
 /// limit, where its previous page left off — travels unchanged.
+///
+/// `now` is the moment the window is measured back from, taken by the CALLER: the bound the sync
+/// is held against is one instant, so the moment it is read at is read once and handed in rather
+/// than taken again here — a cursor exactly at the bound is inside the window, which is only true
+/// of ONE instant.
 pub(super) fn whole_table_sync(
     source: &Configured<'_>,
     base: &str,
     requested: &Json,
+    now: i64,
 ) -> Option<Json> {
     logged_to(source, base)?;
     let since = changed_since(requested).ok().flatten()?;
-    if since >= retained_from(versioned::now_millis(), source.delta_sync_table_ttl) {
+    if since >= retained_from(now, source.delta_sync_table_ttl) {
         return None;
     }
     let mut whole = requested.clone();
@@ -510,7 +516,11 @@ mod tests {
             delta_sync_table: delta,
             delta_sync_table_ttl: ttl,
         };
-        let now = versioned::now_millis();
+        // The instant the window is measured back from, FIXED: the bound a cursor is held
+        // against moves with it, so a row naming the bound itself states what it means only
+        // against one instant — which is why the reading takes the moment rather than reading a
+        // clock of its own.
+        let now = 1_700_000_000_000;
         let window = |minutes: i64| retained_from(now, minutes);
         // One row: the log the data source configures, the window it keeps a record for, the
         // moment the sync resumes from, and whether that sync is read as the whole table.
@@ -542,7 +552,7 @@ mod tests {
                 LAST_SYNC_MEMBER: last_sync.clone(),
                 "limit": 10,
             });
-            let read = whole_table_sync(&source(*delta, *ttl), "tickets", &requested);
+            let read = whole_table_sync(&source(*delta, *ttl), "tickets", &requested, now);
             assert_eq!(
                 read.is_some(),
                 *want,

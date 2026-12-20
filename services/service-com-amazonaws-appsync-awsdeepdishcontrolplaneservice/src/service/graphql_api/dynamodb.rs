@@ -201,7 +201,9 @@ pub async fn answered(
     // there to read, so what answers such a sync is the BASE TABLE as it now stands
     // ([`delta_sync::whole_table_sync`]).
     let rescanned = (call == Call::Sync)
-        .then(|| delta_sync::whole_table_sync(source, table, requested))
+        .then(|| {
+            delta_sync::whole_table_sync(source, table, requested, versioned::now_millis())
+        })
         .flatten();
     let requested = rescanned.as_ref().unwrap_or(requested);
     let body = call.wire_request(table, requested)?;
