@@ -22,23 +22,32 @@
 //!   existing, naming the AWS account the call was made in beside the instance asked
 //!   about — an onboarding record belongs to one account's instance, so that is how a
 //!   caller tells "never onboarded in THIS account" from a cross-account mistake;
+//! * the one that MINTS an instance's configuration reports the instance ID itself as
+//!   unresolved, naming it: nothing of this service's own is missing there, the id
+//!   names no Amazon Connect instance to onboard at all;
 //!
 //! so two operations that state one sentence cannot disagree about a request they both
 //! refuse.
 //!
 //! The rows differ along what the rule generalises over: the operation (every
-//! instance-scoped one, across all three classes), the form of the instance id (its
-//! length bounds, the punctuation its pattern admits, the uuid form a Connect instance
-//! id takes) and WHY the instance cannot be served — unknown to Amazon Connect,
-//! registered but never onboarded, onboarding still in progress, onboarded only in
-//! another region, or its configuration deleted since.
+//! instance-scoped one, across all five classes the `Refusal` enum below declares),
+//! the form of the instance id (its length bounds, the punctuation its pattern admits,
+//! the uuid form a Connect instance id takes) and WHY the instance cannot be served —
+//! unknown to Amazon Connect, registered but never onboarded, onboarding still in
+//! progress, onboarded only in another region, or its configuration deleted since.
+//!
+//! Not every class reports on every one of those states, which is what
+//! `Refusal::refuses` states: a class answers its 404 only where the state the request
+//! meets is the one that class reports on, and an operation the state gives something
+//! to SERVE is served instead — pinned, for the class that is served in four of the
+//! five states, by `the_onboarding_start_refuses_only_an_unregistered_instance`.
 
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::{
-    instance_config_not_found_message, onboarding_job_not_found_message,
-    INSTANCE_NOT_FOUND_MESSAGE, INSTANCE_NOT_ONBOARDED_MESSAGE,
+    instance_config_not_found_message, instance_id_not_found_message,
+    onboarding_job_not_found_message, INSTANCE_NOT_FOUND_MESSAGE, INSTANCE_NOT_ONBOARDED_MESSAGE,
 };
 
 use super::common::{call, error_code, onboard_instance, router, Harness};
@@ -62,6 +71,8 @@ enum Refusal {
     NotOnboarded,
     /// The instance's onboarding job reported as not existing.
     Job,
+    /// The instance id itself reported as unresolved, naming it.
+    InstanceId,
 }
 
 impl Refusal {
@@ -80,6 +91,26 @@ impl Refusal {
                  instance id {instance}",
                 ::engine::emulator_account_id()
             ),
+            Refusal::InstanceId => format!("ConnectInstanceId not found {instance}."),
+        }
+    }
+
+    /// Whether an operation of this class refuses at all in the state `setup`
+    /// describes: the rule is about what a refusal SAYS, so a row belongs to a case
+    /// only where the state that case puts the instance in is one this class reports
+    /// on.
+    fn refuses(self, setup: Setup) -> bool {
+        match self {
+            // A job that has STARTED is a job: while it is in progress the two
+            // onboarding-job operations are answering about a record they hold, not
+            // refusing a resource they do not.
+            Refusal::Job => !matches!(setup, Setup::Onboarding),
+            // The onboarding START is gated on Amazon Connect's registry alone — every
+            // other state here has that registry holding the instance, so the call has
+            // an instance to onboard and is served. It is also the one row that WRITES,
+            // so it is driven only where it is refused before writing anything.
+            Refusal::InstanceId => matches!(setup, Setup::Unknown),
+            Refusal::Config | Refusal::Instance | Refusal::NotOnboarded => true,
         }
     }
 }
@@ -110,9 +141,18 @@ fn instance_ids() -> Vec<(&'static str, String)> {
 }
 
 /// Every operation that resolves a `connectInstanceId` against this service's
-/// instance-onboarding store, with the request bodies the model requires, as
+/// instance-onboarding store and models the 404 this suite is about, with the request
+/// bodies the model requires, as
 /// `smithy_query(query="operation", operation="GetConnectInstanceConfig,...")` binds
-/// them.
+/// them: the configuration read and its removal, the two on the instance's
+/// communication limits, the three on its integrations, the campaign create, and the
+/// three on its onboarding job — the job's START, its status and its removal.
+///
+/// `ListCampaigns` resolves a `connectInstanceId` too (its `instanceIdFilter`) and is
+/// deliberately NOT a row: it declares no `ResourceNotFoundException` at all
+/// (`smithy_query(query="operation", operation="ListCampaigns")`), so its refusal of an
+/// instance it cannot list is a 400 `ValidationException` and belongs to
+/// `campaign_listing_instance_filter.rs` rather than to this 404 census.
 fn instance_scoped_operations(instance: &str) -> Vec<Op> {
     let instance_path = format!("/v2/connect-instance/{instance}");
     vec![
@@ -188,6 +228,15 @@ fn instance_scoped_operations(instance: &str) -> Vec<Op> {
                 }},
             }),
             refusal: Refusal::Instance,
+        },
+        Op {
+            name: "StartInstanceOnboardingJob",
+            method: "PUT",
+            path: format!("{instance_path}/onboarding"),
+            // `encryptionConfig` is required by the model, and `enabled: false` asks
+            // for the service's own key, so the row needs no KMS key of the account's.
+            body: json!({"encryptionConfig": {"enabled": false}}),
+            refusal: Refusal::InstanceId,
         },
         Op {
             name: "GetInstanceOnboardingJobStatus",
@@ -283,10 +332,10 @@ async fn every_instance_scoped_refusal_carries_its_resources_one_text() {
             let mut said: BTreeMap<Refusal, Vec<(&'static str, String)>> = BTreeMap::new();
 
             for op in instance_scoped_operations(&instance) {
-                // A job that has STARTED is a job: while it is in progress the two
-                // onboarding-job operations are answering about a record they hold,
-                // not refusing a resource they do not, so this row is not theirs.
-                if op.refusal == Refusal::Job && matches!(setup, Setup::Onboarding) {
+                // Only the rows whose class reports on the state this case puts the
+                // instance in; the rest are served rather than refused here, which
+                // `Refusal::refuses` states and the suite's own tests pin.
+                if !op.refusal.refuses(setup) {
                     continue;
                 }
                 let case = format!("{} / {id_case} / {setup:?}", op.name);
@@ -328,6 +377,38 @@ async fn every_instance_scoped_refusal_carries_its_resources_one_text() {
                     );
                 }
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_onboarding_start_refuses_only_an_unregistered_instance() {
+    // The counterpart of the row above, so the state it is left out of is a SERVED call
+    // and not an assertion quietly skipped: the onboarding start is gated on Amazon
+    // Connect's registry alone, so an instance that registry holds is onboarded by it —
+    // whether this service holds a job for the instance already or not.
+    for setup in [Setup::Registered, Setup::Onboarding] {
+        for (id_case, instance) in instance_ids() {
+            let case = format!("{id_case} / {setup:?}");
+            assert!(
+                !Refusal::InstanceId.refuses(setup),
+                "case {case:?}: the census claims the start refuses here, so the row \
+                 below would have covered it"
+            );
+            let router = set_up(setup, &instance).await;
+            let (status, body) = call(
+                &router,
+                REGION,
+                "PUT",
+                &format!("/v2/connect-instance/{instance}/onboarding"),
+                &json!({"encryptionConfig": {"enabled": false}}),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the onboarding of a registered instance to be \
+                 served, got {status} {body}"
+            );
         }
     }
 }
@@ -391,6 +472,11 @@ async fn the_shared_texts_are_the_ones_the_handlers_compose() {
             onboarding_job_not_found_message(&instance),
             Refusal::Job.message(&instance),
             "case {id_case:?}: the onboarding-job text drifted from what the wire carries"
+        );
+        assert_eq!(
+            instance_id_not_found_message(&instance),
+            Refusal::InstanceId.message(&instance),
+            "case {id_case:?}: the instance-id text drifted from what the wire carries"
         );
     }
     assert_eq!(
