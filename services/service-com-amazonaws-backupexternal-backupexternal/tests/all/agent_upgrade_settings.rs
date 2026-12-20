@@ -15,6 +15,8 @@
 //!   request are ignored;
 //! * a put that enables auto-upgrade without both hours, or with a window shorter than an
 //!   hour, is REFUSED and leaves the stored settings as they were;
+//! * a put refused for an hour outside the published range leaves the window that stood
+//!   standing, and the appliance still takes an admissible window afterwards;
 //! * an appliance nobody has configured reports auto-upgrade off and no window;
 //! * the settings belong to ONE appliance: configuring one says nothing about another;
 //! * an `ApplianceArn` this emulator holds no appliance for is refused (404
@@ -307,6 +309,36 @@ fn put_body(enable: bool, start_hour_utc: Option<i64>, end_hour_utc: Option<i64>
     body
 }
 
+/// Every put the published bounds of `HourOfDayUtc` refuse at the REQUEST boundary: one
+/// below and one past each bound, on either member, and both members past the last bound.
+///
+/// One list, read by every case that asserts what such a refusal leaves behind, so the rows
+/// cannot drift apart from each other when the published bounds change.
+fn hours_outside_the_published_range() -> [(&'static str, Value); 5] {
+    [
+        (
+            "a start hour below the first published one",
+            put_body(true, Some(FIRST_HOUR_UTC - 1), Some(6)),
+        ),
+        (
+            "a start hour past the last published one",
+            put_body(true, Some(LAST_HOUR_UTC + 1), Some(6)),
+        ),
+        (
+            "an end hour below the first published one",
+            put_body(true, Some(6), Some(FIRST_HOUR_UTC - 1)),
+        ),
+        (
+            "an end hour past the last published one",
+            put_body(true, Some(6), Some(LAST_HOUR_UTC + 1)),
+        ),
+        (
+            "both hours past the last published one",
+            put_body(true, Some(LAST_HOUR_UTC + 1), Some(LAST_HOUR_UTC + 2)),
+        ),
+    ]
+}
+
 /// An `ApplianceArn` of the modelled form that nothing minted.
 fn unminted_arn() -> String {
     format!(
@@ -503,25 +535,8 @@ async fn an_hour_outside_the_published_range_is_refused() {
     let emulator = Emulator::new();
     let arn = emulator.create_appliance("bounded").await;
 
-    // One past each published bound of `HourOfDayUtc`, on either member.
-    for (case, body) in [
-        (
-            "a start hour below the first published one",
-            put_body(true, Some(FIRST_HOUR_UTC - 1), Some(6)),
-        ),
-        (
-            "a start hour past the last published one",
-            put_body(true, Some(LAST_HOUR_UTC + 1), Some(6)),
-        ),
-        (
-            "an end hour below the first published one",
-            put_body(true, Some(6), Some(FIRST_HOUR_UTC - 1)),
-        ),
-        (
-            "an end hour past the last published one",
-            put_body(true, Some(6), Some(LAST_HOUR_UTC + 1)),
-        ),
-    ] {
+    // An hour outside the published bounds, on either member.
+    for (case, body) in hours_outside_the_published_range() {
         let answer = emulator.put_settings(&arn, body).await;
         answer.expect_status(case, 400);
         assert_eq!(
@@ -537,6 +552,58 @@ async fn an_hour_outside_the_published_range_is_refused() {
             "case {case:?}: a refused put must store nothing, got {reported:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_refused_hour_leaves_the_standing_window_and_a_later_put_replaces_it() {
+    let emulator = Emulator::new();
+    let arn = emulator.create_appliance("standing").await;
+    let standing = Settings::window(3, 9);
+    emulator
+        .put_settings(
+            &arn,
+            put_body(true, standing.start_hour_utc, standing.end_hour_utc),
+        )
+        .await
+        .expect_status("the standing window", 200);
+
+    // A put refused at the request boundary stores NOTHING, so the read keeps reporting the
+    // window that stood — the refusal must not clear it, and must not half-apply the hour the
+    // request carried.
+    for (case, body) in hours_outside_the_published_range() {
+        let answer = emulator.put_settings(&arn, body).await;
+        answer.expect_status(case, 400);
+        assert_eq!(
+            answer.error_code(),
+            "ValidationException",
+            "case {case:?}: got {}",
+            answer.document
+        );
+        let reported = emulator.reported_settings(case, &arn).await;
+        assert_eq!(
+            reported,
+            Settings::window(3, 9),
+            "case {case:?}: a refused put must leave the window that stood, got {reported:?}"
+        );
+    }
+
+    // And the appliance still takes an admissible window after every refusal, which the read
+    // then reports in place of the one that stood.
+    let case = "a window accepted after the refusals";
+    let replacement = Settings::window(2, LAST_HOUR_UTC);
+    emulator
+        .put_settings(
+            &arn,
+            put_body(true, replacement.start_hour_utc, replacement.end_hour_utc),
+        )
+        .await
+        .expect_status(case, 200);
+    let reported = emulator.reported_settings(case, &arn).await;
+    assert_eq!(
+        reported, replacement,
+        "case {case:?}: the read must report the window the accepted put stored, \
+         got {reported:?}"
+    );
 }
 
 #[tokio::test]
