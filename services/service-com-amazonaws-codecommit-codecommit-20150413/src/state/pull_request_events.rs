@@ -83,6 +83,45 @@ impl PullRequestEventDetail {
     }
 }
 
+/// CodeCommit's DISPLAY form of a value an API response spells in upper case: the first
+/// letter capitalised and the rest lower case.
+///
+/// The one place the event `detail`'s spelling of the pull request's state is decided, so
+/// every member of it that a response spells in upper case is published the same way and a
+/// value added later needs no case of its own here.
+fn display_form(value: &str) -> String {
+    let mut characters = value.chars();
+    match characters.next() {
+        Some(first) => first
+            .to_uppercase()
+            .chain(characters.flat_map(char::to_lowercase))
+            .collect(),
+        None => String::new(),
+    }
+}
+
+/// A pull request's status as an EVENT DETAIL spells it.
+///
+/// The status a RESPONSE carries is the modelled enum's own value, which is upper case
+/// ([`super::PULL_REQUEST_STATUS_OPEN`], [`super::PULL_REQUEST_STATUS_CLOSED`]); the
+/// `detail` of a published event carries the same status in CodeCommit's DISPLAY form
+/// ([`display_form`]), so a rule whose pattern pins `detail.pullRequestStatus` to that
+/// form is delivered the events it is written for.
+#[must_use]
+pub fn event_pull_request_status(status: &str) -> String {
+    display_form(status)
+}
+
+/// Whether the pull request's merge has been MADE, as an event `detail` spells it.
+///
+/// The same display form the status is spelled in, over the two values a flag has, so a
+/// consumer reads `detail.isMerged` the way it reads `detail.pullRequestStatus` rather
+/// than as a JSON boolean or as lower-case text.
+#[must_use]
+pub fn event_merge_flag(is_merged: bool) -> String {
+    display_form(if is_merged { "TRUE" } else { "FALSE" })
+}
+
 /// One pull-request change, rendered from stored state and waiting to be published.
 #[derive(Debug, Clone)]
 #[must_use = "a recorded pull-request change is published onto the default event bus"]
@@ -127,7 +166,13 @@ impl PullRequestStateChange {
         put("pullRequestId", &pull_request.pull_request_id.to_string());
         put("title", &pull_request.title);
         put("author", &pull_request.author_arn);
-        put("pullRequestStatus", &pull_request.status);
+        put(
+            "pullRequestStatus",
+            &event_pull_request_status(&pull_request.status),
+        );
+        // Whether the merge this pull request stands for has been made, which is what the
+        // stored targets' merge metadata records and `GetPullRequest` reports.
+        put("isMerged", &event_merge_flag(pull_request.is_merged()));
         put("revisionId", &pull_request.revision_id());
         if let Some(actor) = entry.actor_arn.as_deref() {
             put("callerUserArn", actor);
@@ -168,7 +213,7 @@ impl PullRequestStateChange {
                 }
             }
             PullRequestEventDetail::StatusChanged { status } => {
-                put("pullRequestStatus", status);
+                put("pullRequestStatus", &event_pull_request_status(status));
             }
             PullRequestEventDetail::MergeStateChanged {
                 destination_reference,
@@ -297,5 +342,60 @@ impl ComAmazonawsCodecommitCodecommit20150413State {
             .find(|repository| repository.pull_requests.contains_key(&pull_request_id))
             .map(|repository| repository.pull_request_changes(pull_request_id, newest))
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every status the model's `PullRequestStatusEnum` declares
+    /// (`crate::ops::types::PULL_REQUEST_STATUS_ENUM_VALUES`), beside the form an
+    /// event's `detail` spells it in.
+    const DISPLAYED: &[(&str, &str)] = &[("OPEN", "Open"), ("CLOSED", "Closed")];
+
+    #[test]
+    fn the_catalog_is_the_modelled_one() {
+        let mut modelled: Vec<&str> = crate::ops::types::PULL_REQUEST_STATUS_ENUM_VALUES.to_vec();
+        modelled.sort_unstable();
+        let mut covered: Vec<&str> = DISPLAYED.iter().map(|(status, _)| *status).collect();
+        covered.sort_unstable();
+        assert_eq!(
+            covered, modelled,
+            "the displayed statuses must span the modelled catalog, got {covered:?} against \
+             {modelled:?}"
+        );
+    }
+
+    #[test]
+    fn every_status_is_published_in_display_form() {
+        for (status, expected) in DISPLAYED {
+            let rendered = event_pull_request_status(status);
+            assert_eq!(
+                &rendered, expected,
+                "case {status:?}: expected the event detail to spell the status \
+                 {expected:?}, got {rendered:?}"
+            );
+            // Already in display form, the rendering is the identity: what the event
+            // publishes is a value a consumer's pattern can pin.
+            let again = event_pull_request_status(&rendered);
+            assert_eq!(
+                &again, expected,
+                "case {status:?}: rendering the display form again must leave it alone, \
+                 got {again:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_merge_flag_is_published_in_display_form() {
+        for (is_merged, expected) in [(false, "False"), (true, "True")] {
+            let rendered = event_merge_flag(is_merged);
+            assert_eq!(
+                rendered, expected,
+                "case {is_merged:?}: expected the event detail to spell the merge flag \
+                 {expected:?}, got {rendered:?}"
+            );
+        }
     }
 }

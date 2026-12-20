@@ -41,7 +41,7 @@ use crate::repository_lifecycle::{base64, string_at, REGION};
 use crate::wire::{caller_arn, fresh_client_request_token, hold_long_term_key, ok_as, call_as};
 
 /// The caller every CodeCommit call below is signed as.
-const CALLER: &str = "AKIDEVENTS";
+pub(crate) const CALLER: &str = "AKIDEVENTS";
 
 /// The caller the CONSUMER side — EventBridge and Amazon SQS — is driven as: the
 /// account's own credential, which is the principal an emulator publishes for its
@@ -50,12 +50,12 @@ const CONSUMER: &str = "AKIDACCOUNT";
 
 /// A second principal of the account: a pull request cannot be approved by the caller
 /// who created it, so the approval below is made by a reviewer of its own.
-const REVIEWER: &str = "AKIDREVIEWER";
+pub(crate) const REVIEWER: &str = "AKIDREVIEWER";
 
 /// The branches a pull request is between: `main` takes the first commit, so it is the
 /// repository's default branch and the destination; `feature` is the source.
 const DESTINATION: &str = "main";
-const SOURCE: &str = "feature";
+pub(crate) const SOURCE: &str = "feature";
 
 /// How long a case polls for a delivery before it gives up.
 ///
@@ -74,7 +74,7 @@ const STATEMENT_TYPE: &str = "Approvers";
 
 /// This service beside EventBridge and Amazon SQS on one shared engine, so a rule's
 /// target really receives what this service publishes.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -95,7 +95,7 @@ fn emulator() -> MultiServiceRouter {
 }
 
 /// One awsJson call to a mounted service other than this one, the way an SDK sends it.
-async fn rpc(
+pub(crate) async fn rpc(
     router: &MultiServiceRouter,
     signing_name: &str,
     target: &str,
@@ -134,7 +134,7 @@ async fn rpc(
 }
 
 /// One EventBridge call.
-async fn events(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
+pub(crate) async fn events(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
     let (status, payload) = rpc(router, "events", "AWSEvents", "1.1", operation, body).await;
     assert_eq!(
         status, 200,
@@ -144,7 +144,7 @@ async fn events(router: &MultiServiceRouter, operation: &str, body: &Value) -> V
 }
 
 /// One Amazon SQS call.
-async fn sqs(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
+pub(crate) async fn sqs(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
     let (status, payload) = rpc(router, "sqs", "AmazonSQS", "1.0", operation, body).await;
     assert_eq!(
         status, 200,
@@ -154,7 +154,11 @@ async fn sqs(router: &MultiServiceRouter, operation: &str, body: &Value) -> Valu
 }
 
 /// A queue behind a rule matching `pattern`; answers the queue's url.
-async fn given_target(router: &MultiServiceRouter, name: &str, pattern: &Value) -> String {
+pub(crate) async fn given_target(
+    router: &MultiServiceRouter,
+    name: &str,
+    pattern: &Value,
+) -> String {
     let created = sqs(router, "CreateQueue", &json!({ "QueueName": name })).await;
     let url = string_at(&created, "/QueueUrl");
     let attributes = sqs(
@@ -205,7 +209,7 @@ async fn given_target(router: &MultiServiceRouter, name: &str, pattern: &Value) 
 }
 
 /// Every envelope waiting on the queue at `url`.
-async fn drain(router: &MultiServiceRouter, url: &str) -> Vec<Value> {
+pub(crate) async fn drain(router: &MultiServiceRouter, url: &str) -> Vec<Value> {
     let received = sqs(
         router,
         "ReceiveMessage",
@@ -226,7 +230,11 @@ async fn drain(router: &MultiServiceRouter, url: &str) -> Vec<Value> {
 
 /// Poll the queue until it has handed over at least `wanted` envelopes, or the generous
 /// deadline passes. Waits for the CONDITION, so a fast machine never waits.
-async fn delivered(router: &MultiServiceRouter, url: &str, wanted: usize) -> Vec<Value> {
+pub(crate) async fn delivered(
+    router: &MultiServiceRouter,
+    url: &str,
+    wanted: usize,
+) -> Vec<Value> {
     let deadline = std::time::Instant::now() + DELIVERY_DEADLINE;
     let mut collected: Vec<Value> = Vec::new();
     loop {
@@ -240,7 +248,7 @@ async fn delivered(router: &MultiServiceRouter, url: &str, wanted: usize) -> Vec
 
 /// The pattern a rule for one repository's pull-request events carries: the source and
 /// detail-type this service publishes under, scoped to that repository's ARN.
-fn pull_request_pattern(repository_arn: &str) -> Value {
+pub(crate) fn pull_request_pattern(repository_arn: &str) -> Value {
     json!({
         "source": [EVENT_SOURCE],
         "detail-type": [PULL_REQUEST_STATE_CHANGE_DETAIL_TYPE],
@@ -261,7 +269,7 @@ fn document(approvals: u32) -> String {
 }
 
 /// Create the repository `name`, answering its ARN as `CreateRepository` reported it.
-async fn given_repository(router: &MultiServiceRouter, name: &str) -> String {
+pub(crate) async fn given_repository(router: &MultiServiceRouter, name: &str) -> String {
     let created = ok_as(
         router,
         CALLER,
@@ -273,7 +281,7 @@ async fn given_repository(router: &MultiServiceRouter, name: &str) -> String {
 }
 
 /// Write one commit on `branch` through `PutFile`, reporting its id.
-async fn put_file(
+pub(crate) async fn put_file(
     router: &MultiServiceRouter,
     repository: &str,
     branch: &str,
@@ -295,13 +303,16 @@ async fn put_file(
 
 /// A repository with `main` and `feature` at the same commit, and one OPEN pull request
 /// from `feature` into `main`: the base commit, the source tip and the pull request id.
-struct Opened {
-    base: String,
-    source_tip: String,
-    pull_request_id: String,
+pub(crate) struct Opened {
+    pub(crate) base: String,
+    pub(crate) source_tip: String,
+    pub(crate) pull_request_id: String,
 }
 
-async fn given_pull_request(router: &MultiServiceRouter, repository: &str) -> Opened {
+pub(crate) async fn given_pull_request(
+    router: &MultiServiceRouter,
+    repository: &str,
+) -> Opened {
     let base = put_file(router, repository, DESTINATION, None, b"alpha\n").await;
     ok_as(
         router,
@@ -345,7 +356,7 @@ async fn given_pull_request(router: &MultiServiceRouter, repository: &str) -> Op
 }
 
 /// The envelopes among `delivered` whose `detail.event` is `event`.
-fn of_event<'a>(delivered: &'a [Value], event: &str) -> Vec<&'a Value> {
+pub(crate) fn of_event<'a>(delivered: &'a [Value], event: &str) -> Vec<&'a Value> {
     delivered
         .iter()
         .filter(|envelope| envelope["detail"]["event"] == json!(event))
@@ -469,7 +480,9 @@ async fn every_recorded_pull_request_change_reaches_the_default_bus() {
         fields: vec![
             ("sourceCommit", json!(source_tip)),
             ("destinationCommit", json!(base)),
-            ("pullRequestStatus", json!("OPEN")),
+            // The status an event's detail carries is CodeCommit's display form of
+            // the status the API reports as `OPEN`.
+            ("pullRequestStatus", json!("Open")),
         ],
     }];
 
@@ -618,11 +631,17 @@ async fn every_recorded_pull_request_change_reaches_the_default_bus() {
     )
     .await;
     let reported_status = string_at(&closed, "/pullRequest/pullRequestStatus");
+    assert_eq!(
+        reported_status, "CLOSED",
+        "case \"the pull request was closed\": expected the API to report CLOSED, got \
+         {reported_status:?}"
+    );
     rows.push(Row {
         case: "the pull request was closed",
         event: EVENT_PULL_REQUEST_STATUS_CHANGED,
         key: None,
-        fields: vec![("pullRequestStatus", json!(reported_status))],
+        // The display form of the status the API reported as `CLOSED`.
+        fields: vec![("pullRequestStatus", json!("Closed"))],
     });
 
     // A call that recorded nothing publishes nothing: the status the pull request
@@ -749,6 +768,11 @@ async fn merging_a_pull_request_publishes_its_merge_and_its_close() {
         "/pullRequest/pullRequestTargets/0/mergeMetadata/mergeCommitId",
     );
     let status = string_at(&merged, "/pullRequest/pullRequestStatus");
+    assert_eq!(
+        status, "CLOSED",
+        "case \"the close the merge caused\": expected the API to report CLOSED, got \
+         {status:?}"
+    );
 
     // Opening it, then the merge of its target and the close that merge caused.
     let envelopes = delivered(&router, &url, 3).await;
@@ -766,7 +790,7 @@ async fn merging_a_pull_request_publishes_its_merge_and_its_close() {
             case: "the close the merge caused",
             event: EVENT_PULL_REQUEST_STATUS_CHANGED,
             key: None,
-            fields: vec![("pullRequestStatus", json!(status))],
+            fields: vec![("pullRequestStatus", json!("Closed"))],
         },
     ];
     for row in &rows {

@@ -43,3 +43,33 @@ Cause 2 — Expected one association and one disassociation event naming the rep
 ## Steps to Reproduce
 Cause 1: create a repository and a pull request, subscribe a queue to a CodeCommit rule, then approve and revoke the approval, and push to the source branch; read detail.pullRequestStatus from the delivered events.
 Cause 2: create an approval rule template, AssociateApprovalRuleTemplateWithRepository then DisassociateApprovalRuleTemplateFromRepository, and read the queue; also associate against a non-existent repository and confirm the refusal emits nothing.
+
+## Resolution
+
+Cause 1 is FIXED. A published pull-request event's `detail` now spells the pull request's state
+the way CodeCommit spells it for a consumer — the first letter capitalised and the rest lower
+case — instead of the upper-case form the modelled enum gives an API response, and it carries
+whether the merge has been made in the same spelling. The one renderer of that `detail`
+(`services/.../src/state/pull_request_events.rs`) decides it once, so every kind of
+pull-request change publishes the same spellings; the API responses are untouched and still
+carry the modelled enum value and the modelled boolean. Both of this cause's checks pass on
+replay.
+
+Cause 2 is DECLINED as a defect of this checkout: the publication it asks for is implemented
+and delivered. Each of the four association operations renders its change from the stored
+template and the stored repositories and publishes it onto the account's default bus
+(`src/ops/associate_approval_rule_template_with_repository.rs`,
+`src/ops/disassociate_approval_rule_template_from_repository.rs` and their batch siblings, over
+`src/state/approval_rule_template_events.rs`), and a refused associate writes nothing and so
+publishes nothing. `tests/all/approval_rule_template_association_events.rs` now pins both
+halves end to end — this service, EventBridge and Amazon SQS on one engine, a rule carrying the
+consumer's own pattern shape (two `source` values, one of them a custom source, and a
+content-based `prefix` filter nested under `detail`) and a LONG-POLLING `ReceiveMessage` behind
+it — and both envelopes, with the repository mapped to its `repositoryId` and the repository's
+ARN as the one `resources` entry, are handed over at once, while the refused associate hands
+over nothing but the consumer's own probe. The two checks nonetheless still end at the
+harness's 60 s cap, in the same place and for the same reason the sibling check of this suite
+does (see the Resolution of
+`issues/things-that-now-work/20261216T141004Z-codecommit-events-sqs-the-stale-parent-negative-delivery.md`):
+the scenario's own `ReceiveMessage` waits consume the budget, and returning from those waits
+early is a fidelity regression rather than a fix.
