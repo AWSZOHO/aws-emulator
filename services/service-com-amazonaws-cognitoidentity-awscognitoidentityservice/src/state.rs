@@ -41,6 +41,10 @@ pub mod management_events;
 /// configuration this service will not store is refused.
 pub mod pool_configuration;
 
+/// Which CLASS of token a `Logins` entry presents — the identity token a federation is made
+/// with, or another token of the same sign-in — and the one class a federation admits.
+pub mod presented_token_class;
+
 /// The RESOLUTION every instant this service reports is reported at.
 pub mod reported_instants;
 pub use reported_instants::*;
@@ -452,7 +456,9 @@ impl IdentityPool {
 
     /// Why the `Logins` map of a request authorizes nothing, if so: what the PRESENTED
     /// TOKENS themselves say, then what their issuers' published keys say about the
-    /// signatures they carry ([`Self::refuse_unverified_signature`]), then whether one of
+    /// signatures they carry ([`Self::refuse_unverified_signature`]), then which CLASS of
+    /// token each one states itself to be
+    /// ([`IdentityPool::refuse_wrong_token_classes`]), then whether one of
     /// them is a token AMAZON COGNITO issued presented under another provider's name
     /// ([`Self::refuse_cognito_token`]), then what this pool's stored configuration trusts
     /// ([`PoolLoginTrust::refuse`]), and last what the user pool a token was issued by says
@@ -489,6 +495,7 @@ impl IdentityPool {
                     Self::refuse_unverified_signature(integrated, provider_name)
                 })
             })
+            .or_else(|| self.refuse_wrong_token_classes(logins))
             .or_else(|| {
                 presented.iter().find_map(|(provider_name, token)| {
                     self.refuse_cognito_token(provider_name, token)
@@ -1130,8 +1137,10 @@ impl PoolLoginTrust {
 /// modelled `NotAuthorizedException`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginProviderRefusal {
-    /// The value presented for a provider whose logins are OpenID Connect identity tokens
-    /// is not such a token at all.
+    /// The value presented for a provider whose logins are OpenID Connect identity tokens is
+    /// not such a token: a value that is no readable token at all, and one stating itself to
+    /// be a token of ANOTHER CLASS of the same sign-in — an access or a refresh token
+    /// ([`IdentityPool::refuse_wrong_token_class`]).
     NotAnIdentityToken,
     /// It is one, and it was issued by another issuer than the provider name it is
     /// presented under.

@@ -332,6 +332,24 @@ pub(crate) async fn signed_in_user_with_attributes(
 /// One administrative password sign-in of an EXISTING user of `pool`: answers the id token of
 /// that sign-in, so a suite can mint a second token for the same user.
 pub(crate) async fn signed_in(emulator: &Emulator, pool: &UserPool, username: &str) -> String {
+    let session = signed_in_session(emulator, pool, username).await;
+    session["IdToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("AdminInitiateAuth answers an IdToken: {session}"))
+        .to_string()
+}
+
+/// EVERY token that one administrative password sign-in of an existing user of `pool` minted:
+/// the `AuthenticationResult` of that sign-in, which carries the session's identity token
+/// beside the access and refresh tokens of the very same sign-in.
+///
+/// `pub(crate)` so a sibling suite asking what the OTHER tokens of a session buy reads them
+/// out of the sign-in that minted them rather than out of a second copy of this.
+pub(crate) async fn signed_in_session(
+    emulator: &Emulator,
+    pool: &UserPool,
+    username: &str,
+) -> Value {
     emulator
         .user_pools_ok(
             "AdminSetUserPassword",
@@ -354,10 +372,7 @@ pub(crate) async fn signed_in(emulator: &Emulator, pool: &UserPool, username: &s
             }),
         )
         .await;
-    signed_in["AuthenticationResult"]["IdToken"]
-        .as_str()
-        .unwrap_or_else(|| panic!("AdminInitiateAuth answers an IdToken: {signed_in}"))
-        .to_string()
+    signed_in["AuthenticationResult"].clone()
 }
 
 /// The `Logins` map presenting `id_token` under the user pool's provider name.
