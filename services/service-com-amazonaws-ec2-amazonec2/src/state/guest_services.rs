@@ -1090,7 +1090,9 @@ impl ::service_common::posix_shell_volume::DatagramSink for GuestServices {
 /// change `services`, the ones that report its CPU layout ([`super::guest_cpu`]), the one
 /// that lists its block devices ([`super::guest_block_devices`]), the ones that perform I/O
 /// THROUGH one ([`super::guest_disk_io`], which change `disks`), the one that reads the clock
-/// ([`super::guest_clock`]), the one that reports its SYNCHRONISATION to the link-local time
+/// ([`super::guest_clock`]), the one that reports how long it has been UP
+/// ([`super::guest_uptime`], which answers out of the instant the boot `stage` is of came up), the
+/// one that reports its SYNCHRONISATION to the link-local time
 /// source ([`super::guest_time_sync`]), the ones that report its own root FILESYSTEM
 /// ([`super::guest_filesystem`]), the ones that report what is MOUNTED into it
 /// ([`super::guest_mounts`]), the one that reports the SOCKETS it is listening on
@@ -1185,6 +1187,13 @@ pub fn installed_programs(
     // has, asked after the programs above for the same reason.
     let own =
         ::service_common::posix_shell_session::layered(own, super::guest_clock::clock_programs());
+    // ... and the one that reports how long this machine has been UP ([`super::guest_uptime`]),
+    // which every machine has as well: it answers out of the instant the boot this session is of
+    // came up, asked after the programs above for the same reason.
+    let own = ::service_common::posix_shell_session::layered(
+        own,
+        super::guest_uptime::uptime_programs(stage.booted_at),
+    );
     // ... and the one it reports the SYNCHRONISATION of that clock with
     // ([`super::guest_time_sync`]): every machine of this emulator runs the NTP client its image
     // ships, locked onto the link-local time source, asked after the programs above for the same

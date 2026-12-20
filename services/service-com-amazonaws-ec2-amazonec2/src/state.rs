@@ -3056,6 +3056,11 @@ pub mod volume_telemetry;
 /// for the same reason.
 pub mod guest_clock;
 
+/// How long one instance's GUEST reports it has been UP, and the program it reports it with. A
+/// SUBMODULE for the same reason [`image_usage_reports`] is one, and re-exported the way
+/// [`guest_memory`] is and for the same reason.
+pub mod guest_uptime;
+
 /// The TIME SOURCE one instance's guest synchronises that clock to — the link-local endpoint of
 /// the Amazon Time Sync Service — and the program it reports that synchronisation with. A
 /// SUBMODULE for the same reason [`image_usage_reports`] is one, and re-exported the way
