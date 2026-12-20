@@ -1467,10 +1467,21 @@ pub fn multipart_checksum<B: ByteChunks + ?Sized, A: ByteChunks + ?Sized>(
         // number is the one a pass over the assembled bytes produces, and that such a
         // composition exists is why S3 publishes a full object checksum for the CRC algorithms
         // alone.
-        ::aws_smithy_types::base64::encode(
-            combined_full_object_checksum(algorithm, parts)
-                .or_else(|| checksum_digest(algorithm, assembled))?,
-        )
+        //
+        // The composed value is HANDED TO the assembled bytes ([`ByteChunks::remember_digest`]),
+        // because it IS their digest under this algorithm: a later reader of the same bytes —
+        // a read that reports the object's checksum, or the server-side copy that stores them
+        // at a second key — then reports the value this completion composed instead of walking
+        // every byte to arrive at the same number. Without that, an object assembled out of
+        // repeated server-side copies, which reports many times the bytes that ever arrived,
+        // would cost one pass over its whole length the first time anything asked.
+        ::aws_smithy_types::base64::encode(match combined_full_object_checksum(algorithm, parts) {
+            Some(combined) => {
+                assembled.remember_digest(algorithm, &combined);
+                combined
+            }
+            None => checksum_digest(algorithm, assembled)?,
+        })
     };
     Some(ObjectChecksum {
         algorithm: algorithm.to_string(),

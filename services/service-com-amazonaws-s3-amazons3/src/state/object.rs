@@ -1685,6 +1685,33 @@ impl Object {
             .is_none_or(|restore| restore.in_progress_at(instant) || restore.header_value(instant).is_none())
     }
 
+    /// The entity tag this object's bytes carry IN THE CLEAR — the tag a copy of those bytes
+    /// takes across.
+    ///
+    /// An entity tag identifies the object's CONTENTS: "the ETag reflects only changes to the
+    /// contents of an object, not its metadata" (`CopyObjectResult$ETag`). So the tag of bytes
+    /// that are already stored is the tag the store recorded for them, and a server-side copy
+    /// of those bytes — which "copies data from an existing object as data source" and moves no
+    /// byte through the client — reports that tag rather than deriving a second one by walking
+    /// bytes this process already holds a tag for. That is what keeps a copy's cost independent
+    /// of the size of what it names, the way the copy itself is
+    /// ([`StoredBytes`] shares the bytes rather than duplicating them).
+    ///
+    /// What is carried across is the tag of the PLAINTEXT, because the tag a stored object
+    /// reports is of the representation the object is held in: an object sealed with a data key
+    /// carries a tag that is not the digest of its data at all
+    /// ([`stored_object_etag`] derives it from the plaintext's digest and the sealing key), so
+    /// the value here for such an object is that digest — the tag its bytes would carry
+    /// unsealed. For every object held in the clear — which is every object stored
+    /// unencrypted or under SSE-S3, whether one write stored it whole or a multipart upload
+    /// assembled it — the tag recorded on the object IS that tag, and nothing is computed.
+    pub fn plaintext_etag(&self) -> String {
+        match self.encryption.sealing_key() {
+            None => self.etag.clone(),
+            Some(_) => object_etag(&self.body),
+        }
+    }
+
     /// How many parts a multipart upload assembled this object from, or `None` for an object
     /// one write stored whole.
     ///

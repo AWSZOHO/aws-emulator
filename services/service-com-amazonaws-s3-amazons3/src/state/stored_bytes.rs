@@ -437,6 +437,19 @@ pub trait ByteChunks {
         digest.finalize().into()
     }
 
+    /// Hold `digest` as this value's digest under `algorithm`, for a caller that arrived at it
+    /// WITHOUT walking these bytes.
+    ///
+    /// A digest of an immutable byte sequence is a property of those bytes, so a value computed
+    /// another way — a CRC composed out of the digests of the parts a multipart upload
+    /// assembled ([`super::multipart_checksum`]), which is the same number a pass over every
+    /// byte produces — is the digest every later reader of the same bytes reports. Where the
+    /// value can be held it is ([`Self::digest_under`] reads it back); nothing is held by
+    /// default, and a value that holds nothing simply computes.
+    fn remember_digest(&self, algorithm: &str, digest: &[u8]) {
+        let _ = (algorithm, digest);
+    }
+
     /// The digest of these bytes under the `ChecksumAlgorithm` value `algorithm`, as `compute`
     /// computes one.
     ///
@@ -508,6 +521,10 @@ impl<B: ByteChunks + ?Sized> ByteChunks for &B {
     ) -> Option<Vec<u8>> {
         (*self).digest_under(algorithm, compute)
     }
+
+    fn remember_digest(&self, algorithm: &str, digest: &[u8]) {
+        (*self).remember_digest(algorithm, digest);
+    }
 }
 
 impl ByteChunks for StoredBytes {
@@ -546,6 +563,16 @@ impl ByteChunks for StoredBytes {
             .checksum
             .set((algorithm.to_string(), digest.clone()));
         Some(digest)
+    }
+
+    /// Hold `digest` as these bytes' digest under `algorithm`, so a reader that asks for it
+    /// reports the value its computer arrived at rather than walking every byte to the same
+    /// number. The one slot holds the FIRST algorithm a value is digested under, for the reason
+    /// [`Self::digest_under`] keeps it: an object carries one checksum.
+    fn remember_digest(&self, algorithm: &str, digest: &[u8]) {
+        let _ = self
+            .checksum
+            .set((algorithm.to_string(), digest.to_vec()));
     }
 }
 

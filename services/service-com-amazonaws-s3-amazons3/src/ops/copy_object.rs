@@ -1371,6 +1371,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             ));
         }
 
+        // The entity tag and the checksum the destination object carries — both settled HERE,
+        // before the guard is taken again and off the thread the runtime serves other requests
+        // on ([`crate::service::digest_work::off_the_worker`]), the way every other write of
+        // this service settles them: whatever is left to compute is a pass over as many bytes
+        // as the ceiling above admits, and holding this service's state for it would make one
+        // copy the latency of every other caller while leaving a timeout, a cancellation and a
+        // shutdown nowhere to land.
+        //
+        // Neither is a pass over bytes this store already holds a digest of:
+        //
+        // * The entity tag identifies the object's CONTENTS — "the ETag reflects only changes to
+        //   the contents of an object, not its metadata" (`CopyObjectResult$ETag`) — and a
+        //   server-side copy changes none of them, so the destination carries the tag those
+        //   bytes already have ([`crate::state::Object::plaintext_etag`]), re-derived only where
+        //   the DESTINATION's own encryption seals them, which is a tag that is not the digest
+        //   of the data at all ([`crate::state::stored_object_etag`]): the copy is a write of
+        //   its own, stored under the encryption this request settled on rather than the
+        //   source's.
+        // * The checksum is the digest of the stored bytes under the algorithm named below, and
+        //   a digest of an immutable sequence is a property of the bytes: the value the source's
+        //   own write arrived at is held with them ([`crate::state::StoredBytes`]) and reported
+        //   again here, so a copy under the same algorithm walks nothing.
+        //
+        // That is what makes the cost of a copy independent of the size of what it names, which
+        // is what a server-side copy is: the bytes are shared rather than duplicated, and so are
+        // the digests over them.
+        //
+        // "Indicates the algorithm that you want Amazon S3 to use to create the checksum for the
+        // object" (`CopyObjectRequest$ChecksumAlgorithm`); a copy that names none takes the
+        // SOURCE's algorithm — "if the CopyObject request does not include this
+        // x-amz-checksum-algorithm header, the checksum algorithm will be copied from the
+        // source object to the destination object" (the same member) — and a source carrying
+        // none leaves the default every whole-object write records
+        // ([`crate::state::stored_object_checksum`]). The destination is one object, so the
+        // value is over its whole bytes even where the source's was composed of its parts'
+        // checksums.
+        let (etag, copied_checksum) = crate::service::digest_work::off_the_worker(|| {
+            let etag = crate::state::stored_object_etag(
+                &source_object.plaintext_etag(),
+                &encryption,
+            );
+            let checksum = crate::state::stored_object_checksum(
+                input.checksum_algorithm.as_deref().or(source_object
+                    .checksum
+                    .as_ref()
+                    .map(|checksum| checksum.algorithm.as_str())),
+                &source_object.body,
+            );
+            (etag, checksum)
+        });
+
         // Taken again for the write, now that the cross-service decision above is made.
         let mut store = state.lock();
 
@@ -1472,17 +1523,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             });
         }
 
-        // The destination object. Its bytes are the source's, so its entity tag is the
-        // digest of those bytes, computed the one way every object's is
-        // ([`crate::state::object_etag`]) — except where the DESTINATION's own encryption
-        // seals them, which is a tag that is not that digest
-        // ([`crate::state::stored_object_etag`]): the copy is a write of its own, stored under
-        // the encryption this request settled on rather than the source's. Its last-modified
-        // time is NOW, for the same reason.
-        let etag = crate::state::stored_object_etag(
-            &crate::state::object_etag(&source_object.body),
-            &encryption,
-        );
+        // The destination object, carrying the entity tag settled above. Its last-modified time
+        // is NOW: the copy is a write of its own.
         let last_modified = now;
         // The class the copy is stored in: the one the request named, and otherwise the
         // DESTINATION bucket's own default — "Amazon S3 uses the default storage class for new
@@ -1554,27 +1596,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             // owner's `FULL_CONTROL`, which a reader derives — until a `PutObjectAcl` sets
             // one on it.
             acl: None,
-            // The checksum the destination object carries: computed over the bytes being
-            // stored, so it describes THIS object. "Indicates the algorithm that you want
-            // Amazon S3 to use to create the checksum for the object"
-            // (`CopyObjectRequest$ChecksumAlgorithm`); a copy that names none takes the
-            // SOURCE's algorithm — "if the CopyObject request does not include this
-            // x-amz-checksum-algorithm header, the checksum algorithm will be copied from the
-            // source object to the destination object" (the same member) — and a source
-            // carrying none leaves the default every whole-object write records
-            // ([`crate::state::stored_object_checksum`]). The destination is one object, so
-            // the value is over its whole bytes even where the source's was composed of its
-            // parts' checksums.
-            checksum: crate::state::stored_object_checksum(
-                input
-                    .checksum_algorithm
-                    .as_deref()
-                    .or(source_object
-                        .checksum
-                        .as_ref()
-                        .map(|checksum| checksum.algorithm.as_str())),
-                &source_object.body,
-            ),
+            // The checksum the destination object carries, settled above over the bytes being
+            // stored, so it describes THIS object.
+            checksum: copied_checksum,
             // A copy is one write of the whole object, so the destination is not assembled
             // from parts even when the SOURCE was: its bytes arrive as one object.
             parts: Vec::new(),
