@@ -23,15 +23,17 @@
 //! ceiling it reaches, and the ENA queues one interface is
 //! given by
 //! default, which is a count of that card's adapter: the pre-Nitro family's one figure, and on
-//! the Nitro hosts of this generation a published ladder that climbs with the size up to the
-//! queues of the whole adapter. The ONE network card of such a type carries the whole instance's
+//! the Nitro hosts of this generation the count a size sharing its host's bandwidth is given,
+//! which becomes the queues of the whole adapter once the size's network share is dedicated. The
+//! ONE network card of such a type carries the whole instance's
 //! network, so its published column is the instance's own — the words (`Moderate`, `High`) the
 //! table writes for a narrow size as much as a figure. The Nitro families' interfaces and the
 //! addresses they carry are
 //! their own as well: a dense storage host spends its attachment slots on local devices, so the
 //! size that holds a whole host publishes FEWER interfaces than its narrow ones. Their cores sit
 //! on the two processor sockets of that host and are taken one per socket, so the core counts
-//! they publish are multiples of two.
+//! they publish are multiples of two — beside the single core the narrowest size of each, which
+//! carries one core per socket in all, publishes under its pair.
 
 use super::*;
 
@@ -40,29 +42,32 @@ use super::*;
 /// by default rather than being an option of the launch.
 const EBS_OPTIMIZED_BY_DEFAULT: &str = "default";
 
-/// The ENA queues each interface of a dense HDD storage instance is given by default
+/// The ENA queues one interface of a dense HDD storage instance is given by default
 /// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the published count of the adapter
-/// these families' hosts carry, which every size of them publishes whatever its vCPUs — and
-/// which the older family publishes as much as the newer one, the count being the card's and not
-/// the guest driver's.
+/// these families' hosts carry, which every size of the PRE-NITRO family publishes whatever its
+/// vCPUs — the count being the card's and not the guest driver's.
 const DENSE_HDD_ENA_QUEUES_PER_INTERFACE: i32 = 8;
 
-/// The queues one interface of a NARROW size on the Nitro hosts of this hardware generation is
-/// given by default: the count the published queue ladder of that adapter carries for a size of
-/// up to four vCPUs.
-const CASCADE_LAKE_NARROW_ENA_QUEUES: i32 = 8;
+/// The queues one interface of a size on the Nitro hosts of this hardware generation is given
+/// while that size still BURSTS above the network share it sustains: the published count of that
+/// adapter for a size sharing its host's bandwidth, which both families publish at every such size
+/// whatever its vCPUs.
+const DENSE_HDD_BURSTING_SIZE_ENA_QUEUES: i32 = 8;
 
-/// The count it carries for a size of eight vCPUs, one step up that ladder.
-const CASCADE_LAKE_MIDDLE_ENA_QUEUES: i32 = 16;
-
-/// And the count every size of sixteen vCPUs and above is given, which is where the ladder
-/// stops: the queues of the whole adapter, handed out whatever the vCPUs beyond that.
-const CASCADE_LAKE_WIDE_ENA_QUEUES: i32 = 32;
+/// And the count a size whose network share is DEDICATED is given, which is where the published
+/// ladder of that adapter stops: the queues of the whole adapter, handed out whatever the vCPUs
+/// beyond that.
+const DENSE_HDD_DEDICATED_SIZE_ENA_QUEUES: i32 = 32;
 
 /// The step the published core counts of a dense HDD storage type on the Nitro System go up in:
 /// its cores sit on the TWO processor sockets of its host and are taken one per socket, so the
 /// counts it publishes are multiples of two rather than every count up to its default.
 const DENSE_HDD_CORE_SOCKETS: i32 = 2;
+
+/// The core counts the NARROWEST size of either Nitro dense HDD family publishes: its two cores
+/// sit one on each of those sockets, and a single core is offered beside the pair, where every
+/// wider size publishes the multiples of two alone.
+const DENSE_HDD_NARROWEST_VALID_CORES: &[i32] = &[1, 2];
 
 /// The private IPv4 addresses one interface of a dense HDD storage instance on the Nitro System
 /// takes (`NetworkInfo$Ipv4AddressesPerInterface`): the published "IP addresses per network
@@ -191,12 +196,14 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     // family's own: a baseline per size that bursts up to the figure the size holding the whole
     // host carries. The family is NOT offered on a Dedicated Host.
     PublishedInstanceTypeFacts::of("d3.xlarge")
-        .cores_in_steps_of(DENSE_HDD_CORE_SOCKETS)
+        .valid_cores(DENSE_HDD_NARROWEST_VALID_CORES)
         .ebs(850, 5_000, DENSE_HDD_BURST_MBPS, DENSE_HDD_BURST_IOPS)
         .instance_store(3, 1_980)
         .network("Up to 15 Gigabit")
-        .network_bandwidth(3.125, 15.0)
-        .ena_queues(CASCADE_LAKE_NARROW_ENA_QUEUES)
+        // The share this size sustains under that ceiling is the family's published figure for
+        // it, which is not its vCPUs' step of the host's 25 Gigabit.
+        .network_bandwidth(3.0, 15.0)
+        .ena_queues(DENSE_HDD_BURSTING_SIZE_ENA_QUEUES)
         .ipv4_per_interface(DENSE_HDD_NARROWEST_IPV4_PER_INTERFACE)
         .processor("Intel", 3.1)
         .dedicated_hosts(false)
@@ -206,8 +213,8 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ebs(1_700, 10_000, DENSE_HDD_BURST_MBPS, DENSE_HDD_BURST_IOPS)
         .instance_store(6, 1_980)
         .network("Up to 15 Gigabit")
-        .network_bandwidth(6.25, 15.0)
-        .ena_queues(CASCADE_LAKE_MIDDLE_ENA_QUEUES)
+        .network_bandwidth(6.0, 15.0)
+        .ena_queues(DENSE_HDD_BURSTING_SIZE_ENA_QUEUES)
         .ipv4_per_interface(DENSE_HDD_NARROW_IPV4_PER_INTERFACE)
         .processor("Intel", 3.1)
         .dedicated_hosts(false)
@@ -223,7 +230,7 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .instance_store(12, 1_980)
         .network("Up to 15 Gigabit")
         .network_bandwidth(12.5, 15.0)
-        .ena_queues(CASCADE_LAKE_WIDE_ENA_QUEUES)
+        .ena_queues(DENSE_HDD_BURSTING_SIZE_ENA_QUEUES)
         .interfaces(DENSE_HDD_MIDDLE_NETWORK_INTERFACES)
         .ipv4_per_interface(DENSE_HDD_MIDDLE_IPV4_PER_INTERFACE)
         .processor("Intel", 3.1)
@@ -235,7 +242,7 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .instance_store(24, 1_980)
         .network("25 Gigabit")
         .network_bandwidth(25.0, 25.0)
-        .ena_queues(CASCADE_LAKE_WIDE_ENA_QUEUES)
+        .ena_queues(DENSE_HDD_DEDICATED_SIZE_ENA_QUEUES)
         .interfaces(DENSE_HDD_WIDE_NETWORK_INTERFACES)
         .ipv4_per_interface(DENSE_HDD_WHOLE_HOST_IPV4_PER_INTERFACE)
         .processor("Intel", 3.1)
@@ -254,14 +261,16 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     // Hosts are not offered on the family, and neither reboot migration nor a PTP hardware clock
     // is.
     PublishedInstanceTypeFacts::of("d3en.xlarge")
-        .cores_in_steps_of(DENSE_HDD_CORE_SOCKETS)
+        .valid_cores(DENSE_HDD_NARROWEST_VALID_CORES)
         .ebs(850, 5_000, DENSE_HDD_BURST_MBPS, DENSE_HDD_BURST_IOPS)
         .instance_store(2, 13_980)
         .network("Up to 25 Gigabit")
-        .network_bandwidth(6.25, 25.0)
+        // The published share of this size, as on the family above: a figure of the row rather
+        // than of its vCPUs' step of the host.
+        .network_bandwidth(6.0, 25.0)
         .interfaces(DENSE_HDD_NETWORK_OPTIMIZED_INTERFACES)
         .ipv4_per_interface(DENSE_HDD_NARROWEST_IPV4_PER_INTERFACE)
-        .ena_queues(CASCADE_LAKE_NARROW_ENA_QUEUES)
+        .ena_queues(DENSE_HDD_BURSTING_SIZE_ENA_QUEUES)
         .processor("Intel", 3.1)
         .dedicated_hosts(false)
         .host_features(false, false),
@@ -273,7 +282,7 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .network_bandwidth(12.5, 25.0)
         .interfaces(DENSE_HDD_NETWORK_OPTIMIZED_INTERFACES)
         .ipv4_per_interface(DENSE_HDD_NARROW_IPV4_PER_INTERFACE)
-        .ena_queues(CASCADE_LAKE_NARROW_ENA_QUEUES)
+        .ena_queues(DENSE_HDD_BURSTING_SIZE_ENA_QUEUES)
         .processor("Intel", 3.1)
         .dedicated_hosts(false)
         .host_features(false, false),
@@ -290,7 +299,7 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .network_bandwidth(25.0, 25.0)
         .interfaces(DENSE_HDD_NETWORK_OPTIMIZED_INTERFACES)
         .ipv4_per_interface(DENSE_HDD_MIDDLE_IPV4_PER_INTERFACE)
-        .ena_queues(CASCADE_LAKE_WIDE_ENA_QUEUES)
+        .ena_queues(DENSE_HDD_DEDICATED_SIZE_ENA_QUEUES)
         .processor("Intel", 3.1)
         .dedicated_hosts(false)
         .host_features(false, false),
@@ -302,7 +311,7 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .network_bandwidth(40.0, 40.0)
         .interfaces(DENSE_HDD_NETWORK_OPTIMIZED_INTERFACES)
         .ipv4_per_interface(DENSE_HDD_NETWORK_OPTIMIZED_WIDE_IPV4_PER_INTERFACE)
-        .ena_queues(CASCADE_LAKE_WIDE_ENA_QUEUES)
+        .ena_queues(DENSE_HDD_DEDICATED_SIZE_ENA_QUEUES)
         .processor("Intel", 3.1)
         .dedicated_hosts(false)
         .host_features(false, false),
@@ -314,7 +323,7 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .network_bandwidth(50.0, 50.0)
         .interfaces(DENSE_HDD_NETWORK_OPTIMIZED_INTERFACES)
         .ipv4_per_interface(DENSE_HDD_NETWORK_OPTIMIZED_WIDER_IPV4_PER_INTERFACE)
-        .ena_queues(CASCADE_LAKE_WIDE_ENA_QUEUES)
+        .ena_queues(DENSE_HDD_DEDICATED_SIZE_ENA_QUEUES)
         .processor("Intel", 3.1)
         .dedicated_hosts(false)
         .host_features(false, false),
@@ -326,7 +335,7 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .network_bandwidth(75.0, 75.0)
         .interfaces(DENSE_HDD_WIDE_NETWORK_INTERFACES)
         .ipv4_per_interface(DENSE_HDD_NETWORK_OPTIMIZED_WHOLE_HOST_IPV4_PER_INTERFACE)
-        .ena_queues(CASCADE_LAKE_WIDE_ENA_QUEUES)
+        .ena_queues(DENSE_HDD_DEDICATED_SIZE_ENA_QUEUES)
         .processor("Intel", 3.1)
         .dedicated_hosts(false)
         .host_features(false, false),

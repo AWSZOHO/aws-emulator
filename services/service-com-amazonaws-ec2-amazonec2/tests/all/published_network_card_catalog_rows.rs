@@ -193,7 +193,7 @@ const CARD_ROWS: [CardRow; 12] = [
     CardRow {
         case: "the narrowest dense HDD size on the Nitro System",
         instance_type: "d3.xlarge",
-        baseline_gbps: 3.125,
+        baseline_gbps: 3.0,
         peak_gbps: 15.0,
         performance: "Up to 15 Gigabit",
         default_queues: "8",

@@ -281,7 +281,7 @@ async fn connection_tracking_and_enclave_support_are_published_per_type() {
         ("r8ib.large", "false"),
         ("r8ib.96xlarge", "false"),
         ("c5a.xlarge", "false"),
-        ("m7g.4xlarge", "true"),
+        ("r7iz.4xlarge", "true"),
     ];
 
     for (instance_type, expected) in secondary_rows {

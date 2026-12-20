@@ -75,6 +75,7 @@ mod newest_generation_graviton_storage_memory_rows;
 mod previous_generation_rows;
 mod published_accelerator_inventories;
 mod seventh_generation_graphics_rows;
+mod seventh_generation_graviton_general_purpose_rows;
 mod seventh_generation_graviton_memory_rows;
 mod seventh_generation_graviton_memory_storage_rows;
 mod sixth_generation_graviton_compute_rows;
@@ -4706,7 +4707,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
 /// media accelerated family whose accelerators transcode video, and the memory optimized family
 /// built for the network on the same Ice Lake host as its general purpose sibling, and the fifth
 /// generation Intel memory optimized family whose volumes are carried on EBS hardware of its own,
-/// and the eighth generation AMD general purpose family built for frequency and for the network.
+/// and the eighth generation AMD general purpose family built for frequency and for the network,
+/// and the seventh generation AWS Graviton general purpose family with no local store.
 /// A row is reached by its instance
 /// type alone, so which table it is written in is nothing but where the figures of one group
 /// of families are kept together.
@@ -4772,6 +4774,7 @@ static PUBLISHED_ROW_TABLES: &[&[PublishedInstanceTypeFacts]] = &[
     memory_optimized_network_rows::MEMORY_OPTIMIZED_NETWORK_INSTANCE_TYPE_FACTS,
     fifth_generation_intel_block_storage_rows::FIFTH_GENERATION_INTEL_BLOCK_STORAGE_INSTANCE_TYPE_FACTS,
     eighth_generation_amd_frequency_optimized_rows::EIGHTH_GENERATION_AMD_FREQUENCY_OPTIMIZED_INSTANCE_TYPE_FACTS,
+    seventh_generation_graviton_general_purpose_rows::SEVENTH_GENERATION_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS,
 ];
 
 /// The published facts of `instance_type`, or `None` where the catalog holds no row for it

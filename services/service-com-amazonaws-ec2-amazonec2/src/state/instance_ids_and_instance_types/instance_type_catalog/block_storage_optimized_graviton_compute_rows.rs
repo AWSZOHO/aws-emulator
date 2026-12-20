@@ -32,7 +32,8 @@
 //! attachment from a secondary network, so no private address at all is available on one, and
 //! the packets of a session cannot be copied under its guest. The size that holds the whole host
 //! carries the cores of BOTH of its processor sockets, which run at the lower sustained frequency
-//! such a size publishes, and takes them all at once.
+//! such a size publishes, and takes them a pair at a time — one core on each socket — from the two
+//! pairs its published column starts at.
 //!
 //! The figures come from the family's own instance-type specification page (the network column
 //! and the ENA queue counts of its adapter), the "Amazon EBS optimized instance types" table,
@@ -202,9 +203,11 @@ pub(super) static BLOCK_STORAGE_OPTIMIZED_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: 
     // The whole host: its 400 Gigabit is carried on one network card per processor socket, so
     // the instance's own column names the 400 while each CARD names the 200 it carries, and its
     // cores sit on both of those sockets — which run at the lower sustained frequency such a
-    // size publishes — and are taken all at once.
+    // size publishes — and are taken one per socket, from the two cores of each its published
+    // column starts at up to the whole host's.
     PublishedInstanceTypeFacts::of("c8gb.48xlarge")
-        .cores_in_steps_of(C8GB_WHOLE_HOST_CORES)
+        .cores_in_steps_of(C8GB_WHOLE_HOST_CORE_SOCKETS)
+        .cores_from(C8GB_WHOLE_HOST_SMALLEST_CORES)
         .ebs(300_000, 1_440_000, 300_000, 1_440_000)
         .dedicated_ebs_attachments(128)
         .ebs_cards(C8GB_WHOLE_HOST_EBS_CARDS)
@@ -274,9 +277,14 @@ const C8GB_PER_CARD_GBPS: f64 = 200.0;
 /// The EBS cards the whole host's volumes are attached to: one per processor socket.
 const C8GB_WHOLE_HOST_EBS_CARDS: i32 = 2;
 
-/// The cores of that whole host, which the size holding it takes all at once — so the one core
-/// count it publishes is its default.
-const C8GB_WHOLE_HOST_CORES: i32 = 192;
+/// The processor sockets the cores of that whole host sit on: its cores are taken one per socket,
+/// so the core counts it publishes go up in twos rather than one by one.
+const C8GB_WHOLE_HOST_CORE_SOCKETS: i32 = 2;
+
+/// The smallest core count published for that size: a core on each of those two sockets is the
+/// narrowest configuration its hardware is offered with, so its published column starts there
+/// rather than at the step below.
+const C8GB_WHOLE_HOST_SMALLEST_CORES: i32 = 4;
 
 /// The Elastic Fabric Adapters (`EfaInfo$MaximumEfaInterfaces`) that size is offered: one on
 /// each of the two network cards its network is carried on.

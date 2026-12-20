@@ -617,7 +617,7 @@ async fn published_rows_report_the_secondary_network_of_the_type() {
         ("m7i.12xlarge", false, Some(0)),
         ("m7i.metal-48xl", false, Some(0)),
         ("i4i.16xlarge", false, None),
-        ("m7g.4xlarge", true, Some(30)),
+        ("r7iz.4xlarge", true, Some(30)),
     ] {
         let case = instance_type;
         let body = described(case, &router, instance_type).await;

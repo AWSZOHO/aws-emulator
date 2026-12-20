@@ -238,7 +238,9 @@ async fn an_instance_type_reports_the_members_its_name_yields() {
         },
         TypeCase {
             case: "a seventh-generation Graviton type",
-            instance_type: "m7g.xlarge",
+            // The HPC family of that generation, which the catalog holds no published row for:
+            // every member below is the one its name yields.
+            instance_type: "hpc7g.4xlarge",
             cards: 1,
             nitro_clock: "supported",
             flexible_queues: "supported",
