@@ -238,6 +238,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
         }
+        // "A local backup vault must be encrypted with a customer managed KMS
+        // key" (this operation's model doc), and a vault can be encrypted only
+        // under a symmetric encryption key in a state that admits cryptographic
+        // use: which kind of key the ARN names and which state it is in are facts
+        // only KMS holds, asked through `crate::state`'s one check for every
+        // vault create, with NO store guard held and before anything is stored.
+        if let Some(refusal) =
+            crate::state::rejected_encryption_key(ctx, &region, Some(&input.encryption_key_arn))
+                .await
+        {
+            return Err(
+                CreateLocalBackupVaultErrorModeled::InvalidParameterValueException(refusal).into(),
+            );
+        }
         let tags: ::std::collections::BTreeMap<String, String> = input
             .backup_vault_tags
             .unwrap_or_default()

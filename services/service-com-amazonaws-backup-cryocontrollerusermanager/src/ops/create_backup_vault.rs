@@ -16,6 +16,12 @@
 //! by default", so the vault records this service's default key for the region
 //! and every later read of the vault reports it.
 //!
+//! A request that DOES name one is refused unless KMS reports that key as a
+//! symmetric encryption key in a state that admits cryptographic use
+//! ([`crate::state::rejected_encryption_key`]): a vault is sealed by asking its
+//! key for a data key, so a key of another kind, or one whose state performs
+//! nothing, could never seal a recovery point.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -198,6 +204,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .encryption_key_arn
             .as_deref()
             .and_then(|arn| crate::state::rejected_arn("EncryptionKeyArn", arn))
+        {
+            return Err(
+                CreateBackupVaultErrorModeled::InvalidParameterValueException(refusal).into(),
+            );
+        }
+        // A vault is sealed by asking its key for a data key, so the key the
+        // request named has to be one KMS would perform that with: a symmetric
+        // encryption key in a state that admits cryptographic use. Neither fact
+        // is in the request, so both are asked of the service that owns keys —
+        // `crate::state`'s one check for every vault create — with NO store
+        // guard held across the hop, and before any vault state is written.
+        if let Some(refusal) = crate::state::rejected_encryption_key(
+            ctx,
+            &region,
+            input.encryption_key_arn.as_deref(),
+        )
+        .await
         {
             return Err(
                 CreateBackupVaultErrorModeled::InvalidParameterValueException(refusal).into(),

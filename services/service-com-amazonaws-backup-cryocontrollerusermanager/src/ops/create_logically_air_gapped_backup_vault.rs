@@ -205,6 +205,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // Which kind of key that ARN names, and which state the key is in, are
+        // facts only KMS holds, and a vault can be encrypted only under a
+        // symmetric encryption key in a state that admits cryptographic use:
+        // `crate::state`'s one check for every vault create, asked with NO store
+        // guard held and before any vault state is written.
+        if let Some(refusal) = crate::state::rejected_encryption_key(
+            ctx,
+            &region,
+            input.encryption_key_arn.as_deref(),
+        )
+        .await
+        {
+            return Err(
+                CreateLogicallyAirGappedBackupVaultErrorModeled::InvalidParameterValueException(
+                    refusal,
+                )
+                .into(),
+            );
+        }
         // `MinRetentionDays` carries a documented floor, the vault lock's
         // retention has a documented ceiling, and a window whose maximum is
         // below its minimum admits no lifecycle at all: a logically air-gapped

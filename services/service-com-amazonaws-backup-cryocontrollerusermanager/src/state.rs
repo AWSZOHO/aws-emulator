@@ -217,6 +217,12 @@ pub use vault_lock::*;
 mod vault_encryption_key;
 pub use vault_encryption_key::*;
 
+/// Whether the KMS key a vault create NAMED is one a vault can be encrypted
+/// under at all — its kind and its state, as the service that owns keys reports
+/// them. Re-exported for the reason given on `events`.
+mod named_vault_encryption_key;
+pub use named_vault_encryption_key::*;
+
 /// Whether the multi-party approval team a request names exists at all, as the service
 /// that mints teams answers. Re-exported for the reason given on `events`.
 mod mpa_approval_team;
