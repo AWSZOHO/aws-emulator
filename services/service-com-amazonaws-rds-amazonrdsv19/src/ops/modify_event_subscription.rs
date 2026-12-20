@@ -175,36 +175,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request this service refuses changes no subscription.
         crate::state::check_subscription_name(&name)
             .map_err(ModifyEventSubscriptionError::invalid_parameter_value)?;
-        // A value that is not an SNS topic ARN names no topic at all, which is the
-        // modelled `SNSInvalidTopicFault` — the same resolution `CreateEventSubscription`
-        // gives the topic it stores. A well-formed ARN that names no topic Amazon SNS holds
-        // is the modelled `SNSTopicArnNotFoundFault`, for the same reason the create answers
-        // it: the topic is the subscription's delivery target, so moving a subscription onto
-        // one that does not exist would leave it unable to deliver. The topic is Amazon
-        // SNS's resource, so the question is put to that service, and the refusal is given
-        // only where it answered.
-        if let Some(sns_topic_arn) = &input.sns_topic_arn {
-            if let Err(message) = crate::state::check_sns_topic_arn(sns_topic_arn) {
-                return Err(ModifyEventSubscriptionErrorModeled::SNSInvalidTopicFault(
-                    SNSInvalidTopicFault {
-                        message: Some(message),
-                    },
-                )
-                .into());
-            }
-            if crate::state::sns_topic_is_absent(ctx, &region, sns_topic_arn).await {
-                return Err(
-                    ModifyEventSubscriptionErrorModeled::SNSTopicArnNotFoundFault(
-                        SNSTopicArnNotFoundFault {
-                            message: Some(crate::state::sns_topic_not_found_message(
-                                sns_topic_arn,
-                            )),
-                        },
-                    )
-                    .into(),
-                );
-            }
-        }
         if let Some(source_type) = &input.source_type {
             crate::state::check_event_subscription_source_type(source_type)
                 .map_err(ModifyEventSubscriptionError::invalid_parameter_value)?;
@@ -251,23 +221,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         };
-        let mut store = state.lock();
-        store.settle_due_transitions(&region);
 
-        // A name this region holds no subscription under is the modelled 404. This
-        // operation changes an EXISTING subscription and creates none, which is also why
-        // the modelled `EventSubscriptionQuotaExceededFault` cannot arise here: the
-        // region holds exactly as many subscriptions after this call as before it.
+        // A name this region holds no subscription under is the modelled 404, and it is
+        // answered BEFORE any other resource the request names is resolved: this operation
+        // acts ON the subscription, so the subscription it names is what it reports about
+        // first — a caller naming one that was never created is told that, and not told to
+        // go and fix a topic that has nothing to do with it. This is also why the modelled
+        // `EventSubscriptionQuotaExceededFault` cannot arise here: the region holds exactly
+        // as many subscriptions after this call as before it.
         let key = (region.clone(), name.clone());
-        let Some(record) = store.event_subscriptions.get(&key) else {
-            return Err(
+        let subscription_not_found = || {
+            ModifyEventSubscriptionError::from(
                 ModifyEventSubscriptionErrorModeled::SubscriptionNotFoundFault(
                     SubscriptionNotFoundFault {
                         message: Some(format!("Event Subscription {name} not found.")),
                     },
+                ),
+            )
+        };
+        {
+            let mut store = state.lock();
+            store.settle_due_transitions(&region);
+            if !store.event_subscriptions.contains_key(&key) {
+                return Err(subscription_not_found());
+            }
+        }
+
+        // Only once the subscription is found is the topic the request retargets it to
+        // resolved. A value that is not an SNS topic ARN names no topic at all, which is the
+        // modelled `SNSInvalidTopicFault` — the same resolution `CreateEventSubscription`
+        // gives the topic it stores. A well-formed ARN that names no topic Amazon SNS holds
+        // is the modelled `SNSTopicArnNotFoundFault`, for the same reason the create answers
+        // it: the topic is the subscription's delivery target, so moving a subscription onto
+        // one that does not exist would leave it unable to deliver. The topic is Amazon
+        // SNS's resource, so the question is put to that service, and the refusal is given
+        // only where it answered.
+        if let Some(sns_topic_arn) = &input.sns_topic_arn {
+            if let Err(message) = crate::state::check_sns_topic_arn(sns_topic_arn) {
+                return Err(ModifyEventSubscriptionErrorModeled::SNSInvalidTopicFault(
+                    SNSInvalidTopicFault {
+                        message: Some(message),
+                    },
                 )
-                .into(),
-            );
+                .into());
+            }
+            if crate::state::sns_topic_is_absent(ctx, &region, sns_topic_arn).await {
+                return Err(
+                    ModifyEventSubscriptionErrorModeled::SNSTopicArnNotFoundFault(
+                        SNSTopicArnNotFoundFault {
+                            message: Some(crate::state::sns_topic_not_found_message(
+                                sns_topic_arn,
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        let mut store = state.lock();
+        store.settle_due_transitions(&region);
+
+        // The subscription was here when this call resolved it above; a delete that landed
+        // in between leaves the call with nothing to modify, which is the same 404.
+        let Some(record) = store.event_subscriptions.get(&key) else {
+            return Err(subscription_not_found());
         };
         // A member this request does not name keeps the value the subscription already
         // holds: a modify changes what it was asked to change and nothing else.

@@ -136,19 +136,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so neither the engine on `self` nor the request's scope decides what it
         // reports.
         let _ = (ctx, &self.engine);
-        let filters = input.filters.unwrap_or_default();
-        if !filters.is_empty() {
-            // `DescribeEventCategoriesMessage$Filters`: "This parameter isn't currently
-            // supported." Refused rather than dropped, so a caller is never served a
-            // list its filter asked to narrow.
-            return Err(DescribeEventCategoriesError::invalid_parameter_value(
-                format!(
-                    "Filters is not currently supported by DescribeEventCategories; \
-                     got {} filter(s)",
-                    filters.len()
-                ),
-            ));
-        }
+        // `DescribeEventCategoriesMessage$Filters`: "This parameter isn't currently
+        // supported." A parameter the API does not apply is one it ACCEPTS and IGNORES: the
+        // operation declares no error at all, so a request carrying a filter is answered
+        // with the same report as the request without one, and `SourceType` alone narrows
+        // what is reported. Dropped rather than refused, because an SDK or a console that
+        // sends the modelled member would otherwise be unable to read the catalog.
+        let _ignored_filters = input.filters;
 
         // "Displays a list of categories for all event source types, or, if specified,
         // for a specified source type."

@@ -574,11 +574,22 @@ pub fn check_tags(tags: &[Tag]) -> Result<(), String> {
     Ok(())
 }
 
+/// The name Amazon RDS gives the event-subscription name PARAMETER where it refuses a blank
+/// one: the API's own subject for it ("Subscription Identifier"), which is not the wire
+/// member's spelling — a blank-parameter refusal states the parameter, not the member.
+const SUBSCRIPTION_IDENTIFIER_PARAMETER: &str = "Subscription Identifier";
+
 /// Refuse a `SubscriptionName` outside the constraint its member documents, naming the
 /// member and the bound it broke.
+///
+/// A PRESENT but blank value is a different refusal from a value past the ceiling, and
+/// carries the sentence this front door answers every blank required parameter with
+/// ([`check_not_empty`]) over the parameter's own subject: a caller that sent nothing is told
+/// the parameter is missing, not that it is too long.
 pub fn check_subscription_name(name: &str) -> Result<(), String> {
+    check_not_empty(SUBSCRIPTION_IDENTIFIER_PARAMETER, name)?;
     let length = name.chars().count();
-    if length == 0 || length > MAX_SUBSCRIPTION_NAME_LEN {
+    if length > MAX_SUBSCRIPTION_NAME_LEN {
         return Err(format!(
             "SubscriptionName must be less than {} characters; got {length}",
             MAX_SUBSCRIPTION_NAME_LEN + 1

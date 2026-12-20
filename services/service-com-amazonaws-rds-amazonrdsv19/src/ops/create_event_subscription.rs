@@ -318,11 +318,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        // "An identifier must begin with a letter and must contain only ASCII letters,
-        // digits, and hyphens. It can't end with a hyphen or contain two consecutive
-        // hyphens" — the rule the identifier members of this service share.
+        // A `SourceIds` entry is a REFERENCE to an event source, not a name this service
+        // mints, so the identifier grammar its create members publish is not applied to it:
+        // a value outside that grammar names no stored source, which is the modelled
+        // `SourceNotFoundFault` the resolution below answers. Only the length an entry may
+        // have is checked here, because an entry that resolves nowhere may still be stored
+        // for a source type this service holds no records of.
         for source_id in &source_ids {
-            crate::state::check_identifier(
+            crate::state::check_stored_text(
                 "SourceIds",
                 source_id,
                 crate::state::MAX_SOURCE_ID_LEN,

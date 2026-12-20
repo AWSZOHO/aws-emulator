@@ -143,11 +143,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request this service refuses changes no subscription.
         crate::state::check_subscription_name(&name)
             .map_err(RemoveSourceIdentifierFromSubscriptionError::invalid_parameter_value)?;
-        // "An identifier must begin with a letter and must contain only ASCII letters,
-        // digits, and hyphens. It can't end with a hyphen or contain two consecutive
-        // hyphens" — the rule the identifier members of this service share, and the one
-        // `CreateEventSubscription` applies to each `SourceIds` entry.
-        crate::state::check_identifier(
+        // `SourceIdentifier` is a REFERENCE to a source the subscription holds, not a name
+        // this service mints, so the identifier grammar this service's create members
+        // publish is not applied to it: a value outside that grammar is simply a source the
+        // subscription does not cover, which is the modelled `SourceNotFoundFault` below.
+        // Only the length the identifier may have is checked here.
+        crate::state::check_stored_text(
             "SourceIdentifier",
             &source_identifier,
             crate::state::MAX_SOURCE_ID_LEN,

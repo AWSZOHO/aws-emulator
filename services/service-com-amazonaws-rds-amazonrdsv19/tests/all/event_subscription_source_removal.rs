@@ -273,18 +273,20 @@ async fn a_source_the_subscription_does_not_cover_is_refused() {
             "SourceNotFound",
         ),
         (
+            // A `SourceIdentifier` is a REFERENCE to a source the subscription holds: a
+            // value outside the identifier grammar is simply one it does not cover.
             "a source identifier that is not an identifier at all",
             "emu-remove-sub-instance",
             "-leading-hyphen",
-            400,
-            "InvalidParameterValue",
+            404,
+            "SourceNotFound",
         ),
         (
             "a source identifier with two consecutive hyphens",
             "emu-remove-sub-instance",
             "emu--src-instance-a",
-            400,
-            "InvalidParameterValue",
+            404,
+            "SourceNotFound",
         ),
     ];
 

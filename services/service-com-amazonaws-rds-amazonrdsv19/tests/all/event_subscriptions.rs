@@ -793,6 +793,8 @@ async fn a_create_this_service_refuses_stores_nothing() {
             "InvalidParameterCombination",
         ),
         (
+            // `SourceIds` entries are REFERENCES, so a value outside the identifier
+            // grammar is a source that does not exist rather than a malformed parameter.
             "a source id that is not an identifier at all",
             with(
                 "emu-sub-refused",
@@ -801,8 +803,8 @@ async fn a_create_this_service_refuses_stores_nothing() {
                     ("SourceIds.SourceId.1", "-leading-hyphen"),
                 ],
             ),
-            400,
-            "InvalidParameterValue",
+            404,
+            "SourceNotFound",
         ),
     ];
 

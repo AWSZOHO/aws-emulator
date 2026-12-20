@@ -90,6 +90,12 @@ impl EventSubscriptionRecord {
     }
 
     /// Project the stored record onto the modelled `EventSubscription` output shape.
+    ///
+    /// A list the subscription holds no entries in is OMITTED rather than serialized empty:
+    /// `SourceIdsList` and `EventCategoriesList` report what the subscription covers, and a
+    /// subscription that covers no particular source (or no particular category) carries no
+    /// such member at all — which is what a caller reading the answer back has to see, so
+    /// that removing the last source leaves the member absent rather than present and empty.
     pub fn to_wire(&self) -> EventSubscription {
         EventSubscription {
             customer_aws_id: Some(emulator_server::emulator_account_id().to_string()),
@@ -98,12 +104,18 @@ impl EventSubscriptionRecord {
             status: Some(self.status.clone()),
             subscription_creation_time: Some(self.subscription_creation_time.clone()),
             source_type: self.source_type.clone(),
-            source_ids_list: Some(self.source_ids.clone()),
-            event_categories_list: Some(self.event_categories.clone()),
+            source_ids_list: reported_list(&self.source_ids),
+            event_categories_list: reported_list(&self.event_categories),
             enabled: Some(self.enabled),
             event_subscription_arn: Some(self.arn()),
         }
     }
+}
+
+/// One list member of the projection: the entries the subscription holds, or ABSENT when it
+/// holds none. See [`EventSubscriptionRecord::to_wire`].
+fn reported_list(entries: &[String]) -> Option<Vec<String>> {
+    (!entries.is_empty()).then(|| entries.to_vec())
 }
 
 /// The form an event subscription's `SubscriptionCreationTime` is rendered in: the

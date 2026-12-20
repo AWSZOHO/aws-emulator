@@ -135,13 +135,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // generated signature stays as it is.
         let _ = (ctx, &self.engine);
 
-        // `Filters`: "This parameter is not currently supported", so a request carrying one
-        // is refused rather than served as though the filter had been applied.
-        if input.filters.iter().flatten().next().is_some() {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                "Filters is not currently supported by DescribeEventCategories",
-            ));
-        }
+        // `Filters`: "This parameter is not currently supported", so the member is ACCEPTED
+        // and IGNORED rather than refused — this operation declares no error at all, and a
+        // request carrying a filter is answered with the same report as one carrying none.
+        // Only `SourceType` narrows what is reported.
+        let _ignored_filters = input.filters;
 
         // "Displays a list of categories for all event source types, or, if specified, for
         // a specified source type." A `SourceType` the service publishes no category map

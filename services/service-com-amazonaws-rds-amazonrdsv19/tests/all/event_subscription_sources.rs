@@ -426,18 +426,21 @@ async fn a_source_identifier_the_region_cannot_resolve_is_refused() {
             "InvalidParameterCombination",
         ),
         (
+            // A `SourceIdentifier` is a REFERENCE: a value outside the identifier grammar
+            // this service's create members publish names no stored source of the
+            // subscription's type, which is the same 404 as any other absent source.
             "a source identifier that is not an identifier at all",
             "emu-add-sub-instance",
             "-leading-hyphen",
-            400,
-            "InvalidParameterValue",
+            404,
+            "SourceNotFound",
         ),
         (
             "a source identifier with two consecutive hyphens",
             "emu-add-sub-instance",
             "emu--src-instance-a",
-            400,
-            "InvalidParameterValue",
+            404,
+            "SourceNotFound",
         ),
     ];
 

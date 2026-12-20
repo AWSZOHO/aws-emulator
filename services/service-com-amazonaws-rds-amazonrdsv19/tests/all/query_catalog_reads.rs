@@ -296,9 +296,15 @@ async fn describe_event_categories_reports_the_published_source_types() {
         );
     }
 
-    // `Filters` is documented as "not currently supported" here too.
-    expect_error(
-        "a filter this operation does not support",
+    // `Filters` is documented as "not currently supported" here too: the member is accepted
+    // and IGNORED — this operation declares no error at all — so the filtered listing is the
+    // same listing as the unfiltered one, and only `SourceType` narrows it.
+    let unfiltered = expect_ok(
+        "no filter at all",
+        call(&router, "DescribeEventCategories", &NO_SOURCE_TYPE).await,
+    );
+    let filtered = expect_ok(
+        "a filter this operation does not apply",
         call(
             &router,
             "DescribeEventCategories",
@@ -308,8 +314,18 @@ async fn describe_event_categories_reports_the_published_source_types() {
             ],
         )
         .await,
-        400,
-        "InvalidParameterValue",
+    );
+    assert_eq!(
+        texts(&filtered, "SourceType"),
+        texts(&unfiltered, "SourceType"),
+        "case \"a filter this operation does not apply\": expected the unfiltered listing, \
+         got {filtered}"
+    );
+    assert_eq!(
+        texts(&filtered, "EventCategory"),
+        texts(&unfiltered, "EventCategory"),
+        "case \"a filter this operation does not apply\": expected the unfiltered \
+         categories, got {filtered}"
     );
 }
 
