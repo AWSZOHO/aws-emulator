@@ -31,6 +31,14 @@
 //! then observed only through the WIRE: its tags through `ListTagsForResource`,
 //! and the list itself through `GetAppsList` / `GetProtocolsList` in each
 //! namespace.
+//!
+//! [`both_list_collections_answer_the_namespace_store_rule_alike`] asserts the
+//! same rule as ONE rule: it walks each collection through the same sequence of
+//! operations and compares the two walks against each other as well as against
+//! the walk the rule prescribes, so a change that reached only one collection
+//! fails here.
+
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_fms_awsfms_20180101::ops::types::App;
@@ -501,5 +509,225 @@ async fn a_managed_list_still_reads_back_after_a_refused_delete() {
                  {body}"
             );
         }
+    }
+}
+
+/// What one step of [`walk`] observed: the step, named so it carries nothing of
+/// the collection it was taken against, and what the emulator answered.
+type Walk = Vec<(&'static str, String)>;
+
+/// A wire answer as an observation: the status alone when it is served, the
+/// status and the modelled error code when it is refused. Neither carries an id,
+/// an ARN or a member of either collection, so two walks are comparable.
+fn outcome(status: u16, body: &Value) -> String {
+    if status == 200 {
+        "200".to_string()
+    } else {
+        format!("{status} {}", error_code(body))
+    }
+}
+
+/// Read the list `list_id` names in the namespace `default_list` selects, as the
+/// `(observation, reported ListName)` the reader answered. The name is empty
+/// when nothing was served.
+async fn read_in_namespace(
+    router: &MultiServiceRouter,
+    kind: Kind,
+    list_id: &str,
+    default_list: bool,
+) -> (String, String) {
+    let (status, body) = call(
+        router,
+        kind.get_operation(),
+        &json!({ "ListId": list_id, "DefaultList": default_list }),
+    )
+    .await;
+    let name = body[kind.list_member()]["ListName"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    (outcome(status, &body), name)
+}
+
+/// Delete the list `list_id` names the way a customer does — the request models
+/// no namespace selector — as the observation it answered.
+async fn delete(router: &MultiServiceRouter, kind: Kind, list_id: &str) -> String {
+    let (status, body) = call(
+        router,
+        kind.delete_operation(),
+        &json!({ "ListId": list_id }),
+    )
+    .await;
+    outcome(status, &body)
+}
+
+/// The tag set `arn` carries, read through `ListTagsForResource`: the tags when
+/// the ARN resolves, the refusal when it resolves to nothing — which is how the
+/// ARN-keyed tag index is observed from the wire.
+async fn tags_of(router: &MultiServiceRouter, arn: &str) -> String {
+    let (status, code, pairs) = list_tags(router, arn).await;
+    if status == 200 {
+        format!("200 {pairs:?}")
+    } else {
+        format!("{status} {code}")
+    }
+}
+
+/// Whether this kind's store still holds the row's list, as an observation
+/// carrying only the `ListName` the row gave both collections alike.
+fn stored(engine: &Arc<engine::InMemoryEngine>, kind: Kind, list_id: &str) -> String {
+    match with_store(engine, |store| kind.stored_name(store, list_id)) {
+        Some(name) => format!("stored as {name:?}"),
+        None => "absent".to_string(),
+    }
+}
+
+/// Walk ONE list collection through the whole namespaced-list store rule: read
+/// the row's managed and customer list in each namespace, then delete each of
+/// them, then delete the customer one again — observing, at every step, the wire
+/// answer, what the store still holds and what the ARN-keyed tag index still
+/// carries.
+///
+/// The observations name no id, ARN or projection of the collection they were
+/// taken against, so the walk over the applications lists and the walk over the
+/// protocols lists are directly comparable.
+async fn walk(kind: Kind, case: &Case, index: usize) -> Walk {
+    let (router, engine) = emulator_with_engine();
+    associate_admin(&router).await;
+
+    let (managed_id, customer_id) = ids(kind, index);
+    let managed_arn = kind.arn_of(&managed_id);
+    let customer_arn = kind.arn_of(&customer_id);
+    let case_name = format!("{kind:?} / {}", case.name);
+    with_store(&engine, |store| {
+        kind.seed(store, &managed_id, &case.list_name, &case.members, true);
+        kind.seed(store, &customer_id, &case.list_name, &case.members, false);
+    });
+    tag_resource(&router, &managed_arn, &case.tags, &case_name).await;
+    tag_resource(&router, &customer_arn, &case.tags, &case_name).await;
+
+    let mut walk: Walk = Vec::new();
+    // The lookup half of the rule, over both namespaces of this collection.
+    let (served, name) = read_in_namespace(&router, kind, &managed_id, true).await;
+    walk.push(("read the managed list in the managed namespace", served));
+    walk.push(("the name the managed list reads back under", name));
+    let (served, _) = read_in_namespace(&router, kind, &managed_id, false).await;
+    walk.push(("read the managed list as a customer list", served));
+    let (served, name) = read_in_namespace(&router, kind, &customer_id, false).await;
+    walk.push(("read the customer list in the customer namespace", served));
+    walk.push(("the name the customer list reads back under", name));
+    let (served, _) = read_in_namespace(&router, kind, &customer_id, true).await;
+    walk.push(("read the customer list as a managed list", served));
+
+    // The delete half, which addresses the customer namespace alone.
+    walk.push((
+        "delete the managed list",
+        delete(&router, kind, &managed_id).await,
+    ));
+    walk.push((
+        "the managed list after its delete was refused",
+        stored(&engine, kind, &managed_id),
+    ));
+    walk.push((
+        "the managed list's tags after its delete was refused",
+        tags_of(&router, &managed_arn).await,
+    ));
+    walk.push((
+        "delete the customer list",
+        delete(&router, kind, &customer_id).await,
+    ));
+    walk.push((
+        "the customer list after its delete",
+        stored(&engine, kind, &customer_id),
+    ));
+    walk.push((
+        "the customer list's tags after its delete",
+        tags_of(&router, &customer_arn).await,
+    ));
+    walk.push((
+        "delete the customer list again",
+        delete(&router, kind, &customer_id).await,
+    ));
+    walk.push((
+        "the managed list after the customer delete",
+        stored(&engine, kind, &managed_id),
+    ));
+    walk
+}
+
+/// The walk the rule prescribes for ANY list collection of this service: an id
+/// resolves only in the namespace the request addresses, a customer delete
+/// removes the customer list and takes its tag-index entry with it, and a managed
+/// list is refused and left untouched — tags and all.
+fn prescribed_walk(case: &Case) -> Walk {
+    let not_found = "400 ResourceNotFoundException".to_string();
+    let still_there = format!("stored as {:?}", case.list_name);
+    let tags = format!("200 {:?}", tag_pairs(&case.tags));
+    vec![
+        (
+            "read the managed list in the managed namespace",
+            "200".to_string(),
+        ),
+        (
+            "the name the managed list reads back under",
+            case.list_name.clone(),
+        ),
+        ("read the managed list as a customer list", not_found.clone()),
+        (
+            "read the customer list in the customer namespace",
+            "200".to_string(),
+        ),
+        (
+            "the name the customer list reads back under",
+            case.list_name.clone(),
+        ),
+        ("read the customer list as a managed list", not_found.clone()),
+        ("delete the managed list", not_found.clone()),
+        (
+            "the managed list after its delete was refused",
+            still_there.clone(),
+        ),
+        ("the managed list's tags after its delete was refused", tags),
+        ("delete the customer list", "200".to_string()),
+        ("the customer list after its delete", "absent".to_string()),
+        (
+            "the customer list's tags after its delete",
+            not_found.clone(),
+        ),
+        ("delete the customer list again", not_found),
+        ("the managed list after the customer delete", still_there),
+    ]
+}
+
+/// The store rule the two list collections share is ONE rule: walking the
+/// applications lists and walking the protocols lists through the same sequence
+/// of operations — `GetAppsList` / `GetProtocolsList` in each namespace, then
+/// `DeleteAppsList` / `DeleteProtocolsList` — observes the same answers, the same
+/// records left in the store and the same tag-index entries, on every row of the
+/// table; and those answers are the ones the rule prescribes, so the two agreeing
+/// is not the two being wrong alike.
+#[tokio::test]
+async fn both_list_collections_answer_the_namespace_store_rule_alike() {
+    for (index, case) in cases().into_iter().enumerate() {
+        let apps = walk(Kind::AppsList, &case, index).await;
+        let protocols = walk(Kind::ProtocolsList, &case, index).await;
+        let prescribed = prescribed_walk(&case);
+        assert_eq!(
+            apps, prescribed,
+            "case {:?}: the applications lists must answer the namespace store rule, got {apps:?}",
+            case.name
+        );
+        assert_eq!(
+            protocols, prescribed,
+            "case {:?}: the protocols lists must answer the namespace store rule, got \
+             {protocols:?}",
+            case.name
+        );
+        assert_eq!(
+            apps, protocols,
+            "case {:?}: the two collections must not disagree about their shared store rule, got \
+             {apps:?} against {protocols:?}",
+            case.name
+        );
     }
 }

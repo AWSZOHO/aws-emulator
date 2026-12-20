@@ -34,6 +34,15 @@ pub use organization_roster::*;
 mod third_party_firewall_policy_page;
 pub use third_party_firewall_policy_page::*;
 
+/// The namespaced-list store rule — how an id resolves inside the MANAGED or the
+/// customer namespace of a list collection, how one page of such a collection is
+/// served, and what a customer delete of one list takes with it — held once for
+/// every list collection: one concern of this store's own, in its own file,
+/// re-exported so a handler reaches it as `crate::state::…` like everything else
+/// here.
+mod namespaced_lists;
+pub use namespaced_lists::*;
+
 use crate::ops::types::{
     AccountScope, AdminAccountSummary, AdminScope, AppsListData, AppsListDataSummary,
     ComplianceViolator,
@@ -2588,69 +2597,43 @@ impl ComAmazonawsFmsAwsfms20180101State {
     /// is true, customer-created ones when it is false — or `None` when that
     /// namespace holds no list under that id.
     ///
-    /// The two namespaces are separate: `GetAppsList` takes a `DefaultList`
-    /// member and `ListAppsLists` a `DefaultLists` member precisely to choose
-    /// between them, so an id is only ever resolved WITHIN the namespace the
-    /// request addresses and a list of the other kind is simply not there.
+    /// The namespace rule is [`namespaced_list_in_namespace`]'s, held once for
+    /// every list collection; this is that lookup over the applications lists.
     pub fn apps_list_in_namespace(
         &self,
         list_id: &str,
         default_list: bool,
     ) -> Option<&AppsListRecord> {
-        self.apps_lists
-            .get(list_id)
-            .filter(|record| record.default_list == default_list)
+        namespaced_list_in_namespace(&self.apps_lists, list_id, default_list)
     }
 
-    /// [`Self::apps_list_in_namespace`] for protocols lists, whose namespaces
-    /// `GetProtocolsList`'s `DefaultList` and `ListProtocolsLists`'
-    /// `DefaultLists` split the same way.
+    /// [`Self::apps_list_in_namespace`] over the protocols lists, whose
+    /// namespaces `GetProtocolsList`'s `DefaultList` and `ListProtocolsLists`'
+    /// `DefaultLists` split the same way — the same lookup, through the same
+    /// [`namespaced_list_in_namespace`].
     pub fn protocols_list_in_namespace(
         &self,
         list_id: &str,
         default_list: bool,
     ) -> Option<&ProtocolsListRecord> {
-        self.protocols_lists
-            .get(list_id)
-            .filter(|record| record.default_list == default_list)
+        namespaced_list_in_namespace(&self.protocols_lists, list_id, default_list)
     }
 
     /// Remove the CUSTOMER applications list `list_id` names, dropping its
     /// entry in the ARN-keyed tag index with it, and answer whether there was
     /// such a list — `false` leaves the store untouched.
     ///
-    /// A Firewall Manager MANAGED (default) list is AWS's own and is not in the
-    /// namespace a customer delete addresses (that operation's input models no
-    /// `DefaultList` selector at all), so an id naming one removes nothing and
-    /// the caller is told the resource was not found — the same resolution
-    /// `PutAppsList` / `PutProtocolsList` do before they write.
+    /// The delete rule is [`delete_customer_namespaced_list`]'s, held once for
+    /// every list collection; this is that removal over the applications lists.
     pub fn delete_customer_apps_list(&mut self, list_id: &str) -> bool {
-        let Some(arn) = self
-            .apps_list_in_namespace(list_id, false)
-            .map(|record| record.list_arn.clone())
-        else {
-            return false;
-        };
-        self.apps_lists.remove(list_id);
-        // The record is gone, so the single index writer drops its entry.
-        self.refresh_tag_index(&arn);
-        true
+        delete_customer_namespaced_list(self, |store| &mut store.apps_lists, list_id)
     }
 
-    /// [`Self::delete_customer_apps_list`] for protocols lists: the same
-    /// namespace rule, so the two deleters cannot disagree about what a
-    /// customer may remove.
+    /// [`Self::delete_customer_apps_list`] over the protocols lists — the same
+    /// removal, through the same [`delete_customer_namespaced_list`], so the two
+    /// cannot disagree about what a customer may remove.
     pub fn delete_customer_protocols_list(&mut self, list_id: &str) -> bool {
-        let Some(arn) = self
-            .protocols_list_in_namespace(list_id, false)
-            .map(|record| record.list_arn.clone())
-        else {
-            return false;
-        };
-        self.protocols_lists.remove(list_id);
-        // The record is gone, so the single index writer drops its entry.
-        self.refresh_tag_index(&arn);
-        true
+        delete_customer_namespaced_list(self, |store| &mut store.protocols_lists, list_id)
     }
 
     /// Remove the policy `policy_id` names, and the records this store holds on
@@ -4263,151 +4246,6 @@ pub fn decode_scoped_page_token(scope: &str, token: &str) -> Option<String> {
         .strip_prefix(&scoped_page_key(scope, ""))?
         .to_string();
     (!key.is_empty()).then_some(key)
-}
-
-/// The collection `ListAppsLists` pages: the applications lists this service
-/// stores ([`ComAmazonawsFmsAwsfms20180101State::apps_lists`]).
-pub const APPS_LISTS_PAGE: &str = "ListAppsLists";
-
-/// The collection `ListProtocolsLists` pages: the protocols lists this service
-/// stores ([`ComAmazonawsFmsAwsfms20180101State::protocols_lists`]), a different
-/// collection from the applications lists and keyed independently of them.
-pub const PROTOCOLS_LISTS_PAGE: &str = "ListProtocolsLists";
-
-/// The page one of the `DefaultLists`-selected listings serves: the namespace
-/// that member selects INSIDE the collection `collection` names.
-///
-/// Both halves are needed, and neither alone identifies the page: the two
-/// namespaces of one collection share its id space (so a namespace must be
-/// named), and the two collections are enumerated by different listings whose
-/// `ListId`s are minted independently of each other (so the collection must be
-/// named too). Neither a collection name nor a boolean contains the separator
-/// [`scoped_page_key`] joins with, so the stamp is unambiguous.
-fn namespaced_list_page_scope(collection: &str, default_lists: bool) -> String {
-    scoped_page_key(collection, &default_lists.to_string())
-}
-
-/// Encode a page boundary (the `ListId` the next page starts at) of the
-/// namespace `default_lists` selects in the list collection `collection` names,
-/// as an opaque `PaginationToken`.
-///
-/// The stamp is what lets [`decode_namespaced_list_page_token`] tell a boundary
-/// of THIS page from one minted for the other namespace or for the other
-/// collection; the encoding is [`encode_scoped_page_token`]'s, so these tokens
-/// stay inside the modelled `PaginationToken` pattern and length and stay opaque
-/// to a caller.
-pub fn encode_namespaced_list_page_token(
-    collection: &str,
-    default_lists: bool,
-    list_id: &str,
-) -> String {
-    encode_scoped_page_token(&namespaced_list_page_scope(collection, default_lists), list_id)
-}
-
-/// Decode a `PaginationToken` produced by [`encode_namespaced_list_page_token`]
-/// for the namespace `default_lists` of the collection `collection` names,
-/// yielding the `ListId` the next page starts at.
-///
-/// `None` when the token was not produced by this service, or was produced for
-/// the other namespace or for the other list collection: a `ListId` of another
-/// page is either absent from this one or sorts past lists this one does hold,
-/// so resuming from it would silently drop them.
-///
-/// The decoded boundary must still be a `ListId` ([`is_minted_identifier`]), the
-/// shape check this page class adds on top of the shared token-to-key step.
-pub fn decode_namespaced_list_page_token(
-    collection: &str,
-    default_lists: bool,
-    token: &str,
-) -> Option<String> {
-    let decoded =
-        decode_scoped_page_token(&namespaced_list_page_scope(collection, default_lists), token)?;
-    is_minted_identifier(&decoded).then_some(decoded)
-}
-
-/// A stored list of one of the collections a `DefaultLists`-selected listing
-/// enumerates — an applications list or a protocols list.
-///
-/// It carries the ONE thing [`namespaced_list_page`] needs of such a record:
-/// which namespace of its collection the record belongs to. The stored flag is
-/// what tells a Firewall Manager MANAGED list from a customer one, the same
-/// split [`ComAmazonawsFmsAwsfms20180101State::apps_list_in_namespace`] resolves
-/// a single id in, so the page walk reads the namespace off the record exactly
-/// as a reader of one list does.
-pub trait NamespacedListRecord {
-    /// Whether this list is a Firewall Manager MANAGED (default) list.
-    fn default_list(&self) -> bool;
-}
-
-impl NamespacedListRecord for AppsListRecord {
-    fn default_list(&self) -> bool {
-        self.default_list
-    }
-}
-
-impl NamespacedListRecord for ProtocolsListRecord {
-    fn default_list(&self) -> bool {
-        self.default_list
-    }
-}
-
-/// One page of a `DefaultLists`-selected listing: the records it reports, in the
-/// ascending `ListId` order the store keeps them in, and the `NextToken` the
-/// following page resumes at — `None` on the last page.
-#[derive(Debug)]
-pub struct NamespacedListPage<'store, Record> {
-    /// The records this page reports, at most [`page_size`] of them.
-    pub records: Vec<&'store Record>,
-    /// The boundary token of the following page, minted only when a list of
-    /// this page is left after the records above.
-    pub next_token: Option<String>,
-}
-
-/// Serve one page of the namespace `default_lists` selects inside the list
-/// collection `collection` names, out of the `ListId`-keyed store `lists`.
-///
-/// The ONE copy of the page rule both `DefaultLists`-selected listings follow,
-/// so neither can drift from the other: the page starts at the boundary
-/// `next_token` names ([`decode_namespaced_list_page_token`]) or at the first
-/// `ListId` when there is none, holds only the lists of the selected namespace,
-/// is bounded by the shared [`page_size`] rule, and mints a boundary token of
-/// its own ([`encode_namespaced_list_page_token`]) only when a list of this page
-/// remains after it.
-///
-/// `None` when `next_token` names no boundary of THIS page — a token this
-/// service did not mint, or one minted for the other namespace or the other
-/// collection, whose `ListId` is either absent here or sorts past lists this
-/// page does hold. The calling listing refuses such a request in its own words,
-/// since each one names itself in its refusal.
-pub fn namespaced_list_page<'store, Record: NamespacedListRecord>(
-    lists: &'store BTreeMap<String, Record>,
-    collection: &str,
-    default_lists: bool,
-    max_results: Option<i32>,
-    next_token: Option<&str>,
-) -> Option<NamespacedListPage<'store, Record>> {
-    // The boundary is a store key, so the page resumes at the first `ListId` at
-    // or after it; with no token the lower bound is the empty id, which sorts
-    // before every `ListId`.
-    let lower = match next_token {
-        Some(token) => decode_namespaced_list_page_token(collection, default_lists, token)?,
-        None => String::new(),
-    };
-    let mut remaining = lists
-        .range(lower..)
-        .filter(|(_, record)| record.default_list() == default_lists);
-    let records: Vec<&Record> = remaining
-        .by_ref()
-        .take(page_size(max_results))
-        .map(|(_, record)| record)
-        .collect();
-    let next_token = remaining
-        .next()
-        .map(|(list_id, _)| encode_namespaced_list_page_token(collection, default_lists, list_id));
-    Some(NamespacedListPage {
-        records,
-        next_token,
-    })
 }
 
 /// Mint a fresh service-owned identifier: 36 lowercase hex characters, which
