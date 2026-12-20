@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisableClientAuthentication
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisableClientAuthentication`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisableClientAuthentication::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Switches OFF one `ClientAuthenticationType` of a stored directory. The status is settled
+//! in the call — nothing is torn down for it, which is why the operation reports nothing
+//! back — so the next `DescribeClientAuthenticationSettings` reports that type `Disabled`
+//! with this call's instant as its `LastUpdatedDateTime`
+//! ([`crate::state::client_authentication`]).
 //!
 //! ## Shape of an operation
 //!
@@ -147,18 +144,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisableClientAuthentication` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisableClientAuthenticationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisableClientAuthentication"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+
+        // Authorization comes FIRST, on the ARN of the directory the request NAMED, so a
+        // caller IAM does not permit is refused before the store is written and learns
+        // nothing about whether that directory exists.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::directory_arn(ctx, &input.directory_id),
+        )
+        .map_err(DisableClientAuthenticationErrorModeled::AccessDeniedException)?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        store.advance_clock(now);
+
+        // The setting hangs off the directory the request names, so an id naming no stored
+        // directory is refused and records nothing.
+        let directory = store
+            .directories
+            .get_mut(&input.directory_id)
+            .ok_or_else(|| {
+                DisableClientAuthenticationErrorModeled::DirectoryDoesNotExistException(
+                    crate::state::refusal(crate::state::no_such_directory(&input.directory_id)),
+                )
+            })?;
+
+        // A directory type that offers client authentication at all is what has a method to
+        // switch off, so a request naming any other type's directory — or a
+        // `ClientAuthenticationType` that directory does not support — is refused with the
+        // modelled failure for a request a type does not support, in the one sentence this
+        // family states it in.
+        let Some(status) = directory.client_authentication_status(&input.r#type) else {
+            return Err(
+                DisableClientAuthenticationErrorModeled::UnsupportedOperationException(
+                    crate::state::refusal(
+                        crate::state::CLIENT_AUTHENTICATION_UNSUPPORTED.to_string(),
+                    ),
+                )
+                .into(),
+            );
+        };
+
+        // A method that is already off is in the state this request asks for, so the disable
+        // is refused rather than written again — the modelled refusal for a toggle the status
+        // already carries, stated with that status. That covers the method of a directory
+        // nothing has ever toggled: it is off, and reported so.
+        if status == crate::state::CLIENT_AUTHENTICATION_DISABLED {
+            let already = crate::state::client_authentication_already(status);
+            return Err(
+                DisableClientAuthenticationErrorModeled::InvalidClientAuthStatusException(
+                    crate::state::refusal(already),
+                )
+                .into(),
+            );
+        }
+
+        // The request is accepted: the switch this toggle moves is the directory's own
+        // setting, so the call applies it instead of leaving a transition for the clock, and
+        // the next read reports `Disabled` as of this instant. The certificates the
+        // directory holds are untouched — switching the method off deregisters nothing.
+        directory.record_client_authentication(
+            &input.r#type,
+            crate::state::CLIENT_AUTHENTICATION_DISABLED,
+            now,
+        );
+
+        Ok(DisableClientAuthenticationOutput {})
     }
 }

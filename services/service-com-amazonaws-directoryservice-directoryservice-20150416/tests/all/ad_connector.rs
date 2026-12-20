@@ -24,10 +24,17 @@
 //! * a connector holds no accounts and no configurable settings of its own, because both
 //!   belong to the self-managed directory it connects to: `ResetUserPassword` and
 //!   `DescribeSettings` refuse one with `UnsupportedOperationException` while the same
-//!   calls reach the business logic for the directory types that do hold them.
+//!   calls reach the business logic for the directory types that do hold them;
+//! * client authentication is a listing of the sign-in methods a directory's TYPE supports
+//!   with an on/off status, so a fresh directory of the type that offers it reports that
+//!   method off from the moment it exists while a directory of a type that offers none
+//!   reports no row — asserted over a table of every directory type this service creates —
+//!   and the two toggles move that one row's status rather than adding or removing it,
+//!   leaving the directory's registered certificates untouched.
 
 use serde_json::{json, Value};
 
+use crate::directory_build_stages::refused_with;
 use crate::directory_lifecycle::{
     assert_directory_id, call, call_in_region, descriptions, minimal_create, ok, refused, service,
     string, PASSWORD, PAST_ONE_SPAN,
@@ -466,6 +473,452 @@ async fn a_connector_holds_neither_accounts_nor_settings_of_its_own() {
         assert_ne!(
             status, 501,
             "case {operation:?}: expected an implemented operation, got {status} with {parsed}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Client authentication — the alternative sign-in methods a directory offers, which
+// `DescribeClientAuthenticationSettings` lists and the two toggles switch.
+//
+// The cases live in this suite because the directory type that offers client authentication
+// is the one this suite creates (`state::CLIENT_AUTHENTICATION_DIRECTORY_TYPES`), so every
+// row is driven against a connector this suite's own create minted.
+// ---------------------------------------------------------------------------------------
+
+/// The modelled `ClientAuthenticationType` catalog
+/// (`smithy_query(query="shape",shape="ClientAuthenticationType")` answers
+/// `["SmartCard", "SmartCardOrPassword"]`), and the one the operations that take that member
+/// serve: "Currently, only `SmartCard` is supported"
+/// (`DescribeClientAuthenticationSettings`'s own documentation).
+const SMART_CARD: &str = "SmartCard";
+const SMART_CARD_OR_PASSWORD: &str = "SmartCardOrPassword";
+
+/// The values of the modelled `ClientAuthenticationStatus` enum
+/// (`smithy_query(query="shape",shape="ClientAuthenticationStatus")` answers
+/// `["Enabled", "Disabled"]`).
+const AUTHENTICATION_ENABLED: &str = "Enabled";
+const AUTHENTICATION_DISABLED: &str = "Disabled";
+
+/// How long a polled state may take to fall due before a case fails: far longer than any
+/// span this service publishes, so a loaded machine does not decide the outcome.
+const POLL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How often such a poll looks again — short against the spans it waits out, so the case
+/// returns as soon as the condition holds rather than after a fixed wait.
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// The `ClientAuthenticationSettingsInfo` of one listing, which must always be a list.
+fn authentication_rows(answer: &Value, case: &str) -> Vec<Value> {
+    answer["ClientAuthenticationSettingsInfo"]
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected a ClientAuthenticationSettingsInfo list, got {answer}")
+        })
+        .clone()
+}
+
+/// `DescribeClientAuthenticationSettings` for `directory_id`, narrowed to
+/// `authentication_type` when one is given, as the rows it reports.
+async fn authentication_settings(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    directory_id: &str,
+    authentication_type: Option<&str>,
+    case: &str,
+) -> Vec<Value> {
+    let mut body = json!({ "DirectoryId": directory_id });
+    if let Some(wanted) = authentication_type {
+        body["Type"] = json!(wanted);
+    }
+    let answer = ok(router, "DescribeClientAuthenticationSettings", body, case).await;
+    authentication_rows(&answer, case)
+}
+
+/// Poll a directory until it reports itself in service, the first wait a client that
+/// configures a fresh directory makes. Waits for the CONDITION rather than for a fixed time.
+async fn wait_in_service(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    directory_id: &str,
+    case: &str,
+) {
+    let started = std::time::Instant::now();
+    loop {
+        let described = describe_one(router, directory_id, case).await;
+        let stage = string(&described, "Stage", case);
+        if stage == "Active" {
+            return;
+        }
+        assert!(
+            started.elapsed() < POLL_DEADLINE,
+            "case {case:?}: expected the directory in service within {POLL_DEADLINE:?}, last \
+             observed stage {stage:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// An AD Connector polled until it is in service: the directory client authentication is
+/// offered for, ready for the calls that configure it.
+async fn connector_in_service(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    name: &str,
+    case: &str,
+) -> String {
+    let id = connect_directory(router, minimal_connect(name), case).await;
+    wait_in_service(router, &id, case).await;
+    id
+}
+
+/// Register a certificate that performs client authentication with `directory_id` and poll
+/// until the registration is in service, which is what the enable needs of it.
+async fn client_certificate_in_service(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    directory_id: &str,
+    case: &str,
+) -> String {
+    let (pem, _) = crate::certificates::certificate_pem(Some("smartcard-ca.example.com"), (2033, 8, 9));
+    let certificate_id = crate::certificates::register(
+        router,
+        json!({
+            "DirectoryId": directory_id,
+            "CertificateData": pem,
+            "Type": crate::certificates::TYPE_CLIENT_CERT_AUTH,
+        }),
+        case,
+    )
+    .await;
+    let started = std::time::Instant::now();
+    loop {
+        let certificate =
+            crate::certificates::describe(router, directory_id, &certificate_id, case).await;
+        let state = string(&certificate, "State", case);
+        if state == "Registered" {
+            return certificate_id;
+        }
+        assert!(
+            started.elapsed() < POLL_DEADLINE,
+            "case {case:?}: expected the registration in service within {POLL_DEADLINE:?}, last \
+             observed state {state:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// RULE: `DescribeClientAuthenticationSettings` lists the client authentication types the
+/// directory SUPPORTS with an on/off status, not the ones somebody has already switched on —
+/// so a directory of a type that offers the method reports it from the moment it exists, off
+/// and last updated when the directory was created, while a directory of a type that offers
+/// none reports no row at all.
+#[tokio::test]
+async fn a_fresh_directory_lists_the_client_authentication_types_its_type_supports() {
+    let router = service();
+
+    // The rows span every directory type this service creates: the one client
+    // authentication is offered for, and the two it is not — so the rule is about the
+    // directory TYPE rather than about one create.
+    let rows: [(&str, &str, Value, &[&str]); 4] = [
+        (
+            "an AD Connector",
+            "ConnectDirectory",
+            minimal_connect("smartcard.connector.example.com"),
+            &[SMART_CARD],
+        ),
+        (
+            "an AD Connector at the other size",
+            "ConnectDirectory",
+            connect_body(
+                "smartcard.large.example.com",
+                SIZE_CATALOG[1],
+                &["subnet-0a1b2c3d", "subnet-1a2b3c4d"],
+            ),
+            &[SMART_CARD],
+        ),
+        (
+            "a Managed Microsoft AD",
+            "CreateMicrosoftAD",
+            minimal_microsoft_ad("smartcard.managed.example.com"),
+            &[],
+        ),
+        (
+            "a Simple AD",
+            "CreateDirectory",
+            minimal_create("smartcard.simple.example.com"),
+            &[],
+        ),
+    ];
+
+    for (case, operation, body, supported) in rows {
+        let answer = ok(&router, operation, body, case).await;
+        let id = string(&answer, "DirectoryId", case);
+        let described = describe_one(&router, &id, case).await;
+        let launched = described["LaunchTime"].as_f64();
+
+        // Untyped: every type the directory supports, each exactly once.
+        let listed = authentication_settings(&router, &id, None, case).await;
+        let types: Vec<String> = listed
+            .iter()
+            .map(|info| string(info, "Type", case))
+            .collect();
+        assert_eq!(
+            types, supported,
+            "case {case:?}: expected the untyped listing to report {supported:?}, got {listed:?}"
+        );
+        for info in &listed {
+            assert_eq!(
+                info["Status"],
+                json!(AUTHENTICATION_DISABLED),
+                "case {case:?}: expected a method nothing has switched on to be reported off, \
+                 got {info}"
+            );
+            assert_eq!(
+                info["LastUpdatedDateTime"].as_f64(),
+                launched,
+                "case {case:?}: expected the status to be last updated when the directory was \
+                 created ({launched:?}), got {info}"
+            );
+        }
+
+        // Narrowed to each value of the modelled catalog: the supported type comes back
+        // exactly once, and a type the directory does not support comes back not at all.
+        for wanted in [SMART_CARD, SMART_CARD_OR_PASSWORD] {
+            let case = format!("{case}, narrowed to {wanted}");
+            let narrowed = authentication_settings(&router, &id, Some(wanted), &case).await;
+            let expected = usize::from(supported.contains(&wanted));
+            assert_eq!(
+                narrowed.len(),
+                expected,
+                "case {case:?}: expected {expected} row(s) for {wanted}, got {narrowed:?}"
+            );
+            for info in &narrowed {
+                assert_eq!(
+                    info["Type"],
+                    json!(wanted),
+                    "case {case:?}: expected only the requested type, got {info}"
+                );
+            }
+        }
+    }
+}
+
+/// RULE: the toggles move the STATUS of a supported client authentication type — they
+/// neither add nor remove the row — so the listing reports that one row throughout, its
+/// status following the last toggle and its `LastUpdatedDateTime` moving forwards with it,
+/// while the certificates the directory holds are left exactly as they were.
+#[tokio::test]
+async fn the_client_authentication_toggles_move_the_status_of_the_one_supported_row() {
+    let router = service();
+    let case = "the smart card toggle";
+    let connector = connector_in_service(&router, "toggle.connector.example.com", case).await;
+    let certificate = client_certificate_in_service(&router, &connector, case).await;
+
+    /// The certificates `ListCertificates` reports for a directory, by `CertificateId`.
+    async fn registered(
+        router: &smithy_server_runtime::MultiServiceRouter,
+        directory_id: &str,
+        case: &str,
+    ) -> Vec<String> {
+        let answer = ok(
+            router,
+            "ListCertificates",
+            json!({ "DirectoryId": directory_id }),
+            case,
+        )
+        .await;
+        answer["CertificatesInfo"]
+            .as_array()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected a CertificatesInfo list, got {answer}")
+            })
+            .iter()
+            .map(|info| string(info, "CertificateId", case))
+            .collect()
+    }
+
+    let certificates_before = registered(&router, &connector, case).await;
+    assert_eq!(
+        certificates_before,
+        vec![certificate.clone()],
+        "case {case:?}: expected the registered authority to be the one this case registered"
+    );
+
+    // (the toggle to call, the status the single row must then report)
+    let trajectory: [(&str, &str); 2] = [
+        ("EnableClientAuthentication", AUTHENTICATION_ENABLED),
+        ("DisableClientAuthentication", AUTHENTICATION_DISABLED),
+    ];
+
+    // Where the trajectory starts: the row the fresh connector already reports, off.
+    let mut previous = authentication_settings(&router, &connector, Some(SMART_CARD), case).await;
+    assert_eq!(
+        previous.len(),
+        1,
+        "case {case:?}: expected the connector to report smart card sign-in once, got {previous:?}"
+    );
+    assert_eq!(
+        previous[0]["Status"],
+        json!(AUTHENTICATION_DISABLED),
+        "case {case:?}: expected smart card sign-in off before any toggle, got {previous:?}"
+    );
+
+    for (operation, expected_status) in trajectory {
+        let case = format!("{case}: {operation}");
+        let answered = ok(
+            &router,
+            operation,
+            json!({ "DirectoryId": &connector, "Type": SMART_CARD }),
+            &case,
+        )
+        .await;
+        assert_eq!(
+            answered,
+            json!({}),
+            "case {case:?}: expected the toggle to report nothing back, got {answered}"
+        );
+
+        let listed = authentication_settings(&router, &connector, Some(SMART_CARD), &case).await;
+        assert_eq!(
+            listed.len(),
+            1,
+            "case {case:?}: expected the row count to stay one, got {listed:?}"
+        );
+        assert_eq!(
+            listed[0]["Status"],
+            json!(expected_status),
+            "case {case:?}: expected the row to report {expected_status}, got {listed:?}"
+        );
+        let moved_to = listed[0]["LastUpdatedDateTime"].as_f64();
+        let moved_from = previous[0]["LastUpdatedDateTime"].as_f64();
+        assert!(
+            moved_to >= moved_from,
+            "case {case:?}: expected LastUpdatedDateTime to move forwards, got {moved_to:?} \
+             after {moved_from:?}"
+        );
+
+        // The untyped listing reports the same single row: one projection serves both.
+        let unfiltered = authentication_settings(&router, &connector, None, &case).await;
+        assert_eq!(
+            unfiltered, listed,
+            "case {case:?}: expected the untyped listing to report the same row, got {unfiltered:?}"
+        );
+
+        // A toggle switches a setting of the directory; it registers and deregisters
+        // nothing.
+        let certificates_now = registered(&router, &connector, &case).await;
+        assert_eq!(
+            certificates_now, certificates_before,
+            "case {case:?}: expected the registered authorities to be untouched by the toggle"
+        );
+
+        previous = listed;
+    }
+}
+
+/// RULE: a toggle is refused when the status it asks for is the one the type already
+/// carries, when the directory's type offers no client authentication at all, and — for the
+/// enable — when the directory holds no certificate in service to authenticate a client
+/// against; each under the modelled error class and in the sentence that class states.
+#[tokio::test]
+async fn the_client_authentication_toggles_refuse_what_they_cannot_serve() {
+    let router = service();
+
+    // A method that is already off: a fresh connector's, which nothing has switched on.
+    let fresh = connector_in_service(&router, "refusals.fresh.example.com", "already off").await;
+    refused_with(
+        &router,
+        "DisableClientAuthentication",
+        json!({ "DirectoryId": &fresh, "Type": SMART_CARD }),
+        "InvalidClientAuthStatusException",
+        "Client authentication is already disabled.",
+        "a disable of a method that is already off",
+    )
+    .await;
+
+    // An enable with nothing to authenticate a client against: the same connector, which
+    // holds no certificate.
+    refused_with(
+        &router,
+        "EnableClientAuthentication",
+        json!({ "DirectoryId": &fresh, "Type": SMART_CARD }),
+        "NoAvailableCertificateException",
+        "Client authentication setup could not be completed because at least one valid \
+         certificate must be registered in the system.",
+        "an enable with no certificate registered",
+    )
+    .await;
+
+    // A method that is already on: one this case switches on first.
+    let configured =
+        connector_in_service(&router, "refusals.configured.example.com", "already on").await;
+    client_certificate_in_service(&router, &configured, "already on").await;
+    ok(
+        &router,
+        "EnableClientAuthentication",
+        json!({ "DirectoryId": &configured, "Type": SMART_CARD }),
+        "already on",
+    )
+    .await;
+    refused_with(
+        &router,
+        "EnableClientAuthentication",
+        json!({ "DirectoryId": &configured, "Type": SMART_CARD }),
+        "InvalidClientAuthStatusException",
+        "Client authentication is already enabled.",
+        "an enable of a method that is already on",
+    )
+    .await;
+
+    // A directory type that offers no client authentication, and — on the connector that
+    // does — a type of the modelled catalog it does not support: both ask for a method this
+    // service has nothing to switch.
+    let managed = ok(
+        &router,
+        "CreateMicrosoftAD",
+        minimal_microsoft_ad("refusals.managed.example.com"),
+        "an unsupported directory type",
+    )
+    .await;
+    let managed = string(&managed, "DirectoryId", "an unsupported directory type");
+    wait_in_service(&router, &managed, "an unsupported directory type").await;
+    for (case, directory_id, authentication_type) in [
+        ("a directory type that offers none", &managed, SMART_CARD),
+        (
+            "a type the directory does not support",
+            &fresh,
+            SMART_CARD_OR_PASSWORD,
+        ),
+    ] {
+        for operation in ["EnableClientAuthentication", "DisableClientAuthentication"] {
+            refused_with(
+                &router,
+                operation,
+                json!({ "DirectoryId": directory_id, "Type": authentication_type }),
+                "UnsupportedOperationException",
+                "Client authentication operations are not supported for this Directory Type.",
+                &format!("{case}: {operation}"),
+            )
+            .await;
+        }
+    }
+
+    // An id no directory is stored under is refused before any setting is read or written.
+    for operation in ["EnableClientAuthentication", "DisableClientAuthentication"] {
+        let (status, parsed) = call(
+            &router,
+            operation,
+            json!({ "DirectoryId": "d-0123456789", "Type": SMART_CARD }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {operation:?}: expected an absent directory to be refused, got {status} with \
+             {parsed}"
+        );
+        assert!(
+            parsed["__type"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("DirectoryDoesNotExistException"),
+            "case {operation:?}: expected DirectoryDoesNotExistException, got {parsed}"
         );
     }
 }

@@ -17,7 +17,9 @@
 //! the duplicate rule over a table of spellings of one remote domain; the narrowing the
 //! `RemoteDomainNames` filter performs over a table of filters; and the refusals over
 //! tables of absent directory ids, of directories not yet in service and of requests
-//! naming no DNS server.
+//! naming no DNS server. One case drives the whole client path the way AWS documents it:
+//! a create, then nothing but polling the directory read until the stage settles, then the
+//! forwarder write and the read that must give its representation back unchanged.
 
 use std::collections::BTreeSet;
 
@@ -741,5 +743,145 @@ async fn forwarders_are_capped_by_the_documented_per_directory_guard() {
     assert!(
         !reported_domains(&reported).contains("one-too-many.example.com"),
         "case \"guard\": expected the refused create to store nothing, got {reported:?}"
+    );
+}
+
+/// How long a polled stage may take to settle before the case fails: far longer than the
+/// spans the chain publishes, so a loaded machine does not decide the outcome.
+const SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How often a client polling a create looks again. Short against the spans the chain
+/// publishes, so the case returns as soon as the stage settles rather than after a fixed
+/// wait, and every stage the chain passes through is looked for several times.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// RULE: a create reports no status, so readiness is exposed only through the stage a read
+/// of the directory reports — a client that does nothing but poll that read therefore
+/// reaches the settled stage, having first observed the transient ones, with the instant
+/// the stage was last updated moving forwards as it walks; and from that settled stage the
+/// conditional-forwarder representation round-trips, the submitted DNS addresses coming
+/// back element for element in the SUBMITTED order.
+#[tokio::test]
+async fn a_polled_create_settles_and_then_the_forwarder_representation_round_trips() {
+    let router = service();
+    let case = "a polled create";
+
+    // `CreateMicrosoftAD` answers `DirectoryId` and nothing else, so nothing but the read
+    // below says whether the directory is in service.
+    let answer = ok(
+        &router,
+        "CreateMicrosoftAD",
+        crate::microsoft_ad::minimal_microsoft_ad("polled.forwarders.example.com"),
+        case,
+    )
+    .await;
+    let directory_id = answer["DirectoryId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a DirectoryId, got {answer}"))
+        .to_string();
+
+    // The poll: the only call it makes is the read, and it stops when the stage settles.
+    let mut observed: Vec<String> = Vec::new();
+    let mut stage_updated: Vec<f64> = Vec::new();
+    let started = std::time::Instant::now();
+    loop {
+        let read = ok(
+            &router,
+            "DescribeDirectories",
+            json!({ "DirectoryIds": [&directory_id] }),
+            case,
+        )
+        .await;
+        let described = read["DirectoryDescriptions"]
+            .as_array()
+            .and_then(|page| page.first().cloned())
+            .unwrap_or_else(|| panic!("case {case:?}: expected one description, got {read}"));
+        let stage = described["Stage"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a Stage, got {described}"))
+            .to_string();
+        if observed.last() != Some(&stage) {
+            observed.push(stage.clone());
+            stage_updated.push(
+                described["StageLastUpdatedDateTime"]
+                    .as_f64()
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: expected a StageLastUpdatedDateTime, got {described}")
+                    }),
+            );
+        }
+        if stage == "Active" {
+            break;
+        }
+        assert!(
+            started.elapsed() < SETTLE_DEADLINE,
+            "case {case:?}: expected a polling client to reach a settled stage within \
+             {SETTLE_DEADLINE:?}, observed {observed:?}"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+
+    // The walk is still a walk: the create answered before the directory existed, so the
+    // first stage a client reads is a transient one and the settled stage is reached
+    // through them rather than instead of them.
+    assert!(
+        observed.first().is_some_and(|first| first != "Active"),
+        "case {case:?}: expected the create to answer before the directory is in service, \
+         observed {observed:?}"
+    );
+    for pair in stage_updated.windows(2) {
+        assert!(
+            pair[1] >= pair[0],
+            "case {case:?}: expected StageLastUpdatedDateTime to move forwards across the \
+             stages {observed:?}, got {stage_updated:?}"
+        );
+    }
+
+    // From the settled stage, the forwarder write is served and reports nothing back.
+    let remote_domain_name = "ordered.example.com";
+    // Deliberately NOT in sorted order, so a sorted or re-ordered projection is detectable.
+    let submitted = ["198.51.100.11", "198.51.100.5", "198.51.100.200"];
+    let created = ok(
+        &router,
+        "CreateConditionalForwarder",
+        json!({
+            "DirectoryId": &directory_id,
+            "RemoteDomainName": remote_domain_name,
+            "DnsIpAddrs": submitted,
+        }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        created,
+        json!({}),
+        "case {case:?}: expected an empty result body, got {created}"
+    );
+
+    // And the read of it is the representation that was submitted: one forwarder, the
+    // submitted name, and the submitted addresses element for element in order.
+    let reported = describe(
+        &router,
+        json!({
+            "DirectoryId": &directory_id,
+            "RemoteDomainNames": [remote_domain_name],
+        }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        reported.len(),
+        1,
+        "case {case:?}: expected exactly one forwarder, got {reported:?}"
+    );
+    assert_eq!(
+        reported[0]["RemoteDomainName"],
+        json!(remote_domain_name),
+        "case {case:?}: expected the submitted remote domain, got {reported:?}"
+    );
+    assert_eq!(
+        reported[0]["DnsIpAddrs"],
+        json!(submitted),
+        "case {case:?}: expected the submitted addresses in the submitted order, got {reported:?}"
     );
 }

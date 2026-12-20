@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op EnableClientAuthentication
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `EnableClientAuthentication`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`EnableClientAuthentication::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Switches ON one `ClientAuthenticationType` of a stored directory. The status is settled
+//! in the call — nothing is built for it, which is why the operation reports nothing back —
+//! so the next `DescribeClientAuthenticationSettings` reports that type `Enabled` with this
+//! call's instant as its `LastUpdatedDateTime`
+//! ([`crate::state::client_authentication`]).
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +148,90 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `EnableClientAuthentication` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(EnableClientAuthenticationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("EnableClientAuthentication"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+
+        // Authorization comes FIRST, on the ARN of the directory the request NAMED, so a
+        // caller IAM does not permit is refused before the store is written and learns
+        // nothing about whether that directory exists.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::directory_arn(ctx, &input.directory_id),
+        )
+        .map_err(EnableClientAuthenticationErrorModeled::AccessDeniedException)?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        store.advance_clock(now);
+
+        // The setting hangs off the directory the request names, so an id naming no stored
+        // directory is refused and records nothing.
+        let directory = store
+            .directories
+            .get_mut(&input.directory_id)
+            .ok_or_else(|| {
+                EnableClientAuthenticationErrorModeled::DirectoryDoesNotExistException(
+                    crate::state::refusal(crate::state::no_such_directory(&input.directory_id)),
+                )
+            })?;
+
+        // Client authentication is an alternative way of signing in to the directory, which
+        // only the directory types that offer it have at all, so a request naming any other
+        // type's directory — or a `ClientAuthenticationType` that directory does not
+        // support — asks for something this service cannot switch on, the modelled refusal
+        // for exactly that. The sentence is the one this family states for it, which names
+        // neither the directory nor the type.
+        let Some(status) = directory.client_authentication_status(&input.r#type) else {
+            return Err(
+                EnableClientAuthenticationErrorModeled::UnsupportedOperationException(
+                    crate::state::refusal(
+                        crate::state::CLIENT_AUTHENTICATION_UNSUPPORTED.to_string(),
+                    ),
+                )
+                .into(),
+            );
+        };
+
+        // A method that is already on is in the state this request asks for, so the enable
+        // is refused rather than written again — the modelled refusal for a toggle the
+        // status already carries, stated with that status.
+        if status == crate::state::CLIENT_AUTHENTICATION_ENABLED {
+            let already = crate::state::client_authentication_already(status);
+            return Err(
+                EnableClientAuthenticationErrorModeled::InvalidClientAuthStatusException(
+                    crate::state::refusal(already),
+                )
+                .into(),
+            );
+        }
+
+        // The method authenticates a client by its certificate, so without a certificate in
+        // service that performs client authentication there is nothing to authenticate
+        // against — the modelled refusal for exactly that. A registration still being made
+        // does not count: it is in service only once the transition its register owes falls
+        // due.
+        if !directory.has_certificate_in_service(crate::state::CERTIFICATE_TYPE_CLIENT_CERT_AUTH) {
+            return Err(
+                EnableClientAuthenticationErrorModeled::NoAvailableCertificateException(
+                    crate::state::refusal(
+                        crate::state::CLIENT_AUTHENTICATION_NEEDS_A_CERTIFICATE.to_string(),
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        // The request is accepted: the switch this toggle moves is the directory's own
+        // setting, so the call applies it instead of leaving a transition for the clock, and
+        // the next read reports `Enabled` as of this instant.
+        directory.record_client_authentication(
+            &input.r#type,
+            crate::state::CLIENT_AUTHENTICATION_ENABLED,
+            now,
+        );
+
+        Ok(EnableClientAuthenticationOutput {})
     }
 }

@@ -416,7 +416,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `AddIpRoutes` is what routes an address block to this directory.
             ip_routes: ::std::collections::BTreeMap::new(),
             // `EnableLDAPS` / `EnableClientAuthentication` are what record a setting for a
-            // type; nothing is configured at create.
+            // type; nothing is TOGGLED at create. A connector still reports the client
+            // authentication types its type SUPPORTS from this instant, off and last
+            // updated now (`state::client_authentication`), which is read from the type
+            // rather than seeded here.
             ldaps_settings: ::std::collections::BTreeMap::new(),
             client_authentication_settings: ::std::collections::BTreeMap::new(),
             // `RegisterCertificate` is what registers a certificate with the directory; a

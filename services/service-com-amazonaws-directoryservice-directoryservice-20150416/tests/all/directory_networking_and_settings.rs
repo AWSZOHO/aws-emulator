@@ -38,11 +38,11 @@
 //!   resolve the `DirectoryId` in the store first — each over a table of directory types and
 //!   settings blocks.
 //!
-//! `EnableLDAPS` and `EnableClientAuthentication` are still scaffolded, and a Simple AD
-//! directory does not replicate across Regions, so the settings those operations would
-//! write and the replicated Regions of such a directory are seeded directly into the
-//! store — the seam `state_roundtrip.rs` documents — and then read back over HTTP.
-//! Everything an implemented operation can write is written over HTTP.
+//! A Simple AD directory holds no LDAP security setting an implemented operation can write
+//! over HTTP (`EnableLDAPS` serves other types) and does not replicate across Regions, so
+//! the LDAPS/client-authentication settings and the replicated Regions of such a directory
+//! are seeded directly into the store — the seam `state_roundtrip.rs` documents — and then
+//! read back over HTTP. Everything an implemented operation can write is written over HTTP.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

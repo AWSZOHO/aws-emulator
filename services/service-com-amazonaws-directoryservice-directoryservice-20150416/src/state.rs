@@ -89,6 +89,10 @@ pub mod ca_enrollment_policy;
 /// two modelled absences that resolution reports. Re-exported below, so both operations
 /// reach one decision as `crate::state::<name>`.
 mod certificate_lookup;
+/// Which alternative sign-in methods a directory SUPPORTS, the on/off status each of them
+/// carries and the wording each refusal of a toggle is stated with. Re-exported below, so
+/// the three operations that reach them do so as `crate::state::<name>`.
+pub mod client_authentication;
 /// The teardown `DeleteDirectory` starts, which the clock finishes. Re-exported below, so
 /// what it hands back is reached as `crate::state::<name>`.
 mod directory_deletion;
@@ -142,6 +146,11 @@ pub use ca_enrollment_policy::{
     CA_ENROLLMENT_POLICY_IN_PROGRESS, CA_ENROLLMENT_POLICY_SUCCESS,
 };
 pub use certificate_lookup::CertificateAbsence;
+pub use client_authentication::{
+    client_authentication_already, client_authentication_types, CLIENT_AUTHENTICATION_DISABLED,
+    CLIENT_AUTHENTICATION_ENABLED, CLIENT_AUTHENTICATION_NEEDS_A_CERTIFICATE,
+    CLIENT_AUTHENTICATION_TYPE_SMART_CARD, SUPPORTED_CLIENT_AUTHENTICATION_TYPES,
+};
 pub use diagnostics::*;
 pub use directory_deletion::DirectoryTeardown;
 pub use directory_updates::{
@@ -1442,9 +1451,9 @@ impl LdapsSetting {
 /// The client authentication recorded for one `ClientAuthenticationType` of a
 /// directory, as `DescribeClientAuthenticationSettings` reports it.
 ///
-/// `EnableClientAuthentication` and `DisableClientAuthentication` (both still
-/// scaffolded) are what record and change one, so a directory nothing has configured
-/// client authentication for carries no entry and reports an empty list.
+/// `EnableClientAuthentication` and `DisableClientAuthentication` are what record and
+/// change one; a type nothing has toggled carries no entry here and is reported with the
+/// off status its directory has had since it was created ([`client_authentication`]).
 #[derive(Debug, Clone)]
 pub struct ClientAuthenticationSetting {
     /// One of the modelled `ClientAuthenticationStatus` values.
@@ -2485,8 +2494,11 @@ pub struct Directory {
     /// The LDAPS security recorded for this directory, keyed by the modelled
     /// `LDAPSType`; `DescribeLDAPSSettings` reports it.
     pub ldaps_settings: BTreeMap<String, LdapsSetting>,
-    /// The client authentication recorded for this directory, keyed by the modelled
-    /// `ClientAuthenticationType`; `DescribeClientAuthenticationSettings` reports it.
+    /// The client authentication a toggle recorded for this directory, keyed by the
+    /// modelled `ClientAuthenticationType`. NOT the whole of what
+    /// `DescribeClientAuthenticationSettings` reports: that listing reports every type the
+    /// directory SUPPORTS, defaulting an untoggled one
+    /// ([`Directory::reported_client_authentication_settings`]).
     pub client_authentication_settings: BTreeMap<String, ClientAuthenticationSetting>,
     /// The certificates `RegisterCertificate` registered with this directory, keyed by
     /// `CertificateId`; `DescribeCertificate` reports one and `ListCertificates` pages

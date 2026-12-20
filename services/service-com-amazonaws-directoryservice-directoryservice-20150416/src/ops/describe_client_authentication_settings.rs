@@ -2,8 +2,12 @@
 
 //! @op DescribeClientAuthenticationSettings
 //!
-//! Reports the client authentication recorded for a stored directory, optionally for
-//! one `ClientAuthenticationType` only, a page at a time.
+//! Reports the client authentication of a stored directory: every
+//! `ClientAuthenticationType` the directory SUPPORTS, or one of them when the request names
+//! a `Type`, a page at a time. A supported type nothing has toggled is reported with the
+//! off status it has carried since the directory was created
+//! ([`crate::state::client_authentication`]), so the listing is of what the directory
+//! supports with an on/off status rather than of what somebody has switched on.
 //!
 //! The modelled constraints (`Type`'s enum values, `Limit`'s 1–50 range) are refused by
 //! the framework's boundary validator BEFORE this handler runs, so a well-formed
@@ -223,13 +227,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // Only the types the store holds a setting for are reported:
-        // `EnableClientAuthentication` (still scaffolded) is what records one, so a
-        // directory nothing has configured reports an empty list rather than an
-        // invented status.
+        // Every client authentication type the directory SUPPORTS is reported, with the
+        // status it carries: the one a toggle recorded, or the off status a type nothing
+        // has switched on has carried since the directory was created
+        // (`Directory::reported_client_authentication_settings`). A directory of a type
+        // that offers client authentication therefore reports its supported types from the
+        // moment it exists, and one of a type that offers none reports no row — which is
+        // what tells "supported and off" apart from "not supported".
         let mut page: Vec<(String, ClientAuthenticationSettingInfo)> = directory
-            .client_authentication_settings
-            .iter()
+            .reported_client_authentication_settings()
+            .into_iter()
             .filter(|(authentication_type, _)| {
                 input
                     .r#type
@@ -239,13 +246,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|(authentication_type, _)| {
                 after_type
                     .as_ref()
-                    .is_none_or(|after| *authentication_type > after)
-            })
-            .map(|(authentication_type, setting)| {
-                (
-                    authentication_type.clone(),
-                    setting.to_info(authentication_type),
-                )
+                    .is_none_or(|after| *authentication_type > *after)
             })
             .collect();
         drop(store);

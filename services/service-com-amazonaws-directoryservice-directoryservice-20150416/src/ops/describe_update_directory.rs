@@ -18,7 +18,7 @@
 //! Nothing is reported that nothing recorded: the activities listed are the ones an update
 //! of this directory's setup recorded, so a directory whose setup nobody has updated
 //! reports an empty list rather than an invented update — the same way
-//! `DescribeClientAuthenticationSettings` reports a directory nothing has configured. See
+//! `DescribeLDAPSSettings` reports a directory nothing has configured. See
 //! [`crate::state::directory_updates`] for what an activity holds.
 //!
 //! The reads are a page at a time, ordered oldest activity first, with the opaque
