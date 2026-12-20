@@ -2135,6 +2135,71 @@ fn the_whole_value_rendering_decides_the_two_ends_independently() {
     }
 }
 
+/// RULE: [`super::whole_value_expression_keeping_anchors`] states the expression the
+/// WHOLE value must match with the anchors the model wrote KEPT: an open end is spelled
+/// with the unconstrained run it admits, an anchored end keeps its anchor, and a
+/// top-level alternation under a pair of anchors is kept grouped so the quoted
+/// expression still matches what the anchored one matched.
+///
+/// The rows span every combination of the two ends (both anchored, neither, start only,
+/// end only), the alternation forms a model writes (a bare one under a pair, one of two
+/// groups, one already inside a group, branches that anchor themselves), an expression
+/// that already opens an end with the run, and the constructs that can hide an anchor or
+/// an alternation — an escape and a character class.
+#[test]
+fn the_anchor_keeping_whole_value_rendering_quotes_each_end_as_written() {
+    // (case, the model's pattern, what the rendering states)
+    let rows: [(&str, &str, &str); 12] = [
+        ("a plain whole-value pattern", "^[0-9]{12}$", "^[0-9]{12}$"),
+        // The recorded `JsonPointerPath` form: two groups sharing one pair of anchors,
+        // which as ONE whole-value expression is that alternation grouped.
+        (
+            "a top-level alternation of two groups under one pair",
+            "^([/])|([/](([^~])|(~[01]))+)$",
+            "^(([/])|([/](([^~])|(~[01]))+))$",
+        ),
+        ("a bare top-level alternation", "^a|b$", "^(a|b)$"),
+        ("an alternation already inside a group", "^(a|b)$", "^(a|b)$"),
+        (
+            "branches that anchor themselves",
+            "^a$|^b$",
+            "^a$|^b$",
+        ),
+        ("anchored at the start only", "^abc", "^abc.*"),
+        ("anchored at the end only", "abc$", ".*abc$"),
+        ("no anchors at all", r"\S", r".*\S.*"),
+        (
+            "an expression that already opens its tail with the run",
+            "^abc.*",
+            "^abc.*",
+        ),
+        (
+            "a trailing escaped dollar, which is a literal and no anchor",
+            r"^cost\$",
+            r"^cost\$.*",
+        ),
+        (
+            "a pipe inside a character class, which is a literal",
+            "^[a|b]{2}$",
+            "^[a|b]{2}$",
+        ),
+        (
+            "an alternation whose branch carries an interior anchor",
+            "^a$b|c$",
+            "^a$b|c$",
+        ),
+    ];
+
+    for (case, pattern, stated) in rows {
+        let actual = super::whole_value_expression_keeping_anchors(pattern);
+        assert_eq!(
+            actual, stated,
+            "case {case:?}: expected whole_value_expression_keeping_anchors {stated:?}, \
+             got {actual:?}"
+        );
+    }
+}
+
 /// RULE: [`super::any_character_runs_as_a_class`] states a run of repetitions that admits
 /// ANY sequence of characters as the one any-character class — `[\s\S]*`, or `[\s\S]+`
 /// where the run itself demands a character — and copies everything else byte for byte.

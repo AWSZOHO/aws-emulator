@@ -290,8 +290,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let Some(state) = crate::state::service_state(&*self.engine) else {
+        // "You can specify only the following fields for redaction: UriPath,
+        // QueryString, SingleHeader, and Method" (`RedactedFields`' own note): an entry
+        // naming any other component of a request is a parameter value this API does not
+        // take, so the put is refused rather than stored
+        // (`crate::state::unredactable_component`) — judged here, with the
+        // configuration's other members, before the web ACL its `ResourceArn` names is
+        // resolved.
+        if let Some(component) = crate::state::unredactable_component(
+            configuration.redacted_fields.as_deref().unwrap_or_default(),
+        ) {
+            crate::state::audit(
+                "PutLoggingConfiguration",
+                "",
+                "",
+                "",
+                "WAFInvalidParameterException",
+            );
             return Err(
+                PutLoggingConfigurationErrorModeled::WAFInvalidParameterException(
+                    crate::state::unredactable_component_exception(component),
+                )
+                .into(),
+            );
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {            return Err(
                 PutLoggingConfigurationErrorModeled::WAFInternalErrorException(
                     WAFInternalErrorException {
                         message: Some("the wafv2 store is unavailable".to_string()),

@@ -3540,6 +3540,43 @@ pub fn whole_value_expression(regex: &str) -> String {
     }
 }
 
+/// [`whole_value_expression`], KEEPING at each end the anchor the model wrote there — for
+/// the services whose refusals quote the expression the whole value must match with the
+/// model's own `^` / `$` still on it.
+///
+/// The same dialect in every other respect, and it shares every reading of an end with that
+/// one: a Smithy `@pattern` is a FIND, so an end the model leaves OPEN admits any run of
+/// characters there and is spelled with [`ANY_RUN`] unless the expression already leaves it
+/// open with one, and a top-level ALTERNATION under a pair of anchors is kept GROUPED, which
+/// is what keeps the quoted expression matching exactly what the anchored one matched
+/// (`^a|b$` is "starts with `a`, or ends with `b`", which as one whole-value expression is
+/// `^(a|b)$`). The one difference is the anchor itself: where [`whole_value_expression`]
+/// reads an anchor as the model's way of making the match total and drops it, this dialect
+/// quotes it, so an expression already anchored at both ends is quoted as declared.
+///
+/// Which of the two a service states is part of its validation-message dialect (the module
+/// docs above), so both live here rather than beside one service's recordings. The CHECK
+/// always runs the model's pattern as written; this is the quoting alone.
+#[must_use]
+pub fn whole_value_expression_keeping_anchors(regex: &str) -> String {
+    let (body, anchored_at_start, anchored_at_end) = split_outer_anchors(regex);
+    let body = if anchored_at_start && anchored_at_end {
+        grouping_an_unanchored_alternation(body)
+    } else {
+        body.to_string()
+    };
+    let stated = opened(&body, !anchored_at_start, !anchored_at_end);
+    let mut expression = String::with_capacity(stated.len() + 2);
+    if anchored_at_start {
+        expression.push('^');
+    }
+    expression.push_str(&stated);
+    if anchored_at_end {
+        expression.push('$');
+    }
+    expression
+}
+
 /// `regex` without the anchors at its two ends, and whether each end carried one. The two
 /// are read independently, and an escaped `$` is a literal dollar rather than an anchor —
 /// the same reading [`unanchored`] applies to the pair as a whole.

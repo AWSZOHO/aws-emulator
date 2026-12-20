@@ -6,8 +6,10 @@
 //! The rule asserted here: a value outside an enumerated member's set is refused with
 //! HTTP 400 `ValidationException` and the validator's own clause, which lists that
 //! enum's values in the order the SERVICE declares the enum in — for the
-//! oversize-handling set the two inspection decisions first and the value that keeps
-//! inspecting last, and for every other enum the order the model declares it in. The
+//! oversize-handling set the two inspection DECISIONS first and the value that keeps
+//! inspecting last, for a match-scope set the whole component, then what is held under a
+//! key, then the key, for the protected-resource kinds the order WAF publishes them in,
+//! and for every other enum the order the model declares it in. The
 //! bracketed list is part of a documented, client-visible string, so it is the same
 //! list wherever the enum appears: every member, every nesting depth and every
 //! operation that takes the same enum states it the same way.
@@ -31,6 +33,21 @@ const OUTSIDE_EVERY_SET: &str = "NOT_A_REAL_VALUE";
 /// The oversize-handling set as WAF lists it.
 const OVERSIZE_HANDLING_SET: &str = "MATCH, NO_MATCH, CONTINUE";
 
+/// The match-scope set as WAF lists it: the whole component, then what is held under a
+/// key, then the key itself — where the model declares `ALL, KEY, VALUE`
+/// (`smithy_query(query="shape",shape="MapMatchScope,JsonMatchScope")`). One set, so one
+/// stated order, whichever of the two enums of that set a member takes.
+const MATCH_SCOPE_SET: &str = "ALL, VALUE, KEY";
+
+/// The protected-resource kinds as WAF lists them, which is neither the model's declared
+/// order nor alphabetical
+/// (`smithy_query(query="shape",shape="ResourceType")` → `APPLICATION_LOAD_BALANCER,
+/// API_GATEWAY, APPSYNC, COGNITO_USER_POOL, APP_RUNNER_SERVICE, VERIFIED_ACCESS_INSTANCE,
+/// AMPLIFY, AMPLIFY_GEN_3, ELB_PROXY, AGENTCORE_GATEWAY`).
+const RESOURCE_TYPE_SET: &str = "APPLICATION_LOAD_BALANCER, COGNITO_USER_POOL, \
+     APP_RUNNER_SERVICE, AGENTCORE_GATEWAY, ELB_PROXY, AMPLIFY, AMPLIFY_GEN_3, \
+     VERIFIED_ACCESS_INSTANCE, APPSYNC, API_GATEWAY";
+
 /// One member carrying a value outside its enum's set.
 struct Case {
     /// What the case is called in an assertion.
@@ -44,6 +61,17 @@ struct Case {
     path: &'static str,
     /// The bracketed value set the clause must list, in WAF's order for that enum.
     set: &'static str,
+}
+
+/// A `RegexMatchStatement` whose `FieldToMatch` is `field`.
+fn regex_match_over(field: Value) -> Value {
+    json!({
+        "RegexMatchStatement": {
+            "RegexString": "a+",
+            "FieldToMatch": field,
+            "TextTransformations": [{ "Priority": 0, "Type": "NONE" }],
+        }
+    })
 }
 
 /// A `ByteMatchStatement` whose `FieldToMatch` is `field`.
@@ -68,8 +96,83 @@ fn byte_match_over(field: Value) -> Value {
 /// (`smithy_query(query="shape",shape="OversizeHandling,BodyParsingFallbackBehavior,Scope,IPAddressVersion")`
 /// → `CONTINUE, MATCH, NO_MATCH`; `MATCH, NO_MATCH, EVALUATE_AS_STRING`;
 /// `CLOUDFRONT, REGIONAL`; `IPV4, IPV6`).
-fn cases(web_acl_id: &str, lock_token: &str) -> Vec<Case> {
+fn cases(web_acl_id: &str, lock_token: &str, web_acl_arn: &str) -> Vec<Case> {
     vec![
+        Case {
+            case: "the match scope of a priced rule inspecting the headers",
+            operation: "CheckCapacity",
+            request: json!({
+                "Scope": "REGIONAL",
+                "Rules": [rule(
+                    "match-scope",
+                    regex_match_over(json!({
+                        "Headers": {
+                            "MatchPattern": { "All": {} },
+                            "MatchScope": OUTSIDE_EVERY_SET,
+                            "OversizeHandling": "MATCH",
+                        }
+                    })),
+                )],
+            }),
+            path: "rules.1.member.statement.regexMatchStatement.fieldToMatch.headers.\
+                   matchScope",
+            set: MATCH_SCOPE_SET,
+        },
+        // The SAME value set declared by a second enum, at another member and another
+        // nesting depth: one set, one stated order.
+        Case {
+            case: "the match scope of a rule inspecting the JSON body",
+            operation: "CheckCapacity",
+            request: json!({
+                "Scope": "REGIONAL",
+                "Rules": [rule(
+                    "json-match-scope",
+                    byte_match_over(json!({
+                        "JsonBody": {
+                            "MatchPattern": { "All": {} },
+                            "MatchScope": OUTSIDE_EVERY_SET,
+                        }
+                    })),
+                )],
+            }),
+            path: "rules.1.member.statement.byteMatchStatement.fieldToMatch.jsonBody.\
+                   matchScope",
+            set: MATCH_SCOPE_SET,
+        },
+        Case {
+            case: "the match scope of a rule inspecting the cookies",
+            operation: "CreateRuleGroup",
+            request: create_body(
+                "enum-order-cookie-scope",
+                "REGIONAL",
+                500,
+                None,
+                &json!([rule(
+                    "cookie-match-scope",
+                    byte_match_over(json!({
+                        "Cookies": {
+                            "MatchPattern": { "All": {} },
+                            "MatchScope": OUTSIDE_EVERY_SET,
+                            "OversizeHandling": "MATCH",
+                        }
+                    })),
+                )]),
+                None,
+            ),
+            path: "rules.1.member.statement.byteMatchStatement.fieldToMatch.cookies.\
+                   matchScope",
+            set: MATCH_SCOPE_SET,
+        },
+        Case {
+            case: "the kind of resource a web ACL's listing is asked for",
+            operation: "ListResourcesForWebACL",
+            request: json!({
+                "WebACLArn": web_acl_arn,
+                "ResourceType": OUTSIDE_EVERY_SET,
+            }),
+            path: "resourceType",
+            set: RESOURCE_TYPE_SET,
+        },
         Case {
             case: "a web ACL rule inspecting the body",
             operation: "CreateWebACL",
@@ -226,7 +329,7 @@ fn cases(web_acl_id: &str, lock_token: &str) -> Vec<Case> {
 #[tokio::test]
 async fn an_out_of_set_value_is_refused_with_the_enums_own_stated_order() {
     let waf = Waf::new();
-    let (web_acl_id, _arn, lock_token) =
+    let (web_acl_id, web_acl_arn, lock_token) =
         create_web_acl(&waf, "REGIONAL", "enum-order-acl-live", json!([])).await;
 
     for Case {
@@ -235,7 +338,7 @@ async fn an_out_of_set_value_is_refused_with_the_enums_own_stated_order() {
         request,
         path,
         set,
-    } in cases(&web_acl_id, &lock_token)
+    } in cases(&web_acl_id, &lock_token, &web_acl_arn)
     {
         let (status, body) = waf.call(operation, request).await;
         assert_eq!(

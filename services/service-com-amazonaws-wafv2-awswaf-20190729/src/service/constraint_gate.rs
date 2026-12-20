@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The halves of a constraint refusal that only the REQUEST can state: the COLLECTION a
+//! clause about a collection member quotes, and the clause a constraint broken by one of
+//! a list's ELEMENTS earns.
+//!
+//! # The rule
+//!
+//! A clause names the value of the MEMBER it is stated at. For a collection member that
+//! value is the collection itself — `[<element>, …]` for a list, `{}` for a map with no
+//! entry — while the framework's validating walk checks a collection's own `@length` ON
+//! the member, before it descends into the elements, and has no rendering for the value
+//! there: it summarises the size instead (`<n> items`, `<n> entries`,
+//! `vendor/smithy-schema-server/src/constraints.rs`), which is text no caller sent. And a
+//! constraint the ELEMENTS broke is reported by that walk once per offending element, at
+//! `<collection>.<position>.member`, naming only the constraint that element broke, where
+//! WAF states ONE clause at `<collection>`, quoting the whole list and listing every
+//! constraint the element shape declares — so one list whose elements are at fault is one
+//! validation error about one member, and a caller is told what every element of that
+//! collection has to satisfy.
+//!
+//! # Why a wrapper
+//!
+//! [`Service::override_refusal`](smithy_server_runtime::Service::override_refusal) is
+//! handed the violations ALONE and never the request they were found in, so neither
+//! value can be recovered there: it states the one collection the walk's own summary
+//! determines completely, the EMPTY one, and leaves the rest to this layer — which has
+//! the request and can re-read it. The two word the refusal through the SAME reporter
+//! (`crate::state::constraint_envelope` and its request-holding sibling
+//! `crate::state::constraint_envelope_quoting_collections`), so a member refused on
+//! either path reads identically.
+//!
+//! Nothing is re-implemented and no check is repeated in other words: the violations and
+//! the collections come from the tree's one shared collecting walk
+//! (`service_common::validation::refusing_violations_with_mapped_echoes`, which runs the
+//! protocol's own deserializer and the framework's own `constraints::validate` and owns
+//! every bound on what one clause may quote), the grouping, the element sets and the
+//! envelope are `service_common::validation_message`'s, each clause is the framework's own
+//! [`Violation::message`], and the status and the wire envelope come from the framework's
+//! refusal channel. A request that breaks no constraint is handed to the operation
+//! untouched, which still owns the whole deserialize -> validate -> handle -> serialize
+//! sequence.
+//!
+//! # Where it sits in the order
+//!
+//! Behind the preconditions WAF takes AHEAD of the request boundary — the namespace a
+//! `Scope` resolves in and the resource a request addresses ([`super::scope_gate`],
+//! [`super::reference_gate`]), which call [`stated_refusal`] once their own judgement
+//! passes — and in front of the operation, which is exactly where the boundary walk
+//! itself refuses. An operation WAF takes no such precondition about is served behind
+//! [`ConstraintGate`], so no operation of this service words that refusal differently.
+//!
+//! The cost is DELIBERATE: the request's body is read again here, because the framework
+//! hands no already-built input to an operation.
+
+use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use ::aws_smithy_schema::Schema;
+use ::aws_smithy_schema_server::ProtocolError;
+use ::service_common::validation::{refusing_violations_with_mapped_echoes, SubmittedEcho};
+use ::service_common::validation_message::quoting_the_submitted_collection;
+use smithy_server_runtime::{
+    BoxFuture, ErasedOperation, Operation, OperationContext, Refused, Service, Violation,
+};
+use std::collections::HashMap;
+
+/// WAF's answer to `req` for the constraints `Inner`'s input declares, or `None` when
+/// those constraints refuse nothing — in which case the operation behind this is served.
+///
+/// `None` as well for a body the framework's own deserializer cannot read at all: there
+/// is no built input to walk, so the refusal is left to the framework sequence, which
+/// answers it in its own envelope through `Service::override_refusal`.
+///
+/// The service definition is read, used and dropped inside this one function:
+/// `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across a caller's await
+/// would make that future non-`Send`.
+pub(super) fn stated_refusal<Inner: Operation>(
+    svc: &dyn Service,
+    req: &RtRequest,
+) -> Option<RtResponse> {
+    // The lists come back beside the violations from the ONE read of the request: a
+    // clause stated AT a collection member quotes the value that member held, which no
+    // violation carries, and a clause about a collection's own `@length` quotes it from
+    // the echo recorded for that member.
+    let (refusing, submitted) =
+        refusing_violations_with_mapped_echoes::<Inner>(svc.definition().protocol(), req);
+    // Everything from here on is one body for the whole service rather than one per
+    // operation: what is per operation is the READ above and the input shape the element
+    // sets are looked up in, and this binary links every operation of every service.
+    stated(svc, req, refusing, &submitted, Inner::INPUT_SCHEMA)
+}
+
+/// [`stated_refusal`]'s body, over what one read of the request found: the refusal WAF
+/// answers for it, or `None` when those constraints refuse nothing.
+fn stated(
+    svc: &dyn Service,
+    req: &RtRequest,
+    refusing: Vec<(Violation, SubmittedEcho)>,
+    submitted: &HashMap<String, String>,
+    input_schema: &'static Schema,
+) -> Option<RtResponse> {
+    if refusing.is_empty() {
+        return None;
+    }
+    let violations: Vec<Violation> = refusing
+        .into_iter()
+        .map(|(violation, echo)| quoting_the_submitted_collection(violation, echo))
+        .collect();
+    let message = crate::state::constraint_envelope_quoting_collections(
+        &violations,
+        |collection| submitted.get(collection).cloned(),
+        input_schema,
+    )?;
+    Some(svc.definition().refusal_response(
+        ProtocolError::Invalid(violations),
+        Some(Refused {
+            // The code stays the one the protocol picks for this class, exactly as
+            // `override_refusal` leaves it: only the message is this service's.
+            code: super::VALIDATION_EXCEPTION_CODE.to_string(),
+            message,
+        }),
+        req,
+    ))
+}
+
+/// One operation, served so that a constraint refusal states the collection the request
+/// carried — for the operations WAF takes no precondition about ahead of the request
+/// boundary, which are therefore served behind nothing else.
+///
+/// Generic over what it wraps, which is the operation as the service otherwise serves it:
+/// `crate::service` wires it around the operation built from the shared engine, so the
+/// store a request does reach is the one store.
+pub struct ConstraintGate<Inner: Operation> {
+    operation: Inner,
+}
+
+impl<Inner: Operation> ConstraintGate<Inner> {
+    /// Gate `operation` — already constructed from the shared engine.
+    pub fn over(operation: Inner) -> Self {
+        Self { operation }
+    }
+}
+
+impl<Inner: Operation + ErasedOperation> ErasedOperation for ConstraintGate<Inner> {
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r RtRequest,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, RtResponse> {
+        Box::pin(async move {
+            if let Some(response) = stated_refusal::<Inner>(svc, req) {
+                return response;
+            }
+            self.operation.run(svc, req, ctx).await
+        })
+    }
+
+    /// The wrapped operation's modelled auth schemes: wrapping an operation must not
+    /// change which schemes sign it.
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        self.operation.auth_schemes()
+    }
+}

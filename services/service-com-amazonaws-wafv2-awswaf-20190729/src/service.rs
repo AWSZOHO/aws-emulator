@@ -103,6 +103,10 @@ pub mod captcha_integration;
 /// protected resources — are bound in the DISTRIBUTION's own configuration rather than
 /// here, so only CloudFront can report them.
 pub mod cloudfront_distributions;
+/// The halves of a constraint refusal only the REQUEST can state: the collection a clause
+/// about a collection member quotes, and the clause a constraint broken by a list's
+/// elements earns.
+pub mod constraint_gate;
 pub mod edge;
 /// The log record a web ACL's `LoggingConfiguration` delivers about each request it
 /// decided, and the write of that record into the destination it names.
@@ -126,6 +130,7 @@ pub mod requests;
 pub mod scope_gate;
 pub mod sqli;
 
+use constraint_gate::ConstraintGate;
 use reference_gate::ReferenceGate;
 use scope_gate::ScopeGate;
 use service_common::audited_operation::AuditedDefinition;
@@ -176,14 +181,16 @@ macro_rules! call_kind {
 }
 
 /// Serve one operation of this service AUDITED, as a call of the stated kind, with nothing
-/// wrapped around it: for the operations WAF takes no precondition about ahead of the
-/// request boundary.
+/// wrapped around it but the layer every operation carries: for the operations WAF takes
+/// no precondition about ahead of the request boundary, whose only gate is the one that
+/// states a constraint refusal's collection halves ([`ConstraintGate`]).
 macro_rules! audited {
     ($table:expr, $engine:expr, $($module:ident :: $operation:ident => $kind:ident),+ $(,)?) => {
         $(
-            $table.serve(
+            $table.serve_behind(
                 crate::ops::$module::$operation::new(Arc::clone(&$engine)),
                 call_kind!($kind),
+                |audited, _envelope| ConstraintGate::over(audited),
             );
         )+
     };

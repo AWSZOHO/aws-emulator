@@ -144,6 +144,15 @@ impl<Inner: Operation + ErasedOperation> ErasedOperation for ScopeGate<Inner> {
             if let Some(response) = self.refusal(svc, req, ctx) {
                 return response;
             }
+            // Then the request boundary's own refusal, stated with the halves only the
+            // request can answer ([`crate::service::constraint_gate`]): WAF's scope
+            // precondition comes first, and everything else about the request is
+            // reported after it.
+            if let Some(response) =
+                crate::service::constraint_gate::stated_refusal::<Inner>(svc, req)
+            {
+                return response;
+            }
             self.operation.run(svc, req, ctx).await
         })
     }

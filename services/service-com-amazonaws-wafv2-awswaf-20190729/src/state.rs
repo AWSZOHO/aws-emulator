@@ -69,6 +69,8 @@ mod monetization;
 /// The caller-supplied regular expressions a save carries, and the refusal one that
 /// is not something that matches draws.
 mod patterns;
+/// Which request components a logging configuration may keep OUT of its logs.
+mod redacted_fields;
 /// What a resource REFERENCE a request carries says about the resource it names, and
 /// whether the request can use it at all.
 mod references;
@@ -96,6 +98,7 @@ pub use ip_set_addresses::*;
 pub use managed_products::*;
 pub use monetization::*;
 pub use patterns::*;
+pub use redacted_fields::*;
 pub use references::*;
 pub use rule_set::*;
 pub use scope::*;

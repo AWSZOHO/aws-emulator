@@ -10,7 +10,9 @@
 //! — so a put stores the list the request gives, entry for entry and in the order
 //! given, every reader answers back exactly that list, and a later put that leaves
 //! the member out replaces it away ("this operation completely replaces any mutable
-//! specifications that you already have for a logging configuration").
+//! specifications that you already have for a logging configuration"). An entry may
+//! name only a component that note names as redactable; any other is refused as a
+//! parameter value this API does not take.
 //!
 //! The rows differ along what that rule generalises over: which request component is
 //! redacted (the four `FieldToMatch` settings the member's own note names —
@@ -335,5 +337,118 @@ async fn the_redacted_field_count_bound_holds_on_its_published_bounds() {
         got["LoggingConfiguration"]["RedactedFields"],
         json!(stored),
         "a refused put must leave the stored redaction list in place, got {got}"
+    );
+}
+
+/// Only the four components the member's own note names may be kept out of the logs:
+/// an entry naming any other is refused as a parameter value this API does not take,
+/// and nothing is stored for it.
+///
+/// The rows are every OTHER component a `FieldToMatch` can name
+/// (`smithy_query(query="shape",shape="FieldToMatch")`), each on its own and each
+/// behind an entry that IS redactable, because the list is reported entry by entry.
+#[tokio::test]
+async fn a_component_the_note_does_not_name_cannot_be_redacted() {
+    let waf = Waf::new();
+    let (_acl_id, acl_arn, _acl_lock) =
+        create_web_acl(&waf, "REGIONAL", "redaction-components-acl", json!([])).await;
+
+    let components: &[(&str, Value)] = &[
+        ("JsonBody", json!({ "JsonBody": { "MatchPattern": { "All": {} }, "MatchScope": "ALL" } })),
+        (
+            "Headers",
+            json!({ "Headers": {
+                "MatchPattern": { "All": {} },
+                "MatchScope": "ALL",
+                "OversizeHandling": "MATCH",
+            } }),
+        ),
+        (
+            "Cookies",
+            json!({ "Cookies": {
+                "MatchPattern": { "All": {} },
+                "MatchScope": "ALL",
+                "OversizeHandling": "MATCH",
+            } }),
+        ),
+        ("Body", json!({ "Body": {} })),
+        ("AllQueryArguments", json!({ "AllQueryArguments": {} })),
+        (
+            "SingleQueryArgument",
+            json!({ "SingleQueryArgument": { "Name": "session" } }),
+        ),
+        ("HeaderOrder", json!({ "HeaderOrder": { "OversizeHandling": "MATCH" } })),
+        ("UriFragment", json!({ "UriFragment": {} })),
+        ("JA3Fingerprint", json!({ "JA3Fingerprint": { "FallbackBehavior": "MATCH" } })),
+        ("JA4Fingerprint", json!({ "JA4Fingerprint": { "FallbackBehavior": "MATCH" } })),
+    ];
+
+    for (component, entry) in components {
+        for redacted in [
+            vec![entry.clone()],
+            vec![single_header("authorization"), entry.clone()],
+        ] {
+            let entries = redacted.len();
+            let (status, body) = waf
+                .call(
+                    "PutLoggingConfiguration",
+                    put_request(configuration(&acl_arn, Some(&redacted))),
+                )
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {component:?} in a list of {entries}: expected 400, got status \
+                 {status} and body {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "WAFInvalidParameterException",
+                "case {component:?} in a list of {entries}: expected WAF's own parameter \
+                 refusal, got {body}"
+            );
+            let expected = format!(
+                "Error reason: The parameter value isn't supported., field: \
+                 FIELD_TO_MATCH, parameter: {component}"
+            );
+            assert_eq!(
+                error_message(&body),
+                expected,
+                "case {component:?} in a list of {entries}: expected {expected:?}, got \
+                 {:?}",
+                error_message(&body)
+            );
+            assert_eq!(
+                (
+                    body["Field"].as_str(),
+                    body["Parameter"].as_str(),
+                    body["Reason"].as_str()
+                ),
+                (
+                    Some("FIELD_TO_MATCH"),
+                    Some(*component),
+                    Some("The parameter value isn't supported.")
+                ),
+                "case {component:?} in a list of {entries}: the refusal must carry the \
+                 settings, the value and the reason, got {body}"
+            );
+        }
+    }
+
+    // Nothing was stored for any of them: the web ACL still carries no logging
+    // configuration at all.
+    let (status, body) = waf
+        .call(
+            "GetLoggingConfiguration",
+            json!({ "ResourceArn": &acl_arn }),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "a refused put must store nothing, got status {status} and body {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "WAFNonexistentItemException",
+        "a refused put must leave the web ACL with no logging configuration, got {body}"
     );
 }
