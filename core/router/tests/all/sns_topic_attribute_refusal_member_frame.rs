@@ -8,11 +8,10 @@
 //! parameter: Attributes Reason: ` and the condition's sentence, naming the member of the
 //! request the caller has to fix, while the same value given to `SetTopicAttributes` through
 //! its `AttributeName`/`AttributeValue` pair is refused with `Invalid parameter: ` and the
-//! sentence alone. Which conditions carry that frame is recorded per attribute: SNS frames the
-//! ones it states as a sentence of its own, and the `MaximumMessageSize` range too, while a
-//! few sentences that name the attribute stand exactly as SNS words them whichever call
-//! carried the write.** Either way the refusal is `400 InvalidParameter` and the records are
-//! left as they were — the create makes no topic at all.
+//! sentence alone. Whether the sentence itself NAMES the attribute does not decide it: the
+//! frame says where the value came from, which the sentence says either way.** Either way the
+//! refusal is `400 InvalidParameter` and the records are left as they were — the create makes
+//! no topic at all.
 //!
 //! It is the same rule this emulator already holds a SUBSCRIPTION attribute's refusal to
 //! (`Subscribe`'s `Attributes` map against `SetSubscriptionAttributes`' named pair), read here
@@ -48,8 +47,7 @@ const WAIT: Duration = Duration::from_secs(60);
 const LOOK: Duration = Duration::from_millis(25);
 
 /// One row: the case, the topic kind the attribute belongs to, the attribute, a value outside
-/// its domain, the sentence SNS states for that condition, and whether that refusal carries the
-/// frame of the member the value arrived in.
+/// its domain, and the sentence SNS states for that condition.
 struct Row {
     case: &'static str,
     /// Whether the attribute belongs to a FIFO topic, which decides the topic each half of the
@@ -60,8 +58,6 @@ struct Row {
     /// The sentence, without the `Invalid parameter: ` opening every refusal of this class
     /// carries.
     sentence: &'static str,
-    /// Whether the refusal carries the frame of the member the value arrived in.
-    framed_by_the_member: bool,
 }
 
 /// The source of the catalog below: each attribute's domain is the one
@@ -71,15 +67,14 @@ struct Row {
 /// `MaximumMessageSize` ("Valid values are 1024 to 1048576") and the `Policy` document — and
 /// each sentence is the one this emulator's SNS states for that condition.
 const ROWS: &[Row] = &[
-    // The two conditions SNS states as sentences of their own: neither names the attribute,
-    // so each is framed by the member the value arrived in.
+    // The conditions SNS states as sentences of their own: none of them names the attribute,
+    // and each is framed by the member the value arrived in.
     Row {
         case: "a tracing mode SNS does not define",
         fifo: false,
         attribute: "TracingConfig",
         value: "Sampled",
         sentence: "Invalid tracing config value: Sampled",
-        framed_by_the_member: true,
     },
     Row {
         case: "a tracing mode SNS does not define, spelled in another case",
@@ -87,7 +82,6 @@ const ROWS: &[Row] = &[
         attribute: "TracingConfig",
         value: "active",
         sentence: "Invalid tracing config value: active",
-        framed_by_the_member: true,
     },
     Row {
         case: "a throughput scope SNS does not define, on the kind of topic that carries it",
@@ -95,20 +89,19 @@ const ROWS: &[Row] = &[
         attribute: "FifoThroughputScope",
         value: "Partition",
         sentence: "Invalid FifoThroughputScope: Partition",
-        framed_by_the_member: true,
     },
-    // ...and the conditions whose sentence NAMES the attribute: the message size, whose range
-    // refusal SNS frames by the member even so (recorded evidence: a `MaximumMessageSize` of
-    // `1023` through `CreateTopic` answers `Invalid parameter: Attributes Reason:
-    // MaximumMessageSize: 1023 is not an integer between 1024 and 1048576 bytes`), and the
-    // closed value set and the document grammar, which stand as SNS words them.
+    // ...and the conditions whose sentence NAMES the attribute, which SNS frames by the member
+    // even so (recorded evidence: a `MaximumMessageSize` of `1023` through `CreateTopic` answers
+    // `Invalid parameter: Attributes Reason: MaximumMessageSize: 1023 is not an integer between
+    // 1024 and 1048576 bytes`, and a `SignatureVersion` of `3` the same frame): the frame says
+    // which member of the request holds the value at fault, which is a fact about the call
+    // rather than about the sentence.
     Row {
         case: "a message size below the documented floor",
         fifo: false,
         attribute: "MaximumMessageSize",
         value: "1023",
         sentence: "MaximumMessageSize: 1023 is not an integer between 1024 and 1048576 bytes",
-        framed_by_the_member: true,
     },
     Row {
         case: "a signature version SNS does not publish",
@@ -116,7 +109,6 @@ const ROWS: &[Row] = &[
         attribute: "SignatureVersion",
         value: "3",
         sentence: "SignatureVersion: Invalid value '[3]'. Must be 1 or 2.",
-        framed_by_the_member: false,
     },
     Row {
         case: "an access policy that is not a policy document",
@@ -124,16 +116,12 @@ const ROWS: &[Row] = &[
         attribute: "Policy",
         value: "[]",
         sentence: "Policy Error: null",
-        framed_by_the_member: false,
     },
 ];
 
 /// The whole message a row expects from a call that carried the value in an `Attributes` MAP.
 fn through_the_map(row: &Row) -> String {
-    match row.framed_by_the_member {
-        true => format!("Invalid parameter: Attributes Reason: {}", row.sentence),
-        false => format!("Invalid parameter: {}", row.sentence),
-    }
+    format!("Invalid parameter: Attributes Reason: {}", row.sentence)
 }
 
 /// The whole message a row expects from the call that was given the attribute BY NAME.

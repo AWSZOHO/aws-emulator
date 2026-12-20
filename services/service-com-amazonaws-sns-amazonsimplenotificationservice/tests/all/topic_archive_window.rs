@@ -338,6 +338,14 @@ async fn a_replay_policy_needs_a_topic_that_archives_its_messages() {
 const INVALID_RETENTION_PERIOD: &str =
     "Invalid parameter: ArchivePolicy: MessageRetentionPeriod value is invalid";
 
+/// The same condition as a CREATE reports it: the create carried the policy in its
+/// `Attributes` MAP, so the sentence is framed by that member — the one a caller of
+/// `CreateTopic` has to change — exactly as every other refusal of an attribute value
+/// carried in that map is (`topic_attribute_member_frame`).
+const INVALID_RETENTION_PERIOD_ON_CREATE: &str =
+    "Invalid parameter: Attributes Reason: ArchivePolicy: MessageRetentionPeriod value is \
+     invalid";
+
 /// The retention periods an archive policy may not state, each with the case it stands for
 /// — what the rule generalises over: a count below the published range, one above it, a
 /// count that is no whole number, text that is no number at all, and a document that states
@@ -454,8 +462,8 @@ async fn an_archive_policy_outside_the_retention_range_is_refused_and_changes_no
              {reported:?}"
         );
 
-        // The SAME document through the call that CREATES a topic: one rule, one sentence,
-        // and no topic is created.
+        // The SAME document through the call that CREATES a topic: one rule, one reason,
+        // framed by the member that call carried it in, and no topic is created.
         let creating = sns
             .call(
                 "CreateTopic",
@@ -475,7 +483,7 @@ async fn an_archive_policy_outside_the_retention_range_is_refused_and_changes_no
         );
         assert_eq!(
             creating.element("Message").as_deref(),
-            Some(INVALID_RETENTION_PERIOD),
+            Some(INVALID_RETENTION_PERIOD_ON_CREATE),
             "case {case:?}: CreateTopic unexpected sentence in {}",
             creating.body
         );

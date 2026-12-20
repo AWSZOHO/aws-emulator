@@ -83,12 +83,16 @@ fn document(statements: Value) -> String {
 fn granting_then_denying(action: &str, resource: &str) -> String {
     document(json!([
         {
+            // Each statement of a policy carries an ID of its own, so the grant and the
+            // deny beside it are each identified.
+            "Sid": "AllowThisService",
             "Effect": "Allow",
             "Principal": {"Service": SERVICE_PRINCIPAL},
             "Action": action,
             "Resource": resource,
         },
         {
+            "Sid": "DenyThisService",
             "Effect": "Deny",
             "Principal": {"Service": SERVICE_PRINCIPAL},
             "Action": action,

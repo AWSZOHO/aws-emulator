@@ -2195,14 +2195,33 @@ pub fn clears_attribute(name: &str, value: &str) -> bool {
 /// clearing the policy the subscription holds.
 pub const POLICY_ATTRIBUTES_WITH_A_REQUIRED_MEMBER: &[&str] = &[REDRIVE_POLICY_ATTRIBUTE];
 
-/// The sentence SNS refuses a policy document that carries none of the members the
-/// attribute requires with: the attribute the write named, and that a value it cannot do
-/// without is missing.
+/// The sentence SNS refuses a value that carries NO DOCUMENT at all for an attribute whose
+/// document it requires a member of with: the attribute the write named, and that a value
+/// it cannot do without is missing.
 ///
 /// The attribute name comes from the request, so one sentence serves every attribute of
-/// [`POLICY_ATTRIBUTES_WITH_A_REQUIRED_MEMBER`].
+/// [`POLICY_ATTRIBUTES_WITH_A_REQUIRED_MEMBER`]. A value that DOES carry a document states
+/// the member that document leaves out instead ([`missing_policy_member_refusal`]): the
+/// caller wrote a policy, so what it has to act on is the member missing from it.
 pub fn missing_required_value_refusal(name: &str) -> String {
     format!("Invalid parameter: {name}: missing required value")
+}
+
+/// The sentence SNS refuses a policy DOCUMENT that leaves out a member the attribute
+/// cannot be read without with: the attribute, and the member that is missing.
+///
+/// The member is what the caller has to add, so the sentence names it — the service's own
+/// spelling of the document's member, taken from the attribute's definition rather than
+/// from the request — and nothing of the document is echoed back. Reported under the member
+/// the write arrived in like every other fault in an attribute's value
+/// ([`AttributeMember::refusal`]): a write carried in an `Attributes` MAP is told which
+/// member of the request holds the policy at fault.
+pub fn missing_policy_member_refusal(
+    name: &str,
+    missing: &str,
+    member: AttributeMember,
+) -> String {
+    member.refusal(name, &format!("Missing {missing} attribute"))
 }
 
 /// The sentence SNS refuses a `FilterPolicyScope` outside its value set with: the
@@ -2214,12 +2233,22 @@ fn filter_policy_scope_refusal(value: &str) -> String {
     )
 }
 
-/// The sentence SNS refuses a `RedrivePolicy` whose dead-letter target is not a queue
-/// with: "sends undeliverable messages to the specified Amazon SQS dead-letter queue"
-/// (`SetSubscriptionAttributesInput$AttributeName` doc), so only an SQS queue can be
-/// one.
-pub const REDRIVE_POLICY_NOT_A_QUEUE_REFUSAL: &str =
-    "Invalid parameter: RedrivePolicy: deadLetterTargetArn must be a SQS queue";
+/// The reason SNS refuses a `RedrivePolicy` whose dead-letter target is not a queue with:
+/// "sends undeliverable messages to the specified Amazon SQS dead-letter queue"
+/// (`SetSubscriptionAttributesInput$AttributeName` doc), so only an SQS queue can be one.
+const REDRIVE_POLICY_NOT_A_QUEUE_REASON: &str = "deadLetterTargetArn must be a SQS queue";
+
+/// The sentence that reason is refused under, framed by the member the write arrived in
+/// ([`AttributeMember::refusal`]) exactly as every other fault in an attribute's value is:
+/// a write carried in an `Attributes` MAP is told which member of the request holds the
+/// policy at fault, while one that was given the attribute BY NAME needs no such frame.
+/// Recorded evidence: a `Subscribe` whose `Attributes` map names an SNS topic as the
+/// dead-letter target answers `400 InvalidParameter` with `Invalid parameter: Attributes
+/// Reason: RedrivePolicy: deadLetterTargetArn must be a SQS queue`, where the same document
+/// written through `SetSubscriptionAttributes` carries no member frame.
+pub fn redrive_policy_not_a_queue_refusal(member: AttributeMember) -> String {
+    member.refusal(REDRIVE_POLICY_ATTRIBUTE, REDRIVE_POLICY_NOT_A_QUEUE_REASON)
+}
 
 /// How a refusal names the member a subscription attribute arrived in.
 ///
@@ -2349,18 +2378,25 @@ pub fn subscription_attribute_refusal(
             }
         }
         REDRIVE_POLICY_ATTRIBUTE => match json_object(value) {
-            // A value that is not a policy document at all carries no dead-letter
-            // target either, which is the member the document is refused for.
+            // A value that is not a policy document at all carries no policy to name a
+            // missing member of: it is the value itself that is missing.
             None => Some(missing_required_value_refusal(name)),
             Some(members) => match members
                 .get(DEAD_LETTER_TARGET_ARN)
                 .and_then(serde_json::Value::as_str)
             {
-                None => Some(missing_required_value_refusal(name)),
+                // The document reads, so what it leaves out is a member of it: the
+                // dead-letter target the policy cannot redrive without, named as the
+                // service spells it.
+                None => Some(missing_policy_member_refusal(
+                    name,
+                    DEAD_LETTER_TARGET_ARN,
+                    member,
+                )),
                 // "sends undeliverable messages to the specified Amazon SQS dead-letter
                 // queue" — a redrive policy that names no SQS queue redrives nowhere.
                 Some(arn) if arn_resource(arn, "sqs").is_none() => {
-                    Some(REDRIVE_POLICY_NOT_A_QUEUE_REFUSAL.to_string())
+                    Some(redrive_policy_not_a_queue_refusal(member))
                 }
                 Some(_) => None,
             },

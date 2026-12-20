@@ -82,6 +82,9 @@ fn document(statements: Value) -> String {
 /// scoped by `condition` when the row states one.
 fn grant(topic_arn: &str, condition: Option<Value>) -> Value {
     let mut statement = json!({
+        // Each statement of a policy carries an ID of its own, so a document naming both
+        // a grant and a deny identifies each of them.
+        "Sid": "AllowEventBridgePublish",
         "Effect": "Allow",
         "Principal": {"Service": SERVICE_PRINCIPAL},
         "Action": PUBLISH,
@@ -96,6 +99,7 @@ fn grant(topic_arn: &str, condition: Option<Value>) -> Value {
 /// A `Deny` of [`PUBLISH`] to the EventBridge service principal on `topic_arn`.
 fn deny(topic_arn: &str) -> Value {
     json!({
+        "Sid": "DenyEventBridgePublish",
         "Effect": "Deny",
         "Principal": {"Service": SERVICE_PRINCIPAL},
         "Action": PUBLISH,

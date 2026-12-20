@@ -180,15 +180,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into()
         };
 
-        // A `TopicArn` naming another region names a topic this endpoint does not
-        // serve, so the grant is refused as bad input rather than written into another
-        // region's state — and so is one whose resource is no topic name, which names
-        // no topic anywhere.
+        // A value that is not an ARN at all is bad input, judged before any lookup
+        // ([`state::arn_refusal`]) — reporting it as a topic that does not exist tells the
+        // caller the opposite of what happened. A `TopicArn` naming another region names a
+        // topic this endpoint does not serve, so the grant is refused as bad input rather
+        // than written into another region's state — and so is one whose resource is no
+        // topic name, which names no topic anywhere. One rule for every operation that
+        // resolves a topic by ARN ([`state::topic_arn_refusal`]).
         let region = crate::state::request_region(ctx.parts());
-        if let Some(message) =
-            state::foreign_region_refusal("TopicArn", &input.topic_arn, &region)
-                .or_else(|| state::topic_name_refusal(&input.topic_arn))
-        {
+        if let Some(message) = state::topic_arn_refusal("TopicArn", &input.topic_arn, &region) {
             return Err(invalid_parameter(message));
         }
         if input

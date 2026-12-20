@@ -457,6 +457,17 @@ const EMPTY_ARRAY: &str = "Empty arrays are not allowed";
 /// The sentence the reader states for an `exists` whose argument is not a flag.
 const EXISTS_NOT_BOOLEAN: &str = "exists match pattern must be either true or false.";
 
+/// The sentence the reader states for a `prefix` or a `suffix` whose argument is not a
+/// string.
+///
+/// An affix is matched against the START or the END of a value's text, so the pattern is
+/// text: the service states the rule for the two affix match types together, naming
+/// neither the property the condition sits under nor the operand it rejected, exactly as
+/// it states the rule for a presence test's flag ([`EXISTS_NOT_BOOLEAN`]). Recorded
+/// behaviour: a `FilterPolicy` whose negated `suffix` carries a number is refused `400` /
+/// `InvalidParameter` with this reason and the position the reader stopped at.
+const AFFIX_NOT_A_STRING: &str = "prefix/suffix match pattern must be a string";
+
 /// How much of the value a refusal names the reader had consumed when it refused — which
 /// is what decides the position the diagnostic reports.
 ///
@@ -752,18 +763,26 @@ fn argument_refusal(
                 location(source, path, Read::Opening)
             )
         }),
-        // An affix is a string, or the case-insensitive form of one.
-        PREFIX_OPERATOR | SUFFIX_OPERATOR => match argument {
-            Value::String(_) => None,
-            Value::Object(nested) if nested.len() == 1 => nested
-                .get(EQUALS_IGNORE_CASE_OPERATOR)
-                .filter(|folded| folded.is_string())
-                .map_or_else(
-                    || bad("a string, or {\"equals-ignore-case\": \"<string>\"}"),
-                    |_| None,
-                ),
-            _ => bad("a string, or {\"equals-ignore-case\": \"<string>\"}"),
-        },
+        // An affix is a string, or the case-insensitive form of one. A pattern that is
+        // neither is refused with the rule the service states for both affix match types
+        // ([`AFFIX_NOT_A_STRING`]), wherever the condition sits — a negated affix included,
+        // the one place the grammar nests an operator inside an operator.
+        PREFIX_OPERATOR | SUFFIX_OPERATOR => {
+            let not_a_string = || {
+                Some(format!(
+                    "{AFFIX_NOT_A_STRING}{}",
+                    location(source, path, Read::Opening)
+                ))
+            };
+            match argument {
+                Value::String(_) => None,
+                Value::Object(nested) if nested.len() == 1 => nested
+                    .get(EQUALS_IGNORE_CASE_OPERATOR)
+                    .filter(|folded| folded.is_string())
+                    .map_or_else(not_a_string, |_| None),
+                _ => not_a_string(),
+            }
+        }
         EQUALS_IGNORE_CASE_OPERATOR => (!argument.is_string()).then(|| bad("a string")).flatten(),
         // A wildcard value is a string whose `*` stands for any run of characters, and
         // the language admits no two of them in a row.
@@ -782,14 +801,19 @@ fn argument_refusal(
             // never match an address against is one it does not store. An operand that
             // is not an address with a mask at all is a fault in how the condition
             // READS, so it states the reader's own sentence and the position it stopped
-            // at. An operand the parser DID read is a well-formed block, so a prefix
-            // covering the whole address is a fault in what the condition MEANS — it
-            // names one address rather than a network ([`names_a_network`]) — and states
-            // that rule alone ([`mask_bits_reason`]).
+            // at. An operand whose ADDRESS and mask both read is a well-formed block, so
+            // a mask that does not leave the block wider than a single address is a fault
+            // in what the condition MEANS — it names one address rather than a network, or
+            // more bits than its address family has at all ([`names_a_network`],
+            // [`mask_past_the_family_width`]) — and states that rule alone
+            // ([`mask_bits_reason`]).
             Some(block) => match block.parse::<::ipnet::IpNet>() {
                 Ok(network) if names_a_network(&network) => None,
-                Ok(network) => Some(mask_bits_reason(&network)),
-                Err(_) => bad("an IPv4 or IPv6 CIDR block"),
+                Ok(network) => Some(mask_bits_reason(family_of(&network), network.max_prefix_len())),
+                Err(_) => match mask_past_the_family_width(block) {
+                    Some((family, width)) => Some(mask_bits_reason(family, width)),
+                    None => bad("an IPv4 or IPv6 CIDR block"),
+                },
             },
             None => bad("an IPv4 or IPv6 CIDR block"),
         },
@@ -986,23 +1010,47 @@ fn names_a_network(network: &::ipnet::IpNet) -> bool {
     network.prefix_len() < network.max_prefix_len()
 }
 
-/// The rule the service states for a `cidr` operand that READS as a CIDR block but whose
-/// mask covers the whole address: the mask bits have to stay below the width of the
-/// operand's own address family, which is the bound the sentence names.
+/// The rule the service states for a `cidr` operand whose ADDRESS reads but whose mask
+/// does not leave the block wider than one address: the mask bits have to stay below the
+/// width of the operand's own address family, which is the bound the sentence names.
 ///
 /// This is a fault in what the condition MEANS rather than in how it reads, so the
 /// sentence stands on its own: it carries neither the property name a reader diagnostic
 /// prefixes nor a position in the document, there being no character the reader stopped
 /// on. Recorded behaviour: a `FilterPolicy` whose `cidr` operand carries an IPv4 prefix
-/// length of 32 is refused `400` / `InvalidParameter` with the reason `IPv4 mask bits
-/// must be < 32`. The family and the bound come from the parsed network, so an IPv6
-/// operand states its own width rather than an IPv4 one.
-fn mask_bits_reason(network: &::ipnet::IpNet) -> String {
-    let family = match network {
+/// length of 32, and one carrying a prefix length past 32, are both refused `400` /
+/// `InvalidParameter` with the reason `IPv4 mask bits must be < 32`. The family and the
+/// bound come from the address the operand names, so an IPv6 operand states its own width
+/// rather than an IPv4 one.
+fn mask_bits_reason(family: &str, width: u8) -> String {
+    format!("{family} mask bits must be < {width}")
+}
+
+/// The address family `network` belongs to, as the mask-bits rule names it.
+fn family_of(network: &::ipnet::IpNet) -> &'static str {
+    match network {
         ::ipnet::IpNet::V4(_) => "IPv4",
         ::ipnet::IpNet::V6(_) => "IPv6",
-    };
-    format!("{family} mask bits must be < {}", network.max_prefix_len())
+    }
+}
+
+/// The family and the width the mask-bits rule names for an operand the network parser
+/// REFUSED because its mask asks for more bits than the address family has, or `None` when
+/// the operand fails to read for any other reason.
+///
+/// A block is an address and a mask, and a mask of more bits than the address is wide is
+/// the same fault as one exactly as wide as it: neither leaves the block wider than a
+/// single address, so the service states the mask-bits rule for the operand's own family
+/// rather than a sentence about how the operand reads. The family and its width come from
+/// the ADDRESS the operand names — read off a block of that family rather than written here
+/// — so an IPv6 operand states its own width rather than an IPv4 one, and an operand whose
+/// address does not read at all names no family and keeps the reader's own sentence.
+fn mask_past_the_family_width(block: &str) -> Option<(&'static str, u8)> {
+    let (address, mask) = block.split_once('/')?;
+    let of_the_family = ::ipnet::IpNet::new(address.parse().ok()?, 0).ok()?;
+    let width = of_the_family.max_prefix_len();
+    (mask.parse::<u32>().ok()? > u32::from(width))
+        .then_some((family_of(&of_the_family), width))
 }
 
 /// How many COMBINATIONS of values this policy comes to — the product of what its

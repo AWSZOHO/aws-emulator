@@ -972,12 +972,16 @@ async fn a_publish_grant_authorizes_only_the_principal_it_names() {
                 "Version": "2012-10-17",
                 "Statement": [
                     {
+                        // Each statement of a policy carries an ID of its own: two
+                        // statements AWS identifies alike are two it cannot address.
+                        "Sid": "the-granted-principal",
                         "Effect": "Allow",
                         "Principal": {"AWS": by_topic_policy.entity_arn},
                         "Action": PUBLISH_ACTION,
                         "Resource": topic,
                     },
                     {
+                        "Sid": "the-ungranted-principal",
                         "Effect": "Allow",
                         "Principal": {"AWS": ungranted.entity_arn},
                         "Action": PUBLISH_ACTION,

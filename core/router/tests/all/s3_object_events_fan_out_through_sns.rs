@@ -536,7 +536,9 @@ fn statement(
     condition: Option<Value>,
 ) -> Value {
     let mut statement = json!({
-        "Sid": "AllowS3Publish",
+        // Each statement of a policy carries an ID of its own, so a document naming both
+        // effects identifies each of them.
+        "Sid": format!("{effect}S3Publish"),
         "Effect": effect,
         "Principal": principal,
         "Action": action,

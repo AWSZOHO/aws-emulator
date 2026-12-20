@@ -14,9 +14,10 @@
 //! whole reason: `<family> mask bits must be < <width>`, carrying neither the property
 //! name a reader diagnostic prefixes nor a `[Source: …]` position, there being no
 //! character the reader stopped on. Only the member the document arrived in frames it.
-//! An operand that is NOT an address with a mask at all stays a reader grammar fault,
-//! with its own sentence and its position; a mask that leaves more than one address is
-//! accepted and round-trips.
+//! A mask AT the width and one PAST it are the same fault — neither leaves the block wider
+//! than one address — so both state that rule; an operand whose ADDRESS is no address at
+//! all stays a reader grammar fault, with its own sentence and its position, and a mask
+//! that leaves more than one address is accepted and round-trips.
 //!
 //! The rows differ along what the rule generalises over: the address family (and so the
 //! bound and the width the sentence names), the address the mask covers (the lowest, the
@@ -222,6 +223,23 @@ async fn a_cidr_operand_whose_mask_covers_the_whole_address_states_the_mask_bits
             r#"{"source":[{"cidr":"fe80::1/128"}]}"#,
             ipv6.clone(),
         ),
+        (
+            // A mask of MORE bits than the family has is the same fault: it leaves the
+            // block no wider than one address either.
+            "a mask one bit past the IPv4 width",
+            r#"{"origin":[{"cidr":"10.20.30.0/33"}]}"#,
+            ipv4.clone(),
+        ),
+        (
+            "a mask far past the IPv4 width",
+            r#"{"source":[{"cidr":"192.0.2.0/255"}]}"#,
+            ipv4.clone(),
+        ),
+        (
+            "a mask past the IPv6 width",
+            r#"{"source":[{"cidr":"2001:db8::/129"}]}"#,
+            ipv6.clone(),
+        ),
     ];
 
     let sns = Sns::new();
@@ -291,8 +309,9 @@ async fn the_mask_bits_bound_is_the_width_of_the_operands_own_address_family() {
             &format!("Invalid parameter: FilterPolicy: {family} mask bits must be < {width}"),
         );
 
-        // One past the width: an operand the reader cannot make a block of at all, which
-        // keeps its own sentence and the position it stopped at.
+        // One past the width: a mask of more bits than the family has leaves the block no
+        // wider than one address either, so it states the same mask-bits rule rather than
+        // a sentence about how the operand reads.
         let operand = format!("{address}/{}", width + 1);
         let past_the_width = policy_of(&operand);
         let case = format!("{family} one bit past its width");
@@ -301,10 +320,7 @@ async fn the_mask_bits_bound_is_the_width_of_the_operands_own_address_family() {
             &case,
             "SetSubscriptionAttributes",
             &answer,
-            &format!(
-                "Invalid parameter: FilterPolicy: {}",
-                reader_sentence(&past_the_width, GRAMMAR_REASON, &format!("\"{operand}\""))
-            ),
+            &format!("Invalid parameter: FilterPolicy: {family} mask bits must be < {width}"),
         );
 
         // Neither refusal disturbed the accepted policy.
@@ -341,6 +357,11 @@ async fn a_cidr_operand_that_is_no_block_at_all_keeps_the_readers_own_sentence()
             "a mask that is not a number",
             r#"{"source":[{"cidr":"10.0.0.0/eight"}]}"#,
             r#""10.0.0.0/eight""#,
+        ),
+        (
+            "a mask past the family's width on an address that does not read",
+            r#"{"source":[{"cidr":"10.0.0.256/33"}]}"#,
+            r#""10.0.0.256/33""#,
         ),
         (
             "an operand with nothing in it",

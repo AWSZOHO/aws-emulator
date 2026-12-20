@@ -152,14 +152,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A `TopicArn` naming another region names a topic this endpoint does not
-        // serve, so the request is refused as bad input rather than acted on in
-        // another region's state — and so is one whose resource is no topic name, which
-        // names no topic anywhere.
+        // A value that is not an ARN at all is bad input, judged before any lookup
+        // ([`crate::state::arn_refusal`]) — reporting it as a topic that does not exist
+        // tells the caller the opposite of what happened. A `TopicArn` naming another
+        // region names a topic this endpoint does not serve, so the request is refused as
+        // bad input rather than acted on in another region's state — and so is one whose
+        // resource is no topic name, which names no topic anywhere. One rule for every
+        // operation that resolves a topic by ARN ([`crate::state::topic_arn_refusal`]).
         let region = crate::state::request_region(ctx.parts());
         if let Some(message) =
-            crate::state::foreign_region_refusal("TopicArn", &input.topic_arn, &region)
-                .or_else(|| crate::state::topic_name_refusal(&input.topic_arn))
+            crate::state::topic_arn_refusal("TopicArn", &input.topic_arn, &region)
         {
             return Err(RemovePermissionErrorModeled::InvalidParameterException(
                 InvalidParameterException {

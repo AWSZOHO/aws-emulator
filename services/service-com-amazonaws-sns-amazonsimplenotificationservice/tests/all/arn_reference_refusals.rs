@@ -456,6 +456,96 @@ async fn a_topic_arn_whose_resource_is_no_topic_name_is_refused_as_bad_input() {
     }
 }
 
+/// The values that are not an ARN at all, each with the clause the shared ARN-shape rule
+/// states for it: `(case, value, reason)`.
+///
+/// The clause is the one `state::arn_shape_reason` words — an ARN is
+/// `arn:<partition>:<service>:<region>:<account-id>:<resource>`, so a value with fewer
+/// than six colon-separated elements states how many it has, and one with six that does
+/// not open with `arn:` states that instead — and the rows are the ways a caller sends
+/// something that is no ARN: a bare resource name, a service-qualified name, a truncated
+/// ARN, a URL, and a six-element value whose first element is not `arn`.
+fn not_arns() -> Vec<(String, String, String)> {
+    let shape = |elements: usize| {
+        format!("An ARN must have at least 6 elements, not {elements}")
+    };
+    vec![
+        ("a bare resource name".to_string(), "reference-topic".to_string(), shape(1)),
+        (
+            "a service-qualified name".to_string(),
+            "sns:reference-topic".to_string(),
+            shape(2),
+        ),
+        (
+            "an ARN stopping short of its resource".to_string(),
+            format!("arn:aws:sns:{REGION}:000000000000"),
+            shape(5),
+        ),
+        (
+            "a URL rather than an ARN".to_string(),
+            "https://sns.us-east-1.amazonaws.com/reference-topic".to_string(),
+            shape(2),
+        ),
+        (
+            "six elements that do not open with arn".to_string(),
+            format!("aws:aws:sns:{REGION}:000000000000:reference-topic"),
+            "An ARN must begin with 'arn:'".to_string(),
+        ),
+    ]
+}
+
+/// A value that is not an ARN at all is BAD INPUT — refused `400` / `InvalidParameter`
+/// naming the MEMBER it arrived in and the shape constraint it failed, before any record
+/// is read — on every operation that resolves a resource from an ARN.
+///
+/// Reporting such a value as a resource that does not exist tells the caller the opposite
+/// of what happened, so the shape is judged ahead of the lookup, whichever member carried
+/// the value and whichever operation was called: the table is the member set itself, so an
+/// operation that skips the rule cannot pass.
+#[tokio::test]
+async fn a_value_that_is_no_arn_is_refused_as_bad_input_on_every_operation() {
+    let sns = Sns::new();
+
+    for (case, value, reason) in not_arns() {
+        for (operation, action, member, extra) in ADDRESSED {
+            let answer = call_with(&sns, action, member, &value, extra).await;
+            assert_eq!(
+                answer.status, 400,
+                "case {case:?} on {operation}: expected 400, got {} / {}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.code(),
+                INVALID_PARAMETER,
+                "case {case:?} on {operation}: expected the {INVALID_PARAMETER} code, got {}",
+                answer.body
+            );
+            let expected = format!("Invalid parameter: {member} Reason: {reason}");
+            assert_eq!(
+                answer.element("Message").as_deref(),
+                Some(expected.as_str()),
+                "case {case:?} on {operation}: expected {expected:?}, got {}",
+                answer.body
+            );
+        }
+    }
+
+    // The boundary: the SAME operations answer an ARN-shaped value of the served account
+    // from their own layer instead — a lookup miss or a served call — so the refusals
+    // above are the value's shape and not the operations refusing everything.
+    for (operation, action, member, extra) in ADDRESSED {
+        let arn = arn_of(member, REGION, engine::emulator_account_id());
+        let answer = call_with(&sns, action, member, &arn, extra).await;
+        assert!(
+            !answer
+                .element("Message")
+                .is_some_and(|message| message.contains("An ARN must")),
+            "case {operation:?}: an ARN-shaped value must pass the shape rule, got {}",
+            answer.body
+        );
+    }
+}
+
 /// One row of the absent-ARN-member table: the case, the action, the ARN member left
 /// out, and the other parameters sent.
 type AbsentArn = (

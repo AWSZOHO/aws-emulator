@@ -14,11 +14,11 @@
 //! the topic already holds is left as it was.
 //!
 //! The rows differ along what the rule generalises over: the ATTRIBUTE refused (a length, a
-//! numeric range, a closed value set), the SHAPE of the sentence SNS words for it (the
-//! attribute's name alone, with no reason clause at all; the attribute and the range it left;
-//! a sentence naming no attribute), which end of a range the value breaks and how (below the
-//! floor, past the ceiling, no number at all) — each beside a value of the same attribute both
-//! calls accept.
+//! numeric range, a closed value set, a document grammar, a percentage), the SHAPE of the
+//! sentence SNS words for it (the attribute's name alone, with no reason clause at all; the
+//! attribute and the range it left; a sentence naming no attribute), which end of a range the
+//! value breaks and how (below the floor, past the ceiling, no number at all) — each beside a
+//! value of the same attribute both calls accept.
 
 use super::topics_subscriptions_publish::{attribute_map, Sns};
 
@@ -26,6 +26,13 @@ use super::topics_subscriptions_publish::{attribute_map, Sns};
 const DISPLAY_NAME: &str = "DisplayName";
 const MAXIMUM_MESSAGE_SIZE: &str = "MaximumMessageSize";
 const TRACING_CONFIG: &str = "TracingConfig";
+const SIGNATURE_VERSION: &str = "SignatureVersion";
+const POLICY: &str = "Policy";
+const SAMPLE_RATE: &str = "SQSSuccessFeedbackSampleRate";
+
+/// An access policy both write paths accept, so the refused document below is the
+/// refusal's doing and not an attribute neither call writes.
+const ACCEPTED_POLICY: &str = r#"{"Version":"2008-10-17","Statement":[{"Sid":"member-frame","Effect":"Allow","Principal":{"AWS":"*"},"Action":"SNS:Publish","Resource":"*"}]}"#;
 
 /// The member `CreateTopic` carries a whole attribute map in, which its refusals name.
 const ATTRIBUTES_MEMBER: &str = "Attributes";
@@ -95,6 +102,34 @@ fn rows() -> Vec<Row> {
             refused: "Sampled".to_string(),
             sentence: "Invalid tracing config value: Sampled".to_string(),
             accepted: "Active",
+        },
+        Row {
+            // Another closed value set, whose sentence names the attribute and the values
+            // it takes — framed by the member exactly as the sentences above are.
+            case: "a signature version SNS does not publish",
+            attribute: SIGNATURE_VERSION,
+            refused: "3".to_string(),
+            sentence: format!("{SIGNATURE_VERSION}: Invalid value '[3]'. Must be 1 or 2."),
+            accepted: "2",
+        },
+        Row {
+            // A document GRAMMAR: the sentence SNS states for a value it cannot read as a
+            // policy document at all.
+            case: "an access policy that is no policy document",
+            attribute: POLICY,
+            refused: "[]".to_string(),
+            sentence: format!("{POLICY} Error: null"),
+            accepted: ACCEPTED_POLICY,
+        },
+        Row {
+            // A percentage, whose sentence names the attribute, the value and the range.
+            case: "a delivery-status sample rate past its ceiling",
+            attribute: SAMPLE_RATE,
+            refused: "101".to_string(),
+            sentence: format!(
+                "{SAMPLE_RATE}: 101 value provided is not an integer between 0-100"
+            ),
+            accepted: "50",
         },
     ]
 }

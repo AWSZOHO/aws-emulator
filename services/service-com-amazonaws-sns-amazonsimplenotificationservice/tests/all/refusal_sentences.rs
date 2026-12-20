@@ -583,7 +583,7 @@ async fn a_refused_condition_answers_the_services_sentence_for_it() {
             ]),
             status: 400,
             code: "InvalidParameter",
-            message: "Invalid parameter: RedrivePolicy: missing required value",
+            message: "Invalid parameter: RedrivePolicy: Missing deadLetterTargetArn attribute",
         },
         Refusal {
             case: "ListTagsForResource on a topic that does not exist",

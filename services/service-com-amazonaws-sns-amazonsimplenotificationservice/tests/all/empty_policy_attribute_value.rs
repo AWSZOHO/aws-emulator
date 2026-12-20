@@ -7,16 +7,21 @@
 //! writing an empty value to it ("To delete a filter policy, set the FilterPolicy
 //! attribute to an empty value", SNS Developer Guide) — EXCEPT where the document carries
 //! a member AWS requires, which an empty value carries no more than a document missing
-//! that member does: such a write is refused `400 InvalidParameter` with
-//! `Invalid parameter: <AttributeName>: missing required value`, naming the attribute the
-//! request named, and the record keeps every attribute it held.
+//! that member does: such a write is refused `400 InvalidParameter` and the record keeps
+//! every attribute it held. WHICH sentence it takes follows from whether the value carries
+//! a document at all: a value that is no document names no policy to fault, so it is
+//! refused `Invalid parameter: <AttributeName>: missing required value`, while a document
+//! that READS is faulted on the member it leaves out —
+//! `Invalid parameter: <AttributeName>: Missing <member> attribute`.
 //!
 //! The rows differ along what the rule generalises over: which policy attribute is
 //! written, which record kind holds it (a topic, a subscription), which call carried the
 //! write, and whether the value is empty or a document that carries none of the required
 //! members.
 
-use service_com_amazonaws_sns_amazonsimplenotificationservice::state::missing_required_value_refusal;
+use service_com_amazonaws_sns_amazonsimplenotificationservice::state::{
+    missing_policy_member_refusal, missing_required_value_refusal, AttributeMember,
+};
 
 use super::topics_subscriptions_publish::{attribute_map, Sns};
 
@@ -291,24 +296,55 @@ async fn a_policy_document_missing_its_required_member_is_refused_by_every_write
         "writing the first redrive policy expected 200, got {status} / {code} {message}"
     );
 
-    // (case, the value written)
-    let refused: &[(&str, &str)] = &[
-        ("an empty value", ""),
-        ("an empty document", "{}"),
-        ("a document naming another member", r#"{"maxReceiveCount":"5"}"#),
-        ("a value that is not a document at all", "dlq"),
-        ("a document whose target is not a string", r#"{"deadLetterTargetArn":7}"#),
+    // (case, the value written, the sentence it is refused with)
+    let refused: &[(&str, &str, String)] = &[
+        (
+            "an empty value",
+            "",
+            missing_required_value_refusal("RedrivePolicy"),
+        ),
+        (
+            "a value that is not a document at all",
+            "dlq",
+            missing_required_value_refusal("RedrivePolicy"),
+        ),
+        (
+            "an empty document",
+            "{}",
+            missing_policy_member_refusal(
+                "RedrivePolicy",
+                "deadLetterTargetArn",
+                AttributeMember::Named,
+            ),
+        ),
+        (
+            "a document naming another member",
+            r#"{"maxReceiveCount":"5"}"#,
+            missing_policy_member_refusal(
+                "RedrivePolicy",
+                "deadLetterTargetArn",
+                AttributeMember::Named,
+            ),
+        ),
+        (
+            "a document whose target is not a string",
+            r#"{"deadLetterTargetArn":7}"#,
+            missing_policy_member_refusal(
+                "RedrivePolicy",
+                "deadLetterTargetArn",
+                AttributeMember::Named,
+            ),
+        ),
     ];
 
-    for (case, value) in refused {
+    for (case, value, sentence) in refused {
         let (status, code, message) = set_subscription(&sns, &arn, "RedrivePolicy", value).await;
         assert_eq!(
             status, 400,
             "case {case:?}: expected the write to be refused, got {status} / {code} {message}"
         );
         assert_eq!(
-            message,
-            missing_required_value_refusal("RedrivePolicy"),
+            &message, sentence,
             "case {case:?}: unexpected sentence, got {message:?}"
         );
         let held = subscription_attributes(&sns, &arn).await;

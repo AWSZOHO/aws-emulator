@@ -81,6 +81,29 @@ pub fn policy_size_refusal(document: &str, member: AttributeMember) -> Option<St
         .then(|| member.whole_sentence_refusal(POLICY_TOO_LARGE_REFUSAL))
 }
 
+/// The sentence SNS refuses a policy whose statements are not each identified by an ID of
+/// their own with: the condition alone, naming neither the statement at fault nor the ID it
+/// shares.
+const STATEMENT_ID_NOT_UNIQUE_REFUSAL: &str = "Every policy statement must have a unique ID";
+
+/// Whether every statement of this document is identified by an ID of its OWN.
+///
+/// A policy statement is addressed by its `Sid` — it is the label a grant gives the
+/// statement it appends and the one a revoke takes back out ([`super::TopicPolicyDocument`]),
+/// so two statements the document identifies alike are two statements neither of them can be
+/// addressed as. A statement stating no `Sid` states the same (absent) identity as every
+/// other statement stating none, so a document is refused exactly where two of its statements
+/// carry one identity between them — a single statement, with or without a `Sid`, is
+/// identified unambiguously and is accepted.
+fn every_statement_is_identified(document: &super::TopicPolicyDocument) -> bool {
+    let mut identified: std::collections::BTreeSet<Option<&str>> =
+        std::collections::BTreeSet::new();
+    document
+        .statement
+        .iter()
+        .all(|statement| identified.insert(statement.sid.as_deref()))
+}
+
 /// How many DISTINCT principals one policy statement names.
 ///
 /// A statement's `Principal` is one principal, or the principals of each kind it names
@@ -422,10 +445,21 @@ fn value_refusal(
                 return Some(refusal);
             }
             match serde_json::from_str::<TopicPolicyDocument>(value) {
-                Err(_) => Some(format!("Invalid parameter: {name} Error: null")),
+                // SNS states this one as a sentence of its own — the attribute and the
+                // parse that failed — so only the member it is reported under frames it.
+                Err(_) => Some(member.whole_sentence_refusal(&format!("{name} Error: null"))),
                 Ok(document) => {
                     if document.statement.len() > MAX_POLICY_STATEMENTS {
                         return Some(too_many_statements_refusal(member));
+                    }
+                    // Each statement has to be addressable as itself
+                    // ([`every_statement_is_identified`]): SNS states this one as a
+                    // sentence of its own, naming neither the statement nor the identity
+                    // two of them share.
+                    if !every_statement_is_identified(&document) {
+                        return Some(
+                            member.whole_sentence_refusal(STATEMENT_ID_NOT_UNIQUE_REFUSAL),
+                        );
                     }
                     document
                         .statement
@@ -443,21 +477,23 @@ fn value_refusal(
             // a bare scalar names no member, and a member of the wrong type would be
             // stored only to be left out of the effective policy.
             delivery_policy_refusal(value)
-                .map(|reason| format!("Invalid parameter: {name}: {reason}"))
+                .map(|reason| member.refusal(name, &reason))
                 // …then the numbers IN that document: each member's own documented
                 // bounds, which one catalog states for both documents a retry policy is
                 // written in ([`super::retry_policy_bounds`])…
                 .or_else(|| {
-                    super::retry_policy_bounds::topic_delivery_policy_bounds_refusal(value)
+                    super::retry_policy_bounds::topic_delivery_policy_bounds_refusal(
+                        value, member,
+                    )
                 })
                 // …and the rules those members hold EACH OTHER to, which no single
                 // member's bound decides.
                 .or_else(|| {
                     super::delivery_policy_member_agreement_reason(value)
-                        .map(|reason| format!("Invalid parameter: {name}: {reason}"))
+                        .map(|reason| member.refusal(name, &reason))
                 })
         }
-        ARCHIVE_POLICY_ATTRIBUTE => archive_policy_refusal(name, value),
+        ARCHIVE_POLICY_ATTRIBUTE => archive_policy_refusal(name, value, member),
         MAXIMUM_MESSAGE_SIZE_ATTRIBUTE => {
             maximum_message_size_refusal(name, value, subject, member)
         }
@@ -470,26 +506,29 @@ fn value_refusal(
         TRACING_CONFIG_ATTRIBUTE => (!TRACING_CONFIG_VALUES.contains(&value)).then(|| {
             member.whole_sentence_refusal(&format!("Invalid tracing config value: {value}"))
         }),
-        SIGNATURE_VERSION_ATTRIBUTE => (!SIGNATURE_VERSION_VALUES.contains(&value)).then(|| {
-            format!("Invalid parameter: {name}: Invalid value '[{value}]'. Must be 1 or 2.")
-        }),
+        SIGNATURE_VERSION_ATTRIBUTE => (!SIGNATURE_VERSION_VALUES.contains(&value))
+            .then(|| member.refusal(name, &format!("Invalid value '[{value}]'. Must be 1 or 2."))),
         FIFO_THROUGHPUT_SCOPE_ATTRIBUTE => (!FIFO_THROUGHPUT_SCOPE_VALUES.contains(&value))
             .then(|| member.whole_sentence_refusal(&format!("Invalid {name}: {value}"))),
         // The two flag-valued attributes: a word, in either case, because SNS carries
         // every attribute value as a string. The sentence is the one every flag-valued
         // attribute of either record kind is refused with
-        // ([`super::flag_attribute_refusal`]); a topic's write names the attribute
-        // directly, whichever call carried it, so it takes no member frame.
+        // ([`super::flag_attribute_refusal`]), reported under the member the write arrived
+        // in exactly as every other sentence of this stage is: a write carried in an
+        // `Attributes` MAP is told which member of the request holds the value at fault.
         FIFO_TOPIC_ATTRIBUTE | CONTENT_BASED_DEDUPLICATION_ATTRIBUTE => {
             flag_attribute_value(value)
                 .is_none()
-                .then(|| flag_attribute_refusal(name, value, AttributeMember::Named))
+                .then(|| flag_attribute_refusal(name, value, member))
         }
         name if name.ends_with(SAMPLE_RATE_SUFFIX) => match value.parse::<i64>() {
             Ok(rate) if (MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&rate) => None,
-            _ => Some(format!(
-                "Invalid parameter: {name}: {value} value provided is not an integer \
-                 between {MIN_SAMPLE_RATE}-{MAX_SAMPLE_RATE}"
+            _ => Some(member.refusal(
+                name,
+                &format!(
+                    "{value} value provided is not an integer between \
+                     {MIN_SAMPLE_RATE}-{MAX_SAMPLE_RATE}"
+                ),
             )),
         },
         // `KmsMasterKeyId` is "the ID of an Amazon Web Services managed customer master
@@ -596,7 +635,7 @@ fn maximum_message_size_refusal(
 /// A document that states NO retention period is not that fault: it is the policy a caller
 /// writes to stop archiving, which keeps no message and leaves the archive inactive
 /// ([`super::TopicRecord::archive_is_active`]).
-fn archive_policy_refusal(name: &str, value: &str) -> Option<String> {
+fn archive_policy_refusal(name: &str, value: &str, member: AttributeMember) -> Option<String> {
     let Some(members) = json_object(value) else {
         return Some(format!(
             "Invalid parameter: AttributeValue Reason: {name} - the value must be \
@@ -605,9 +644,12 @@ fn archive_policy_refusal(name: &str, value: &str) -> Option<String> {
     };
     let stated = members.get(super::MESSAGE_RETENTION_PERIOD_MEMBER)?;
     super::retention_days(stated).is_none().then(|| {
-        format!(
-            "Invalid parameter: {name}: {} value is invalid",
-            super::MESSAGE_RETENTION_PERIOD_MEMBER
+        member.refusal(
+            name,
+            &format!(
+                "{} value is invalid",
+                super::MESSAGE_RETENTION_PERIOD_MEMBER
+            ),
         )
     })
 }

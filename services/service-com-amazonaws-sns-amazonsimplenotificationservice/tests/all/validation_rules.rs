@@ -1097,16 +1097,22 @@ async fn a_filter_policy_is_refused_outside_the_grammar_and_the_published_limits
         ),
         (
             "a condition whose network is no network",
-            r#"{"source":[{"cidr":"10.0.0.0/33"}]}"#,
-            "source: cidr takes an IPv4 or IPv6 CIDR block\n at [Source: (String)\"{\"source\":[{\"cidr\":\"10.0.0.0/33\"}]}\"; line: 1, column: 21]",
+            r#"{"source":[{"cidr":"10.0.0.0/eight"}]}"#,
+            "source: cidr takes an IPv4 or IPv6 CIDR block\n at [Source: (String)\"{\"source\":[{\"cidr\":\"10.0.0.0/eight\"}]}\"; line: 1, column: 21]",
         ),
         (
             // A block that READS as a block but covers one address alone breaks the
             // mask-bits rule rather than the grammar, so it states that rule on its own:
             // no property name and no position, there being no character the reader
-            // stopped on (`filter_policy_cidr_mask_bits`).
+            // stopped on (`filter_policy_cidr_mask_bits`). A mask PAST the family's width
+            // is the same fault.
             "a condition whose block covers one address alone",
             r#"{"source":[{"cidr":"10.0.0.1/32"}]}"#,
+            "IPv4 mask bits must be < 32",
+        ),
+        (
+            "a condition whose mask is past the family's width",
+            r#"{"source":[{"cidr":"10.0.0.0/33"}]}"#,
             "IPv4 mask bits must be < 32",
         ),
     ];

@@ -266,13 +266,22 @@ async fn a_subscription_attribute_refusal_is_framed_by_the_member_it_arrived_in(
             ),
         ),
         (
-            "a condition whose network is no network",
+            // A mask of more bits than the family has leaves the block no wider than one
+            // address, which is the mask-bits rule rather than the grammar
+            // (`filter_policy_cidr_mask_bits`).
+            "a condition whose mask is past the family's width",
             "FilterPolicy",
             r#"{"source":[{"cidr":"10.0.0.0/33"}]}"#,
+            "IPv4 mask bits must be < 32".to_string(),
+        ),
+        (
+            "a condition whose network is no network",
+            "FilterPolicy",
+            r#"{"source":[{"cidr":"10.0.0.0/eight"}]}"#,
             reader_sentence(
-                r#"{"source":[{"cidr":"10.0.0.0/33"}]}"#,
+                r#"{"source":[{"cidr":"10.0.0.0/eight"}]}"#,
                 "source: cidr takes an IPv4 or IPv6 CIDR block",
-                r#""10.0.0.0/33""#,
+                r#""10.0.0.0/eight""#,
             ),
         ),
         (

@@ -65,9 +65,21 @@ fn topic_document(member: &str, value: i64) -> String {
     format!(r#"{{"http":{{"defaultHealthyRetryPolicy":{{"{member}":{value}}}}}}}"#)
 }
 
-/// The sentence a value outside a bound is refused with.
+/// The sentence a value outside a bound is refused with, as a call GIVEN the attribute by
+/// name states it: the name is the whole input, so the sentence carries no member frame.
 fn refusal(path: &str, member: &str, relation: &str, limit: i64) -> String {
     format!("Invalid parameter: {ATTRIBUTE}: {path}.{member} must be {relation} {limit}")
+}
+
+/// The same sentence as a call that carried the document in its `Attributes` MAP states
+/// it: framed by that member — the one such a caller has to change — exactly as every
+/// other refusal of an attribute value carried in that map is
+/// (`topic_attribute_member_frame`).
+fn refusal_through_the_map(path: &str, member: &str, relation: &str, limit: i64) -> String {
+    format!(
+        "Invalid parameter: Attributes Reason: {ATTRIBUTE}: {path}.{member} must be \
+         {relation} {limit}"
+    )
 }
 
 /// Subscribe an SQS endpoint to `topic`, answering the subscription's ARN.
@@ -363,17 +375,19 @@ async fn a_topics_retry_policy_is_held_to_the_same_bounds() {
              {message}"
         );
 
-        let mut past: Vec<(i64, String)> = vec![(
+        let mut past: Vec<(i64, String, String)> = vec![(
             minimum - 1,
             refusal(TOPIC_PATH, member, "greater than or equal to", *minimum),
+            refusal_through_the_map(TOPIC_PATH, member, "greater than or equal to", *minimum),
         )];
         if let Some(maximum) = maximum {
             past.push((
                 maximum + 1,
                 refusal(TOPIC_PATH, member, "less than or equal to", *maximum),
+                refusal_through_the_map(TOPIC_PATH, member, "less than or equal to", *maximum),
             ));
         }
-        for (value, expected) in past {
+        for (value, expected, expected_on_create) in past {
             let case = format!("{member} at {value} on a topic");
             let document = topic_document(member, value);
             let (status, code, message) = set_topic(&sns, &topic, ATTRIBUTE, &document).await;
@@ -422,8 +436,9 @@ async fn a_topics_retry_policy_is_held_to_the_same_bounds() {
             );
             assert_eq!(
                 created.element("Message").unwrap_or_default(),
-                expected,
-                "case {case:?}: CreateTopic must state the same sentence, got {}",
+                expected_on_create,
+                "case {case:?}: CreateTopic must state the same reason under the member it \
+                 carried the document in, got {}",
                 created.body
             );
             let listed = sns.call("ListTopics", &[]).await;

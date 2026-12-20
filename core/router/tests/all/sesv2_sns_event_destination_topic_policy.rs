@@ -216,12 +216,16 @@ const SETUPS: &[Setup] = &[
         policy: |topic| {
             document(vec![
                 json!({
+                    // Each statement of a policy carries an ID of its own, so a document
+                    // of several of them identifies each.
+                    "Sid": "AllowAccountSubscribe",
                     "Effect": "Allow",
                     "Principal": { "AWS": topic.account },
                     "Action": "SNS:Subscribe",
                     "Resource": topic.arn,
                 }),
                 json!({
+                    "Sid": "AllowSesPublish",
                     "Effect": "Allow",
                     "Principal": { "Service": SES_SERVICE_PRINCIPAL },
                     "Action": [PUBLISH_ACTION, "SNS:GetTopicAttributes"],

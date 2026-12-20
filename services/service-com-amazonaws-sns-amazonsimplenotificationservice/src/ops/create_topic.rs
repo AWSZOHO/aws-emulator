@@ -254,6 +254,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into_iter()
             .filter(|(name, value)| !state::clears_attribute(name, value))
             .collect();
+        // A topic's KIND is read out of this ONE attribute, so a value that is no flag at
+        // all names no kind: it is refused naming that attribute — the member the request
+        // carried it in, and the two words a flag takes
+        // ([`state::flag_attribute_refusal`]) — BEFORE the name rule below, which is judged
+        // against the kind and would otherwise blame a name that is not at fault.
+        if let Some(value) = attributes.get(FIFO_TOPIC_ATTRIBUTE) {
+            if state::flag_attribute_value(value).is_none() {
+                return Err(invalid_parameter(state::flag_attribute_refusal(
+                    FIFO_TOPIC_ATTRIBUTE,
+                    value,
+                    state::AttributeMember::Map,
+                )));
+            }
+        }
         // A topic's KIND is what the create asks for, and the name rule and the kind
         // constrain each other: the `.fifo` suffix belongs to a FIFO topic and to no
         // other, whichever of the two the caller got wrong.
@@ -276,11 +290,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A delivery policy this create carries is held to the SAME published bounds a
         // write of one through `SetTopicAttributes` is: the document's retry members are
         // the topic's whichever call wrote them, so a retry budget SNS would never
-        // deliver under is refused here too, before the topic exists.
+        // deliver under is refused here too, before the topic exists — under the member
+        // this call carried it in ([`state::AttributeMember`]).
         if let Some(message) = attributes
             .get(state::DELIVERY_POLICY_ATTRIBUTE)
             .and_then(|value| {
-                state::retry_policy_bounds::topic_delivery_policy_bounds_refusal(value)
+                state::retry_policy_bounds::topic_delivery_policy_bounds_refusal(
+                    value,
+                    state::AttributeMember::Map,
+                )
             })
         {
             return Err(invalid_parameter(message));

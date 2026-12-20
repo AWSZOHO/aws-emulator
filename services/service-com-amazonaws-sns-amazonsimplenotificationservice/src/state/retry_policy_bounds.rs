@@ -104,8 +104,8 @@ const RETRY_POLICY_BOUNDS: &[RetryPolicyBound] = &[
 /// The limit is the DOCUMENTED bound rather than anything the request carried, and the
 /// member path is the one the document writes it at, so the sentence tells the caller
 /// exactly which number to change and what to change it to.
-fn bound_refusal(path: &str, member: &str, relation: &str, limit: i64) -> String {
-    format!("Invalid parameter: {DELIVERY_POLICY_ATTRIBUTE}: {path}.{member} must be {relation} {limit}")
+fn bound_reason(path: &str, member: &str, relation: &str, limit: i64) -> String {
+    format!("{path}.{member} must be {relation} {limit}")
 }
 
 /// Why the retry policy a caller wrote is outside its documented bounds, or `None` when
@@ -118,7 +118,7 @@ fn retry_policy_refusal(retry: &ConfiguredRetryPolicy, path: &str) -> Option<Str
     RETRY_POLICY_BOUNDS.iter().find_map(|bound| {
         let value = (bound.value)(retry)?;
         if value < bound.minimum {
-            return Some(bound_refusal(
+            return Some(bound_reason(
                 path,
                 bound.member,
                 "greater than or equal to",
@@ -126,9 +126,7 @@ fn retry_policy_refusal(retry: &ConfiguredRetryPolicy, path: &str) -> Option<Str
             ));
         }
         let maximum = bound.maximum?;
-        (value > maximum).then(|| {
-            bound_refusal(path, bound.member, "less than or equal to", maximum)
-        })
+        (value > maximum).then(|| bound_reason(path, bound.member, "less than or equal to", maximum))
     })
 }
 
@@ -141,10 +139,13 @@ fn retry_policy_refusal(retry: &ConfiguredRetryPolicy, path: &str) -> Option<Str
 /// [`super::subscription_delivery_policy_refusal`] instead.
 pub fn subscription_delivery_policy_bounds_refusal(value: &str) -> Option<String> {
     let configured = serde_json::from_str::<ConfiguredSubscriptionDeliveryPolicy>(value).ok()?;
-    retry_policy_refusal(
+    let reason = retry_policy_refusal(
         configured.healthy_retry_policy.as_ref()?,
         SUBSCRIPTION_RETRY_POLICY_PATH,
-    )
+    )?;
+    Some(format!(
+        "Invalid parameter: {DELIVERY_POLICY_ATTRIBUTE}: {reason}"
+    ))
 }
 
 /// The WHOLE message a write of a TOPIC's `DeliveryPolicy` is refused with when the
@@ -153,10 +154,19 @@ pub fn subscription_delivery_policy_bounds_refusal(value: &str) -> Option<String
 ///
 /// The same bounds as a subscription's, because it is the same retry policy: a topic
 /// writes it one level down, under the protocol it states the defaults for.
-pub fn topic_delivery_policy_bounds_refusal(value: &str) -> Option<String> {
+///
+/// The sentence is reported under the member the write arrived in
+/// ([`super::AttributeMember`]), like every other refusal of a topic attribute's value: a
+/// document carried in the `Attributes` MAP of a create is told which member of the request
+/// holds the value at fault, while one given the attribute BY NAME needs no such frame.
+pub fn topic_delivery_policy_bounds_refusal(
+    value: &str,
+    member: super::AttributeMember,
+) -> Option<String> {
     let configured = serde_json::from_str::<ConfiguredDeliveryPolicy>(value).ok()?;
-    retry_policy_refusal(
+    let reason = retry_policy_refusal(
         configured.http?.default_healthy_retry_policy.as_ref()?,
         TOPIC_RETRY_POLICY_PATH,
-    )
+    )?;
+    Some(member.refusal(DELIVERY_POLICY_ATTRIBUTE, &reason))
 }
