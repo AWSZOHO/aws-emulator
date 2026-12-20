@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 use super::emulator::{code, descriptions, message, progress, text, Emulator};
 
 /// A patch that changes nothing: a case about the type never reaches the patch.
-fn inert_patch() -> Value {
+pub(crate) fn inert_patch() -> Value {
     json!([{ "op": "add", "path": "/Tags", "value": [] }])
 }
 
@@ -66,7 +66,13 @@ const UNSUPPORTED_ACTION_STATUS: u16 = 400;
 
 /// Check that `body` is the refusal of `action` against `type_name`, answered with the status
 /// this service answers one with.
-fn assert_unsupported(status: u16, body: &Value, type_name: &str, action: &str, case: &str) {
+pub(crate) fn assert_unsupported(
+    status: u16,
+    body: &Value,
+    type_name: &str,
+    action: &str,
+    case: &str,
+) {
     assert_eq!(
         status, UNSUPPORTED_ACTION_STATUS,
         "case {case:?}: expected HTTP {UNSUPPORTED_ACTION_STATUS}, got {status} with body \
@@ -147,7 +153,7 @@ async fn every_action_against_a_type_with_no_provider_is_unsupported() {
 }
 
 /// Which operation of this service performs `action`, called against `type_name`.
-async fn answer_for(emulator: &Emulator, type_name: &str, action: &str) -> (u16, Value) {
+pub(crate) async fn answer_for(emulator: &Emulator, type_name: &str, action: &str) -> (u16, Value) {
     match action {
         "CREATE" => {
             emulator

@@ -174,6 +174,25 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
         "AWS::EC2::KeyPair",
         &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
     ),
+    // The AWS Elemental MediaTailor channel assembly resources and the playback configuration.
+    // Each of them is created, read, changed in place, enumerated and removed through the
+    // owning service's own API — `CreateChannel`/`DescribeChannel`/`UpdateChannel`/
+    // `ListChannels`/`DeleteChannel` and the matching families for the source location, the
+    // live and VOD sources under it, and the playback configuration.
+    ("AWS::MediaTailor::Channel", EVERY_HANDLER),
+    // The one exception is a channel's access POLICY, which is the policy OF ONE CHANNEL and
+    // is therefore reached through the channel rather than enumerated: the owning service
+    // publishes `PutChannelPolicy`, `GetChannelPolicy` and `DeleteChannelPolicy` and no
+    // listing operation at all, so its provider declares create, read, update and delete and
+    // NO list handler.
+    (
+        "AWS::MediaTailor::ChannelPolicy",
+        &[handler::CREATE, handler::READ, handler::UPDATE, handler::DELETE],
+    ),
+    ("AWS::MediaTailor::LiveSource", EVERY_HANDLER),
+    ("AWS::MediaTailor::PlaybackConfiguration", EVERY_HANDLER),
+    ("AWS::MediaTailor::SourceLocation", EVERY_HANDLER),
+    ("AWS::MediaTailor::VodSource", EVERY_HANDLER),
     // An EventBridge Scheduler schedule group: created, read, listed and removed. A group
     // carries nothing an update could change beside its tags.
     (
@@ -278,6 +297,17 @@ const DECLARED_IDENTIFIERS: &[(&str, DeclaredIdentifiers)] = &[
             // the request supplied, so the schema publishes that id as a second way to name
             // one.
             additional: &[&["KeyPairId"]],
+        },
+    ),
+    (
+        "AWS::MediaTailor::ChannelPolicy",
+        DeclaredIdentifiers {
+            // A channel policy is the access policy OF ONE CHANNEL, so what identifies it is
+            // that channel: its schema points `primaryIdentifier` at `/properties/ChannelName`,
+            // and the type carries no name or id of its own — the owning service reaches one
+            // only through the channel it belongs to.
+            primary: &["ChannelName"],
+            additional: &[],
         },
     ),
     (

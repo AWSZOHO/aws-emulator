@@ -1232,6 +1232,18 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     MEDIAPACKAGEV2_CHANNEL_POLICY,
     MEDIAPACKAGEV2_ORIGIN_ENDPOINT,
     MEDIAPACKAGEV2_ORIGIN_ENDPOINT_POLICY,
+    // AWS Elemental MediaTailor: the channel assembly resources — a channel, the access policy
+    // of one channel, a source location and the live and VOD sources under it — and the
+    // playback configuration an ad-insertion session is served from. The handler block each of
+    // their providers declares is the workspace's one record of it
+    // (`::service_common::cfn_provisioning`), so the registry that REPORTS a type's `handlers`
+    // and the API that acts through them cannot disagree about one of these types.
+    "AWS::MediaTailor::Channel",
+    "AWS::MediaTailor::ChannelPolicy",
+    "AWS::MediaTailor::LiveSource",
+    "AWS::MediaTailor::PlaybackConfiguration",
+    "AWS::MediaTailor::SourceLocation",
+    "AWS::MediaTailor::VodSource",
     // Amazon MemoryDB
     "AWS::MemoryDB::ACL",
     "AWS::MemoryDB::Cluster",
