@@ -498,8 +498,9 @@ async fn an_over_long_lookup_attribute_value_states_the_limit() {
 // ---------------------------------------------------------------------------
 
 /// RULE: a `NextToken` CloudTrail can read that was sealed for a DIFFERENT request is
-/// refused with `InvalidNextTokenException` and its documented sentence for that class,
-/// whichever parameter the replay changed.
+/// refused with `InvalidNextTokenException` and its documented sentence for that class —
+/// the token/request-mismatch sentence while the replay stays inside the event set the
+/// marker was sealed over, whichever parameter it changed.
 #[tokio::test]
 async fn a_token_replayed_against_another_filter_states_the_documented_remedy() {
     let emulator = Emulator::new();
@@ -534,15 +535,6 @@ async fn a_token_replayed_against_another_filter_states_the_documented_remedy() 
 
     // (case, the parameters the replay sends the marker with)
     let replays: Vec<(&str, Value)> = vec![
-        (
-            "the Insights category added",
-            json!({
-                "EventCategory": "insight",
-                "LookupAttributes": [
-                    {"AttributeKey": "EventName", "AttributeValue": "CreateTrail"},
-                ],
-            }),
-        ),
         (
             "another value for the same attribute",
             json!({

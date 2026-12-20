@@ -83,6 +83,13 @@ const UNREADABLE_MARKER: &str = "Can't decrypt marker";
 /// of the request.
 const MISMATCHED_MARKER: &str = "Your pagination token does not match your request";
 
+/// The refusal text for a marker replayed against another EVENT CATEGORY: its fixed
+/// sentence for that `InvalidNextTokenException` class, which tells the caller the token
+/// itself is invalid and to ask for a new one.
+const INVALID_MARKER: &str = "The pagination token included in this request is invalid. This \
+     can occur if you are reusing a pagination token (also known as a NextToken) from a \
+     different request. Try running the request again to get a new pagination token.";
+
 /// The refusal text for an `EventCategory` outside the categories a lookup selects on:
 /// CloudTrail's fixed sentence for `InvalidEventCategoryException`, which quotes neither
 /// the category that was sent nor the ones it serves.
@@ -589,7 +596,9 @@ async fn an_inverted_lookup_window_carries_one_fixed_sentence() {
 }
 
 /// A `NextToken` the service cannot read is refused with ONE fixed sentence; a marker it
-/// CAN read that belongs to another request is refused with the mismatch sentence.
+/// CAN read that belongs to another request over the same event set is refused with the
+/// mismatch sentence, and one replayed against another event category with the
+/// invalid-token sentence.
 #[tokio::test]
 async fn an_unreadable_lookup_marker_carries_one_fixed_sentence() {
     let emulator = Emulator::new();
@@ -658,7 +667,7 @@ async fn an_unreadable_lookup_marker_carries_one_fixed_sentence() {
             issued.clone(),
             HOME_REGION,
             json!({ "EventCategory": "insight" }),
-            MISMATCHED_MARKER,
+            INVALID_MARKER,
         ),
     ];
 

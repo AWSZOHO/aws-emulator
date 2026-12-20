@@ -238,20 +238,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // states how many of the filtered events one page carries, not WHICH events the
         // lookup selects, and the page boundary the token carries is honoured whatever
         // page size the continuing call asks for.
-        let fingerprint = filter_fingerprint(
-            &region,
-            category,
-            &attributes,
-            requested_start,
-            requested_end,
-        );
+        //
+        // The CATEGORY is sealed into the token beside that filter rather than mixed into
+        // it, because the two mismatches are refused in different words: a category the
+        // token was not sealed over names a different set of events entirely, a changed
+        // parameter names another request over the same set (see [`NextTokenRejection`]).
+        let sealed_category = category_seal(category);
+        let fingerprint =
+            filter_fingerprint(&region, &attributes, requested_start, requested_end);
         let cursor = match input.next_token.as_deref() {
             None => None,
-            Some(token) => Some(read_token(token, &fingerprint).map_err(|rejection| {
-                LookupEventsErrorModeled::InvalidNextTokenException(InvalidNextTokenException {
-                    message: Some(rejection.message().to_string()),
-                })
-            })?),
+            Some(token) => Some(
+                read_token(token, &sealed_category, &fingerprint).map_err(|rejection| {
+                    LookupEventsErrorModeled::InvalidNextTokenException(InvalidNextTokenException {
+                        message: Some(rejection.message().to_string()),
+                    })
+                })?,
+            ),
         };
 
         let state = crate::state::management_event_log(&*self.engine).ok_or_else(|| {
@@ -298,8 +301,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(to_event)
             .collect();
         // "If the token does not appear, there are no more results to return."
-        let next_token = (selected.len() > page_size)
-            .then(|| mint_token(&fingerprint, position_of(selected[page_size - 1])));
+        let next_token = (selected.len() > page_size).then(|| {
+            mint_token(
+                &sealed_category,
+                &fingerprint,
+                position_of(selected[page_size - 1]),
+            )
+        });
 
         Ok(LookupEventsOutput {
             events: Some(events),
@@ -390,6 +398,21 @@ const UNREADABLE_NEXT_TOKEN_MESSAGE: &str = "Can't decrypt marker";
 /// scan for (the parameters changed) from a value that was never a cursor
 /// ([`UNREADABLE_NEXT_TOKEN_MESSAGE`]).
 const MISMATCHED_NEXT_TOKEN_MESSAGE: &str = "Your pagination token does not match your request";
+
+/// How CloudTrail words a marker presented against a different EVENT CATEGORY than the one
+/// that minted it: the fixed sentence for that error class, carrying no part of the request.
+///
+/// `EventCategory` does not narrow one result set the way a lookup attribute does — it
+/// chooses WHICH recorded events a lookup reads at all ("if you do not specify insight as
+/// the value of EventCategory, no Insights events are returned"), so a marker sealed over
+/// one category names a page of a set the other category's lookup never walks. The recorded
+/// refusal of such a replay is this one sentence, which tells the caller the token itself
+/// is invalid and to ask for a fresh one, rather than that it belongs to a sibling request
+/// of the same scan ([`MISMATCHED_NEXT_TOKEN_MESSAGE`]).
+const INVALID_NEXT_TOKEN_MESSAGE: &str = "The pagination token included in this request is \
+     invalid. This can occur if you are reusing a pagination token (also known as a \
+     NextToken) from a different request. Try running the request again to get a new \
+     pagination token.";
 
 /// `MaxResults`'s modelled lower bound (`range 1..50`).
 const MAX_RESULTS_MIN: i32 = 1;
@@ -729,21 +752,29 @@ fn to_event(event: &ManagementEvent) -> Event {
     }
 }
 
-/// The filter a token belongs to, mixed into one opaque value: the Region, the event
-/// category, EVERY lookup attribute the call stated and the requested window.
+/// The event set a token belongs to, as one opaque value: the category the minting lookup
+/// read.
+///
+/// Sealed apart from [`filter_fingerprint`] so a replay into another category is told apart
+/// from a replay with other parameters, which CloudTrail refuses in different words.
+fn category_seal(category: &str) -> String {
+    ::service_common::stable_hex_id(&[category])
+}
+
+/// The filter a token belongs to, mixed into one opaque value: the Region, EVERY lookup
+/// attribute the call stated and the requested window.
 ///
 /// Each attribute contributes its key and its value in the order the request listed them,
 /// so a token continues a page of exactly the filter that minted it — a call that drops,
 /// adds or reorders an attribute states a different filter and its token is refused.
 fn filter_fingerprint(
     region: &str,
-    category: &str,
     attributes: &[LookupAttribute],
     start: Option<i64>,
     end: Option<i64>,
 ) -> String {
     let bound = |value: Option<i64>| value.map(|v| v.to_string()).unwrap_or_default();
-    let mut parts: Vec<&str> = vec![region, category];
+    let mut parts: Vec<&str> = vec![region];
     for attribute in attributes {
         parts.push(attribute.attribute_key.as_str());
         parts.push(attribute.attribute_value.as_str());
@@ -758,24 +789,31 @@ fn filter_fingerprint(
 /// The token that continues this filter's lookup below `cursor`.
 ///
 /// Opaque to a caller (hex-encoded) but carrying everything the next page needs: the
-/// encoding's version, the filter it belongs to, and the position the page ended at.
-fn mint_token(fingerprint: &str, cursor: (i64, u64)) -> String {
+/// encoding's version, the event set and the filter it belongs to, and the position the
+/// page ended at.
+fn mint_token(sealed_category: &str, fingerprint: &str, cursor: (i64, u64)) -> String {
     let (millis, seq) = cursor;
-    ::hex::encode(format!("{TOKEN_VERSION}:{fingerprint}:{millis}:{seq}"))
+    ::hex::encode(format!(
+        "{TOKEN_VERSION}:{sealed_category}:{fingerprint}:{millis}:{seq}"
+    ))
 }
 
 /// Why a `NextToken` does not continue this lookup, which is what decides the sentence
 /// the refusal carries.
 ///
-/// Both are `InvalidNextTokenException`: what differs is whether the value was a marker
-/// of this service at all, which is the one thing a client can act on — a marker of
-/// another request means the scan restarts under the new parameters, a value that is no
-/// marker means the cursor itself is gone.
+/// All three are `InvalidNextTokenException`: what differs is what a client can act on —
+/// a value that is no marker means the cursor itself is gone, a marker of another request
+/// over the SAME event set means the scan restarts under the new parameters, and a marker
+/// of another event set is no cursor of this lookup's set at all and only a fresh page of
+/// it will do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NextTokenRejection {
     /// Not a marker this service seals: altered, truncated, or never one.
     Unreadable,
-    /// A marker of this service, sealed for a different filter than the request states.
+    /// A marker of this service, sealed over a different event category.
+    OtherCategory,
+    /// A marker of this service and this category, sealed for a different filter than the
+    /// request states.
     OtherRequest,
 }
 
@@ -784,16 +822,24 @@ impl NextTokenRejection {
     fn message(self) -> &'static str {
         match self {
             Self::Unreadable => UNREADABLE_NEXT_TOKEN_MESSAGE,
+            Self::OtherCategory => INVALID_NEXT_TOKEN_MESSAGE,
             Self::OtherRequest => MISMATCHED_NEXT_TOKEN_MESSAGE,
         }
     }
 }
 
-/// Read a token back, or say why it does not continue the lookup `fingerprint` states.
+/// Read a token back, or say why it does not continue the lookup `fingerprint` states over
+/// the event set `sealed_category` names.
 ///
-/// The marker's STRUCTURE is read first and the filter it is sealed for compared after,
-/// so a value that is no marker is never reported as one belonging to another request.
-fn read_token(token: &str, fingerprint: &str) -> Result<(i64, u64), NextTokenRejection> {
+/// The marker's STRUCTURE is read first, the event set it is sealed over next and the
+/// filter last, so a value that is no marker is never reported as one belonging to another
+/// request, and a replay into another category is never reported as a parameter mismatch of
+/// the category's own scan.
+fn read_token(
+    token: &str,
+    sealed_category: &str,
+    fingerprint: &str,
+) -> Result<(i64, u64), NextTokenRejection> {
     let unreadable = || NextTokenRejection::Unreadable;
     let decoded = ::hex::decode(token)
         .ok()
@@ -803,6 +849,7 @@ fn read_token(token: &str, fingerprint: &str) -> Result<(i64, u64), NextTokenRej
     if fields.next().ok_or_else(unreadable)? != TOKEN_VERSION {
         return Err(unreadable());
     }
+    let sealed_over = fields.next().ok_or_else(unreadable)?;
     let sealed_for = fields.next().ok_or_else(unreadable)?;
     let millis = fields
         .next()
@@ -816,6 +863,9 @@ fn read_token(token: &str, fingerprint: &str) -> Result<(i64, u64), NextTokenRej
         .map_err(|_| unreadable())?;
     if fields.next().is_some() {
         return Err(unreadable());
+    }
+    if sealed_over != sealed_category {
+        return Err(NextTokenRejection::OtherCategory);
     }
     if sealed_for != fingerprint {
         return Err(NextTokenRejection::OtherRequest);
