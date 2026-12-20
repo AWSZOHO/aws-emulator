@@ -17,7 +17,8 @@
 //!   paginated operation;
 //! * `DeleteSecret` refuses a `RecoveryWindowInDays` outside the documented
 //!   7..30 range with a message stating that constraint and not echoing the
-//!   rejected value;
+//!   rejected value, and only a `ForceDeleteWithoutRecovery` carrying `true`
+//!   conflicts with a window the request states;
 //! * `PutSecretValue` reports a `ClientRequestToken` collision with a message
 //!   BUILT from the request — the offending token and the secret's ARN — so the
 //!   caller can attribute which write collided.
@@ -457,58 +458,147 @@ async fn delete_secret_states_the_documented_recovery_window_range() {
 async fn delete_secret_refuses_a_window_and_a_forced_delete_in_one_call() {
     // "You can't use both this parameter and RecoveryWindowInDays in the same
     // call." (`DeleteSecretRequest$ForceDeleteWithoutRecovery`, this service's
-    // Smithy model.) The refusal is of the two members APPEARING together, so
-    // the rows run over the value each one carries, including a window that is
-    // out of range on its own: the combination is refused first.
-    const EXPECTED: &str =
+    // Smithy model.) What conflicts with a stated window is the deletion that
+    // SKIPS it, so the refusal is of the flag carrying `true` beside a window
+    // inside the documented range; a window OUTSIDE that range is wrong on its
+    // own, so the range refusal is the one answered whatever the flag says. The
+    // rows run over the window's value — on and inside each published bound, and
+    // on either side of them — against the flag carrying each value.
+    const CONFLICT: &str =
         "You can't use ForceDeleteWithoutRecovery in conjunction with RecoveryWindowInDays.";
-    for window in [2i64, 7, 30, 45] {
-        for force in [true, false] {
-            let case = format!("RecoveryWindowInDays {window} with ForceDeleteWithoutRecovery \
-                                {force}");
-            let router = emulator();
-            ok(
-                &router,
-                "CreateSecret",
-                json!({"Name": "both-parameters", "SecretString": "stored"}),
-                &case,
-            )
-            .await;
-            let (code, message) = err(
-                &router,
-                "DeleteSecret",
-                json!({
-                    "SecretId": "both-parameters",
-                    "RecoveryWindowInDays": window,
-                    "ForceDeleteWithoutRecovery": force,
-                }),
-                &case,
-            )
-            .await;
-            assert_eq!(
-                code, "InvalidParameterException",
-                "case {case:?}: expected InvalidParameterException, got {code:?} with message \
-                 {message:?}"
-            );
-            assert_eq!(
-                message, EXPECTED,
-                "case {case:?}: expected {EXPECTED:?}, got {message:?}"
-            );
-            // The refused call stored nothing: the secret is untouched.
-            let described = ok(
-                &router,
-                "DescribeSecret",
-                json!({"SecretId": "both-parameters"}),
-                &case,
-            )
-            .await;
-            assert!(
-                described.get("DeletedDate").is_none(),
-                "case {case:?}: expected the refused call to leave the secret undeleted, got \
-                 {described}"
-            );
-        }
+    const RANGE: &str = "The RecoveryWindowInDays value must be between 7 and 30 days \
+                         (inclusive).";
+    // (the window, the refusal a forced delete beside it answers)
+    for (window, expected) in [
+        (2i64, RANGE),
+        (6, RANGE),
+        (7, CONFLICT),
+        (19, CONFLICT),
+        (30, CONFLICT),
+        (31, RANGE),
+        (45, RANGE),
+    ] {
+        let case = format!("RecoveryWindowInDays {window} with ForceDeleteWithoutRecovery true");
+        let router = emulator();
+        ok(
+            &router,
+            "CreateSecret",
+            json!({"Name": "both-parameters", "SecretString": "stored"}),
+            &case,
+        )
+        .await;
+        let (code, message) = err(
+            &router,
+            "DeleteSecret",
+            json!({
+                "SecretId": "both-parameters",
+                "RecoveryWindowInDays": window,
+                "ForceDeleteWithoutRecovery": true,
+            }),
+            &case,
+        )
+        .await;
+        assert_eq!(
+            code, "InvalidParameterException",
+            "case {case:?}: expected InvalidParameterException, got {code:?} with message \
+             {message:?}"
+        );
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        // The refused call stored nothing: the secret is untouched.
+        let described = ok(
+            &router,
+            "DescribeSecret",
+            json!({"SecretId": "both-parameters"}),
+            &case,
+        )
+        .await;
+        assert!(
+            described.get("DeletedDate").is_none(),
+            "case {case:?}: expected the refused call to leave the secret undeleted, got \
+             {described}"
+        );
     }
+
+    // THE OTHER HALF of the rule: the flag written `false` asks for the window
+    // the request states, so there is no conflict at all — the deletion is
+    // scheduled and the secret reports it.
+    for window in [7i64, 9, 19, 30] {
+        let case = format!("RecoveryWindowInDays {window} with ForceDeleteWithoutRecovery false");
+        let router = emulator();
+        ok(
+            &router,
+            "CreateSecret",
+            json!({"Name": "force-false", "SecretString": "stored"}),
+            &case,
+        )
+        .await;
+        let scheduled = ok(
+            &router,
+            "DeleteSecret",
+            json!({
+                "SecretId": "force-false",
+                "RecoveryWindowInDays": window,
+                "ForceDeleteWithoutRecovery": false,
+            }),
+            &case,
+        )
+        .await;
+        let deletion_date = scheduled
+            .get("DeletionDate")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| panic!("case {case:?}: no DeletionDate in {scheduled}"));
+        let described = ok(
+            &router,
+            "DescribeSecret",
+            json!({"SecretId": "force-false"}),
+            &case,
+        )
+        .await;
+        let deleted_date = described
+            .get("DeletedDate")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| panic!("case {case:?}: no DeletedDate in {described}"));
+        // "This value is the date and time of the delete request plus the number
+        // of days in RecoveryWindowInDays."
+        // (`DeleteSecretResponse$DeletionDate`, this service's Smithy model.)
+        let days = (deletion_date - deleted_date) / 86_400.0;
+        assert!(
+            (days - window as f64).abs() < 1.0,
+            "case {case:?}: expected the deletion {window} days after the request, got \
+             {days} days ({described}, {scheduled})"
+        );
+        // And an out-of-range window is still refused with the flag written
+        // false: the range holds whatever the flag says.
+    }
+
+    let case = "RecoveryWindowInDays 3 with ForceDeleteWithoutRecovery false";
+    let router = emulator();
+    ok(
+        &router,
+        "CreateSecret",
+        json!({"Name": "force-false-range", "SecretString": "stored"}),
+        case,
+    )
+    .await;
+    let (code, message) = err(
+        &router,
+        "DeleteSecret",
+        json!({
+            "SecretId": "force-false-range",
+            "RecoveryWindowInDays": 3,
+            "ForceDeleteWithoutRecovery": false,
+        }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        ("InvalidParameterException", RANGE),
+        "case {case:?}: expected the range refusal, got {code} {message:?}"
+    );
 }
 
 #[tokio::test]

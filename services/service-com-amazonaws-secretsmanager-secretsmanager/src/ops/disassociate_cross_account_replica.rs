@@ -259,19 +259,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::NOT_PERMITTED_ON_CROSS_ACCOUNT_REPLICA_MESSAGE,
             ));
         }
+        // "Call this operation on the primary secret": the state of the secret
+        // the request NAMED is judged before the replica argument is looked at,
+        // so a secret that replicates to no other account is refused for the
+        // state it is in rather than for a replica that could not be found. A
+        // secret whose replica detached itself holds no association either.
+        let Some(associated) = primary
+            .associated_cross_account_replica()
+            .map(|link| link.replica_secret_arn.clone())
+        else {
+            return Err(invalid_request(
+                crate::state::NOT_A_CROSS_ACCOUNT_PRIMARY_MESSAGE,
+            ));
+        };
         // "This action removes the replica association created by
         // AssociateCrossAccountReplica": a `CrossAccountReplicaARN` this primary
         // has no association with names no association to remove, so there is no
         // such resource — and nothing about either secret changes.
-        let Some(arn) = primary
-            .associated_cross_account_replica()
-            .map(|link| link.replica_secret_arn.clone())
-            .filter(|arn| *arn == input.cross_account_replica_arn)
-        else {
+        if associated != input.cross_account_replica_arn {
             return Err(not_found(
                 crate::state::CROSS_ACCOUNT_REPLICA_NOT_FOUND_MESSAGE,
             ));
-        };
+        }
+        let arn = associated;
         let primary_arn = primary.arn.clone();
 
         // The association is removed from the primary and the replica records that

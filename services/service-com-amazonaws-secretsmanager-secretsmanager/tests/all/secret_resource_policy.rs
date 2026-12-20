@@ -45,8 +45,8 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_secretsmanager_secretsmanager::state::{
-    DEFAULT_RESOURCE_POLICY_NAME, ONLY_DEFAULT_RESOURCE_POLICY_MESSAGE,
-    RESOURCE_POLICY_NOT_FOUND_MESSAGE,
+    resource_policy_name_not_valid_message, resource_policy_not_found_message,
+    DEFAULT_RESOURCE_POLICY_NAME,
 };
 use service_com_amazonaws_secretsmanager_secretsmanager::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -942,12 +942,11 @@ async fn only_the_default_resource_policy_is_addressed_by_every_policy_call() {
                 body["ResourcePolicy"] = json!(&document);
             }
             let (code, message) = refusal(&router, operation, body, &case).await;
+            // The sentence names the OPERATION that refused the name.
+            let expected = resource_policy_name_not_valid_message(operation);
             assert_eq!(
                 (code.as_str(), message.as_str()),
-                (
-                    "InvalidParameterException",
-                    ONLY_DEFAULT_RESOURCE_POLICY_MESSAGE
-                ),
+                ("InvalidParameterException", expected.as_str()),
                 "case {case:?}: expected the parameter refusal, got {code} {message:?}"
             );
         }
@@ -964,7 +963,7 @@ async fn only_the_default_resource_policy_is_addressed_by_every_policy_call() {
             (code.as_str(), message.as_str()),
             (
                 "ResourceNotFoundException",
-                RESOURCE_POLICY_NOT_FOUND_MESSAGE
+                resource_policy_not_found_message(policy_name).as_str()
             ),
             "case {case:?}: expected the not-found refusal, got {code} {message:?}"
         );

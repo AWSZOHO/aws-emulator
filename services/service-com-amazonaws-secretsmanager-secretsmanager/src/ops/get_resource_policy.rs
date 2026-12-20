@@ -227,9 +227,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !crate::state::names_default_resource_policy(input.policy_name.as_deref()) {
             return Err(GetResourcePolicyErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(
-                        crate::state::RESOURCE_POLICY_NOT_FOUND_MESSAGE.to_string(),
-                    ),
+                    message: Some(crate::state::resource_policy_not_found_message(
+                        crate::state::addressed_resource_policy_name(input.policy_name.as_deref()),
+                    )),
                 },
             )
             .into());

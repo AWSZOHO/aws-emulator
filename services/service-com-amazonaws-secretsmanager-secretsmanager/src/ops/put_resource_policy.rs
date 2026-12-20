@@ -210,13 +210,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an `InvalidParameterException`."
         // (`PutResourcePolicyRequest$PolicyName`, this service's Smithy model.)
         // A property of the request alone, so it is decided before anything is
-        // read or stored.
+        // read or stored — and the refusal is THIS operation's own sentence.
         if !crate::state::names_default_resource_policy(input.policy_name.as_deref()) {
             return Err(PutResourcePolicyErrorModeled::InvalidParameterException(
                 InvalidParameterException {
-                    message: Some(
-                        crate::state::ONLY_DEFAULT_RESOURCE_POLICY_MESSAGE.to_string(),
-                    ),
+                    message: Some(crate::state::resource_policy_name_not_valid_message(
+                        Self::NAME,
+                    )),
                 },
             )
             .into());

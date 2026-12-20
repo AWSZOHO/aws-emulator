@@ -59,18 +59,26 @@ pub fn names_default_resource_policy(policy_name: Option<&str>) -> bool {
 /// (`PutResourcePolicyRequest$PolicyName`, this service's Smithy model), and the
 /// same for deleting one (`DeleteResourcePolicyRequest$PolicyName`).
 ///
-/// ONE fixed text for both writes: the name the request carried is not quoted
-/// back, exactly as this service's other parameter refusals state the rule rather
-/// than the value.
-pub const ONLY_DEFAULT_RESOURCE_POLICY_MESSAGE: &str =
-    "Invalid PolicyName. You can only attach, modify or delete the default resource policy.";
+/// The refusal is the OPERATION's own: the sentence names the call that refused
+/// the name, so a caller — and a log — tells the attach's refusal from the
+/// delete's. `operation` is the name of the operation stating it
+/// (`smithy_server_runtime::Operation::NAME`), never anything the request
+/// carried: the rejected name itself is not quoted back, exactly as this
+/// service's other parameter refusals state the rule rather than the value.
+#[must_use]
+pub fn resource_policy_name_not_valid_message(operation: &str) -> String {
+    format!("Resource policy name is not valid for {operation}.")
+}
 
 /// The `ResourceNotFoundException` message a READ of any other policy name is
 /// refused with: "If you specify a name other than `default` and no policy with
 /// that name exists, the operation returns a `ResourceNotFoundException`"
 /// (`GetResourcePolicyRequest$PolicyName`, this service's Smithy model).
 ///
-/// The same form as [`super::SECRET_NOT_FOUND_MESSAGE`]: one fixed sentence
-/// naming the kind of resource that could not be found.
-pub const RESOURCE_POLICY_NOT_FOUND_MESSAGE: &str =
-    "Secrets Manager can't find the specified resource policy.";
+/// The sentence frame is fixed and the name after it is the `PolicyName` the
+/// request asked about, so a caller probing several names is told WHICH of them
+/// is not attached.
+#[must_use]
+pub fn resource_policy_not_found_message(policy_name: &str) -> String {
+    format!("Secrets Manager can't find the specified policy for PolicyName: {policy_name}")
+}

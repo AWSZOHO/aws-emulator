@@ -874,23 +874,42 @@ async fn a_recovery_window_and_a_forced_delete_cannot_both_be_asked_for() {
         "create for the conflicting delete",
     )
     .await;
-    for (case, force) in [("with force true", true), ("with force false", false)] {
-        let code = err(
-            &router,
-            "DeleteSecret",
-            json!({
-                "SecretId": "conflict",
-                "RecoveryWindowInDays": 7,
-                "ForceDeleteWithoutRecovery": force,
-            }),
-            case,
-        )
-        .await;
-        assert_eq!(
-            code, "InvalidParameterException",
-            "case {case:?}: expected InvalidParameterException when both are named, got {code}"
-        );
-    }
+    // Only the force flag carrying `true` skips the window, so only it conflicts
+    // with one the request states; written `false` it asks for that window, which
+    // is the ordinary scheduled delete.
+    let case = "with force true";
+    let code = err(
+        &router,
+        "DeleteSecret",
+        json!({
+            "SecretId": "conflict",
+            "RecoveryWindowInDays": 7,
+            "ForceDeleteWithoutRecovery": true,
+        }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        code, "InvalidParameterException",
+        "case {case:?}: expected InvalidParameterException when a forced delete states a window, \
+         got {code}"
+    );
+    let case = "with force false";
+    let scheduled = ok(
+        &router,
+        "DeleteSecret",
+        json!({
+            "SecretId": "conflict",
+            "RecoveryWindowInDays": 7,
+            "ForceDeleteWithoutRecovery": false,
+        }),
+        case,
+    )
+    .await;
+    assert!(
+        scheduled.get("DeletionDate").is_some(),
+        "case {case:?}: expected the delete to be scheduled, got {scheduled}"
+    );
 }
 
 #[tokio::test]

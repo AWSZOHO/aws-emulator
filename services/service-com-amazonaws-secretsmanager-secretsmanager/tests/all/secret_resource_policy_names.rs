@@ -30,9 +30,9 @@ use std::sync::Arc;
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_secretsmanager_secretsmanager::state::{
-    encode_next_token, DEFAULT_RESOURCE_POLICY_NAME, INVALID_NEXT_TOKEN_MESSAGE,
-    MARKED_FOR_DELETION_MESSAGE, ONLY_DEFAULT_RESOURCE_POLICY_MESSAGE,
-    RESOURCE_POLICY_NOT_FOUND_MESSAGE, SECRET_NOT_FOUND_MESSAGE,
+    encode_next_token, resource_policy_name_not_valid_message, resource_policy_not_found_message,
+    DEFAULT_RESOURCE_POLICY_NAME, INVALID_NEXT_TOKEN_MESSAGE, MARKED_FOR_DELETION_MESSAGE,
+    SECRET_NOT_FOUND_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -346,12 +346,12 @@ async fn a_policy_name_that_is_not_the_default_is_refused_by_the_call_that_names
                     .insert("ResourcePolicy".to_string(), json!(policy_document()));
             }
             let (code, message) = refusal(&router, operation, body, &row).await;
+            // The refusal names the CALL that refused the name, so the attach's
+            // refusal and the delete's are told apart.
+            let expected = resource_policy_name_not_valid_message(operation);
             assert_eq!(
                 (code.as_str(), message.as_str()),
-                (
-                    "InvalidParameterException",
-                    ONLY_DEFAULT_RESOURCE_POLICY_MESSAGE
-                ),
+                ("InvalidParameterException", expected.as_str()),
                 "case {row:?}: expected the parameter refusal, got {code} {message:?}"
             );
         }
@@ -369,7 +369,7 @@ async fn a_policy_name_that_is_not_the_default_is_refused_by_the_call_that_names
             (code.as_str(), message.as_str()),
             (
                 "ResourceNotFoundException",
-                RESOURCE_POLICY_NOT_FOUND_MESSAGE
+                resource_policy_not_found_message(policy_name.as_str()).as_str()
             ),
             "case {row:?}: expected the not-found refusal, got {code} {message:?}"
         );

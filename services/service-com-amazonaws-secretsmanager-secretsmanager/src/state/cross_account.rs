@@ -65,6 +65,21 @@ pub const CROSS_ACCOUNT_REGION_MISMATCH_MESSAGE: &str =
 pub const ONE_CROSS_ACCOUNT_REPLICA_MESSAGE: &str =
     "A primary secret can have at most one cross-account replica.";
 
+/// The `InvalidRequestException` message a disassociation addressed to a secret
+/// that replicates to no other account is refused with.
+///
+/// "Call this operation on the primary secret" and "This action removes the
+/// replica association created by AssociateCrossAccountReplica"
+/// (`DisassociateCrossAccountReplica`, this service's Smithy model): a secret with
+/// no association is not a cross-account primary at all, which is a state of the
+/// secret the request named — "A parameter value is not valid for the current
+/// state of the resource" (`InvalidRequestException`) — and not a resource the
+/// service could not find.
+///
+/// Fixed text: neither the secret nor the replica the request named appears in it.
+pub const NOT_A_CROSS_ACCOUNT_PRIMARY_MESSAGE: &str =
+    "Current secret is not a cross-account primary secret.";
+
 /// The `ResourceNotFoundException` message for a `CrossAccountReplicaARN` the
 /// primary has no association with, which is the resource the disassociation asks
 /// about ("Secrets Manager can't find the resource that you asked for",

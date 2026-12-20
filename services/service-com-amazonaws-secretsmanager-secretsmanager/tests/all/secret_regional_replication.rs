@@ -46,12 +46,13 @@ use service_com_amazonaws_secretsmanager_secretsmanager::state::{
     primary_has_cross_account_replica_message, primary_is_replicated_message,
     ComAmazonawsSecretsmanagerSecretsmanagerState, CROSS_ACCOUNT_REGION_MISMATCH_MESSAGE,
     CROSS_ACCOUNT_REPLICA_MEMBERS_MESSAGE, CROSS_ACCOUNT_REPLICA_NEEDS_KEY_MESSAGE,
-    CROSS_ACCOUNT_STATUS_DETACHED, CROSS_ACCOUNT_STATUS_PENDING,
+    CROSS_ACCOUNT_REPLICA_NOT_FOUND_MESSAGE, CROSS_ACCOUNT_STATUS_DETACHED,
+    CROSS_ACCOUNT_STATUS_PENDING, NOT_A_CROSS_ACCOUNT_PRIMARY_MESSAGE,
     NOT_PERMITTED_ON_CROSS_ACCOUNT_REPLICA_MESSAGE, NOT_PERMITTED_ON_REPLICA_MESSAGE,
     NOT_PERMITTED_ON_REPLICATED_PRIMARY_MESSAGE, NOT_PERMITTED_ON_STANDALONE_MESSAGE,
     ONE_CROSS_ACCOUNT_REPLICA_MESSAGE, REPLICATION_FAILED_PREFIX, REPLICATION_SUCCEEDED_MESSAGE,
     REPLICA_NAME_COLLISION_MESSAGE, REPLICA_STATUS_FAILED, REPLICA_STATUS_IN_PROGRESS,
-    REPLICA_STATUS_IN_SYNC, SECRET_QUOTA,
+    REPLICA_STATUS_IN_SYNC, SECRET_NOT_FOUND_MESSAGE, SECRET_QUOTA,
 };
 use service_com_amazonaws_secretsmanager_secretsmanager::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -1527,6 +1528,124 @@ async fn an_associated_cross_account_replica_serves_what_its_primary_holds() {
             .sm_ok("DeleteSecret", &json!({"SecretId": &primary_name}), case)
             .await;
     }
+}
+
+#[tokio::test]
+async fn a_disassociation_judges_the_named_secret_before_the_replica_it_names() {
+    // "Call this operation on the primary secret" and "This action removes the
+    // replica association created by AssociateCrossAccountReplica"
+    // (`DisassociateCrossAccountReplica`, this service's Smithy model): the state
+    // of the secret the request NAMES decides first, so a secret that replicates
+    // to no other account is refused for its state ("A parameter value is not
+    // valid for the current state of the resource", `InvalidRequestException`)
+    // and the missing-resource answer is kept for an id that resolves to nothing
+    // and for a replica ARN this primary is not linked to.
+    let case = "the disassociations this service refuses";
+    let emulator = KeyedEmulator::new();
+    let primary_arn = create_in(&emulator, "primary", "s3cr3t", case).await;
+    let standalone_arn = create_in(&emulator, "standalone", "stored", case).await;
+    // A replica CREATED against the primary is not yet associated with it:
+    // "nothing replicates until the primary's owner associates it".
+    let replica_arn = create_cross_account_replica(&emulator, "replica", &primary_arn, case).await;
+
+    // (row, the request, the code, the sentence) — the rows run over the state
+    // the named secret is in, the form its `SecretId` takes and the replica ARN
+    // the request carries.
+    let rows: Vec<(&str, Value, &str, &str)> = vec![
+        (
+            "a standalone secret named by name",
+            json!({"SecretId": "standalone", "CrossAccountReplicaARN": primary_arn.clone()}),
+            "InvalidRequestException",
+            NOT_A_CROSS_ACCOUNT_PRIMARY_MESSAGE,
+        ),
+        (
+            "a standalone secret named by ARN",
+            json!({"SecretId": standalone_arn.clone(), "CrossAccountReplicaARN": primary_arn.clone()}),
+            "InvalidRequestException",
+            NOT_A_CROSS_ACCOUNT_PRIMARY_MESSAGE,
+        ),
+        (
+            "a secret with a replica that was never associated",
+            json!({"SecretId": "primary", "CrossAccountReplicaARN": replica_arn.clone()}),
+            "InvalidRequestException",
+            NOT_A_CROSS_ACCOUNT_PRIMARY_MESSAGE,
+        ),
+        (
+            "a standalone secret named beside a replica ARN no secret carries",
+            json!({
+                "SecretId": "standalone",
+                "CrossAccountReplicaARN": format!("{standalone_arn}-absent"),
+            }),
+            "InvalidRequestException",
+            NOT_A_CROSS_ACCOUNT_PRIMARY_MESSAGE,
+        ),
+        (
+            "a secret the account does not hold",
+            json!({"SecretId": "absent", "CrossAccountReplicaARN": replica_arn.clone()}),
+            "ResourceNotFoundException",
+            SECRET_NOT_FOUND_MESSAGE,
+        ),
+    ];
+    for (row, request, expected_code, expected_message) in rows {
+        let (code, message) = emulator
+            .sm_err("DisassociateCrossAccountReplica", &request, row)
+            .await;
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (expected_code, expected_message),
+            "case {row:?}: expected {expected_code} {expected_message:?}, got {code} {message:?}"
+        );
+    }
+
+    // Once the link EXISTS, the replica argument is what is judged: a replica ARN
+    // this primary is not linked to is the resource that cannot be found.
+    emulator
+        .sm_ok(
+            "AssociateCrossAccountReplica",
+            &json!({"SecretId": "primary", "CrossAccountReplicaARN": replica_arn.clone()}),
+            case,
+        )
+        .await;
+    let (code, message) = emulator
+        .sm_err(
+            "DisassociateCrossAccountReplica",
+            &json!({"SecretId": "primary", "CrossAccountReplicaARN": standalone_arn.clone()}),
+            case,
+        )
+        .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (
+            "ResourceNotFoundException",
+            CROSS_ACCOUNT_REPLICA_NOT_FOUND_MESSAGE
+        ),
+        "case {case:?}: expected the replica not-found refusal, got {code} {message:?}"
+    );
+    // The association the primary does hold is removed, and a repeat of the same
+    // call finds a secret that is no longer a cross-account primary.
+    emulator
+        .sm_ok(
+            "DisassociateCrossAccountReplica",
+            &json!({"SecretId": "primary", "CrossAccountReplicaARN": replica_arn.clone()}),
+            case,
+        )
+        .await;
+    let (code, message) = emulator
+        .sm_err(
+            "DisassociateCrossAccountReplica",
+            &json!({"SecretId": "primary", "CrossAccountReplicaARN": replica_arn}),
+            case,
+        )
+        .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (
+            "InvalidRequestException",
+            NOT_A_CROSS_ACCOUNT_PRIMARY_MESSAGE
+        ),
+        "case {case:?}: expected the disassociated primary to report its state, got {code} \
+         {message:?}"
+    );
 }
 
 #[tokio::test]

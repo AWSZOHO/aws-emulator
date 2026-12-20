@@ -44,9 +44,9 @@ use service_com_amazonaws_secretsmanager_secretsmanager::state::{
     CROSS_ACCOUNT_REPLICA_MEMBERS_MESSAGE, CROSS_ACCOUNT_REPLICA_NEEDS_KEY_MESSAGE,
     CROSS_ACCOUNT_REPLICA_NOT_FOUND_MESSAGE, CROSS_ACCOUNT_STATUS_DETACHED,
     CROSS_ACCOUNT_STATUS_PENDING, MARKED_FOR_DELETION_MESSAGE,
-    NOT_PERMITTED_ON_CROSS_ACCOUNT_REPLICA_MESSAGE, ONE_CROSS_ACCOUNT_REPLICA_MESSAGE,
-    REPLICATION_SUCCEEDED_MESSAGE, REPLICA_STATUS_IN_PROGRESS, REPLICA_STATUS_IN_SYNC,
-    SECRET_NOT_FOUND_MESSAGE,
+    NOT_A_CROSS_ACCOUNT_PRIMARY_MESSAGE, NOT_PERMITTED_ON_CROSS_ACCOUNT_REPLICA_MESSAGE,
+    ONE_CROSS_ACCOUNT_REPLICA_MESSAGE, REPLICATION_SUCCEEDED_MESSAGE, REPLICA_STATUS_IN_PROGRESS,
+    REPLICA_STATUS_IN_SYNC, SECRET_NOT_FOUND_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -896,8 +896,10 @@ async fn disassociation_detaches_the_replica_and_frees_the_primary_for_deletion(
         "case {case:?}: expected no update to reach a detached replica, got {read}"
     );
 
-    // A second disassociation has nothing left to remove, and the primary is now deletable.
-    let (code, _) = refusal(
+    // A second disassociation finds a secret that is no longer a cross-account primary, which
+    // is a state of the secret it names rather than a replica it cannot find; and the primary
+    // is now deletable.
+    let (code, message) = refusal(
         &router,
         "DisassociateCrossAccountReplica",
         json!({"SecretId": "primary", "CrossAccountReplicaARN": replica_arn}),
@@ -905,8 +907,13 @@ async fn disassociation_detaches_the_replica_and_frees_the_primary_for_deletion(
     )
     .await;
     assert_eq!(
-        code, "ResourceNotFoundException",
-        "case {case:?}: expected the second disassociation to find no association, got {code}"
+        (code.as_str(), message.as_str()),
+        (
+            "InvalidRequestException",
+            NOT_A_CROSS_ACCOUNT_PRIMARY_MESSAGE
+        ),
+        "case {case:?}: expected the second disassociation to report the primary's state, got \
+         {code} {message:?}"
     );
     let deleted = ok(
         &router,

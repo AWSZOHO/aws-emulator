@@ -280,17 +280,27 @@ async fn a_page_size_is_refused_without_the_filter_form() {
 
 #[tokio::test]
 async fn a_repeated_secret_id_fails_the_whole_batch() {
-    // "You cannot enter duplicate secrets in the secret ID list." The rows run
-    // over WHERE the repeat sits, how many ids surround it, how often it
-    // repeats, and the form the repeated id takes (name or ARN).
+    // "You cannot enter duplicate secrets in the secret ID list." An entry is
+    // "the ARN or name of a secret", so two entries are the same secret when
+    // they RESOLVE to the same secret, whichever form each of them took. The
+    // rows run over WHERE the repeat sits, how many ids surround it, how often
+    // it repeats, and the form each of the two takes — the name, the full ARN
+    // and the partial ARN, in either order.
     let router = emulator();
     let case = "setup";
     let first = create(&router, "batch-one", "one", case).await;
     create(&router, "batch-two", "two", case).await;
     create(&router, "batch-three", "three", case).await;
+    // "the ARN without the trailing hyphen and six random characters", which a
+    // caller that never saw the full ARN can still build and which names the
+    // same secret.
+    let partial = first
+        .rsplit_once('-')
+        .map(|(head, _)| head.to_string())
+        .unwrap_or_else(|| panic!("case {case:?}: {first:?} carries no ARN suffix"));
 
     // (label, the list the call carries, the id the message must name)
-    let rows: [(&str, Vec<String>, String); 5] = [
+    let rows: [(&str, Vec<String>, String); 10] = [
         (
             "the only two ids",
             vec!["batch-one".to_string(), "batch-one".to_string()],
@@ -329,6 +339,36 @@ async fn a_repeated_secret_id_fails_the_whole_batch() {
             vec![first.clone(), "batch-two".to_string(), first.clone()],
             first.clone(),
         ),
+        (
+            "one secret by name then by ARN",
+            vec!["batch-one".to_string(), first.clone()],
+            first.clone(),
+        ),
+        (
+            "one secret by ARN then by name",
+            vec![first.clone(), "batch-one".to_string()],
+            "batch-one".to_string(),
+        ),
+        (
+            "one secret by name then by partial ARN",
+            vec!["batch-one".to_string(), partial.clone()],
+            partial.clone(),
+        ),
+        (
+            "one secret by partial ARN then by full ARN",
+            vec![partial.clone(), first.clone()],
+            first.clone(),
+        ),
+        (
+            "the two forms of one secret straddling another",
+            vec![
+                first.clone(),
+                "batch-two".to_string(),
+                "batch-three".to_string(),
+                "batch-one".to_string(),
+            ],
+            "batch-one".to_string(),
+        ),
     ];
 
     for (label, ids, repeated) in rows {
@@ -352,6 +392,65 @@ async fn a_repeated_secret_id_fails_the_whole_batch() {
         assert_eq!(
             message, expected,
             "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        // The refused batch read nothing: the secrets it named are still served
+        // one entry each when they are named once.
+        let case = format!("{label}: the secrets after the refusal");
+        let read = ok(
+            &router,
+            "BatchGetSecretValue",
+            json!({"SecretIdList": ["batch-one", "batch-two", "batch-three"]}),
+            &case,
+        )
+        .await;
+        assert_eq!(
+            values_of(&read, &case),
+            vec![
+                ("batch-one".to_string(), Some("one".to_string())),
+                ("batch-two".to_string(), Some("two".to_string())),
+                ("batch-three".to_string(), Some("three".to_string())),
+            ],
+            "case {case:?}: expected the three secrets to read back unchanged, got {read}"
+        );
+    }
+
+    // THE INVARIANT the refusal must not disturb: two entries that resolve to
+    // DIFFERENT secrets are two selections, whichever form each one takes, so a
+    // name beside another secret's ARN (or partial ARN) is served normally.
+    let second = create(&router, "batch-four", "four", "setup for the distinct pair").await;
+    let second_partial = second
+        .rsplit_once('-')
+        .map(|(head, _)| head.to_string())
+        .unwrap_or_else(|| panic!("{second:?} carries no ARN suffix"));
+    for (label, ids) in [
+        (
+            "a name beside another secret's full ARN",
+            vec!["batch-one".to_string(), second.clone()],
+        ),
+        (
+            "a name beside another secret's partial ARN",
+            vec!["batch-one".to_string(), second_partial.clone()],
+        ),
+        (
+            "two ARNs of different secrets",
+            vec![first.clone(), second.clone()],
+        ),
+    ] {
+        let case = format!("{label}: {ids:?}");
+        let read = ok(
+            &router,
+            "BatchGetSecretValue",
+            json!({"SecretIdList": ids}),
+            &case,
+        )
+        .await;
+        assert_eq!(
+            values_of(&read, &case),
+            vec![
+                ("batch-one".to_string(), Some("one".to_string())),
+                ("batch-four".to_string(), Some("four".to_string())),
+            ],
+            "case {case:?}: expected one entry per distinct secret, got {read}"
         );
     }
 }

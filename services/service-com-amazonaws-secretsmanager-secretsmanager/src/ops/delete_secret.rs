@@ -215,18 +215,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.recovery_window_in_days,
                 ),
         )?;
-        // "You can't use both this parameter and ForceDeleteWithoutRecovery in
-        // the same call."
-        if input.recovery_window_in_days.is_some() && input.force_delete_without_recovery.is_some()
-        {
-            return Err(invalid_parameter(
-                "You can't use ForceDeleteWithoutRecovery in conjunction with \
-                 RecoveryWindowInDays.",
-            ));
-        }
         // "The number of days from 7 to 30 that Secrets Manager waits before
         // permanently deleting the secret." The model declares no range for the
-        // member, so the documented one is enforced here.
+        // member, so the documented one is enforced here — and it is judged
+        // FIRST: a window outside the range is wrong on its own, whatever else
+        // the request carries, so the caller is told about the value it has to
+        // correct rather than about a member it could drop.
         if let Some(window) = input.recovery_window_in_days {
             if !(crate::state::MIN_RECOVERY_WINDOW_DAYS..=crate::state::MAX_RECOVERY_WINDOW_DAYS)
                 .contains(&window)
@@ -235,6 +229,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::recovery_window_out_of_range_message(),
                 ));
             }
+        }
+        // "You can't use both this parameter and RecoveryWindowInDays in the
+        // same call." (`DeleteSecretRequest$ForceDeleteWithoutRecovery`, this
+        // service's Smithy model.) What conflicts with a stated window is the
+        // deletion that SKIPS it, which is the flag carrying `true`: a flag
+        // written `false` asks for the window the request states, so it is the
+        // ordinary scheduled delete and goes through.
+        if input.recovery_window_in_days.is_some()
+            && input.force_delete_without_recovery.unwrap_or(false)
+        {
+            return Err(invalid_parameter(
+                "You can't use ForceDeleteWithoutRecovery in conjunction with \
+                 RecoveryWindowInDays.",
+            ));
         }
         let force = input.force_delete_without_recovery.unwrap_or(false);
         let window = input

@@ -269,22 +269,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if ids.len() > crate::state::SECRETS_PER_BATCH {
                 return Err(invalid_parameter(too_many_ids_message()));
             }
-            // "You cannot enter duplicate secrets in the secret ID list": the
-            // same secret twice in one batch would be answered twice, so the
-            // request is refused and names the id that repeats.
-            for (position, id) in ids.iter().enumerate() {
-                if ids.iter().take(position).any(|earlier| earlier == id) {
-                    return Err(BatchGetSecretValueErrorModeled::InvalidRequestException(
-                        InvalidRequestException {
-                            message: Some(format!(
-                                "Duplicate secret ID encountered: {id}. You cannot enter \
-                                 duplicate secrets in the secret ID list."
-                            )),
-                        },
-                    )
-                    .into());
-                }
-            }
         }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(state_unavailable)?;
@@ -302,6 +286,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let now = ::std::time::SystemTime::now();
             store.expire_due(now);
             store.settle_replicas_due(now);
+
+            // "You cannot enter duplicate secrets in the secret ID list": an
+            // entry names the SECRET it resolves to — "The ARN or names of the
+            // secrets to retrieve"
+            // (`BatchGetSecretValueRequest$SecretIdList`, this service's Smithy
+            // model) — so two entries that resolve to one secret are that
+            // secret twice whichever form each of them took. Answering would
+            // serve it twice, so the whole request is refused, naming the entry
+            // that repeats, before any value is read.
+            if let Some(repeated) = ids.and_then(|ids| repeated_selection(&store, &region, ids)) {
+                return Err(duplicate_secret_id(repeated));
+            }
 
             // What this call selects, in the order it answers: the ids the caller
             // listed, or — for the filter form — the names of the secrets every
@@ -486,6 +482,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             next_token,
         })
     }
+}
+
+/// What one `SecretIdList` entry selects, so two entries selecting the same thing
+/// are recognised whichever form each of them took.
+///
+/// An entry is "the ARN or name of a secret"
+/// (`BatchGetSecretValueRequest$SecretIdList`, this service's Smithy model), so the
+/// selection is the SECRET it resolves to; an entry that resolves to no secret of
+/// this Region selects nothing but itself, and repeats only as the same text.
+#[derive(PartialEq, Eq)]
+enum Selection<'a> {
+    Secret(crate::state::SecretKey),
+    Unresolved(&'a str),
+}
+
+/// The entry of `ids` that selects a secret an earlier entry already selected, if
+/// any: the LATER of the two, which is the entry the refusal names.
+fn repeated_selection<'a>(
+    store: &crate::state::ComAmazonawsSecretsmanagerSecretsmanagerState,
+    region: &str,
+    ids: &'a [String],
+) -> Option<&'a str> {
+    let mut selected: Vec<Selection<'a>> = Vec::with_capacity(ids.len());
+    for id in ids {
+        let selection = match store.resolve(region, id) {
+            Some(key) => Selection::Secret(key),
+            None => Selection::Unresolved(id.as_str()),
+        };
+        if selected.contains(&selection) {
+            return Some(id.as_str());
+        }
+        selected.push(selection);
+    }
+    None
+}
+
+/// The `InvalidRequestException` a repeated selection is refused with, naming the
+/// entry that repeats: the sentence frame is fixed and the id inside it is the one
+/// the request carried.
+fn duplicate_secret_id(id: &str) -> BatchGetSecretValueError {
+    BatchGetSecretValueErrorModeled::InvalidRequestException(InvalidRequestException {
+        message: Some(format!(
+            "Duplicate secret ID encountered: {id}. You cannot enter duplicate secrets in the \
+             secret ID list."
+        )),
+    })
+    .into()
 }
 
 /// One selection this call resolved to a version, carried out of the store's guard
