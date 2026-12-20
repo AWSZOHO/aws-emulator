@@ -1021,6 +1021,26 @@ fn submitted_metadata(
     }
 }
 
+/// The component the submitted document DESCRIBES — CycloneDX's
+/// `metadata.component` — `None` when the metadata names none, or a refusal
+/// when the member is present and is not an object.
+///
+/// The same rule [`submitted_metadata`] applies, at the member CycloneDX
+/// declares a single component object: the report clones the submitted
+/// `metadata` and writes it back into the answered document
+/// ([`cyclonedx_report`]), so whatever this member carries is part of the
+/// document the response presents as a CycloneDX 1.5 BOM, and a value of
+/// another JSON type is not a component any consumer of that document can read.
+fn submitted_metadata_component(
+    metadata: &Map<String, Value>,
+) -> Result<Option<&Map<String, Value>>, ScanSbomError> {
+    match metadata.get("component") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(component)) => Ok(Some(component)),
+        Some(_) => Err(invalid(SbomDefect::InvalidValue("component"))),
+    }
+}
+
 /// What CycloneDX allows a submitted `metadata.tools` to be: the 1.5 object
 /// form, or the array of tool objects 1.5 deprecated but still reads.
 #[derive(Debug, Clone)]
@@ -1178,6 +1198,19 @@ fn validate_report_members(document: &Map<String, Value>) -> Result<(), ScanSbom
         return Ok(());
     };
     let _properties = submitted_properties(metadata)?;
+    // The BOM's OWN describing component, carried over into the answered
+    // document with the rest of `metadata`, so it is read by the one rule every
+    // carried-over component object is read by — the same rule the tool
+    // components beside it are read by, and the same refusal for the same
+    // defect, wherever in the document the object was submitted.
+    if let Some(component) = submitted_metadata_component(metadata)? {
+        let _name = required_component_object(component, ComponentSite::Single)?;
+        // Its own assembly is carried over too, so the rule holds at every
+        // depth under it exactly as it does under a tool component.
+        if let Some(children) = submitted_components(component)? {
+            validate_component_subtree(children, 0)?;
+        }
+    }
     match submitted_tools(metadata)? {
         SubmittedTools::Absent => {}
         // The 1.5 object form states the tools as COMPONENTS of the report, at
@@ -1300,13 +1333,38 @@ const COMPONENT_STRING_MEMBERS: &[&str] = &["name", "version", "publisher"];
 /// hashes of the component's distribution and its external references.
 const COMPONENT_ARRAY_MEMBERS: &[&str] = &["hashes", "externalReferences"];
 
+/// How many components the site being read can hold — the ONE thing a component
+/// object is read differently by, and the only reason this rule takes a
+/// parameter at all.
+///
+/// Every member CycloneDX types on a component is typed the same wherever the
+/// report carries the object over from, and the classification and name it
+/// requires are required of each; what differs is the LENGTH bound on the
+/// identifier ([`submitted_bom_ref`]), which exists because one ref per entry of
+/// a `components[]` array of caller-chosen size is retained for the uniqueness
+/// check. A site the document carries exactly ONE component at retains one ref,
+/// which the submitted document's own size already bounds, and every other
+/// once-carried site the report keeps verbatim (a service, a `pedigree`
+/// ancestor, a submitted vulnerability node) carries its ref over unbounded
+/// ([`collect_carried_refs`]) — so the bound belongs to the array sites alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ComponentSite {
+    /// An entry of a `components[]` array, at any depth: one of a number only
+    /// the caller decides.
+    ArrayEntry,
+    /// A member CycloneDX declares a single component object, which the document
+    /// therefore carries exactly once.
+    Single,
+}
+
 /// Read every member of a submitted object that the report's COMPONENT form is
 /// built from through the accessor that states what CycloneDX allows it to
 /// hold, refusing the document for the first member that carries another JSON
 /// type.
 ///
 /// ONE rule for every site that builds a component of the report — a
-/// `components[]` entry ([`resolve_component_tree`]) and a deprecated 1.4
+/// `components[]` entry ([`resolve_component_tree`]), the BOM's own describing
+/// component ([`submitted_metadata_component`]) and a deprecated 1.4
 /// `metadata.tools[]` entry ([`tool_component`]) alike — because the report is
 /// the submitted document with the scan's data ADDED to it: the member is
 /// carried over into a document the response presents as a CycloneDX 1.5 BOM,
@@ -1322,7 +1380,10 @@ const COMPONENT_ARRAY_MEMBERS: &[&str] = &["hashes", "externalReferences"];
 /// add it on top — a `components[]` entry through the one rule for that form
 /// ([`required_component_members`]), a tool entry through the looser one of its
 /// own ([`tool_component`]).
-fn validate_component_members(object: &Map<String, Value>) -> Result<(), ScanSbomError> {
+fn validate_component_members(
+    object: &Map<String, Value>,
+    site: ComponentSite,
+) -> Result<(), ScanSbomError> {
     // Each accessor is called for its type check; the values themselves are
     // read again where the report is built.
     for member in COMPONENT_STRING_MEMBERS {
@@ -1332,9 +1393,13 @@ fn validate_component_members(object: &Map<String, Value>) -> Result<(), ScanSbo
         let _array = submitted_array(object, member)?;
     }
     let _declared_type = submitted_component_type(object)?;
-    // The identifier the document names this element by, bounded and typed by
-    // the rule the specification states for it.
-    let _bom_ref = submitted_bom_ref(object)?;
+    // The identifier the document names this element by, typed by the rule the
+    // specification states for it, and bounded in length where the site holds
+    // as many refs as the caller submitted components ([`ComponentSite`]).
+    let _bom_ref = match site {
+        ComponentSite::ArrayEntry => submitted_bom_ref(object)?,
+        ComponentSite::Single => submitted_string(object, "bom-ref")?,
+    };
     // The coordinate the scan resolves the component by, read by the purl
     // grammar.
     let _purl = submitted_purl(object)?;
@@ -1375,12 +1440,30 @@ fn required_component_members(
     entry: &Value,
 ) -> Result<(&Map<String, Value>, &str), ScanSbomError> {
     let object = component_object(entry)?;
-    validate_component_members(object)?;
+    let name = required_component_object(object, ComponentSite::ArrayEntry)?;
+    Ok((object, name))
+}
+
+/// The same rule for an object the report carries over as a component where no
+/// `components[]` array put it there: the BOM's own describing component
+/// ([`submitted_metadata_component`]).
+///
+/// What a component object itself must satisfy lives HERE, with the array-entry
+/// rule ([`required_component_members`]) reading it after it has decided that
+/// the entry is an object at all: a site the report carries a component over
+/// from is read by this one rule whether the specification declares it an array
+/// of components or a single one, so the member a defect names and the class it
+/// is refused with do not depend on which site submitted the object. The name
+/// is returned, the value the callers go on to read the component by.
+fn required_component_object(
+    object: &Map<String, Value>,
+    site: ComponentSite,
+) -> Result<&str, ScanSbomError> {
+    validate_component_members(object, site)?;
     if submitted_component_type(object)?.is_none() {
         return Err(invalid(SbomDefect::InvalidValue("type")));
     }
-    let name = required_component_name(object)?;
-    Ok((object, name))
+    required_component_name(object)
 }
 
 /// Read every entry of a `components[]` array the report CARRIES OVER as
@@ -2437,7 +2520,9 @@ fn tool_component(object: &Map<String, Value>) -> Result<Value, ScanSbomError> {
     // The one member read for its VALUE here: the component form names nothing
     // of it, so the mapping below reports it at `publisher`.
     let vendor = submitted_string(object, TOOL_VENDOR_MEMBER)?;
-    validate_component_members(object)?;
+    // An entry of the deprecated array form is one of as many as the caller
+    // submitted, so its ref is read by the bounded rule an array entry's is.
+    validate_component_members(object, ComponentSite::ArrayEntry)?;
     let declared_type = submitted_component_type(object)?;
     // The component form's required members, decided by the rule every
     // component of the report is built by: a classification, which the scan
