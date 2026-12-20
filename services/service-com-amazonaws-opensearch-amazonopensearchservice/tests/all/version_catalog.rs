@@ -31,7 +31,7 @@ use super::domain_lifecycle::{error_code, Answer, Emulator, PREFIX};
 
 /// `ListVersions`: `GET /2021-01-01/opensearch/versions`, with `query` as its
 /// `@httpQuery` members (empty for a request that sends none).
-async fn list(emulator: &Emulator, query: &str) -> Answer {
+pub(crate) async fn list(emulator: &Emulator, query: &str) -> Answer {
     let uri = if query.is_empty() {
         format!("{PREFIX}/opensearch/versions")
     } else {
@@ -41,7 +41,7 @@ async fn list(emulator: &Emulator, query: &str) -> Answer {
 }
 
 /// The `Versions` list of a successful answer, with the case named on failure.
-fn versions(answer: &Answer, case: &str) -> Vec<String> {
+pub(crate) fn versions(answer: &Answer, case: &str) -> Vec<String> {
     assert_eq!(
         answer.status, 200,
         "case {case}: expected HTTP 200, got {} {:?}",
