@@ -64,6 +64,15 @@
 //! that layer refuses with, which this model declares on no shape — can be stated: the
 //! wording seams above are reached only after the boundary has already refused the request.
 //!
+//! `override_operation` is taken a FOURTH time, for the two planes of this service that
+//! refuse a value the request itself carried WITHOUT disclosing it — the dataset surface of
+//! this control plane and the medical-coding operations of the runtime host: each of their
+//! operations is served behind the shared front door carrying those wordings
+//! ([`request_value_refusal`]), which is the only seam that can tell a value bound to the
+//! request URI from a value in the body, because it reads each violated member's own HTTP
+//! binding off the operation's own input schema. The wording seams above are handed the
+//! violations alone, so neither can make that distinction.
+//!
 //! One thing this file does for EVERY request the generated table serves, and for the one
 //! class it cannot: it names, in the `x-amzn-errortype` response header a `restJson1` client
 //! resolves an error shape from, the identity of the PLANE that answered — the tagging front
@@ -76,6 +85,7 @@
 pub mod authorizer_refusal;
 pub mod domain_id_refusal;
 pub mod error_detail;
+pub mod request_value_refusal;
 pub mod error_type_header;
 pub mod error_type_locator;
 pub mod required_query_route;
@@ -93,7 +103,14 @@ pub mod tag_bounds;
 #[path = "ops/types/exception_wire.rs"]
 pub mod exception_wire;
 
+use crate::ops::create_dataset::CreateDataset;
+use crate::ops::delete_dataset::DeleteDataset;
+use crate::ops::get_dataset::GetDataset;
+use crate::ops::get_medical_coding_job::GetMedicalCodingJob;
 use crate::ops::get_patient_insights_job::GetPatientInsightsJob;
+use crate::ops::list_datasets::ListDatasets;
+use crate::ops::start_medical_coding_job::StartMedicalCodingJob;
+use crate::ops::submit_feedback::SubmitFeedback;
 use crate::ops::start_medical_scribe_listening_session::{
     self, StartMedicalScribeListeningSession,
 };
@@ -139,6 +156,15 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// store. Held on the service because `override_operation` hands back a borrow of
     /// `self`.
     patient_insights_runtime: OperationRoutingTable,
+    /// The operations of the two planes this service refuses a request's own values on
+    /// WITHOUT disclosing them ([`request_value_refusal`]), each served behind the shared
+    /// front door that carries those two wordings — the one seam that can tell a value bound
+    /// to the request URI from a value in the body, because it reads each violated member's
+    /// own HTTP binding off the operation's input schema. Keyed by the routing key the
+    /// protocol resolves, the same key the generated table holds them under, which
+    /// [`EmulatedService::override_operation`] is consulted ahead of; built from the SAME
+    /// shared engine, so a door and the operation behind it read the one store.
+    value_refusal_worded: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -170,7 +196,26 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             StartPatientInsightsJob::new(Arc::clone(&engine)),
             authorizer_refusal::UnresolvedDomain::AllocationScoped,
         );
+        // The planes whose refusal of the request's own values discloses none of them: the
+        // dataset surface of this regional control plane, and the medical-coding operations
+        // of the runtime host. Each is served behind the shared front door carrying the two
+        // wordings those planes state ([`request_value_refusal`]); the operations themselves
+        // are unchanged, and a refusal the two wordings decline is left to the layers behind
+        // the door exactly as before.
+        let mut value_refusal_worded = ::service_common::front_door::FrontDoorTable::worded_with_uri(
+            request_value_refusal::body_refusal,
+            request_value_refusal::request_line_refusal,
+        );
+        value_refusal_worded
+            .serve(CreateDataset::new(Arc::clone(&engine)))
+            .serve(GetDataset::new(Arc::clone(&engine)))
+            .serve(ListDatasets::new(Arc::clone(&engine)))
+            .serve(DeleteDataset::new(Arc::clone(&engine)))
+            .serve(GetMedicalCodingJob::new(Arc::clone(&engine)))
+            .serve(StartMedicalCodingJob::new(Arc::clone(&engine)))
+            .serve(SubmitFeedback::new(Arc::clone(&engine)));
         Self {
+            value_refusal_worded: value_refusal_worded.finish(),
             addressed_route: AddressedRoute::new(&entry),
             start_medical_scribe_listening_session: EventStreamRoute(
                 StartMedicalScribeListeningSession::new(engine),
@@ -240,13 +285,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // This service declares one protocol (restJson1), so the entry's request-independent
         // codec is the codec every request of it is served in.
-        if let Some(served) = self
-            .entry
-            .protocol()
-            .routing_key(req)
-            .ok()
-            .and_then(|key| self.patient_insights_runtime.get(key))
-        {
+        //
+        // A FOURTH class is named the same way, and is not a re-route either: an operation of
+        // a plane that words a refusal of the request's own values itself
+        // ([`request_value_refusal`]) is the one the key names, served behind the front door
+        // carrying those wordings. Both tables are keyed by the routing key the protocol
+        // resolves and hold disjoint operations, so one lookup per table decides.
+        if let Some(served) = self.entry.protocol().routing_key(req).ok().and_then(|key| {
+            self.patient_insights_runtime
+                .get(key)
+                .or_else(|| self.value_refusal_worded.get(key))
+        }) {
             return Some(served);
         }
         // Every other request the generated routing table can serve is served THROUGH that

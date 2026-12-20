@@ -139,10 +139,15 @@ pub fn echoed(value: &str) -> Cow<'_, str> {
 ///
 /// Built from the REQUEST: the requested `domainId` is what tells one 404 from another,
 /// echoed through the one bounded rendering every sentence of this module echoes a
-/// request value through ([`echoed`]). ConnectHealth words it `<resource kind> not found:
-/// <identifier>` — the same form [`subscription_not_found_message`] carries for a
+/// request value through ([`echoed`]). RECORDED on the domain plane (`/domain/{domainId}`)
+/// and the planes scoped by a subscription: ConnectHealth words it `<resource kind> not
+/// found: <identifier>` — the same form [`subscription_not_found_message`] carries for a
 /// subscription — so the text is stated ONCE here rather than in each of the handlers
 /// that resolve a domain.
+///
+/// The DATASET plane words the same miss the other way round
+/// ([`dataset_plane_domain_not_found_message`]), which is why that sentence is a constructor
+/// of its own rather than a second caller of this one.
 pub fn domain_not_found_message(domain_id: &str) -> String {
     format!("Domain not found: {}", echoed(domain_id))
 }
@@ -177,16 +182,48 @@ pub fn job_not_found_message(job_arn: &str) -> String {
     format!("Job {} does not exist.", echoed(job_arn))
 }
 
+/// How the DATASET plane of this service (`/domains/{domainId}/datasets…`) words a resource
+/// it cannot resolve: the resource kind, the identifier the request addressed it by, and
+/// then `not found`.
+///
+/// RECORDED, and not the form the domain and subscription planes carry
+/// ([`domain_not_found_message`], [`subscription_not_found_message`], which name the
+/// identifier AFTER a colon): which wording a refusal carries is a property of the PLANE that
+/// answers, the same way the wire KEY its detail text travels under is
+/// ([`crate::ops::types::exception_wire`]). Stated once here so the four operations of that
+/// plane cannot word one miss four ways, and parameterised by the resource kind because that
+/// plane answers it for both the dataset it addresses and the domain the dataset is scoped
+/// by.
+///
+/// The identifier goes out through this module's one bounded rendering ([`echoed`]), as every
+/// sentence here does.
+fn dataset_plane_not_found_message(resource_kind: &str, identifier: &str) -> String {
+    format!("{resource_kind} {} not found", echoed(identifier))
+}
+
+/// The detail text of the `ResourceNotFoundException` the DATASET plane answers when the
+/// `domainId` a dataset call is scoped by resolves to no live domain of this account:
+/// [`dataset_plane_not_found_message`] for the domain.
+///
+/// Beside [`domain_not_found_message`] rather than instead of it: the two planes word that one
+/// miss differently, and each wording is the one its own plane was recorded stating.
+pub fn dataset_plane_domain_not_found_message(domain_id: &str) -> String {
+    dataset_plane_not_found_message("Domain", domain_id)
+}
+
 /// The detail text of the `ResourceNotFoundException` answered when a dataset cannot be
 /// resolved under a domain that does resolve — because the domain holds no dataset of that
 /// id, or because the one it holds is in a status no reader of a dataset reports (the model
 /// documents `GetDataset` as answering this for a dataset whose status is `DELETED`).
 ///
-/// The same `<resource kind> not found: <identifier>` form [`domain_not_found_message`] and
-/// [`subscription_not_found_message`] carry, with the identifier the request addressed the
-/// dataset by, echoed through this module's one bounded rendering ([`echoed`]).
+/// The same form [`dataset_plane_domain_not_found_message`] carries, which is the DATASET
+/// plane's — the fixed text `Dataset ` and ` not found` — with the identifier the request
+/// addressed the dataset by between them, echoed through this module's one bounded rendering
+/// ([`echoed`]). Stated for the dataset wherever one is addressed, including by the
+/// medical-coding start that tailors a job to one, so a caller meets one sentence for one
+/// resource.
 pub fn dataset_not_found_message(dataset_id: &str) -> String {
-    format!("Dataset not found: {}", echoed(dataset_id))
+    dataset_plane_not_found_message("Dataset", dataset_id)
 }
 
 /// The detail text of the `ValidationException` the patient-insights runtime endpoint
@@ -245,7 +282,7 @@ pub fn insights_sources_over_limit_message(
 ///
 /// RECORDED behaviour: this refusal is ONE FIXED sentence per KIND of artifact source — it
 /// names neither the id the request supplied nor the domain it was looked for in, unlike the
-/// `<resource kind> not found: <identifier>` form the constructors above carry. A `const`
+/// constructors above, which each name the identifier the request addressed. A `const`
 /// rather than a constructor for the same reason [`RESOURCE_NOT_FOUND_MESSAGE`] is one: there
 /// is no value in the sentence to build, so there is none to bound either.
 ///
@@ -292,8 +329,8 @@ pub fn feedback_token_reuse_message(
 ///
 /// Built from the REQUEST, and from both identifiers: the two are what tell one 404 from
 /// another, since the same status answers a missing domain and a missing subscription. The
-/// `<domainId>/<subscriptionId>` form is the one ConnectHealth itself reports, the same for
-/// every pair of identifiers; stated once here so the operations that resolve a
+/// `<domainId>/<subscriptionId>` form is the one ConnectHealth itself reports for this pair,
+/// the same for every pair of identifiers; stated once here so the operations that resolve a
 /// subscription — the reader and the two status transitions — cannot word it three ways.
 pub fn subscription_not_found_message(domain_id: &str, subscription_id: &str) -> String {
     format!(
@@ -308,8 +345,8 @@ pub fn subscription_not_found_message(domain_id: &str, subscription_id: &str) ->
 ///
 /// RECORDED: the tagging plane states this refusal as ONE FIXED sentence — it names
 /// neither the ARN the request supplied nor the kind of resource it addressed, unlike the
-/// `<resource kind> not found: <identifier>` form the constructors above carry for an
-/// identifier a MODELLED member bounds. A `const` rather than a constructor for the same
+/// constructors above, which each name the identifier a MODELLED member bounds. A `const`
+/// rather than a constructor for the same
 /// reason [`REQUEST_VALIDATION_FAILED_MESSAGE`] is one: there is no value in the sentence
 /// to build, so there is none to bound either — which is also why `resourceArn`, the one
 /// identifier this service echoes that its model bounds in no way at all, cannot size the
@@ -381,6 +418,10 @@ mod tests {
         let rows: Vec<(&str, String)> = vec![
             ("domain_not_found_message", domain_not_found_message(&huge)),
             (
+                "dataset_plane_domain_not_found_message",
+                dataset_plane_domain_not_found_message(&huge),
+            ),
+            (
                 "scribe_session_not_found_message",
                 scribe_session_not_found_message(&huge),
             ),
@@ -436,6 +477,11 @@ mod tests {
                 format!("Domain not found: {domain_id}"),
             ),
             (
+                "dataset_plane_domain_not_found_message",
+                dataset_plane_domain_not_found_message(domain_id),
+                format!("Domain {domain_id} not found"),
+            ),
+            (
                 "subscription_not_found_message",
                 subscription_not_found_message(domain_id, subscription_id),
                 format!("Subscription not found: {domain_id}/{subscription_id}"),
@@ -453,7 +499,7 @@ mod tests {
             (
                 "dataset_not_found_message",
                 dataset_not_found_message("0123456789abcdef0123456789abcdef"),
-                "Dataset not found: 0123456789abcdef0123456789abcdef".to_string(),
+                "Dataset 0123456789abcdef0123456789abcdef not found".to_string(),
             ),
             (
                 "feedback_token_reuse_message",

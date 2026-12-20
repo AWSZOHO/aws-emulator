@@ -60,16 +60,18 @@
 //! handler's own resolution can miss).
 //!
 //! The other three operations this model binds to the same `hostPrefix` —
-//! `GetMedicalCodingJob`, `StartMedicalCodingJob` and `SubmitFeedback` — are left as they
-//! are: nothing recorded shows how that host answers for them, and their handlers answer the
-//! modelled `ResourceNotFoundException` for a domain they cannot resolve. This is the module
-//! a recording of one of them would be served from.
+//! `GetMedicalCodingJob`, `StartMedicalCodingJob` and `SubmitFeedback` — keep their handlers'
+//! modelled `ResourceNotFoundException` for a domain they cannot resolve: nothing recorded
+//! shows that host asking the AUTHORIZATION question ahead of them, so no layer of this
+//! module stands in front of them. What IS recorded for them is how that host words a refusal
+//! of the request's OWN values, which is the wording every plane of this service that
+//! withholds a refused value carries ([`crate::service::request_value_refusal`]) — they are
+//! served behind the shared front door carrying it, from [`crate::service::EmulatedService`].
 
 use std::sync::Arc;
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use ::aws_smithy_schema::Schema;
-use ::aws_smithy_schema_server::envelope;
 use ::aws_smithy_types::body::SdkBody;
 use ::service_common::front_door::FrontDoor;
 use ::service_common::validation::SubmittedEcho;
@@ -247,24 +249,15 @@ pub fn refusal_response(message: &str) -> RtResponse {
 /// RECORDED: the clause names the member and the requirement it failed — `Value at
 /// '<member>' failed to satisfy constraint: <requirement>` inside AWS's
 /// `N validation error(s) detected` envelope — and no part of it is read off the request.
-/// Nothing about that sentence is restated here: the violations are the framework's own and
-/// so is the rendering ([`envelope`]), which already has a withheld-value clause
-/// ([`Violation::sensitive`], the flag its renderer reads to leave the value out), so this
-/// wording selects that clause rather than writing a second one.
+///
+/// Nothing about that sentence is written here or restated here. It is the one wording every
+/// plane of this service that withholds a refused value carries
+/// ([`crate::service::request_value_refusal::request_line_refusal`]), so this endpoint calls
+/// that one rather than keeping a second copy of the same selection; the violations behind it
+/// are the framework's own and so is the rendering.
 #[must_use]
 pub fn request_line_refusal(refused: &[(Violation, SubmittedEcho)]) -> Option<Refused> {
-    let withheld: Vec<Violation> = refused
-        .iter()
-        .map(|(violation, _)| Violation {
-            value: None,
-            sensitive: true,
-            ..violation.clone()
-        })
-        .collect();
-    Some(Refused {
-        code: VALIDATION_EXCEPTION_CODE.to_string(),
-        message: envelope(&withheld)?,
-    })
+    super::request_value_refusal::request_line_refusal(refused)
 }
 
 /// How this endpoint words a refusal of a `@sensitive` member of the request's BODY: its ONE fixed request-validation sentence, naming neither the member nor the value.
@@ -667,16 +660,16 @@ mod tests {
                         sensitive: false,
                     },
                     Violation {
-                        path: "domainId".to_string(),
-                        kind: ViolationKind::Pattern(DOMAIN_ID_PATTERN.to_string()),
-                        value: Some("res-0a1b2c3d4e5f6a7b8c9d".to_string()),
+                        path: "jobId".to_string(),
+                        kind: ViolationKind::Pattern("^[a-zA-Z0-9-]+$".to_string()),
+                        value: Some(value.to_string()),
                         sensitive: false,
                     },
                 ],
                 "2 validation errors detected: Value at 'jobId' failed to satisfy constraint: \
-                 Member must have length less than or equal to 36; Value at 'domainId' failed \
+                 Member must have length less than or equal to 36; Value at 'jobId' failed \
                  to satisfy constraint: Member must satisfy regular expression pattern: \
-                 ^(hai-|dom-)[a-z0-9]+$",
+                 [a-zA-Z0-9-]+",
             ),
         ];
         for (case, violations, expected) in &rows {
@@ -712,6 +705,23 @@ mod tests {
         assert!(
             request_line_refusal(&[]).is_none(),
             "case \"no violation at all\": expected nothing to state"
+        );
+        // And the one member this service words a refusal of in a sentence of its own: the
+        // clause is declined whole, so that sentence is what the layers behind the door
+        // state (`crate::service::domain_id_refusal`).
+        let domain_id = vec![(
+            Violation {
+                path: "domainId".to_string(),
+                kind: ViolationKind::Pattern(DOMAIN_ID_PATTERN.to_string()),
+                value: Some("res-0a1b2c3d4e5f6a7b8c9d".to_string()),
+                sensitive: false,
+            },
+            SubmittedEcho::Rendered("res-0a1b2c3d4e5f6a7b8c9d".to_string()),
+        )];
+        assert!(
+            request_line_refusal(&domain_id).is_none(),
+            "case \"a domain id outside its shape\": expected the refusal left to this \
+             service's own domain-id sentence"
         );
     }
 

@@ -202,7 +202,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         if store.live_domain(&region, &input.domain_id).is_none() {
             return Err(not_found(
-                crate::service::error_detail::domain_not_found_message(&input.domain_id),
+                crate::service::error_detail::dataset_plane_domain_not_found_message(
+                    &input.domain_id,
+                ),
             ));
         }
         let Some(dataset) =

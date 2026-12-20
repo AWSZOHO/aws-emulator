@@ -204,9 +204,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(domain) = store.live_domain(&region, &input.domain_id) else {
             return Err(ListDatasetsErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::service::error_detail::domain_not_found_message(
-                        &input.domain_id,
-                    )),
+                    message: Some(
+                        crate::service::error_detail::dataset_plane_domain_not_found_message(
+                            &input.domain_id,
+                        ),
+                    ),
                     ..Default::default()
                 },
             )

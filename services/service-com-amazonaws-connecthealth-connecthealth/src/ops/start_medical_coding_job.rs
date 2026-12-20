@@ -19,6 +19,12 @@
 //! does): every accepted start therefore mints its own job, whatever token it carries — the
 //! same stance `StartPatientInsightsJob` takes for the same reason.
 //!
+//! A value the request's own shapes reject never reaches the store: the request boundary
+//! refuses what its member schemas declare, and the two rules the MEMBERS of
+//! `MedicalCodesEncounterContext` declare more narrowly than the shapes they target are
+//! applied here ([`encounter_context_within_its_members`]) — both refused with this
+//! endpoint's one fixed request-validation sentence, before anything is minted.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -211,6 +217,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // judged in the status the clock had already moved it to.
         store.materialise_due(now);
 
+        // The rules this request's own members declare that the boundary walk does not
+        // apply, judged before anything is minted and refused as this endpoint refuses a
+        // request its shapes reject.
+        if !encounter_context_within_its_members(input.encounter_context.as_ref()) {
+            return Err(StartMedicalCodingJobErrorModeled::ValidationException(
+                crate::state::invalid_request(
+                    crate::service::error_detail::REQUEST_VALIDATION_FAILED_MESSAGE,
+                ),
+            )
+            .into());
+        }
+
         let Some(domain_arn) = store
             .live_domain(&region, &input.domain_id)
             .map(|domain| domain.arn.clone())
@@ -300,6 +318,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             creation_time: Some(crate::state::to_timestamp(stored.created_at)),
         })
     }
+}
+
+/// The `@pattern` `MedicalCodesEncounterContext$encounterReason` declares ON THE MEMBER:
+/// `^[a-zA-Z0-9 .,-]+$`, which the member's own documentation states in words too ("The
+/// reason can contain letters, numbers, spaces, periods, commas, and hyphens, and can't
+/// contain only spaces",
+/// `smithy_query(query="shape",shape="MedicalCodesEncounterContext",model_path="services/service-com-amazonaws-connecthealth-connecthealth/smithy-model/com-amazonaws-connecthealth-connecthealth.json")`).
+///
+/// Stated here because that rule reaches no request at the boundary: the walk reads a
+/// member's constraint only where the shape it targets declares none of that kind
+/// (`extract_constraints` in `vendor/smithy-macros/src/codegen.rs`, read-only from here), and
+/// `SensitiveNonEmptyString` declares a `@pattern` of its own — so the walk applies the
+/// shape's "not only whitespace" expression and never this member's character class. The
+/// pattern SOURCE verbatim, run by the same regex engine the framework's own `@pattern` check
+/// uses, so the two cannot read one value differently.
+const ENCOUNTER_REASON_PATTERN: &str = r"^[a-zA-Z0-9 .,-]+$";
+
+/// The `@range` `MedicalCodesEncounterContext$encounterDurationMinutes` declares ON THE
+/// MEMBER, both ends: `min: 1, max: 1440`, which its own documentation states in words too
+/// ("The duration of the encounter, in minutes, from 1 to 1440", same query).
+///
+/// Stated here for the reason the pattern above is: the member targets
+/// `SensitiveNonNegativeInteger`, which declares a `@range` of its own (`min: 0`, no
+/// maximum), so the walk applies that one and this member's bounds reach no request.
+const MIN_ENCOUNTER_DURATION_MINUTES: i32 = 1;
+const MAX_ENCOUNTER_DURATION_MINUTES: i32 = 1440;
+
+/// Whether the encounter context this start carried satisfies the rules its own MEMBERS
+/// declare — the two above, each of which the request boundary leaves unapplied.
+///
+/// A request that carries no encounter context carries no value to judge, and so does one
+/// whose context leaves these members out: both are satisfied. The compiled pattern is built
+/// once and shared ([`std::sync::LazyLock`]), as the framework's own `@pattern` check caches
+/// its regexes; a pattern that does not compile is a bug in the constant above rather than in
+/// the request, so it is treated as matching — exactly what that check does with an
+/// unparseable model pattern, rather than refusing every caller.
+fn encounter_context_within_its_members(context: Option<&MedicalCodesEncounterContext>) -> bool {
+    static ENCOUNTER_REASON: ::std::sync::LazyLock<Option<::regex::Regex>> =
+        ::std::sync::LazyLock::new(|| ::regex::Regex::new(ENCOUNTER_REASON_PATTERN).ok());
+    let Some(context) = context else {
+        return true;
+    };
+    let reason_within = context.encounter_reason.as_deref().is_none_or(|reason| {
+        ENCOUNTER_REASON
+            .as_ref()
+            .is_none_or(|pattern| pattern.is_match(reason))
+    });
+    let duration_within = context.encounter_duration_minutes.is_none_or(|minutes| {
+        (MIN_ENCOUNTER_DURATION_MINUTES..=MAX_ENCOUNTER_DURATION_MINUTES).contains(&minutes)
+    });
+    reason_within && duration_within
 }
 
 /// The modelled 404 this operation answers for a resource it cannot resolve under a domain,

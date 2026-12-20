@@ -78,6 +78,16 @@ use crate::resource_tagging::tags_path;
 #[path = "client_refusal_is_modelled/error_type_form.rs"]
 mod error_type_form;
 
+/// What a refusal of the request's own VALUES discloses, on the planes of this service that
+/// disclose nothing of it, and how each plane words a resource it cannot resolve — the rules
+/// beside this suite's, which is about which SHAPE the handler raises.
+///
+/// A suite of its own rather than more rows here, and declared HERE, as this suite's own child
+/// module, for the reason the sibling above is: `tests/all.rs` is this crate's declaration
+/// list and the merge gate refuses a fix that edits it.
+#[path = "client_refusal_is_modelled/withheld_request_values.rs"]
+mod withheld_request_values;
+
 /// The Region every request of this suite is signed for.
 const REGION: &str = "us-west-2";
 
