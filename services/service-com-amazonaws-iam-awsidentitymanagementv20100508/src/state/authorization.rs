@@ -576,6 +576,24 @@ enum PresentedCredential {
 }
 
 impl PresentedCredential {
+    /// The condition keys this credential answers with a value settled when it was MINTED, so
+    /// a clause over one of them decides every request the credential signs alike: the instant
+    /// the session it belongs to was issued, for a credential whose mint this account recorded
+    /// that instant beside ([`TOKEN_ISSUE_TIME_KEY`]). An identity's own long-term key belongs
+    /// to no session and answers none of them, and neither does a session whose issue instant
+    /// this gate holds no record of.
+    ///
+    /// Read where a refusal is WORDED ([`grant_withheld_by_the_credentials_issue`]): a grant
+    /// such a clause withholds is withheld from the credential itself rather than from this
+    /// one request, which is what the wording of the refusal turns on
+    /// ([`details::DeniedRequest::points_at_its_detail`]).
+    fn keys_settled_at_the_mint(self) -> &'static [&'static str] {
+        match self {
+            Self::LongTerm | Self::Session { issued: None } => &[],
+            Self::Session { issued: Some(_) } => &[TOKEN_ISSUE_TIME_KEY],
+        }
+    }
+
     /// The `(key, value)` entries this credential contributes to the condition context, and
     /// the keys it declares the request ANSWERS for — including the keys it answers by
     /// carrying no value at all.
@@ -1232,6 +1250,10 @@ fn authorize_request(
                 && !granted
                 && !explicit_deny
                 && scope_allows_the_action_unnamed(action, &scope),
+            identity_grant_withheld_by_the_credentials_issue: session_credential
+                && !granted
+                && !explicit_deny
+                && grant_withheld_by_the_credentials_issue(&policies, &request, credential),
         },
         named_as,
         &reason,
@@ -1290,6 +1312,33 @@ fn denying_managed_policy(
 /// ([`details::DeniedRequest::points_at_its_detail`]).
 fn identity_grant_names_the_action(action: &str, policies: &PrincipalPolicies) -> bool {
     iam::identity_may_allow_action(&iam::prepare_documents(&policies.documents), action)
+}
+
+/// Whether a grant of the IDENTITY's own documents that is ABOUT the request was withheld by
+/// a `Condition` over a fact settled when the signing credential was minted
+/// ([`PresentedCredential::keys_settled_at_the_mint`]) —
+/// [`::service_common::iam_authorization::identity_grant_withheld_by_condition_key`], the
+/// tree's one reading of "was it a condition over this key that withheld the grant?", asked
+/// of each such key.
+///
+/// Such a clause is not something another request of the same credential satisfies: the value
+/// it compares was settled when the credential was minted and no call changes it, so the grant
+/// reaches nothing the credential asks for. That is why a refusal it explains is worded as one
+/// no grant about the action was in force for
+/// ([`details::DeniedRequest::points_at_its_detail`]), unlike a clause over the principal's
+/// tags, over the target or over the clock, which another request of the same credential does
+/// satisfy.
+///
+/// Read on the refusal path only, like the two questions beside it: each costs a parse of the
+/// documents in force.
+fn grant_withheld_by_the_credentials_issue(
+    policies: &PrincipalPolicies,
+    request: &iam::Request<'_>,
+    credential: PresentedCredential,
+) -> bool {
+    credential.keys_settled_at_the_mint().iter().any(|key| {
+        iam::identity_grant_withheld_by_condition_key(&policies.documents, request, key)
+    })
 }
 
 /// Whether the session policies the credential was scoped with allow `action` while none of
