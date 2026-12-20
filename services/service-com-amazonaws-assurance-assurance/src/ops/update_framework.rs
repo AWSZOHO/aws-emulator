@@ -178,13 +178,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The pair (name, version) is a framework's identity — "You cannot change its name or
         // version" — so it selects the record to reword rather than being rewritten by this
         // call, and one version of a name is updated while another is left as it was.
-        let framework = environment
+        let framework = &mut environment
             .framework_mut(&input.framework, &input.framework_version)
             .ok_or_else(|| {
                 UpdateFrameworkErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                     message: crate::state::framework_not_found_message(&input.framework),
                 })
-            })?;
+            })?
+            .framework;
 
         // "Updates the title or description": each is updated on its own, so a member the
         // request omits keeps the value the framework already carries rather than being

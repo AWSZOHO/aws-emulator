@@ -169,7 +169,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
 
         Ok(GetFrameworkOutput {
-            framework: framework.clone(),
+            framework: framework.framework.clone(),
         })
     }
 }

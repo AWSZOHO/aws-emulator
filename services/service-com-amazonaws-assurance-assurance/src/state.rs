@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::ops::types::{Environment, Framework, ProjectSummary};
+use crate::ops::types::{ControlGroup, Environment, Framework, ProjectSummary};
 
 /// The FORM a value naming an environment must take, which every lookup is held to before
 /// this store is asked anything. See that module's own docs.
@@ -49,6 +49,14 @@ pub const FRAMEWORK_TYPE_CUSTOM: &str = "CUSTOM";
 /// `CreateFramework`: "New frameworks are created in PENDING status. Use PublishFramework
 /// to make them ACTIVE."
 pub const STATUS_PENDING: &str = "PENDING";
+
+/// The type of a control or control group this service minted for a caller.
+///
+/// `ControlType` declares `MANAGED` and `CUSTOM`
+/// (`smithy_query(query="shape",shape="ControlType")`), and `CreateControlGroup` "creates a
+/// control group within a custom framework", so a group a caller created carries this one of
+/// the two; `MANAGED` is AWS's own catalogue, which no create mints into.
+pub const CONTROL_TYPE_CUSTOM: &str = "CUSTOM";
 
 /// The release status a framework settles in once it has been published.
 ///
@@ -98,6 +106,15 @@ pub const MAX_PROJECTS_PER_ENVIRONMENT: usize = 100;
 /// modelled `length ..1000`.
 pub const MAX_FRAMEWORKS_PER_ENVIRONMENT: usize = 100;
 
+/// How many control groups one framework version holds at once, past which
+/// `CreateControlGroup` refuses rather than growing this process's memory for as long as a
+/// caller keeps asking.
+///
+/// An emulator-chosen bound rather than an AWS-published quota. It is no larger than what a
+/// listing can report about one framework version at all: `ControlGroupSummaryList` is
+/// modelled `length ..1000`.
+pub const MAX_CONTROL_GROUPS_PER_FRAMEWORK: usize = 100;
+
 /// A project of one governance environment: its name, the resource filters that decide
 /// which resources are in its scope, and when it was created.
 #[derive(Debug, Clone)]
@@ -132,9 +149,77 @@ pub struct StoredEnvironment {
     /// Every framework operation names a framework by `framework` together with
     /// `frameworkVersion` (`smithy_query(query="operation",operation="GetFramework")`:
     /// both are `@required`), so two versions of one name are two resources and the pair
-    /// is the identity. The record IS the modelled `Framework` shape, so a read reports
-    /// what the create stored rather than a second projection of it.
-    pub frameworks: BTreeMap<(String, String), Framework>,
+    /// is the identity.
+    pub frameworks: BTreeMap<(String, String), StoredFramework>,
+}
+
+/// One custom framework version: the record every reader reports, plus the control groups
+/// held within it.
+///
+/// A control group "within a custom framework"
+/// (`smithy_query(query="doc",shape="CreateControlGroup")`) lives under the framework VERSION
+/// that owns it, so it is held here rather than beside the frameworks: deleting or reading one
+/// version never reaches another version's groups.
+#[derive(Debug, Clone)]
+pub struct StoredFramework {
+    /// The framework as every read reports it. The record IS the modelled `Framework`
+    /// shape, so a read reports what the create stored rather than a second projection of
+    /// it.
+    pub framework: Framework,
+    /// The framework version's control groups, keyed by `controlId` — the identifier that
+    /// names one within its framework version — so a lookup is scoped to its owner and a
+    /// listing has a stable order to page through.
+    pub control_groups: BTreeMap<String, ControlGroupRecord>,
+}
+
+/// What a create supplied about one control group, held under the framework version that
+/// owns it.
+///
+/// Only the attributes a caller chose are held: a group's identity (`controlId`, the
+/// framework and the version) is where it is stored, its `type` is the one a create mints
+/// ([`CONTROL_TYPE_CUSTOM`]) and its `status` is its framework version's release status, which
+/// is the unit `PublishFramework` moves. Every reader builds its own reported shape from this
+/// one record — `ControlGroup` for a read, `ControlGroupSummary` for a listing — so the two
+/// cannot drift.
+#[derive(Debug, Clone)]
+pub struct ControlGroupRecord {
+    /// The group's display name, which `CreateControlGroup` requires.
+    pub title: String,
+    /// The group's description, absent when the create named none.
+    pub description: Option<String>,
+    /// "The ordering key that determines the display sequence within the framework"
+    /// (`CreateControlGroupInput$displayOrder`), as the create supplied it. No modelled
+    /// control-group shape has a member for it, so it is never reported back: it is held
+    /// because it is the sequence the caller chose for its groups, which is what
+    /// `ListControlGroups` orders a page by once that operation is implemented — dropping it
+    /// here would lose a choice no later call could recover.
+    pub display_order: Option<i32>,
+}
+
+impl StoredFramework {
+    /// The control group this framework version holds under `control_id`, as a read reports
+    /// it.
+    pub fn control_group(&self, control_id: &str) -> Option<ControlGroup> {
+        let record = self.control_groups.get(control_id)?;
+        Some(ControlGroup {
+            r#type: CONTROL_TYPE_CUSTOM.to_string(),
+            framework: self.framework.framework_name.clone(),
+            framework_version: self.framework.framework_version.clone(),
+            control_id: Some(control_id.to_string()),
+            title: Some(record.title.clone()),
+            description: record.description.clone(),
+            // A group has no publish of its own: the framework version is what
+            // `PublishFramework` moves from PENDING to ACTIVE, so the group's lifecycle
+            // status is its framework version's.
+            status: self.framework.status.clone(),
+        })
+    }
+
+    /// Whether this framework version already holds as many control groups as it may
+    /// ([`MAX_CONTROL_GROUPS_PER_FRAMEWORK`]), past which a create is refused.
+    pub fn control_groups_are_full(&self) -> bool {
+        self.control_groups.len() >= MAX_CONTROL_GROUPS_PER_FRAMEWORK
+    }
 }
 
 impl StoredEnvironment {
@@ -145,14 +230,15 @@ impl StoredEnvironment {
     }
 
     /// The framework this environment holds under `name` at `version`.
-    pub fn framework(&self, name: &str, version: &str) -> Option<&Framework> {
+    pub fn framework(&self, name: &str, version: &str) -> Option<&StoredFramework> {
         self.frameworks
             .get(&(name.to_string(), version.to_string()))
     }
 
-    /// The same record, for an operation that writes to it — a publish that advances its
-    /// release status, or an update that rewords it.
-    pub fn framework_mut(&mut self, name: &str, version: &str) -> Option<&mut Framework> {
+    /// The same record, for an operation that writes to the framework or to what it holds —
+    /// a publish that advances its release status, an update that rewords it, or a create
+    /// that puts a control group inside it.
+    pub fn framework_mut(&mut self, name: &str, version: &str) -> Option<&mut StoredFramework> {
         self.frameworks
             .get_mut(&(name.to_string(), version.to_string()))
     }
@@ -395,6 +481,34 @@ pub fn framework_conflict_message(environment_id: &str, framework: &str, version
     format!(
         "A framework named {framework} version {version} already exists in environment \
          {environment_id}."
+    )
+}
+
+/// How this service states that the control group a request named does not exist within the
+/// framework version it named.
+///
+/// AWS's template for a resource that was not found: the fixed text naming the kind of
+/// resource, then the identifier the request asked for — here the `controlId`, which is what
+/// names a group within its framework version.
+pub fn control_group_not_found_message(control_id: &str) -> String {
+    format!("Control group not found: {control_id}")
+}
+
+/// How this service states that the framework version already holds a control group under
+/// that identifier.
+///
+/// AWS's template for a resource that already exists, in the same form as the not-found one:
+/// the fixed text naming the kind of resource, then the identifier from the request.
+pub fn control_group_conflict_message(control_id: &str) -> String {
+    format!("Control group already exists: {control_id}")
+}
+
+/// How this service states that a framework version holds as many control groups as it may.
+pub fn control_group_quota_message(framework: &str, version: &str) -> String {
+    format!(
+        "The request would exceed the quota of {MAX_CONTROL_GROUPS_PER_FRAMEWORK} control \
+         groups for framework {framework} version {version}. Review your quota and request an \
+         increase if needed."
     )
 }
 

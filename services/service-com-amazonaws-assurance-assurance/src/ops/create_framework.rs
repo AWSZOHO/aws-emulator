@@ -230,21 +230,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into());
                 }
-                free.insert(Framework {
-                    r#type: crate::state::FRAMEWORK_TYPE_CUSTOM.to_string(),
-                    framework_name: Some(input.framework),
-                    environment: Some(environment_id),
-                    framework_version: Some(input.framework_version),
-                    title: input.title,
-                    description: input.description,
-                    // Created PENDING: only `PublishFramework` moves a framework to
-                    // ACTIVE, so nothing here reports one as released that nobody
-                    // published.
-                    status: Some(crate::state::STATUS_PENDING.to_string()),
-                    created_at: Some(created),
-                    // A framework nobody has updated was last changed when it was created,
-                    // so both timestamps are that one instant.
-                    updated_at: Some(created),
+                free.insert(crate::state::StoredFramework {
+                    framework: Framework {
+                        r#type: crate::state::FRAMEWORK_TYPE_CUSTOM.to_string(),
+                        framework_name: Some(input.framework),
+                        environment: Some(environment_id),
+                        framework_version: Some(input.framework_version),
+                        title: input.title,
+                        description: input.description,
+                        // Created PENDING: only `PublishFramework` moves a framework to
+                        // ACTIVE, so nothing here reports one as released that nobody
+                        // published.
+                        status: Some(crate::state::STATUS_PENDING.to_string()),
+                        created_at: Some(created),
+                        // A framework nobody has updated was last changed when it was
+                        // created, so both timestamps are that one instant.
+                        updated_at: Some(created),
+                    },
+                    // A framework version is created empty: a control group within it exists
+                    // only once `CreateControlGroup` put one there.
+                    control_groups: ::std::collections::BTreeMap::new(),
                 })
             }
         };
@@ -252,7 +257,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Reported from the record that was just stored, which is the same record
         // `GetFramework` reads.
         Ok(CreateFrameworkOutput {
-            framework: stored.clone(),
+            framework: stored.framework.clone(),
         })
     }
 }

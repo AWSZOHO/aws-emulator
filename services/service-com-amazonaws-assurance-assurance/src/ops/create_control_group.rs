@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateControlGroup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateControlGroup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateControlGroup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: holds a control group under the custom framework VERSION the request names,
+//! inside the governance environment that owns it, so `GetControlGroup` reports the very
+//! record this create wrote. An environment or a framework version no create minted is the
+//! modelled `ResourceNotFoundException`, an identifier the framework version already holds is
+//! the modelled `ConflictException`, and a framework version already holding as many groups as
+//! it may is refused. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -153,20 +150,86 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateControlGroup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateControlGroupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateControlGroup"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateControlGroupErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        let mut store = state.lock();
+
+        // A control group exists only within a framework version, which exists only under an
+        // environment, so both owners are resolved before anything is stored: there is
+        // nothing to put the group into otherwise.
+        let environment = store
+            .environment_mut(&input.environment_arn)
+            .ok_or_else(|| {
+                CreateControlGroupErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::environment_not_found_message(
+                            &input.environment_arn,
+                        ),
+                    },
+                )
+            })?;
+        // A framework is named by its name TOGETHER with its version, so a group goes into the
+        // one version the request named and no other. A name under the prefix AWS keeps for
+        // its managed frameworks resolves to AWS's own catalogue, which this emulator
+        // publishes nothing in, so it misses here like any other name nobody created.
+        let framework = environment
+            .framework_mut(&input.framework, &input.framework_version)
+            .ok_or_else(|| {
+                CreateControlGroupErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::framework_not_found_message(&input.framework),
+                    },
+                )
+            })?;
+        // Read before the map is borrowed for the insert below: whether this framework
+        // version may hold another group at all.
+        let full = framework.control_groups_are_full();
+
+        // One lookup decides both questions. The `controlId` is a group's identity within its
+        // framework version, so a second create of the same identifier is a conflict rather
+        // than a silent overwrite of the title and description the first one stored.
+        match framework.control_groups.entry(input.control_id.clone()) {
+            ::std::collections::btree_map::Entry::Occupied(taken) => {
+                return Err(CreateControlGroupErrorModeled::ConflictException(
+                    ConflictException {
+                        message: crate::state::control_group_conflict_message(taken.key()),
+                    },
+                )
+                .into());
+            }
+            ::std::collections::btree_map::Entry::Vacant(free) => {
+                // The framework version's group list is bounded, so a caller looping on
+                // create meets a refusal rather than this process's memory limit. Only a
+                // create that would GROW it is held to the bound, and it is judged before the
+                // insert, so a refused create stores nothing.
+                if full {
+                    return Err(CreateControlGroupErrorModeled::ValidationException(
+                        ValidationException {
+                            message: crate::state::control_group_quota_message(
+                                &input.framework,
+                                &input.framework_version,
+                            ),
+                        },
+                    )
+                    .into());
+                }
+                free.insert(crate::state::ControlGroupRecord {
+                    title: input.title,
+                    description: input.description,
+                    display_order: input.display_order,
+                });
+            }
+        }
+
+        // `CreateControlGroupOutput` models no members
+        // (`smithy_query(query="operation",operation="CreateControlGroup")`), so what the
+        // create achieved is read back through `GetControlGroup`.
+        Ok(CreateControlGroupOutput {})
     }
 }
