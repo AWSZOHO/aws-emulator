@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyTrafficMirrorSession
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyTrafficMirrorSession`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyTrafficMirrorSession::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: writes the members one request changes into the stored
+//! [`TrafficMirrorSession`] record through
+//! [`crate::state::ComAmazonawsEc2Amazonec2State::modify_traffic_mirror_session`], takes each
+//! property named in `RemoveFields` back to the default a create that named none would have
+//! left it at, and answers the session the store then holds — so the next
+//! `DescribeTrafficMirrorSessions` reports exactly what this call answered. A session id this
+//! account holds no session for is refused `InvalidTrafficMirrorSessionId.NotFound`, a filter
+//! or target id naming no resource of the account is refused that resource's own `NotFound`,
+//! a bounded member outside its published range is refused `InvalidParameterValue`, and a
+//! property the request both sets and removes is refused `InvalidParameterCombination`. This
+//! is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -153,18 +155,223 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyTrafficMirrorSession` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyTrafficMirrorSessionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        use crate::state;
+
+        // `ctx` carries request metadata only; this operation reads none of it — the modelled
+        // `TrafficMirrorSession` names neither a Region nor an ARN, and a session is named by
+        // an id that is unique across this store. The store is reached through the engine held
+        // on `self`.
+        let _ = ctx;
+
+        // Every member of the REQUEST is read first, in a fixed order, before the store is
+        // asked anything: a request with two faults is refused for the first of them whatever
+        // the store happens to hold.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyTrafficMirrorSession"))
+        // "The ID of the Traffic Mirror session" (`$TrafficMirrorSessionId`) is `@required` but
+        // modelled `clientOptional`, so a request that left it out reaches this handler as an
+        // empty string rather than being refused at the boundary. The sentence is the one the
+        // Traffic Mirror surface words that refusal with, through the single definition of it,
+        // so the two sides of dispatch cannot disagree.
+        let traffic_mirror_session_id = input.traffic_mirror_session_id.as_str();
+        if traffic_mirror_session_id.is_empty() {
+            return Err(state::missing_parameter(
+                state::missing_required_parameter_message("TrafficMirrorSessionId"),
+            ));
+        }
+
+        // "The properties that you want to remove from the Traffic Mirror session. When you
+        // remove a property from a Traffic Mirror session, the property is set to the default"
+        // (`$RemoveFields`): the list's member targets the modelled `TrafficMirrorSessionField`
+        // enum, and AWS answers a value outside that catalog with its own parameter-value
+        // refusal rather than a shape-validation clause — which is what the boundary wording
+        // answers for the same catalog ([`crate::service::parameter_refusals`]) — so this reads
+        // what reaches the handler and refuses an unpublished word through the one sentence
+        // both sides share.
+        let removed_fields = input.remove_fields.clone().unwrap_or_default();
+        for field in &removed_fields {
+            if !TRAFFIC_MIRROR_SESSION_FIELD_VALUES.contains(&field.as_str()) {
+                return Err(state::invalid_parameter_value(
+                    state::traffic_mirror_session_field_refusal_message(field),
+                ));
+            }
+        }
+
+        // The bounded integers, each held to the range its member publishes and refused in the
+        // sentence this surface's modifications word a range refusal with — the one
+        // `ModifyTrafficMirrorFilterRule` refuses a rule number outside its range with.
+        // `SessionNumber`, `PacketLength` and `VirtualNetworkId` all target a plain `Integer`,
+        // so the model refuses nothing on its own.
+        //
+        // `PacketLength` is held to TWO bounds, because the member publishes two: the parameter
+        // layer names a packet length that an IP length field carries at all
+        // (`state::TRAFFIC_MIRROR_PACKET_LENGTH_PARAMETER_RANGE`), and a length inside it is
+        // then held to the documented maximum — "Valid values are 1-8500. Setting a
+        // `PacketLength` greater than 8500 will result in an error response" (`$PacketLength`)
+        // — by the reader the create of a session holds the same member to, so the documented
+        // maximum is refused in one wording wherever it is reached.
+        let session_number = input
+            .session_number
+            .map(|value| {
+                state::require_traffic_mirror_member_in_range(
+                    value,
+                    "SessionNumber",
+                    state::TRAFFIC_MIRROR_SESSION_NUMBER_RANGE,
+                )
+            })
+            .transpose()?;
+        let packet_length = input
+            .packet_length
+            .map(|value| {
+                state::require_traffic_mirror_member_in_range(
+                    value,
+                    "PacketLength",
+                    state::TRAFFIC_MIRROR_PACKET_LENGTH_PARAMETER_RANGE,
+                )?;
+                state::require_traffic_mirror_packet_length(value)
+            })
+            .transpose()?;
+        let virtual_network_id = input
+            .virtual_network_id
+            .map(|value| {
+                state::require_traffic_mirror_member_in_range(
+                    value,
+                    "VirtualNetworkId",
+                    state::TRAFFIC_MIRROR_VIRTUAL_NETWORK_ID_RANGE,
+                )
+            })
+            .transpose()?;
+
+        let modification = state::TrafficMirrorSessionModification {
+            traffic_mirror_session_id: traffic_mirror_session_id.to_string(),
+            traffic_mirror_target_id: assigned_text(input.traffic_mirror_target_id.as_deref()),
+            traffic_mirror_filter_id: assigned_text(input.traffic_mirror_filter_id.as_deref()),
+            packet_length,
+            session_number,
+            virtual_network_id,
+            description: assigned_text(input.description.as_deref()),
+            removed_fields,
+        };
+
+        // A property this request both ASSIGNS and REMOVES asks for two incompatible things of
+        // one field — "when you remove a property… the property is set to the default"
+        // (`$RemoveFields`) — so the request is refused rather than one of the two silently
+        // winning, the reading `crate::ops::modify_traffic_mirror_filter_rule` has of a rule
+        // property a request both sets and clears. Each field is asked about through the one
+        // reading of the removal set.
+        for (field, assigned) in [
+            (
+                state::TRAFFIC_MIRROR_SESSION_FIELD_PACKET_LENGTH,
+                modification.packet_length.is_some(),
+            ),
+            (
+                state::TRAFFIC_MIRROR_SESSION_FIELD_VIRTUAL_NETWORK_ID,
+                modification.virtual_network_id.is_some(),
+            ),
+            (
+                state::TRAFFIC_MIRROR_SESSION_FIELD_DESCRIPTION,
+                modification.description.is_some(),
+            ),
+        ] {
+            if assigned && modification.removes(field) {
+                return Err(state::invalid_parameter_combination(format!(
+                    "The field '{field}' cannot be assigned and removed by the same request"
+                )));
+            }
+        }
+
+        let state_handle = state::require_service_state(&*self.engine)?;
+        let mut store = state_handle.lock();
+
+        // "The ID of the Traffic Mirror session" (`$TrafficMirrorSessionId`): an id this account
+        // holds no session for has nothing to modify, which is this resource's own `NotFound`
+        // refusal, resolved through the one place an id of this kind is resolved.
+        state::require_known_traffic_mirror_session(&store, traffic_mirror_session_id)?;
+
+        // "A Traffic Mirror session actively copies packets from a Traffic Mirror source to a
+        // Traffic Mirror target" (`CreateTrafficMirrorSession`): a session mirrors between
+        // resources this account holds, so a modification that would point it at a filter or a
+        // target nothing holds is refused with the code that id is resolved under — the same
+        // refusals the create answers — rather than stored and reported as mirroring to
+        // something that is not there.
+        if let Some(traffic_mirror_filter_id) = modification.traffic_mirror_filter_id.as_deref() {
+            if !store
+                .traffic_mirror_filters
+                .contains_key(traffic_mirror_filter_id)
+            {
+                return Err(state::invalid_traffic_mirror_filter_id_not_found(
+                    traffic_mirror_filter_id,
+                ));
+            }
+        }
+        if let Some(traffic_mirror_target_id) = modification.traffic_mirror_target_id.as_deref() {
+            state::require_known_traffic_mirror_target(&store, traffic_mirror_target_id)?;
+        }
+
+        // What this modification would leave behind, computed by the ONE definition of what a
+        // modification does to a session, so the session the question below is asked about is
+        // exactly the one the write stores.
+        let Some(applied) = store.traffic_mirror_session_applied(&modification) else {
+            // Unreachable: the session was resolved above and the store is locked throughout.
+            return Err(state::internal_error(format!(
+                "the Traffic Mirror session '{traffic_mirror_session_id}' could not be read for \
+                 its modification"
+            )));
+        };
+
+        // The caller-chosen bytes this modification would leave the store holding, by the ONE
+        // definition of that charge, so the figure checked here is exactly the one the write
+        // charges. The budget is asked about the NET change: this call stores no further
+        // session, so the session ceiling cannot bound it, while the description it assigns is
+        // caller-chosen text.
+        let refund = store
+            .traffic_mirror_sessions
+            .get(traffic_mirror_session_id)
+            .map_or(0, |current| {
+                state::traffic_mirror_session_payload_bytes(current, None)
+            });
+        let charge = state::traffic_mirror_session_payload_bytes(&applied, None);
+        if store.would_exceed_stored_bytes_after_refund(charge, refund) {
+            return Err(state::traffic_mirror_session_limit_exceeded(format!(
+                "This emulator holds {held} of at most {max} bytes of caller-supplied data, \
+                 so it cannot store this modification's {charge} bytes",
+                held = store.stored_bytes(),
+                max = state::MAX_STORED_BYTES,
+            )));
+        }
+
+        // DryRun sits AFTER every parameter has been validated and every refusal asked, and
+        // BEFORE the first write: the flag asks whether the request WOULD have worked, so one
+        // that would have been refused is refused with that reason instead, and one that would
+        // have succeeded leaves the store untouched.
+        if input.dry_run == Some(true) {
+            return Err(state::dry_run_operation());
+        }
+
+        // Written through the store's ONE writer of a modified session, and ANSWERED with what
+        // that writer stored, so what this call reports is what a later describe reports.
+        let Some(stored) = store.modify_traffic_mirror_session(&modification) else {
+            // Unreachable for the reason above.
+            return Err(state::internal_error(format!(
+                "the Traffic Mirror session '{traffic_mirror_session_id}' could not be read back \
+                 after its modification"
+            )));
+        };
+
+        Ok(ModifyTrafficMirrorSessionOutput {
+            traffic_mirror_session: Some(stored),
+        })
     }
+}
+
+/// `requested` as the value this request ASSIGNS, or `None` when it assigns none.
+///
+/// Every text member of this request is optional, and an ec2Query request that sent a member
+/// with no value at all reaches a handler as an empty string, which assigns nothing rather than
+/// assigning emptiness — the one reading of "the request did not carry this member" for the
+/// members read here, the reading `crate::ops::modify_traffic_mirror_filter_rule` has of its
+/// own. A property is CLEARED through `RemoveFields`, never by assigning an empty value.
+fn assigned_text(requested: Option<&str>) -> Option<String> {
+    requested
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
 }

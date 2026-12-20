@@ -156,6 +156,96 @@ pub fn require_traffic_mirror_virtual_network_id<E>(
     )
 }
 
+/// The `TrafficMirrorSessionField` naming a session's packet length, as the modelled enum
+/// spells it (`crate::ops::types::TRAFFIC_MIRROR_SESSION_FIELD_VALUES`).
+pub const TRAFFIC_MIRROR_SESSION_FIELD_PACKET_LENGTH: &str = "packet-length";
+
+/// The `TrafficMirrorSessionField` naming a session's description, from the same modelled
+/// enum as [`TRAFFIC_MIRROR_SESSION_FIELD_PACKET_LENGTH`].
+pub const TRAFFIC_MIRROR_SESSION_FIELD_DESCRIPTION: &str = "description";
+
+/// The `TrafficMirrorSessionField` naming a session's virtual network id, from the same
+/// modelled enum.
+pub const TRAFFIC_MIRROR_SESSION_FIELD_VIRTUAL_NETWORK_ID: &str = "virtual-network-id";
+
+/// Is `allowed` the `TrafficMirrorSessionField` catalog — the value set the model declares
+/// for the properties a modify can remove from a Traffic Mirror session
+/// (`crate::ops::types::TRAFFIC_MIRROR_SESSION_FIELD_VALUES`)?
+///
+/// Keyed to the TYPE's value set, the way every catalog-keyed refusal of this crate is
+/// ([`super::is_modelled_catalog`] records that rule), so a value outside it is refused in
+/// the same words wherever the model names the type.
+pub fn is_traffic_mirror_session_field_catalog(allowed: &[String]) -> bool {
+    super::is_modelled_catalog(allowed, crate::ops::types::TRAFFIC_MIRROR_SESSION_FIELD_VALUES)
+}
+
+/// How EC2 states a Traffic Mirror session FIELD the catalog does not hold: `No Field exists
+/// with name: <value>` — the sentence this surface words an unreadable field with
+/// ([`super::traffic_mirror_filter_rule_field_refusal_message`] words the filter rule's own
+/// field catalog with it), naming the value it could not read as a field and neither the
+/// parameter nor the catalog.
+///
+/// The ONE wording site for it, shared by the boundary wording
+/// ([`crate::service::parameter_refusals`]) and by the handler that resolves the member, so a
+/// caller reads one code and one sentence whichever side of dispatch refused the value. The
+/// echo is bounded the way every refusal of this crate bounds a value the caller chose the
+/// length of.
+pub fn traffic_mirror_session_field_refusal_message(value: &str) -> String {
+    format!(
+        "No Field exists with name: {value}",
+        value = super::echoed_resource_id(value),
+    )
+}
+
+/// The values `PacketLength` takes at the PARAMETER layer of `ModifyTrafficMirrorSession`,
+/// inclusive.
+///
+/// A packet length is the byte count of one packet, which an IP header carries in a 16-bit
+/// length field, so 65535 is the widest value the parameter names at all — and it is the
+/// range the modification's own refusal of a value outside it states
+/// ([`traffic_mirror_member_out_of_range`]). A value this range admits is then held to the
+/// DOCUMENTED maximum of the member as well ([`TRAFFIC_MIRROR_PACKET_LENGTH_RANGE`]):
+/// "Setting a `PacketLength` greater than 8500 will result in an error response"
+/// (`ModifyTrafficMirrorSessionRequest$PacketLength`).
+pub const TRAFFIC_MIRROR_PACKET_LENGTH_PARAMETER_RANGE: (i32, i32) = (1, 65_535);
+
+/// How the Traffic Mirror surface states a bounded member whose value its parameter layer
+/// cannot take: `<Member> is outside the allowed range of <min>-<max>` — the member as the API
+/// spells it and the inclusive bounds of the range that layer admits, and nothing else of the
+/// request.
+///
+/// The ONE wording site for that sentence, which this surface's modifications answer a bounded
+/// member's range refusal with ([`traffic_mirror_filter_rule_number_out_of_range`] is a rule
+/// number's own case of it), so two members of one request cannot be refused in two different
+/// words. It is NOT the generic parameter-echo sentence
+/// ([`super::value_outside_published_range`]) the original EC2 surfaces answer: the Traffic
+/// Mirror modifications are recorded wording their range refusals this way.
+pub fn traffic_mirror_member_out_of_range<E>(
+    member: &str,
+    (min, max): (i32, i32),
+) -> Scaffolded<E> {
+    super::invalid_parameter_value(format!(
+        "{member} is outside the allowed range of {min}-{max}"
+    ))
+}
+
+/// `value` if the inclusive bounds `range` admit it, or the refusal
+/// [`traffic_mirror_member_out_of_range`] words for one they do not.
+///
+/// The one reading of a bounded member of a Traffic Mirror modification, so each member of one
+/// request is held to its own range and refused in the same words as the others.
+pub fn require_traffic_mirror_member_in_range<E>(
+    value: i32,
+    member: &str,
+    range: (i32, i32),
+) -> Result<i32, Scaffolded<E>> {
+    let (min, max) = range;
+    if (min..=max).contains(&value) {
+        return Ok(value);
+    }
+    Err(traffic_mirror_member_out_of_range(member, range))
+}
+
 /// Refuse a request that named a Traffic Mirror session id this account holds no session
 /// for: HTTP 400 [`INVALID_TRAFFIC_MIRROR_SESSION_ID_NOT_FOUND`].
 ///
@@ -340,5 +430,161 @@ impl ComAmazonawsEc2Amazonec2State {
             client_token.as_deref(),
         ));
         Some(session)
+    }
+}
+
+/// What one `ModifyTrafficMirrorSession` asks to be changed about a stored Traffic Mirror
+/// session.
+///
+/// A member left `None` here is one the REQUEST did not carry, which leaves the stored value
+/// exactly as it was rather than returning it to the default a create would have given it —
+/// the same contract [`super::TrafficMirrorFilterRuleModification`] has for a rule of a
+/// filter. The removed fields are the one half of the request that asks for a property to be
+/// taken AWAY: "The properties that you want to remove from the Traffic Mirror session. When
+/// you remove a property from a Traffic Mirror session, the property is set to the default"
+/// (`ModifyTrafficMirrorSessionRequest$RemoveFields`), and the fields that can be named are
+/// the modelled `TrafficMirrorSessionField` enum's own members.
+#[derive(Debug, Clone, Default)]
+pub struct TrafficMirrorSessionModification {
+    /// "The ID of the Traffic Mirror session"
+    /// (`ModifyTrafficMirrorSessionRequest$TrafficMirrorSessionId`).
+    pub traffic_mirror_session_id: String,
+    /// "The Traffic Mirror target" (`$TrafficMirrorTargetId`), or `None` to leave the session
+    /// mirroring to the target it already mirrors to.
+    pub traffic_mirror_target_id: Option<String>,
+    /// "The ID of the Traffic Mirror filter" (`$TrafficMirrorFilterId`), or `None` to leave
+    /// the session filtering by the filter it already uses.
+    pub traffic_mirror_filter_id: Option<String>,
+    /// "The number of bytes in each packet to mirror" (`$PacketLength`).
+    pub packet_length: Option<i32>,
+    /// "The session number determines the order in which sessions are evaluated"
+    /// (`$SessionNumber`).
+    pub session_number: Option<i32>,
+    /// "The virtual network ID of the Traffic Mirror session" (`$VirtualNetworkId`).
+    pub virtual_network_id: Option<i32>,
+    /// "The description to assign to the Traffic Mirror session" (`$Description`).
+    pub description: Option<String>,
+    /// "The properties that you want to remove from the Traffic Mirror session"
+    /// (`$RemoveFields`), each a member of the modelled `TrafficMirrorSessionField` enum.
+    pub removed_fields: Vec<String>,
+}
+
+impl TrafficMirrorSessionModification {
+    /// Whether this modification removes the session property `field` names.
+    ///
+    /// The ONE reading of the removal list, so the handler's refusal of a field a request both
+    /// sets and removes and the write itself cannot disagree about which fields are removed.
+    pub fn removes(&self, field: &str) -> bool {
+        self.removed_fields.iter().any(|removed| removed == field)
+    }
+}
+
+impl ComAmazonawsEc2Amazonec2State {
+    /// The `PacketLength` a session mirroring to the target `traffic_mirror_target_id` names
+    /// carries when nothing assigns one.
+    ///
+    /// "For sessions with Network Load Balancer (NLB) Traffic Mirror targets the default
+    /// `PacketLength` will be set to 8500"
+    /// (`CreateTrafficMirrorSessionRequest$PacketLength`), and for every other target "do not
+    /// specify this parameter when you want to mirror the entire packet", which is a session
+    /// carrying no `PacketLength` at all. What the session mirrors TO is what decides it, so it
+    /// is read off the stored target; a target this account does not hold decides nothing.
+    ///
+    /// The ONE definition of that default, so the create of a session that names no length and
+    /// the removal of the property from a stored one cannot disagree about what the default is.
+    pub fn default_traffic_mirror_packet_length(
+        &self,
+        traffic_mirror_target_id: Option<&str>,
+    ) -> Option<i32> {
+        let target = self
+            .traffic_mirror_targets
+            .get(traffic_mirror_target_id?)?;
+        (target.r#type.as_deref() == Some(super::TRAFFIC_MIRROR_TARGET_TYPE_NETWORK_LOAD_BALANCER))
+            .then_some(NETWORK_LOAD_BALANCER_DEFAULT_PACKET_LENGTH)
+    }
+
+    /// The Traffic Mirror session `modification` would leave behind, or `None` when this
+    /// account holds no session with the id it names.
+    ///
+    /// The ONE definition of what a modification DOES to a session, so what a handler checks
+    /// and charges to the store's byte budget is exactly what the write stores. Every member
+    /// the request neither set nor removed keeps the stored value; the ids the service owns —
+    /// the session's own, the account that owns it, the interface it mirrors FROM, which this
+    /// request carries no member for — and the tags the session was created with are carried
+    /// over untouched.
+    ///
+    /// A property named in `RemoveFields` "is set to the default" (`$RemoveFields`), which is
+    /// the value a create that named none would have left: no description at all, the packet
+    /// length the session's target decides ([`Self::default_traffic_mirror_packet_length`]),
+    /// and for the virtual network id "an account-wide unique ID is chosen"
+    /// (`CreateTrafficMirrorSessionRequest$VirtualNetworkId`), minted by the store's one mint
+    /// of one ([`Self::mint_traffic_mirror_virtual_network_id`]). The defaults are read AFTER
+    /// the assignments, so a request that moves the session to another target in the same call
+    /// gets the default that target decides.
+    pub fn traffic_mirror_session_applied(
+        &self,
+        modification: &TrafficMirrorSessionModification,
+    ) -> Option<TrafficMirrorSession> {
+        let mut applied = self
+            .traffic_mirror_sessions
+            .get(&modification.traffic_mirror_session_id)?
+            .clone();
+        if modification.traffic_mirror_target_id.is_some() {
+            applied.traffic_mirror_target_id = modification.traffic_mirror_target_id.clone();
+        }
+        if modification.traffic_mirror_filter_id.is_some() {
+            applied.traffic_mirror_filter_id = modification.traffic_mirror_filter_id.clone();
+        }
+        if modification.session_number.is_some() {
+            applied.session_number = modification.session_number;
+        }
+        if modification.removes(TRAFFIC_MIRROR_SESSION_FIELD_PACKET_LENGTH) {
+            applied.packet_length = self.default_traffic_mirror_packet_length(
+                applied.traffic_mirror_target_id.as_deref(),
+            );
+        } else if modification.packet_length.is_some() {
+            applied.packet_length = modification.packet_length;
+        }
+        if modification.removes(TRAFFIC_MIRROR_SESSION_FIELD_DESCRIPTION) {
+            applied.description = None;
+        } else if modification.description.is_some() {
+            applied.description = modification.description.clone();
+        }
+        if modification.removes(TRAFFIC_MIRROR_SESSION_FIELD_VIRTUAL_NETWORK_ID) {
+            applied.virtual_network_id = self.mint_traffic_mirror_virtual_network_id();
+        } else if modification.virtual_network_id.is_some() {
+            applied.virtual_network_id = modification.virtual_network_id;
+        }
+        Some(applied)
+    }
+
+    /// Apply `modification` to the Traffic Mirror session it names and answer the session as
+    /// the store then holds it — `None` when this account holds no such session.
+    ///
+    /// The ONE writer of a modified session, the counterpart of
+    /// [`Self::insert_traffic_mirror_session`] for a session that already exists: what the
+    /// record becomes is [`Self::traffic_mirror_session_applied`]'s answer, so a handler cannot
+    /// check one session and store another, and the record keeps its key, so a later describe
+    /// reports the modified session where the created one stood.
+    ///
+    /// The store's byte budget gives back what the replaced record held and charges what the
+    /// new one holds ([`traffic_mirror_session_payload_bytes`]), so a caller cannot grow the
+    /// store past [`super::MAX_STORED_BYTES`] by modifying one session repeatedly; a handler
+    /// asks [`Self::would_exceed_stored_bytes_after_refund`] about that net change first. The
+    /// client token the session was created under is untouched: it still names this session.
+    pub fn modify_traffic_mirror_session(
+        &mut self,
+        modification: &TrafficMirrorSessionModification,
+    ) -> Option<TrafficMirrorSession> {
+        let session_id = modification.traffic_mirror_session_id.clone();
+        let current = self.traffic_mirror_sessions.get(&session_id)?.clone();
+        let applied = self.traffic_mirror_session_applied(modification)?;
+        let refund = traffic_mirror_session_payload_bytes(&current, None);
+        let charge = traffic_mirror_session_payload_bytes(&applied, None);
+        self.traffic_mirror_sessions
+            .insert(session_id, applied.clone());
+        self.release_stored_bytes(refund);
+        self.add_stored_bytes(charge);
+        Some(applied)
     }
 }

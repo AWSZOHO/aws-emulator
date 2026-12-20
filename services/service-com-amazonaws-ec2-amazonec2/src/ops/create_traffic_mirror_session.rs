@@ -164,14 +164,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             idempotent_parameter_mismatch, invalid_network_interface_id_malformed,
             invalid_network_interface_id_not_found, invalid_traffic_mirror_filter_id_not_found,
-            invalid_traffic_mirror_target_id_not_found, network_interface_id_is_well_formed,
+            network_interface_id_is_well_formed, require_known_traffic_mirror_target,
             require_service_state, require_traffic_mirror_packet_length,
             require_traffic_mirror_session_number, require_traffic_mirror_virtual_network_id,
             tags_from_specifications, traffic_mirror_session_limit_exceeded,
             TrafficMirrorSessionRoom, MAX_CLIENT_TOKEN_CHARS, MAX_STORED_BYTES,
-            NETWORK_LOAD_BALANCER_DEFAULT_PACKET_LENGTH,
             TRAFFIC_MIRROR_SESSION_TAGGABLE_RESOURCE,
-            TRAFFIC_MIRROR_TARGET_TYPE_NETWORK_LOAD_BALANCER,
         };
 
         // `ctx` carries request metadata only; this operation reads none of it — the modelled
@@ -246,31 +244,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.traffic_mirror_filter_id,
             ));
         }
-        let Some(target) = store
-            .traffic_mirror_targets
-            .get(&input.traffic_mirror_target_id)
-        else {
-            return Err(invalid_traffic_mirror_target_id_not_found(
-                &input.traffic_mirror_target_id,
-            ));
-        };
+        require_known_traffic_mirror_target(&store, &input.traffic_mirror_target_id)?;
 
         // "For sessions with Network Load Balancer (NLB) Traffic Mirror targets the default
         // PacketLength will be set to 8500"
         // (`CreateTrafficMirrorSessionRequest$PacketLength`): what the session mirrors TO is
-        // what decides the default, so it is read off the target the request named. For every
-        // other target a request that names no length mirrors the whole packet — "Do not
-        // specify this parameter when you want to mirror the entire packet" — which is a
-        // session carrying no `PacketLength` at all.
-        let packet_length = match requested_packet_length {
-            Some(packet_length) => Some(packet_length),
-            None if target.r#type.as_deref()
-                == Some(TRAFFIC_MIRROR_TARGET_TYPE_NETWORK_LOAD_BALANCER) =>
-            {
-                Some(NETWORK_LOAD_BALANCER_DEFAULT_PACKET_LENGTH)
-            }
-            None => None,
-        };
+        // what decides the default, so it is read off the target the request named, through the
+        // store's ONE definition of that default — the one a later removal of the property
+        // returns a stored session to. For every other target a request that names no length
+        // mirrors the whole packet — "Do not specify this parameter when you want to mirror the
+        // entire packet" — which is a session carrying no `PacketLength` at all.
+        let packet_length = requested_packet_length.or_else(|| {
+            store.default_traffic_mirror_packet_length(Some(&input.traffic_mirror_target_id))
+        });
 
         // The record this call would store. Everything a REQUEST decides is on it; the id is
         // minted by the store at the insert, and the `VirtualNetworkId` is left as the

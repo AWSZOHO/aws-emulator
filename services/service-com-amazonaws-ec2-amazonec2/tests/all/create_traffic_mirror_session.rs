@@ -156,23 +156,23 @@ fn stored_ids(engine: &engine::InMemoryEngine) -> Vec<String> {
 
 /// The resources of this account a session mirrors between, each created through the
 /// operation that mints it, so nothing under test is a value this suite invented.
-struct Fixtures {
+pub(crate) struct Fixtures {
     /// The source network interface, from `CreateNetworkInterface`.
-    network_interface_id: String,
+    pub(crate) network_interface_id: String,
     /// The filter the session mirrors by, from `CreateTrafficMirrorFilter`.
-    traffic_mirror_filter_id: String,
+    pub(crate) traffic_mirror_filter_id: String,
     /// A target whose destination is a network interface, from
     /// `CreateTrafficMirrorTarget`.
-    interface_target_id: String,
+    pub(crate) interface_target_id: String,
     /// A target whose destination is a Network Load Balancer, from
     /// `CreateTrafficMirrorTarget`.
-    load_balancer_target_id: String,
+    pub(crate) load_balancer_target_id: String,
 }
 
 /// A Network Load Balancer ARN. A load balancer is a resource of ANOTHER service, which this
 /// store holds none of, so `CreateTrafficMirrorTarget` holds the value to the FORM of a load
 /// balancer ARN and no further.
-fn network_load_balancer_arn() -> String {
+pub(crate) fn network_load_balancer_arn() -> String {
     format!(
         "arn:aws:elasticloadbalancing:{REGION}:{account}:loadbalancer/net/mirror/0123456789abcdef",
         account = engine::emulator_account_id(),
@@ -181,7 +181,7 @@ fn network_load_balancer_arn() -> String {
 
 /// Create the filter, the target and the source interface a session needs, through the
 /// operations that mint them.
-async fn fixtures(
+pub(crate) async fn fixtures(
     router: &MultiServiceRouter,
     engine: &engine::InMemoryEngine,
     case: &str,

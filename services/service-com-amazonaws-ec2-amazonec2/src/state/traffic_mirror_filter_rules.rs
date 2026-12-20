@@ -84,12 +84,17 @@ pub const MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER: i32 = 32_766;
 /// ([`super::rule_number_out_of_range_message`]): each numbered rule set of this service is
 /// recorded wording its own range refusal, so the wording belongs to the rule set rather than
 /// to the violation class. ONE wording site, so the create and the modify of a rule refuse
-/// the same number in the same words.
+/// the same number in the same words — this rule set's case of the sentence the whole Traffic
+/// Mirror surface words a bounded member's range refusal with
+/// ([`super::traffic_mirror_member_out_of_range`]).
 pub fn traffic_mirror_filter_rule_number_out_of_range<E>() -> Scaffolded<E> {
-    invalid_parameter_value(format!(
-        "RuleNumber is outside the allowed range of \
-         {MIN_TRAFFIC_MIRROR_FILTER_RULE_NUMBER}-{MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER}"
-    ))
+    super::traffic_mirror_member_out_of_range(
+        "RuleNumber",
+        (
+            MIN_TRAFFIC_MIRROR_FILTER_RULE_NUMBER,
+            MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER,
+        ),
+    )
 }
 
 /// Is `allowed` the `TrafficMirrorFilterRuleField` catalog — the value set the model
