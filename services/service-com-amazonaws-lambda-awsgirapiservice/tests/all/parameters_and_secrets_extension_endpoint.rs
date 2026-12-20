@@ -25,7 +25,9 @@
 //! model), each decided against the policies in force on the execution role, so a read nothing
 //! allows is the AWS-common `AccessDeniedException` at HTTP 400 and a secret that does not
 //! exist is `ResourceNotFoundException` (`GetSecretValue`'s errors) — which is how a caller of
-//! the extension tells "not permitted" from "not found".
+//! the extension tells "not permitted" from "not found". A read the extension will not
+//! AUTHENTICATE reaches no service at all, so it is answered as unauthenticated, in the one
+//! sentence the extension words a missing or wrong token header with.
 //!
 //! The rows differ along what the rule generalises over: WHICH path of the interface is read
 //! (the secret path, the parameter path, a path it serves nothing at), HOW the read names what
@@ -80,15 +82,21 @@ const UNSERVED_PATH: &str = "/secretsmanager/list";
 /// rather than read off the implementation so the wording has something to be wrong about.
 const UNSERVED_BODY: &str = "an unexpected error occurred while executing request";
 
-/// The class a refusal of a caller the role does not permit — and of one the extension will not
-/// authenticate — names, and the class a read of a secret that does not exist names.
+/// The ONE sentence the extension answers a read it will not AUTHENTICATE with — a read
+/// presenting no session-token header, or one carrying anything but the environment's own token
+/// — written out here for the same reason.
+const UNAUTHENTICATED_BODY: &str = "bad session token or header key";
+
+/// The class a refusal of a caller the role does not permit names, and the class a read of a
+/// secret that does not exist names.
 const DENIED_CLASS: &str = "AccessDeniedException";
 const ABSENT_CLASS: &str = "ResourceNotFoundException";
 
 /// The statuses the interface answers with: the one a refused read carries (Secrets Manager and
-/// Systems Manager both answer every client error of their `awsJson1_1` envelope there) and the
-/// one a path it serves nothing at carries.
+/// Systems Manager both answer every client error of their `awsJson1_1` envelope there), the one
+/// a read it will not authenticate carries, and the one a path it serves nothing at carries.
 const REFUSED_STATUS: u16 = 400;
+const UNAUTHENTICATED_STATUS: u16 = 401;
 const NOT_ROUTED_STATUS: u16 = 404;
 
 /// The secrets of the account: the one the role is granted from the start, the one it is
@@ -169,10 +177,12 @@ enum Expect {
         value: String,
     },
     /// The read is NOT served: this status, this class named in the error-type header (`None`
-    /// where the failure names none), and the extension's one sentence as the body.
+    /// where the failure names none), and the fixed sentence of that class of failure as the
+    /// body.
     Unserved {
         status: u16,
         class: Option<&'static str>,
+        body: &'static str,
     },
 }
 
@@ -421,7 +431,11 @@ fn asserted(case: &str, answered: &Value, expect: &Expect) {
                  {document}"
             );
         }
-        Expect::Unserved { status, class } => {
+        Expect::Unserved {
+            status,
+            class,
+            body,
+        } => {
             assert_eq!(
                 answered["served"],
                 json!(false),
@@ -440,8 +454,8 @@ fn asserted(case: &str, answered: &Value, expect: &Expect) {
             );
             assert_eq!(
                 answered["body"],
-                json!(UNSERVED_BODY),
-                "case {case:?}: expected the extension's one sentence, got {answered}"
+                json!(body),
+                "case {case:?}: expected the sentence {body:?}, got {answered}"
             );
         }
     }
@@ -544,6 +558,7 @@ async fn the_extension_endpoint_serves_the_reads_the_execution_role_is_granted()
             expect: Expect::Unserved {
                 status: REFUSED_STATUS,
                 class: Some(DENIED_CLASS),
+                body: UNSERVED_BODY,
             },
         },
         Row {
@@ -552,30 +567,75 @@ async fn the_extension_endpoint_serves_the_reads_the_execution_role_is_granted()
             expect: Expect::Unserved {
                 status: REFUSED_STATUS,
                 class: Some(DENIED_CLASS),
+                body: UNSERVED_BODY,
             },
         },
+        // A read the extension will not AUTHENTICATE is reported as unauthenticated, in the
+        // wording it words a missing or wrong token header with — whichever of the two paths it
+        // was addressed at, and whether the header was wrong or absent.
         Row {
-            case: "a read presenting a token that is not the environment's",
+            case: "a secret read presenting a token that is not the environment's",
             event: json!({
                 "path": SECRET_PATH,
                 "query": {"secretId": granted_arn},
                 "token": "not-the-environments-token",
             }),
             expect: Expect::Unserved {
-                status: REFUSED_STATUS,
-                class: Some(DENIED_CLASS),
+                status: UNAUTHENTICATED_STATUS,
+                class: None,
+                body: UNAUTHENTICATED_BODY,
             },
         },
         Row {
-            case: "a read presenting no token at all",
+            case: "a secret read presenting no token at all",
             event: json!({
                 "path": SECRET_PATH,
                 "query": {"secretId": granted_arn},
                 "token": "none",
             }),
             expect: Expect::Unserved {
-                status: REFUSED_STATUS,
-                class: Some(DENIED_CLASS),
+                status: UNAUTHENTICATED_STATUS,
+                class: None,
+                body: UNAUTHENTICATED_BODY,
+            },
+        },
+        Row {
+            case: "a parameter read presenting no token at all",
+            event: json!({
+                "path": PARAMETER_PATH,
+                "query": {"name": GRANTED_PARAMETER},
+                "token": "none",
+            }),
+            expect: Expect::Unserved {
+                status: UNAUTHENTICATED_STATUS,
+                class: None,
+                body: UNAUTHENTICATED_BODY,
+            },
+        },
+        Row {
+            case: "a parameter read presenting an empty token",
+            event: json!({
+                "path": PARAMETER_PATH,
+                "query": {"name": GRANTED_PARAMETER},
+                "token": "",
+            }),
+            expect: Expect::Unserved {
+                status: UNAUTHENTICATED_STATUS,
+                class: None,
+                body: UNAUTHENTICATED_BODY,
+            },
+        },
+        Row {
+            case: "a read of a path the extension serves nothing at, presenting no token",
+            event: json!({
+                "path": UNSERVED_PATH,
+                "query": {"secretId": granted_arn},
+                "token": "none",
+            }),
+            expect: Expect::Unserved {
+                status: UNAUTHENTICATED_STATUS,
+                class: None,
+                body: UNAUTHENTICATED_BODY,
             },
         },
         Row {
@@ -584,6 +644,7 @@ async fn the_extension_endpoint_serves_the_reads_the_execution_role_is_granted()
             expect: Expect::Unserved {
                 status: NOT_ROUTED_STATUS,
                 class: None,
+                body: UNSERVED_BODY,
             },
         },
     ];
@@ -646,6 +707,7 @@ async fn the_extension_endpoint_serves_the_reads_the_execution_role_is_granted()
             expect: Expect::Unserved {
                 status: REFUSED_STATUS,
                 class: Some(ABSENT_CLASS),
+                body: UNSERVED_BODY,
             },
         },
     ];

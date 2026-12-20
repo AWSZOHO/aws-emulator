@@ -38,9 +38,13 @@
 //! (`AWS_SESSION_TOKEN`), and the presented value has to BE that token: a read presenting none,
 //! presenting anything else, or made in an environment that holds no such token to compare one
 //! against is refused before any path is read, so nothing is served to a caller whose credential
-//! was not checked.
+//! was not checked. That refusal is the one failure of the CALLER's CREDENTIAL this interface
+//! has, so it is reported as such — not as a malformed request and not as a failure of the
+//! environment: the status an unauthenticated request earns, carrying the one sentence an
+//! extension words a missing or wrong token header with ([`UNAUTHENTICATED_BODY`]), which is
+//! what tells a caller to present or refresh the token rather than to rewrite the request.
 //!
-//! What a request this interface does not serve is answered with is ONE sentence
+//! What every OTHER request this interface does not serve is answered with is ONE sentence
 //! ([`UNSERVED_BODY`]) — fixed text with no variable part, so nothing of the request or of this
 //! emulator's state reaches it — beside the status and, where a service refused the read, the
 //! CLASS that service named, in the header a client of this interface reads an error class
@@ -97,10 +101,18 @@ const GET_SECRET_VALUE: &str = "GetSecretValue";
 const SYSTEMS_MANAGER: &str = "ssm";
 const GET_PARAMETER: &str = "GetParameter";
 
-/// The ONE sentence this interface answers every request it does not serve with. It has no
-/// variable part: an extension says that it could not serve the request and leaves WHICH class
-/// of failure it was to the header beside it.
+/// The ONE sentence this interface answers every request it does not serve with, apart from the
+/// one it will not authenticate ([`UNAUTHENTICATED_BODY`]). It has no variable part: an
+/// extension says that it could not serve the request and leaves WHICH class of failure it was
+/// to the header beside it.
 pub const UNSERVED_BODY: &str = "an unexpected error occurred while executing request";
+
+/// The ONE sentence this interface answers a read it will not AUTHENTICATE with: the session
+/// token header was missing, empty or not the environment's own. Fixed text with no variable
+/// part, naming the two things that can be wrong about the presentation — the key the token is
+/// presented under and the token itself — so a caller keyed on this wording reads the same
+/// sentence whichever of them it got wrong.
+pub const UNAUTHENTICATED_BODY: &str = "bad session token or header key";
 
 /// The header the CLASS of such a failure is named in, which is where a client of an AWS
 /// endpoint reads an error class from.
@@ -116,9 +128,10 @@ const TEXT_MEDIA_TYPE: &str = "text/plain";
 /// The status a served read answers with.
 const SERVED_STATUS: u16 = 200;
 
-/// The status this interface refuses a read it will not authenticate with: the caller may not
-/// make the call, which is a failure of the request rather than of the environment.
-const REFUSED_STATUS: u16 = 400;
+/// The status this interface refuses a read it will not AUTHENTICATE with: the read presented
+/// no credential of this environment, which is a failure of the caller's credential and not of
+/// the request's form, so it is the status that tells a caller to present or refresh the token.
+const UNAUTHENTICATED_STATUS: u16 = 401;
 
 /// The status a path this interface serves nothing at answers with, as every other interface of
 /// an execution environment answers one ([`super::runtime_api`]).
@@ -127,11 +140,6 @@ const NOT_ROUTED_STATUS: u16 = 404;
 /// The status a read this interface could not CARRY OUT at all answers with: no service was
 /// reached, so the failure is the environment's rather than the caller's.
 const NOT_CARRIED_STATUS: u16 = 500;
-
-/// The class a refusal of a caller that may not make the call names: the AWS-common
-/// `AccessDeniedException`, which is also the class Secrets Manager names when it refuses a
-/// read of a secret the role is not granted.
-const ACCESS_DENIED_CLASS: &str = "AccessDeniedException";
 
 /// ONE request addressed at this interface, and what it is served through.
 #[derive(Debug)]
@@ -167,7 +175,7 @@ pub async fn answered(serving: &Serving<'_>) -> Reached {
     // cannot show it holds the environment's own token is told nothing about which paths the
     // environment serves.
     if !presents_the_environments_token(request.headers, serving.access.identity()) {
-        return Reached::Answered(unserved(REFUSED_STATUS, Some(ACCESS_DENIED_CLASS)));
+        return Reached::Answered(unauthenticated());
     }
     let query = query_parameters(&addressed.query);
     match (request.method, addressed.path.as_str()) {
@@ -401,6 +409,22 @@ fn served(document: &str) -> Answered {
 /// The answer every request this interface does NOT serve carries: `status`, the class `named`
 /// where the failure names one, and this interface's one sentence.
 fn unserved(status: u16, named: Option<&str>) -> Answered {
+    sentence(status, UNSERVED_BODY, named)
+}
+
+/// The answer a read this interface will not AUTHENTICATE carries: the status an
+/// unauthenticated request earns and the sentence an extension words that one failure with.
+///
+/// No error class is named beside it: the class header reports the class a SERVICE named when it
+/// refused a read, and this refusal reached no service — the sentence itself says what was
+/// wrong with the presentation.
+fn unauthenticated() -> Answered {
+    sentence(UNAUTHENTICATED_STATUS, UNAUTHENTICATED_BODY, None)
+}
+
+/// ONE unserved answer: `status`, the fixed `body` of that class of failure as text, and the
+/// class `named` where the failure names one.
+fn sentence(status: u16, body: &str, named: Option<&str>) -> Answered {
     let mut headers = vec![(
         "Content-Type".to_string(),
         TEXT_MEDIA_TYPE.to_string(),
@@ -411,7 +435,7 @@ fn unserved(status: u16, named: Option<&str>) -> Answered {
     Answered {
         status,
         headers,
-        body: UNSERVED_BODY.as_bytes().to_vec(),
+        body: body.as_bytes().to_vec(),
     }
 }
 
@@ -663,34 +687,89 @@ mod tests {
         }
     }
 
-    /// RULE: a request this interface does not serve carries its one sentence, and names the
-    /// class of the failure where there is one.
+    /// RULE: every answer of a request this interface does not serve carries the status and the
+    /// fixed sentence of THAT class of failure — a read it will not authenticate is reported as
+    /// unauthenticated in the wording an extension words a missing or wrong token header with,
+    /// and every other unserved request carries the interface's generic sentence beside the
+    /// class the serving service named where there is one.
+    ///
+    /// The rows differ along WHICH class of failure the request earned: a read presenting no
+    /// token of this environment, a read a service refused as not permitted, a read a service
+    /// refused as naming nothing, a read that reached no service at all, and a path the
+    /// interface serves nothing at. The statuses and the sentences are written out here rather
+    /// than read off the constants so the wording has something to be wrong about.
     #[test]
-    fn an_unserved_request_carries_one_sentence() {
-        let refused = unserved(REFUSED_STATUS, Some(ACCESS_DENIED_CLASS));
-        assert_eq!(
-            String::from_utf8_lossy(&refused.body),
-            UNSERVED_BODY,
-            "case \"a refused read\": expected the interface's one sentence, got {:?}",
-            String::from_utf8_lossy(&refused.body)
-        );
-        assert!(
-            refused
+    fn each_unserved_class_carries_its_own_status_and_sentence() {
+        let denied = "AccessDeniedException";
+        let absent = "ResourceNotFoundException";
+        let generic = "an unexpected error occurred while executing request";
+        let rows: [(&str, Answered, u16, &str, Option<&str>); 5] = [
+            (
+                "a read presenting no token of this environment",
+                unauthenticated(),
+                401,
+                "bad session token or header key",
+                None,
+            ),
+            (
+                "a read the serving service refused as not permitted",
+                unserved(400, Some(denied)),
+                400,
+                generic,
+                Some(denied),
+            ),
+            (
+                "a read the serving service refused as naming nothing",
+                unserved(400, Some(absent)),
+                400,
+                generic,
+                Some(absent),
+            ),
+            (
+                "a read that reached no service at all",
+                unserved(NOT_CARRIED_STATUS, None),
+                500,
+                generic,
+                None,
+            ),
+            (
+                "a path the interface serves nothing at",
+                unserved(NOT_ROUTED_STATUS, None),
+                404,
+                generic,
+                None,
+            ),
+        ];
+        for (case, answered, status, body, class) in rows {
+            assert_eq!(
+                answered.status, status,
+                "case {case:?}: expected HTTP {status}, got {}",
+                answered.status
+            );
+            let served = String::from_utf8_lossy(&answered.body).to_string();
+            assert_eq!(
+                served, body,
+                "case {case:?}: expected the sentence {body:?}, got {served:?}"
+            );
+            let named = answered
                 .headers
                 .iter()
-                .any(|(name, value)| name == ERROR_TYPE_HEADER && value == ACCESS_DENIED_CLASS),
-            "case \"a refused read\": expected the class in {ERROR_TYPE_HEADER}, got {:?}",
-            refused.headers
-        );
-        let unrouted = unserved(NOT_ROUTED_STATUS, None);
-        assert!(
-            !unrouted
+                .find(|(name, _value)| name == ERROR_TYPE_HEADER)
+                .map(|(_name, value)| value.as_str());
+            assert_eq!(
+                named, class,
+                "case {case:?}: expected {class:?} in {ERROR_TYPE_HEADER}, got {named:?}"
+            );
+            let media = answered
                 .headers
                 .iter()
-                .any(|(name, _value)| name == ERROR_TYPE_HEADER),
-            "case \"a path the interface serves nothing at\": expected no class to be named, got \
-             {:?}",
-            unrouted.headers
-        );
+                .find(|(name, _value)| name == "Content-Type")
+                .map(|(_name, value)| value.as_str());
+            assert_eq!(
+                media,
+                Some(TEXT_MEDIA_TYPE),
+                "case {case:?}: expected the sentence to be answered as text, got {media:?}"
+            );
+        }
     }
 }
