@@ -479,20 +479,21 @@ async fn an_event_carries_its_transcription_step_label_and_canonical_content_typ
          still being elicited, got {retried}"
     );
 
-    // Turn three answers it with a value of the slot's type: it is taken first at
-    // the elicitation this answer replies to, which the slot labelled, and then at
-    // the capture point the bot configured no step for — so that pass carries no
-    // label — and the fulfilment pass follows them, also unlabelled.
+    // Turn three answers it with a value of the slot's type: it is taken at the
+    // CAPTURE point of that slot and at that one alone, the capture branch and the
+    // elicitation branch being alternatives — the bot configured no step for the
+    // capture, so that pass carries no label — and the fulfilment pass follows it,
+    // also unlabelled.
     let case = "the turn that captures the answer and reaches fulfilment";
     let captured = turn(&router, &fixture, session, case, "7", plain, None).await;
     assert_eq!(
         attribute(case, &captured, "log"),
         format!(
             "DialogCodeHook:{OPENING_LABEL}|DialogCodeHook:{RETRY_LABEL}\
-             |DialogCodeHook:{RETRY_LABEL}|DialogCodeHook:|FulfillmentCodeHook:"
+             |DialogCodeHook:|FulfillmentCodeHook:"
         ),
-        "case {case:?}: expected the answered elicitation's own label, then the \
-         unlabelled capture and fulfilment passes, in the documented order, got {captured}"
+        "case {case:?}: expected one unlabelled capture pass and then the unlabelled \
+         fulfilment pass, in the documented order, got {captured}"
     );
     // RULE 1, on a turn that DID resolve a slot: the reading's own
     // `resolvedSlots` carry the slot, with the resolutions the value carries.

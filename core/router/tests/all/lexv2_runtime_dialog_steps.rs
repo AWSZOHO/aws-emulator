@@ -47,6 +47,10 @@
 //!    elicitation — its fulfilment, with the slots the hook never elicited left `null` ("if a
 //!    slot has not been filled, the value is null", `Intent$slots`). A dialog Amazon Lex V2 is
 //!    conducting is proposed each next slot of that order in turn.
+//! 8. The intent's `dialogCodeHook` "determines whether Amazon Lex V2 invokes a Lambda function
+//!    during each turn of a conversation", so a turn invokes it ONCE, at the single point of
+//!    the dialog that turn stands at, whatever the utterance did — and the fulfilment code hook
+//!    once more where the turn leaves the intent ready to be fulfilled.
 //!
 //! Only these three services together can show any of it: the steps are the control plane's
 //! records, the function's run is Lambda's, and the turn is the runtime's.
@@ -1004,10 +1008,10 @@ async fn a_delegating_dialog_hook_is_shown_a_proposal_only_while_there_is_one() 
     );
 
     // The answer fills the slot, so the engine has nothing left to propose — and the dialog
-    // the function delegated goes on into its fulfilment pass inside the same turn. The
-    // answer passes through both points of the question it was given for — the elicitation it
-    // replies to and the capture that follows it — and this bot configures a step for neither,
-    // so each is the intent's own unlabelled dialog pass.
+    // the function delegated goes on into its fulfilment pass inside the same turn. The answer
+    // is taken at ONE point of the question it was given for — the capture, the answer having
+    // been captured — and this bot configures a step for none of them, so that pass is the
+    // intent's own unlabelled dialog pass.
     let answered = fixture
         .say(&router, "the turn that fills the slot", session, "fast", None)
         .await;
@@ -1015,7 +1019,6 @@ async fn a_delegating_dialog_hook_is_shown_a_proposal_only_while_there_is_one() 
         trail(&answered),
         vec![
             "DialogCodeHook|ElicitSlot:Speed".to_string(),
-            "DialogCodeHook|".to_string(),
             "DialogCodeHook|".to_string(),
             "FulfillmentCodeHook|".to_string(),
         ],
@@ -1370,11 +1373,10 @@ async fn a_hook_that_elicits_a_slot_itself_is_handed_the_dialog_back() {
             Some(SECOND_SLOT),
             vec![
                 format!("DialogCodeHook||ElicitSlot:{FIRST_SLOT}"),
-                // The answer passes through both points of the question it was given for —
-                // the elicitation it replies to and the capture that follows it — and this
-                // intent configures a step for neither, so each is its own unlabelled pass,
-                // both shown the next slot the engine proposes.
-                format!("DialogCodeHook|{FIRST_SLOT}|ElicitSlot:{SECOND_SLOT}"),
+                // The answer was CAPTURED, so the turn stands at the capture point of the
+                // question it was given for and at that one alone; this intent configures a
+                // step for none of them, so the pass is its own unlabelled one, shown the next
+                // slot the engine proposes.
                 format!("DialogCodeHook|{FIRST_SLOT}|ElicitSlot:{SECOND_SLOT}"),
             ],
         ),
@@ -1389,12 +1391,131 @@ async fn a_hook_that_elicits_a_slot_itself_is_handed_the_dialog_back() {
         vec![
             format!("DialogCodeHook||ElicitSlot:{FIRST_SLOT}"),
             format!("DialogCodeHook|{FIRST_SLOT}|ElicitSlot:{SECOND_SLOT}"),
-            format!("DialogCodeHook|{FIRST_SLOT}|ElicitSlot:{SECOND_SLOT}"),
-            format!("DialogCodeHook|{FIRST_SLOT},{SECOND_SLOT}|-"),
             format!("DialogCodeHook|{FIRST_SLOT},{SECOND_SLOT}|-"),
             format!("FulfillmentCodeHook|{FIRST_SLOT},{SECOND_SLOT}|-"),
         ],
         "case {case:?}: with the order exhausted Lex proposes nothing and the dialog reaches \
          the fulfilment pass, got {last}"
     );
+}
+
+/// The intent the once-per-turn test drives, and the utterance that activates it.
+const COUNTED_INTENT: &str = "SetCadence";
+
+/// See [`COUNTED_INTENT`].
+const COUNTED_UTTERANCE: &str = "set the cadence";
+
+/// The slot the once-per-turn test elicits, and the question it asks for it.
+const COUNTED_SLOT: &str = "Speed";
+
+/// A value of [`BUILT_IN_SLOT_TYPE`] the slot above CAN read, and one it cannot: an answer that
+/// captures nothing is what sends a turn to the question's elicitation branch instead of its
+/// capture branch.
+const CAPTURED_ANSWER: &str = "7";
+
+/// See [`CAPTURED_ANSWER`].
+const UNREADABLE_ANSWER: &str = "gravel";
+
+/// RULE 8: ONE dialog invocation per turn. `dialogCodeHook` "determines whether Amazon Lex V2
+/// invokes a Lambda function during each turn of a conversation", so a turn hands the function
+/// the turn once — whatever that utterance did with the dialog: activate the intent, miss the
+/// question it answered, capture it, answer the confirmation or leave it unread — and the
+/// fulfilment hook is invoked once more on the turn that leaves the intent ready to be
+/// fulfilled. The function is ordinary customer code with effects of its own, so a second
+/// invocation of the same turn would double them.
+#[tokio::test]
+async fn each_turn_invokes_the_dialog_code_hook_once() {
+    let router = build_router();
+    let function = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
+        &router,
+        "lex-once-per-turn",
+        &delegating_handler(),
+    )
+    .await;
+    // One intent with a question to answer AND a confirmation to answer, so one conversation
+    // reaches every point of a dialog a turn can stand at.
+    let fixture = Fixture::create(
+        &router,
+        "OncePerTurnBot",
+        Some(&function),
+        vec![Authored {
+            intent: json!({
+                "intentName": COUNTED_INTENT,
+                "sampleUtterances": [{"utterance": COUNTED_UTTERANCE}],
+                "dialogCodeHook": {"enabled": true},
+                "fulfillmentCodeHook": {"enabled": true},
+                "intentConfirmationSetting": {
+                    "promptSpecification": prompt("Is that right?", 2),
+                    "declinationResponse": message("Dropped."),
+                },
+            }),
+            slots: vec![json!({
+                "slotName": COUNTED_SLOT,
+                "slotTypeId": BUILT_IN_SLOT_TYPE,
+                "valueElicitationSetting": {
+                    "slotConstraint": "Required",
+                    "promptSpecification": prompt("How fast?", 2),
+                },
+            })],
+        }],
+    )
+    .await;
+
+    // The rows differ along what the LAST turn of the conversation did with the dialog, which
+    // is what decides the point the dialog stands at — and none of it changes the one
+    // invocation that turn makes.
+    //
+    // (case, the turns to take in order, the `invocationSource` of every invocation the whole
+    //  conversation made)
+    let rows: [(&str, Vec<&str>, Vec<&str>); 5] = [
+        (
+            "the turn that activates the intent",
+            vec![COUNTED_UTTERANCE],
+            vec!["DialogCodeHook"],
+        ),
+        (
+            "the turn whose answer captured nothing, which asks again",
+            vec![COUNTED_UTTERANCE, UNREADABLE_ANSWER],
+            vec!["DialogCodeHook", "DialogCodeHook"],
+        ),
+        (
+            "the turn whose answer filled the slot and reached the confirmation",
+            vec![COUNTED_UTTERANCE, CAPTURED_ANSWER],
+            vec!["DialogCodeHook", "DialogCodeHook"],
+        ),
+        (
+            "the turn that answered the confirmation, which reaches the fulfilment",
+            vec![COUNTED_UTTERANCE, CAPTURED_ANSWER, "yes"],
+            vec![
+                "DialogCodeHook",
+                "DialogCodeHook",
+                "DialogCodeHook",
+                "FulfillmentCodeHook",
+            ],
+        ),
+        (
+            "the turn whose answer the confirmation could not read, which asks again",
+            vec![COUNTED_UTTERANCE, CAPTURED_ANSWER, "the weather in Reykjavik"],
+            vec!["DialogCodeHook", "DialogCodeHook", "DialogCodeHook"],
+        ),
+    ];
+
+    for (index, (case, turns, expected)) in rows.into_iter().enumerate() {
+        let session = format!("once-{index}");
+        let mut last = Value::Null;
+        for text in turns {
+            last = fixture.say(&router, case, &session, text, None).await;
+        }
+        // The handler logs one entry per invocation, each led by the source it was invoked
+        // with ([`delegating_handler`]).
+        let logged = trail(case, &last);
+        let sources: Vec<&str> = logged
+            .iter()
+            .map(|entry| entry.split('|').next().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            sources, expected,
+            "case {case:?}: expected the invocations {expected:?}, got {sources:?} from {last}"
+        );
+    }
 }

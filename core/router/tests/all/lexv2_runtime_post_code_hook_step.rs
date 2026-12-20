@@ -523,7 +523,8 @@ async fn the_step_plays_the_branch_its_hook_run_reached() {
 }
 
 /// RULE 2: each branch of a slot's `slotCaptureSetting` carries its OWN label, so one function
-/// can tell the pass that captured the answer from the pass that did not.
+/// can tell the pass that captured the answer from the pass that did not — and a turn is taken
+/// at exactly one of them, the two being alternatives.
 #[tokio::test]
 async fn each_configured_step_carries_its_own_invocation_label() {
     let router = build_router();
@@ -580,10 +581,11 @@ async fn each_configured_step_carries_its_own_invocation_label() {
          that captured nothing, got {again}"
     );
 
-    // And an answer it CAN read replies to that same elicitation and is then CAPTURED, so the
-    // turn is taken at both of the slot's steps in order: the branch "called when Amazon Lex
-    // doesn't capture a slot value", which the answer was given for, and then the branch
-    // "called after Amazon Lex successfully captures a slot value".
+    // And an answer it CAN read is CAPTURED, so that turn is taken at the slot's OTHER step and
+    // at that one alone: the two branches are alternatives — one is "called after Amazon Lex
+    // successfully captures a slot value" and the other "called when Amazon Lex doesn't capture
+    // a slot value" — so the turn that captures the answer adds ONE pass to the trail, at the
+    // capture branch.
     let captured = fixture.say(&router, case, session, "4", plain).await;
     assert_eq!(
         passes(case, &captured),
@@ -591,12 +593,10 @@ async fn each_configured_step_carries_its_own_invocation_label() {
             format!("DialogCodeHook:{OPENING_LABEL}"),
             format!("DialogCodeHook:{RETRY_LABEL}"),
             format!("DialogCodeHook:{RETRY_LABEL}"),
-            format!("DialogCodeHook:{RETRY_LABEL}"),
             format!("DialogCodeHook:{CAPTURED_LABEL}"),
         ],
-        "case {case:?}: expected the answered elicitation's label and then the capture \
-         branch's own label, with no unlabelled pass anywhere ({NO_LABEL} stands for one), \
-         got {captured}"
+        "case {case:?}: expected one further pass, at the capture branch's own label, with no \
+         unlabelled pass anywhere ({NO_LABEL} stands for one), got {captured}"
     );
 }
 
