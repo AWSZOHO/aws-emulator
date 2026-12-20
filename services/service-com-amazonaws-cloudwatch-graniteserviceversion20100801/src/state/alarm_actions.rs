@@ -245,6 +245,41 @@ pub struct ActionInvocation {
     pub over_measurement_secs: Option<f64>,
 }
 
+impl ActionInvocation {
+    /// The invocation `alarm` raises at `invoked_at_secs` for a decision taken over data
+    /// measured through `over_measurement_secs` — and `None` when that alarm invokes NOTHING,
+    /// because its action switch is off.
+    ///
+    /// "Indicates whether actions should be executed during any changes to the alarm state."
+    /// (`MetricAlarm$ActionsEnabled`) — so an alarm whose actions are switched off executes
+    /// none of them at the change, and there is no invocation of that state's actions to
+    /// record. Switching the actions back on later does not raise the one that was withheld:
+    /// the actions are "the actions to execute when this alarm transitions to the ALARM state
+    /// from any other state" (`PutMetricAlarmInput$AlarmActions`), so they belong to the
+    /// transition and are invoked at it or not at all. The next transition, and the next
+    /// evaluation that re-asserts the state over data the alarm has not decided on yet, raise
+    /// invocations of their own.
+    ///
+    /// The one place that answers the question, so every writer of this record — the evaluation
+    /// that moves an alarm, the one that re-asserts its state and a forced state — reads the
+    /// switch the same way, and so does every receiver that drives itself from the record
+    /// ([`scaling_policy_actions`]).
+    #[must_use]
+    pub fn raised_by(
+        alarm: &crate::ops::types::MetricAlarm,
+        invoked_at_secs: f64,
+        over_measurement_secs: Option<f64>,
+    ) -> Option<Self> {
+        alarm
+            .actions_enabled
+            .unwrap_or(true)
+            .then_some(Self {
+                invoked_at_secs,
+                over_measurement_secs,
+            })
+    }
+}
+
 /// One notification an alarm state transition owes: the document, and the action ARNs the
 /// transition fires it at.
 #[derive(Debug, Clone)]
@@ -1621,5 +1656,42 @@ mod tests {
             "the claim generation {second} holds must not be taken over while its own task is \
              not installed yet"
         );
+    }
+
+    /// WHICH alarms raise an invocation of the actions their state names: the switch decides it,
+    /// over every value the member takes — set on, set off, and left out, which
+    /// "indicates whether actions should be executed during any changes to the alarm state. The
+    /// default is TRUE." (`PutMetricAlarmInput$ActionsEnabled`) makes an alarm that executes
+    /// them.
+    #[test]
+    fn only_an_alarm_whose_actions_are_enabled_raises_an_invocation() {
+        let invoked_at = 1_700_000_000.0;
+        for (case, switch, raises) in [
+            ("the switch set on", Some(true), true),
+            ("the switch left out", None, true),
+            ("the switch set off", Some(false), false),
+        ] {
+            for measured in [None, Some(invoked_at - 30.0)] {
+                let alarm = crate::ops::types::MetricAlarm {
+                    actions_enabled: switch,
+                    ..crate::ops::types::MetricAlarm::default()
+                };
+                let raised = super::ActionInvocation::raised_by(&alarm, invoked_at, measured);
+                assert_eq!(
+                    raised.is_some(),
+                    raises,
+                    "case {case:?} over a decision measured through {measured:?}: expected \
+                     raised={raises}, got {raised:?}"
+                );
+                if let Some(raised) = raised {
+                    assert_eq!(
+                        (raised.invoked_at_secs, raised.over_measurement_secs),
+                        (invoked_at, measured),
+                        "case {case:?}: an invocation carries the instant it was raised at and \
+                         the measurement it was decided over, got {raised:?}"
+                    );
+                }
+            }
+        }
     }
 }

@@ -362,8 +362,13 @@ async fn poll_for_capacity(
 /// one for the replay of the breach the suspension declined.
 ///
 /// Generous: the in-process scaling clock wakes up several times a second, so this covers many
-/// passes over the breach the suspension declined, and nothing in the emulator sleeps for it.
-const SUSPENDED_WATCH: Duration = Duration::from_secs(6);
+/// passes over the breach the suspension declined, and nothing in the emulator sleeps for it. It
+/// is also well inside the span a state `SetAlarmState` forces stands for
+/// (`cloudwatch::state::alarm_evaluation`'s `FORCED_STATE_SECS`, "metric alarms returns to their
+/// actual state quickly, often within seconds"), so the alarm each case drives is still standing
+/// in the state it was driven into when the case reads it back — the series these alarms watch is
+/// an `AWS/` one no client may publish into, so nothing but the force puts them there.
+const SUSPENDED_WATCH: Duration = Duration::from_secs(2);
 
 /// One decision a suspended direction withholds: which direction the policy's one step moves
 /// in, which `SuspendedState` members the registration suspends, and the capacity the alarm's

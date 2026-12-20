@@ -1197,11 +1197,19 @@ fn unexecuted_breaches<Eng: Send + Sync + 'static>(
             // invocation: the move itself, or a later evaluation that re-asserted `ALARM` over a
             // measurement the alarm had not decided on yet. Never earlier than the move, whose
             // actions were invoked by it.
-            let invoked_secs = stored
-                .action_invocation
-                .map_or(measured_secs, |invocation| {
-                    invocation.invoked_at_secs.max(measured_secs)
-                });
+            //
+            // An alarm that has invoked NOTHING fires no policy: a breach is one invocation of
+            // the actions the alarm's state names, so an alarm whose actions were switched off
+            // when it moved invoked none and there is nothing for a policy to be executed for
+            // (`cloudwatch::state::alarm_actions::ActionInvocation::raised_by`). Switching the
+            // actions back on does not raise the invocation that was withheld — the actions
+            // belong to the transition — so what a policy then owes is the next transition, or
+            // the next evaluation that re-asserts the state over data the alarm had not decided
+            // on yet.
+            let Some(invocation) = stored.action_invocation else {
+                continue;
+            };
+            let invoked_secs = invocation.invoked_at_secs.max(measured_secs);
             let Some(graded) = breach_of(alarm) else {
                 continue;
             };

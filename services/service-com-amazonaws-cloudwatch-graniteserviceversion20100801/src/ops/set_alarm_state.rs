@@ -271,11 +271,11 @@ fn force_state(
             // The move invokes the actions the state it moved to names, over NO measurement of
             // the series: the state is the caller's rather than one an evaluation decided, so
             // the first evaluation that re-asserts it over real data invokes them again
-            // (`crate::state::alarm_actions::ActionInvocation`).
-            stored.action_invocation = Some(crate::state::alarm_actions::ActionInvocation {
-                invoked_at_secs: now,
-                over_measurement_secs: None,
-            });
+            // (`crate::state::alarm_actions::ActionInvocation`). An alarm whose actions are
+            // switched off invokes none of them, so the forced move records no invocation at
+            // all (`ActionInvocation::raised_by`).
+            stored.action_invocation =
+                crate::state::alarm_actions::ActionInvocation::raised_by(&stored.alarm, now, None);
         }
         // "When the updated state differs from the previous value, the action configured
         // for the appropriate state is invoked. For example, if your alarm is configured

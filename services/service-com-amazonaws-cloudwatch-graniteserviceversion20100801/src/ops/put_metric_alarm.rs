@@ -1260,11 +1260,17 @@ fn write_alarm(
     // The INVOCATION of its actions the alarm last raised, which carries over with the state it
     // was raised for: "its state is left unchanged" by an update, and the invocation is a fact
     // about that state rather than about the configuration this write replaces
-    // (`crate::state::alarm_actions::ActionInvocation`).
+    // (`crate::state::alarm_actions::ActionInvocation`). A write that switches the actions OFF
+    // leaves the alarm invoking nothing, so no invocation of its state stands any more: "indicates
+    // whether actions should be executed during any changes to the alarm state"
+    // (`MetricAlarm$ActionsEnabled`), and a receiver that drives itself from the record would
+    // otherwise carry out, once the actions are switched back on, an invocation the alarm never
+    // made.
     let existing_invocation = store
         .alarms
         .get(&input.alarm_name)
-        .and_then(|stored| stored.action_invocation);
+        .and_then(|stored| stored.action_invocation)
+        .filter(|_| input.actions_enabled.unwrap_or(true));
     // The WARM-UP window this write leaves the alarm in: "After you create or update the alarm,
     // the alarm stays in INSUFFICIENT_DATA for this duration"
     // (`WarmUpConfiguration$WarmUpPeriodDurationInMinutes`), measured against the window the

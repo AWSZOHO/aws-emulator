@@ -70,6 +70,17 @@ impl ComAmazonawsCloudwatchGraniteserviceversion20100801State {
                 }
                 let previous = stored.alarm.clone();
                 stored.alarm.actions_enabled = Some(enabled);
+                // An alarm whose actions are switched OFF invokes none of them, so no invocation
+                // of the state it reports stands any more: "when an alarm's actions are disabled,
+                // the alarm actions do not execute when the alarm state changes"
+                // (`DisableAlarmActions`), and a receiver that drives itself from that record
+                // ([`alarm_actions::ActionInvocation`]) would otherwise carry out, once the
+                // actions are switched back on, an invocation the alarm never made. Switching
+                // them ON raises none either: the next transition, or the next evaluation that
+                // re-asserts the state over data this alarm has not decided on yet, does.
+                if !enabled {
+                    stored.action_invocation = None;
+                }
                 stored.alarm.alarm_configuration_updated_timestamp = Some(to_timestamp(now_secs));
                 stored.evaluation_due_secs = stored.evaluation_due_secs.min(due);
                 let data = configuration_update_history_data(Some(&previous), &stored.alarm);

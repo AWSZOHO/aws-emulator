@@ -457,17 +457,23 @@ impl EvaluationBudget {
 /// What takes it back is the alarm's own next evaluation, which is one of that alarm's PERIODS
 /// away ("the length, in seconds, used each time the metric specified in MetricName is
 /// evaluated", `PutMetricAlarmInput$Period`) — so the span is the alarm's period, capped here.
-/// The CAP is this emulator's own choice: one minute, the cadence a standard-resolution series
-/// is evaluated at and the shortest period `Period` admits above its sub-minute values, so an
-/// alarm of any longer period holds a forced state for that minute rather than for its own
-/// hours. It is what a CLIENT DRIVING A SCENARIO through forced states needs: a forced state is
-/// an input to every alarm whose rule READS this one ("The alarms specified in a composite
-/// alarm's rule expression can include metric alarms", `PutCompositeAlarm`), so it has to
-/// outlive the client's own round trips — the watch it keeps on the parent to see that the rule
-/// does NOT hold yet, and the force it then puts on the next child — or no client could ever
-/// observe the rule coming to hold. It is bounded all the same, so a client WAITING for the
-/// alarm to come back to its actual state gets there inside one session.
-const FORCED_STATE_SECS: f64 = 60.0;
+/// The CAP is THIS EMULATOR'S OWN COMPRESSION of that cadence, the sibling of
+/// [`WRITE_EVALUATION_DELAY_SECS`]: the shortest cadence an alarm may be evaluated on at all
+/// ("Valid values are 10, 20, 30, and any multiple of 60.", `PutMetricAlarmInput$Period`), so an
+/// alarm of any longer period holds a forced state for those seconds rather than for its own
+/// minutes or hours — which is what the operation documents, "often within seconds", and what a
+/// client RE-ARMING an alarm through a force needs: the transition back into the state its series
+/// decides is the one it then watches for, and a minute of standing in the forced state is a
+/// minute in which nothing of the chain behind that transition happens.
+///
+/// It is nevertheless long enough for a CLIENT DRIVING A SCENARIO through forced states: a forced
+/// state is an input to every alarm whose rule READS this one ("The alarms specified in a
+/// composite alarm's rule expression can include metric alarms", `PutCompositeAlarm`), so it has
+/// to outlive the client's own round trips — the watch it keeps on the parent to see that the
+/// rule does NOT hold yet, and the force it then puts on the next child — which is why it is the
+/// shortest EVALUATION cadence rather than the sub-second window every other transition of this
+/// store's clock owes.
+const FORCED_STATE_SECS: f64 = 10.0;
 
 /// How one evaluated window's datapoint stands against the alarm's threshold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1259,10 +1265,16 @@ impl State {
         if !decided_anew {
             return;
         }
-        stored.action_invocation = Some(super::alarm_actions::ActionInvocation {
-            invoked_at_secs: now_secs,
-            over_measurement_secs: Some(measured_through_secs),
-        });
+        // An alarm whose action switch is off invokes nothing at all, so this re-assertion
+        // raises no invocation either ([`super::alarm_actions::ActionInvocation::raised_by`]).
+        let raised = super::alarm_actions::ActionInvocation::raised_by(
+            &stored.alarm,
+            now_secs,
+            Some(measured_through_secs),
+        );
+        if raised.is_some() {
+            stored.action_invocation = raised;
+        }
     }
 
     /// How long a state `SetAlarmState` forces on `alarm` stands before the evaluation takes
@@ -1440,11 +1452,15 @@ impl State {
         stored.state_reached_without_datapoints = !evaluation.measured;
         // The move itself invokes the actions the state it moved to names, over the measurement
         // this evaluation decided it on — which is the invocation a later evaluation re-asserting
-        // the same state compares its own against.
-        stored.action_invocation = Some(super::alarm_actions::ActionInvocation {
-            invoked_at_secs: now_secs,
-            over_measurement_secs: evaluation.measured_through_secs,
-        });
+        // the same state compares its own against. A move an alarm whose actions are switched off
+        // makes invokes NONE of them, so it records none: the state it moved to has no invocation
+        // behind it, and the one the state it left may have had is not an invocation of this one
+        // ([`super::alarm_actions::ActionInvocation::raised_by`]).
+        stored.action_invocation = super::alarm_actions::ActionInvocation::raised_by(
+            &stored.alarm,
+            now_secs,
+            evaluation.measured_through_secs,
+        );
         stored.alarm.state_updated_timestamp = Some(to_timestamp(now_secs));
         // "The timestamp of the last change to the alarm's StateValue."
         // (`MetricAlarm$StateTransitionedTimestamp`) — this evaluation changed it.
@@ -3286,4 +3302,54 @@ fn state_reason_data(
         return rendered;
     }
     Value::Object(document).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{State, FORCED_STATE_SECS};
+    use crate::ops::types::MetricAlarm;
+
+    /// How long a forced state stands, over the cadences an alarm may be evaluated on: "valid
+    /// values are 10, 20, 30, and any multiple of 60" (`PutMetricAlarmInput$Period`), plus an
+    /// alarm that names no period of its own (one evaluated over a query array, where the period
+    /// belongs to each query).
+    ///
+    /// The rule: the span is SECONDS, as the operation documents ("metric alarms returns to their
+    /// actual state quickly, often within seconds", `SetAlarmState`) — never zero, so a caller
+    /// reading straight after the force still sees the state it forced, and never the alarm's own
+    /// minutes or hours, so a client that re-arms an alarm through a force watches for the next
+    /// transition rather than for that alarm's whole cadence to pass.
+    #[test]
+    fn a_forced_state_stands_for_seconds_whatever_the_alarms_own_cadence() {
+        let store = State::default();
+        let now = 1_700_000_000.0;
+        for (case, period) in [
+            ("the shortest cadence an alarm may be evaluated on", Some(10)),
+            ("a twenty-second cadence", Some(20)),
+            ("a thirty-second cadence", Some(30)),
+            ("the shortest regular-resolution cadence", Some(60)),
+            ("a five-minute cadence", Some(300)),
+            ("an hourly cadence", Some(3_600)),
+            ("a daily cadence", Some(86_400)),
+            ("an alarm that names no period of its own", None),
+        ] {
+            let alarm = MetricAlarm {
+                period,
+                ..MetricAlarm::default()
+            };
+            let span = store.forced_state_span_secs(&alarm, now);
+            assert!(
+                span > 0.0 && span <= FORCED_STATE_SECS,
+                "case {case:?}: expected a span in (0, {FORCED_STATE_SECS}] seconds, got {span}"
+            );
+            let expected = period.map_or(FORCED_STATE_SECS, |period| {
+                f64::from(period).min(FORCED_STATE_SECS)
+            });
+            assert_eq!(
+                span, expected,
+                "case {case:?}: expected the alarm's own cadence held to the shortest one an \
+                 alarm may be evaluated on, got {span}"
+            );
+        }
+    }
 }
