@@ -8,6 +8,11 @@
 //! catalog record, the page size is the server's own, and a `nextToken` names a position
 //! in the catalog this store holds.
 //!
+//! The one member not held in a record is an item's `documentationLink`: it is an address
+//! the caller FETCHES, so it is rooted at the endpoint this request reached
+//! ([`crate::state::announced_documentation_base`]) rather than at a host this emulator
+//! does not serve, and only the PATH beneath it is the release's own.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -147,13 +152,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // `maxResults`'s range and `nextToken`'s length and pattern are already refused
         // with a 400 `ValidationException` before this handler runs.
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListExtensionsErrorModeled::InternalServerException(
                 crate::state::store_unavailable(),
             )
             .into());
         };
+        // The base an item's `documentationLink` is rooted at: read off the request before
+        // the store is locked, so no address is composed while the store is held.
+        let announced_base = crate::state::announced_documentation_base(ctx);
 
         // The page size is the server's own decision, never the request's.
         let page_size = crate::state::page_size(input.max_results);
@@ -194,7 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "Returns the latest version of each extension": an extension with no
             // release at all has nothing to report, and is not an item.
             if let Some(release) = extension.latest() {
-                items.push(release.summary(extension));
+                items.push(release.summary(extension, &announced_base));
             }
         }
 

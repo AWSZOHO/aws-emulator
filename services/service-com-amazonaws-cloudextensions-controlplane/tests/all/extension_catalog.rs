@@ -10,7 +10,7 @@
 use serde_json::{json, Value};
 
 use crate::harness::{
-    call, create_profile, error_code, field_constraint, ACCOUNT, CACHE_EXTENSION, emulator,
+    call, create_profile, error_code, field_constraint, CACHE_EXTENSION, emulator,
     PARAMETERS_EXTENSION, SECRETS_EXTENSION,
 };
 
@@ -22,23 +22,22 @@ use crate::harness::{
 /// carries releases `1.0.0`, `1.2.0`, `1.10.1` and `2.0.0`, which is the row that pins the
 /// NUMERIC ordering: `1.10.1` is a later release than `1.2.0`, and `2.0.0` later still.
 ///
-/// The instants are epoch seconds, which is the form the protocol carries a timestamp in:
-/// `1_791_936_000` is `2026-10-14T00:00:00Z`, `1_793_577_600` is `2026-11-02T00:00:00Z`
-/// and `1_788_220_800` is `2026-09-01T00:00:00Z`.
-const CATALOG: &[(&str, &str, &str, i64)] = &[
+/// The instants are RFC 3339 date-times, which is the form the model binds every timestamp
+/// member of this service to (`IsoTimestamp`, `@timestampFormat("date-time")`).
+const CATALOG: &[(&str, &str, &str, &str)] = &[
     (
         PARAMETERS_EXTENSION,
         "AWS Systems Manager Parameter Store",
         "2.1.0",
-        1_791_936_000,
+        "2026-10-14T00:00:00Z",
     ),
     (
         SECRETS_EXTENSION,
         "AWS Secrets Manager",
         "2.0.0",
-        1_793_577_600,
+        "2026-11-02T00:00:00Z",
     ),
-    (CACHE_EXTENSION, "Local Cache", "0.9.0", 1_788_220_800),
+    (CACHE_EXTENSION, "Local Cache", "0.9.0", "2026-09-01T00:00:00Z"),
 ];
 
 /// The ids of a `ListExtensions` answer, in the order it returned them.
@@ -84,10 +83,9 @@ async fn the_catalog_reports_the_latest_release_of_every_extension() {
         );
         assert_eq!(
             item["arn"],
-            json!(format!(
-                "arn:aws:cloudextensions::{ACCOUNT}:extensions/{id}"
-            )),
-            "case {id:?}: an extension's ARN carries no region, got {item}"
+            json!(format!("arn:aws:cloudextensions::aws:extensions/{id}")),
+            "case {id:?}: a published extension's ARN carries no region and no account, \
+             got {item}"
         );
         assert_eq!(
             item["releasedAt"],

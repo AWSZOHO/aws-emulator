@@ -411,15 +411,22 @@ async fn updated_at_moves_with_an_update_that_changes_something() {
     );
 }
 
-/// A timestamp member of `body` as a key that orders chronologically, in whichever
-/// serialized form the member carries — the `IsoTimestamp` string the model binds, or the
-/// epoch number this service currently writes (its own open issue). A member that is
-/// absent or of neither form fails here rather than comparing as nothing.
-fn instant(body: &Value, member: &str) -> String {
-    match &body[member] {
+/// The instant the timestamp member `member` of `body` names, as the pair that orders
+/// chronologically.
+///
+/// Parsed rather than compared as text, because an RFC 3339 rendering leaves the
+/// fractional-second component out of an instant that falls on the second: two such strings
+/// order chronologically as the instants they name, which their bytes do not. A member that
+/// is absent or is not a date-time string fails here rather than comparing as nothing.
+fn instant(body: &Value, member: &str) -> (i64, u32) {
+    let text = match &body[member] {
         Value::String(text) => text.clone(),
-        // Zero-padded to a fixed width, so two epoch values order as numbers do.
-        Value::Number(number) => format!("{:020.3}", number.as_f64().unwrap_or_default()),
-        other => panic!("{member} must be a timestamp, got {other} in {body}"),
-    }
+        other => panic!("{member} must be a date-time string, got {other} in {body}"),
+    };
+    let parsed = ::aws_smithy_types::DateTime::from_str(
+        &text,
+        ::aws_smithy_types::date_time::Format::DateTime,
+    )
+    .unwrap_or_else(|error| panic!("{member} must be an RFC 3339 date-time: {error}"));
+    (parsed.secs(), parsed.subsec_nanos())
 }

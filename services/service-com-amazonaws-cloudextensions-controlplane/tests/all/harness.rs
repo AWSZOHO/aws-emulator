@@ -53,10 +53,35 @@ pub async fn call_in(
     uri: &str,
     body: Option<&Value>,
 ) -> (u16, Value) {
+    call_reaching(
+        router,
+        region,
+        &format!("cloudextensions.{region}.amazonaws.com"),
+        method,
+        uri,
+        body,
+    )
+    .await
+}
+
+/// [`call_in`] for a call that reached the emulator at `host` — the `Host` header a client
+/// configured with that endpoint sends.
+///
+/// Which host a request STATES is what decides the address this service announces back for
+/// a caller to fetch (`state::announced_documentation_base`), so a suite asserting such an
+/// address drives the host rather than assuming the default one.
+pub async fn call_reaching(
+    router: &MultiServiceRouter,
+    region: &str,
+    host: &str,
+    method: &str,
+    uri: &str,
+    body: Option<&Value>,
+) -> (u16, Value) {
     let mut builder = ::http::Request::builder()
         .method(method)
         .uri(uri)
-        .header("host", format!("cloudextensions.{region}.amazonaws.com"))
+        .header("host", host)
         .header(
             "authorization",
             format!(

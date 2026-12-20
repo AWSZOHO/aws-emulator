@@ -39,8 +39,15 @@ pub struct ExtensionVersion {
     pub version: String,
     /// "A short summary of what the extension does, suitable for a catalog listing."
     pub overview: Option<String>,
-    /// "A link to external documentation for this extension."
-    pub documentation_link: Option<String>,
+    /// The PATH this release's documentation is published at, under the endpoint this
+    /// emulator is reached on ([`documentation_path`]) — `None` for a release that
+    /// publishes no documentation at all.
+    ///
+    /// A path rather than a whole URL, because "a link to external documentation for this
+    /// extension" is an address the caller FETCHES: the host it names is settled per
+    /// request, by the endpoint that request reached ([`documentation_link`]), and never
+    /// held here.
+    pub documentation_path: Option<String>,
     /// "Author-provided notes describing what changed in this release."
     pub release_notes: Option<String>,
     /// "The timestamp when this version was released", as epoch milliseconds.
@@ -147,18 +154,29 @@ impl ExtensionVersion {
         None
     }
 
-    /// This release as the `ExtensionSummary` the list operations report.
-    pub fn summary(&self, extension: &Extension) -> ExtensionSummary {
+    /// This release as the `ExtensionSummary` the list operations report, for a request
+    /// this emulator answered at `announced_base` — the base every address it announces for
+    /// a caller to fetch is rooted at (`state::announced_documentation_base`).
+    pub fn summary(&self, extension: &Extension, announced_base: &str) -> ExtensionSummary {
         ExtensionSummary {
             id: extension.id.clone(),
             display_name: extension.display_name.clone(),
             arn: super::extension_arn(&extension.id),
             version: self.version.clone(),
             overview: self.overview.clone(),
-            documentation_link: self.documentation_link.clone(),
+            documentation_link: self.documentation_link(announced_base),
             release_notes: self.release_notes.clone(),
             released_at: super::timestamp(self.released_at_millis),
         }
+    }
+
+    /// "A link to external documentation for this extension", for a request answered at
+    /// `announced_base`: this release's documentation path under that base, or `None` for a
+    /// release that publishes no documentation.
+    pub fn documentation_link(&self, announced_base: &str) -> Option<String> {
+        self.documentation_path
+            .as_deref()
+            .map(|path| format!("{announced_base}/{path}"))
     }
 }
 
@@ -198,6 +216,21 @@ pub fn extension_name(extension_id: &str) -> &str {
     extension_id
         .split_once(':')
         .map_or(extension_id, |(_, name)| name)
+}
+
+/// The path this service publishes the documentation of the extension `extension_id` at,
+/// beneath the endpoint it is reached on: this service's own namespace
+/// ([`super::ARN_NAMESPACE`]), then the extension's name as its id spells it
+/// ([`extension_name`]).
+///
+/// The NAME and not the whole id, because an `ExtensionId` joins its namespace and its name
+/// with a colon and a `Url`'s path segments are written without one.
+pub fn documentation_path(extension_id: &str) -> String {
+    format!(
+        "{}/{}",
+        super::ARN_NAMESPACE,
+        extension_name(extension_id)
+    )
 }
 
 /// `version` as the comparable semantic version it spells, read by the crate this
@@ -284,6 +317,15 @@ const RELEASED_2026_10_14: i64 = 1_791_936_000_000;
 /// `2026-11-02T00:00:00Z`, as epoch milliseconds.
 const RELEASED_2026_11_02: i64 = 1_793_577_600_000;
 
+/// The `ExtensionId` of each extension [`seeded_catalog`] publishes, named here so a
+/// release's documentation path ([`documentation_path`]) cannot name an id the catalog does
+/// not publish.
+const SECRETSMANAGER_EXTENSION: &str = "aws:secretsmanager";
+/// The second extension the catalog publishes. See [`SECRETSMANAGER_EXTENSION`].
+const PARAMETERSTORE_EXTENSION: &str = "aws:parameterstore";
+/// The third extension the catalog publishes. See [`SECRETSMANAGER_EXTENSION`].
+const LOCALCACHE_EXTENSION: &str = "community:localcache";
+
 /// The extensions this service publishes.
 ///
 /// Service data, not a response: `ListExtensions` pages over these records,
@@ -300,7 +342,7 @@ const RELEASED_2026_11_02: i64 = 1_793_577_600_000;
 pub(super) fn seeded_catalog() -> BTreeMap<String, Extension> {
     [
         Extension {
-            id: "aws:secretsmanager".to_string(),
+            id: SECRETSMANAGER_EXTENSION.to_string(),
             display_name: "AWS Secrets Manager".to_string(),
             description: Some(
                 "Resolves secrets from AWS Secrets Manager and serves their current \
@@ -311,9 +353,7 @@ pub(super) fn seeded_catalog() -> BTreeMap<String, Extension> {
                 ExtensionVersion {
                     version: "1.0.0".to_string(),
                     overview: Some("Reads secret values from AWS Secrets Manager.".to_string()),
-                    documentation_link: Some(
-                        "https://docs.aws.amazon.com/cloudextensions/secretsmanager".to_string(),
-                    ),
+                    documentation_path: Some(documentation_path(SECRETSMANAGER_EXTENSION)),
                     release_notes: Some("First released version of the extension.".to_string()),
                     released_at_millis: RELEASED_2026_01_15,
                     configuration: Some(secretsmanager_configuration()),
@@ -321,9 +361,7 @@ pub(super) fn seeded_catalog() -> BTreeMap<String, Extension> {
                 ExtensionVersion {
                     version: "1.2.0".to_string(),
                     overview: Some("Reads secret values from AWS Secrets Manager.".to_string()),
-                    documentation_link: Some(
-                        "https://docs.aws.amazon.com/cloudextensions/secretsmanager".to_string(),
-                    ),
+                    documentation_path: Some(documentation_path(SECRETSMANAGER_EXTENSION)),
                     release_notes: Some(
                         "Adds the cacheTtlSeconds setting and caches resolved values.".to_string(),
                     ),
@@ -333,9 +371,7 @@ pub(super) fn seeded_catalog() -> BTreeMap<String, Extension> {
                 ExtensionVersion {
                     version: "1.10.1".to_string(),
                     overview: Some("Reads secret values from AWS Secrets Manager.".to_string()),
-                    documentation_link: Some(
-                        "https://docs.aws.amazon.com/cloudextensions/secretsmanager".to_string(),
-                    ),
+                    documentation_path: Some(documentation_path(SECRETSMANAGER_EXTENSION)),
                     release_notes: Some(
                         "Refreshes a cached value when the secret is rotated.".to_string(),
                     ),
@@ -345,9 +381,7 @@ pub(super) fn seeded_catalog() -> BTreeMap<String, Extension> {
                 ExtensionVersion {
                     version: "2.0.0".to_string(),
                     overview: Some("Reads secret values from AWS Secrets Manager.".to_string()),
-                    documentation_link: Some(
-                        "https://docs.aws.amazon.com/cloudextensions/secretsmanager".to_string(),
-                    ),
+                    documentation_path: Some(documentation_path(SECRETSMANAGER_EXTENSION)),
                     release_notes: Some(
                         "Serves secrets over the http interface instead of the filesystem."
                             .to_string(),
@@ -358,7 +392,7 @@ pub(super) fn seeded_catalog() -> BTreeMap<String, Extension> {
             ],
         },
         Extension {
-            id: "aws:parameterstore".to_string(),
+            id: PARAMETERSTORE_EXTENSION.to_string(),
             display_name: "AWS Systems Manager Parameter Store".to_string(),
             description: Some(
                 "Resolves parameters from AWS Systems Manager Parameter Store for the \
@@ -369,9 +403,7 @@ pub(super) fn seeded_catalog() -> BTreeMap<String, Extension> {
                 ExtensionVersion {
                     version: "1.0.0".to_string(),
                     overview: Some("Reads parameters from Parameter Store.".to_string()),
-                    documentation_link: Some(
-                        "https://docs.aws.amazon.com/cloudextensions/parameterstore".to_string(),
-                    ),
+                    documentation_path: Some(documentation_path(PARAMETERSTORE_EXTENSION)),
                     release_notes: Some("First released version of the extension.".to_string()),
                     released_at_millis: RELEASED_2026_05_20,
                     configuration: Some(parameterstore_configuration()),
@@ -379,9 +411,7 @@ pub(super) fn seeded_catalog() -> BTreeMap<String, Extension> {
                 ExtensionVersion {
                     version: "2.1.0".to_string(),
                     overview: Some("Reads parameters from Parameter Store.".to_string()),
-                    documentation_link: Some(
-                        "https://docs.aws.amazon.com/cloudextensions/parameterstore".to_string(),
-                    ),
+                    documentation_path: Some(documentation_path(PARAMETERSTORE_EXTENSION)),
                     release_notes: Some(
                         "Adds the advanced setting group and decrypts SecureString values."
                             .to_string(),
@@ -392,7 +422,7 @@ pub(super) fn seeded_catalog() -> BTreeMap<String, Extension> {
             ],
         },
         Extension {
-            id: "community:localcache".to_string(),
+            id: LOCALCACHE_EXTENSION.to_string(),
             display_name: "Local Cache".to_string(),
             description: Some(
                 "Caches the values other extensions resolve on the host's filesystem."
@@ -401,7 +431,7 @@ pub(super) fn seeded_catalog() -> BTreeMap<String, Extension> {
             versions: vec![ExtensionVersion {
                 version: "0.9.0".to_string(),
                 overview: Some("Caches resolved values on the host.".to_string()),
-                documentation_link: None,
+                documentation_path: None,
                 release_notes: Some("First preview release of the extension.".to_string()),
                 released_at_millis: RELEASED_2026_09_01,
                 configuration: Some(localcache_configuration()),
