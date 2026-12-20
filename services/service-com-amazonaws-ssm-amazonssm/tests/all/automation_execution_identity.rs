@@ -377,7 +377,12 @@ async fn a_start_is_served_under_the_token_it_carried() {
 /// `Targets` and its `ResolvedTargets` — holding the documented empty value for an execution
 /// no file was written for, a runbook that declares no output and a start that named no
 /// target — rather than leaving any of the four out, and the execution read agrees with the
-/// report about all four.
+/// report about its outputs and the targets the start named.
+///
+/// The LISTING summarises each execution, so its `ResolvedTargets` holds the empty resolution
+/// whatever the targets resolved to; what they resolved to is reported by the execution read
+/// (RECORDED BEHAVIOUR — corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-automation-rate-control-target-forms` step `task#9`).
 ///
 /// The rows differ along what the start named: nothing but the runbook, a token, parameters,
 /// and a rate-controlled start whose targets resolve to several values.
@@ -439,8 +444,15 @@ async fn an_execution_always_reports_its_log_file_outputs_and_targets() {
         );
         assert_eq!(
             metadata["ResolvedTargets"],
+            json!({"ParameterValues": [], "Truncated": false}),
+            "case {case:?}: expected the listing to summarise the resolution as empty, got \
+             {metadata}"
+        );
+        assert_eq!(
+            execution["ResolvedTargets"],
             json!({"ParameterValues": resolved, "Truncated": false}),
-            "case {case:?}: expected the values the targets resolved to, got {metadata}"
+            "case {case:?}: expected the read to report the values the targets resolved to, \
+             got {execution}"
         );
         let expected_targets = body["Targets"].clone();
         assert_eq!(
@@ -453,7 +465,7 @@ async fn an_execution_always_reports_its_log_file_outputs_and_targets() {
             "case {case:?}: expected the targets the start named, got {metadata}"
         );
         // One execution reads alike through either read.
-        for member in ["Outputs", "ResolvedTargets", "Targets"] {
+        for member in ["Outputs", "Targets"] {
             assert_eq!(
                 metadata[member], execution[member],
                 "case {case:?}: expected the report and the read to agree about {member}, \

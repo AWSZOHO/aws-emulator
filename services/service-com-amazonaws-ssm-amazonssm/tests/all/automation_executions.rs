@@ -901,8 +901,9 @@ async fn an_execution_waiting_for_a_signal_is_reported_waiting() {
     }
 }
 
-/// A start that names no runnable runbook, no declared parameter or no resolvable target is
-/// refused with the modelled error for it, and persists nothing.
+/// A start that names no runnable runbook, no declared parameter or no target key an
+/// automation resolves by is refused with the modelled error for it, and persists nothing —
+/// while a start whose targets merely RESOLVE to nothing is served.
 #[tokio::test]
 async fn a_start_that_resolves_nothing_is_refused_and_persists_nothing() {
     let (router, engine) = service();
@@ -1017,6 +1018,26 @@ async fn a_start_that_resolves_nothing_is_refused_and_persists_nothing() {
             "case {case:?}: expected a refused start to persist nothing"
         );
     }
+
+    // The control: a start whose targets DESCRIBE resources this Region holds none of is
+    // SERVED — criteria that match nothing resolve to nothing, so the execution fans out
+    // over no value rather than being refused.
+    let (status, served) = call(
+        &router,
+        "StartAutomationExecution",
+        &json!({
+            "DocumentName": "Requiring",
+            "TargetParameterName": "Node",
+            "Targets": [{"Key": "tag:env", "Values": ["dev"]}],
+        }),
+    )
+    .await;
+    assert_eq!(
+        (status, served["AutomationExecutionId"].is_string()),
+        (200, true),
+        "expected a start whose criteria describe no resource to be served, got {status} with \
+         {served}"
+    );
 
     // A read of an id nothing minted is the modelled miss, and so is a read through
     // another Region's endpoint of an execution this one started.

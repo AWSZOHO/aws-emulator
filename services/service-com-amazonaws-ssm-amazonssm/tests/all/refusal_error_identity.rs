@@ -23,7 +23,7 @@
 //!   carry;
 //! * a target whose KEY or VALUE is not one an automation resolves targets by is a fault in
 //!   the execution's PARAMETERS (`InvalidAutomationExecutionParametersException`), while
-//!   `InvalidTarget` reports what well-formed targets RESOLVED to.
+//!   well-formed targets that resolve to nothing refuse nothing at all.
 //!
 //! Every case goes through the wire a client uses — `POST /` with `X-Amz-Target:
 //! AmazonSSM.<Operation>` over `awsJson1_1`, on the router this crate's suites share — and
@@ -316,7 +316,8 @@ async fn an_automation_target_this_region_cannot_resolve_is_a_parameter_refusal(
             "a key outside the vocabulary an automation resolves targets by",
             json!([{ "Key": "Unsupported", "Values": ["anything"] }]),
             "Target key can have only following values : ParameterValues, ResourceGroup or \
-             begin with tag:, AWS::EC2::Instance, InstanceIds, instanceids, CloudConnect"
+             begin with tag:, AWS::EC2::Instance, InstanceIds, instanceids, CloudConnector, \
+             AzureCloudConnector, GcpCloudConnector"
                 .to_string(),
         ),
     ];

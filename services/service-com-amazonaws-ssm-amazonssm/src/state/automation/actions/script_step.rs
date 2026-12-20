@@ -71,8 +71,9 @@ pub const PYTHON_RUNTIME_PREFIX: &str = "python";
 /// what every `$.Payload…` selector of such a step reads.
 pub const PAYLOAD_MEMBER: &str = "Payload";
 
-/// The step's own output carrying the WHOLE answer the handler returned, as one value: what a
-/// read of the step reports for a script run beside the outputs the runbook declared.
+/// The step's own output carrying the WHOLE answer the handler returned, as one value: the
+/// document whose [`PAYLOAD_MEMBER`] is that answer ([`payload_envelope`]), which is what a read
+/// of the step reports for a script run beside the outputs the runbook declared.
 pub const OUTPUT_PAYLOAD_OUTPUT: &str = "OutputPayload";
 
 /// The step's own output naming the runtime the script RAN in, which is the `Runtime` the step
@@ -293,16 +294,17 @@ fn read_outcome(
 /// step that declares no output still reports them — and a declared output of the same name is
 /// the runbook's and wins, because that is the value its own selector produced.
 ///
-/// The whole answer is the text the RUN answered with, byte for byte: it is the handler's own
-/// return value rendered once, by the runtime that called it, so nothing about it — the member
-/// order its own object carries above all — is decided by how a reader of it happens to be
-/// built.
+/// The whole answer is the ONE document the step's selectors read — the handler's return value
+/// under [`PAYLOAD_MEMBER`] — written as the text that document is ([`payload_envelope`]): the
+/// runtime's own rendering of the return value, carried through as it stands so nothing about
+/// it — the member order its own object carries above all — is decided by how a reader of it
+/// happens to be built, with only the whitespace between its tokens dropped.
 fn answered(claimed: &ClaimedAction, runtime: &str, returned: &str) -> ActionOutcome {
     let payload: Value = ::serde_json::from_str(returned).unwrap_or(Value::Null);
     let mut outputs: ::std::collections::BTreeMap<String, Vec<String>> = [
         (
             OUTPUT_PAYLOAD_OUTPUT.to_string(),
-            vec![returned.to_string()],
+            vec![payload_envelope(returned)],
         ),
         (
             EXECUTED_RUNTIME_OUTPUT.to_string(),
@@ -332,6 +334,30 @@ fn answered(claimed: &ClaimedAction, runtime: &str, returned: &str) -> ActionOut
         }
         Err(why) => ActionOutcome::Failed(why),
     }
+}
+
+/// The step's whole answer as ONE text: the document whose [`PAYLOAD_MEMBER`] is the value the
+/// handler RETURNED.
+///
+/// What such a step answers is that document and not the bare return value — which is why every
+/// selector of one reads `$.Payload…` and why a later step that references this output reads
+/// `Payload` out of it — so a client or a step that reads `.Payload.<key>` finds what the
+/// handler put at `<key>`.
+///
+/// The document is written by WRAPPING the runtime's own rendering of the return value rather
+/// than by re-serialising a parsed copy of it: a re-serialisation would sort the members
+/// (`serde_json`'s `Map` is a `BTreeMap`) and respell number literals, neither of which the
+/// value a handler returned does. Only the insignificant whitespace between its tokens is
+/// dropped, which is the one minification of a JSON document this workspace states
+/// ([`::service_common::json_document::minified`]). A run that answered with text that is no
+/// document at all returned no value this step could carry, and the envelope says exactly that.
+fn payload_envelope(returned: &str) -> String {
+    let answer = if ::service_common::json_document::is_json_document(returned.as_bytes()) {
+        ::service_common::json_document::minified(returned)
+    } else {
+        Value::Null.to_string()
+    };
+    format!("{{\"{PAYLOAD_MEMBER}\":{answer}}}")
 }
 
 /// The step's failure for a script this emulator did not run at all.

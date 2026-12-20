@@ -239,6 +239,23 @@ pub const PICKUP_DELAY: Duration = Duration::from_secs(3);
 /// automation once per value.
 pub const TARGET_KEY_PARAMETER_VALUES: &str = "ParameterValues";
 
+/// The lowercase spelling of the node-id target key, which Systems Manager admits beside
+/// `InstanceIds` — both are named in the vocabulary an automation's own refusal states
+/// ([`UNRESOLVABLE_TARGET_KEY_MESSAGE`]), so a start spelling the key either way names the same
+/// nodes.
+pub const TARGET_KEY_INSTANCE_IDS_LOWERCASE: &str = "instanceids";
+
+/// The `Key` of a target naming cloud connectors, and the two provider spellings of it — the
+/// remaining keys the vocabulary an automation draws its target keys from names (same
+/// message). Each NAMES the connectors it targets rather than describing them.
+pub const TARGET_KEY_CLOUD_CONNECTOR: &str = "CloudConnector";
+
+/// See [`TARGET_KEY_CLOUD_CONNECTOR`].
+pub const TARGET_KEY_AZURE_CLOUD_CONNECTOR: &str = "AzureCloudConnector";
+
+/// See [`TARGET_KEY_CLOUD_CONNECTOR`].
+pub const TARGET_KEY_GCP_CLOUD_CONNECTOR: &str = "GcpCloudConnector";
+
 /// The `FailureDetails$FailureStage` of a step that failed while it was running, from the
 /// stages Automation reports a failure in ("InputValidation, PreVerification, Invocation,
 /// PostVerification", `FailureDetails$FailureStage`).
@@ -3139,18 +3156,25 @@ impl ComAmazonawsSsmAmazonssmState {
     /// targets, or `None` for an execution that is not one: "this field is returned only for
     /// rate control executions" (`AutomationExecution$TargetsSummary`).
     ///
-    /// A rate control execution is the one that fans a target parameter out over the targets
-    /// it resolved, running a child execution per target rather than steps of its own
-    /// ([`AutomationExecutionRecord::child`]), so the children it holds are the targets the
-    /// summary counts and each count is read off the child's own record: a child is STARTED
-    /// once the parent's `MaxConcurrency` has released it, COMPLETED once it has ended
-    /// whether it succeeded or failed, and FAILED when it ended at any status but success —
-    /// "failed, timed out, or were canceled".
+    /// A rate control execution is the one a start said WHICH resources to run the runbook for:
+    /// it fans the runbook out over the units its `Targets` or its `TargetMaps` name, running a
+    /// child execution per unit rather than steps of its own
+    /// ([`AutomationExecutionRecord::child`]). So it is the execution that named them that
+    /// carries the summary — including one whose targets resolved to no value at all, which
+    /// started no child and counts none — while a child of one, and an execution that was never
+    /// rate-controlled, carry none.
+    ///
+    /// Each count is read off the children's own records: a child is STARTED once the parent's
+    /// `MaxConcurrency` has released it, COMPLETED once it has ended whether it succeeded or
+    /// failed, and FAILED when it ended at any status but success — "failed, timed out, or
+    /// were canceled".
     pub fn rate_control_targets_summary(
         &self,
         execution: &AutomationExecutionRecord,
     ) -> Option<TargetsSummary> {
-        if execution.children.is_empty() {
+        if execution.is_rate_control_child()
+            || (execution.targets.is_empty() && execution.target_maps.is_empty())
+        {
             return None;
         }
         let children: Vec<&AutomationExecutionRecord> = execution
@@ -3400,12 +3424,21 @@ impl ComAmazonawsSsmAmazonssmState {
     /// The values a rate-controlled start's targets resolve to, or `Err(key)` when the
     /// target's key is not one an automation targets by.
     ///
-    /// `Key=ParameterValues` carries the values themselves, so they resolve to exactly
-    /// what the start named. Every other key is a CRITERION over the account's resources:
+    /// A target either NAMES the resources it targets or DESCRIBES them, and that is what
+    /// decides where its values come from.
+    ///
+    /// A key that NAMES them — [`TARGET_KEY_PARAMETER_VALUES`], the two node-id spellings, the
+    /// EC2 spelling and the cloud-connector ones ([`names_its_target_values`]) — carries the
+    /// values themselves, so they resolve to exactly what the start named, whatever this Region
+    /// happens to hold.
+    ///
+    /// A key that DESCRIBES them — a tag, a resource group, or any key carrying the wildcard —
+    /// is a CRITERION over the account's resources:
     ///
     /// * the managed nodes it describes, through the one node matcher this service has
     ///   ([`super::commands::nodes_matching_target`]), which is what the node-id and
-    ///   resource-group forms select by;
+    ///   resource-group forms select by — asked under the spelling that matcher knows, so the
+    ///   lowercase node-id key describes the same nodes as the capitalised one;
     /// * and, for a TAG criterion, every other resource of the Region carrying that tag
     ///   ([`ComAmazonawsSsmAmazonssmState::resources_carrying_tag`]) — an automation acts on a
     ///   resource through that resource's own service rather than through a node's agent, so
@@ -3420,17 +3453,34 @@ impl ComAmazonawsSsmAmazonssmState {
     /// parameter.
     ///
     /// A criterion that describes no resource at all resolves to nothing, which is a start that
-    /// fans out over nothing rather than a refusal.
+    /// fans out over nothing rather than a refusal. A key outside the vocabulary an automation
+    /// draws its target keys from ([`is_automation_target_key`]) resolves nothing at all: it is
+    /// the key itself that is refused ([`UNRESOLVABLE_TARGET_KEY_MESSAGE`]).
     pub fn automation_target_values(
         &self,
         region: &str,
         target: &Target,
     ) -> Result<Vec<String>, String> {
-        if target.key.as_deref() == Some(TARGET_KEY_PARAMETER_VALUES) {
-            return Ok(target.values.clone().unwrap_or_default());
+        let key = target.key.as_deref().unwrap_or_default();
+        if !is_automation_target_key(key) {
+            return Err(key.to_string());
         }
+        let values = target.values.clone().unwrap_or_default();
+        if names_its_target_values(target) {
+            return Ok(values);
+        }
+        // The node matcher knows the Run Command vocabulary, so a criterion is asked of it
+        // under the spelling it knows ([`canonical_target_key`]); a key it knows nothing of —
+        // a cloud connector carrying the wildcard — describes no managed node, which is an
+        // empty resolution rather than a refusal, the key itself having been admitted above.
+        let criterion = Target {
+            key: Some(canonical_target_key(key).to_string()),
+            values: target.values.clone(),
+        };
         let mut resolved: Vec<String> = Vec::new();
-        for id in super::commands::nodes_matching_target(self, region, target)? {
+        for id in
+            super::commands::nodes_matching_target(self, region, &criterion).unwrap_or_default()
+        {
             if !resolved.iter().any(|held| held == id) {
                 resolved.push(id.to_string());
             }
@@ -3827,10 +3877,82 @@ pub fn unknown_step_reference_message(unknown: &[String]) -> String {
 /// `ssm-automation-rate-control-target-forms`): such a target is refused
 /// `InvalidAutomationExecutionParametersException` with this sentence, which states the
 /// vocabulary a key has to come from rather than the key the caller sent — FIXED text with no
-/// variable part, reproduced from the recording.
+/// variable part, reproduced from the recording, enumeration included: it names the keys an
+/// automation resolves its targets by, which [`is_automation_target_key`] admits — in each of
+/// the spellings this service's own target matcher takes for the same selection.
 pub const UNRESOLVABLE_TARGET_KEY_MESSAGE: &str =
     "Target key can have only following values : ParameterValues, ResourceGroup or begin with \
-     tag:, AWS::EC2::Instance, InstanceIds, instanceids, CloudConnect";
+     tag:, AWS::EC2::Instance, InstanceIds, instanceids, CloudConnector, AzureCloudConnector, \
+     GcpCloudConnector";
+
+/// Whether `key` is a `Key` an automation resolves its targets by: the vocabulary
+/// [`UNRESOLVABLE_TARGET_KEY_MESSAGE`] states — the parameter-value form, a resource group,
+/// any tag, the EC2 spelling, both spellings of the node-id form, and the three
+/// cloud-connector ones — each in the spellings this service's target matcher takes for the
+/// same selection: a tag by key alone ([`super::TAG_KEY_FILTER_KEY`]) and a resource group by
+/// the Run Command spelling of it ([`super::commands::TARGET_KEY_RESOURCE_GROUP_NAME`]) select
+/// what the enumerated spellings select. The Automation plane draws its target keys from this
+/// set alone, which is narrower than the one a send targets nodes by
+/// ([`super::commands::supported_target_keys`]).
+#[must_use]
+pub fn is_automation_target_key(key: &str) -> bool {
+    [
+        TARGET_KEY_PARAMETER_VALUES,
+        super::commands::TARGET_KEY_RESOURCE_GROUP,
+        super::commands::TARGET_KEY_RESOURCE_GROUP_NAME,
+        super::commands::TARGET_KEY_EC2_INSTANCE,
+        super::commands::TARGET_KEY_INSTANCE_IDS,
+        TARGET_KEY_INSTANCE_IDS_LOWERCASE,
+        super::TAG_KEY_FILTER_KEY,
+        TARGET_KEY_CLOUD_CONNECTOR,
+        TARGET_KEY_AZURE_CLOUD_CONNECTOR,
+        TARGET_KEY_GCP_CLOUD_CONNECTOR,
+    ]
+    .contains(&key)
+        || key
+            .strip_prefix(super::TAG_FILTER_KEY_PREFIX)
+            .is_some_and(|name| !name.is_empty())
+}
+
+/// The spelling of `key` the node matcher knows: both spellings of the node-id key are the ONE
+/// key ([`TARGET_KEY_INSTANCE_IDS_LOWERCASE`]), so a criterion written either way describes the
+/// same nodes. Every other key is its own spelling.
+#[must_use]
+pub fn canonical_target_key(key: &str) -> &str {
+    if key == TARGET_KEY_INSTANCE_IDS_LOWERCASE {
+        super::commands::TARGET_KEY_INSTANCE_IDS
+    } else {
+        key
+    }
+}
+
+/// Whether one target NAMES the resources it targets, rather than DESCRIBING them.///
+/// A target keyed by the parameter-value form, by a node id in either spelling, by the EC2
+/// spelling or by a cloud connector names what it targets: its `Values` ARE the values, so
+/// they are what the target resolves to. A tag and a resource group describe whatever matches
+/// them, and so does any key carrying the wildcard ("`Key=InstanceIds,Values=*`", the `Target`
+/// doc), which selects every resource the key can select rather than naming one — so those
+/// resolve against what the Region holds.
+#[must_use]
+pub fn names_its_target_values(target: &Target) -> bool {
+    let values = target.values.as_deref().unwrap_or_default();
+    if values
+        .iter()
+        .any(|value| value == super::commands::TARGET_VALUE_ALL)
+    {
+        return false;
+    }
+    [
+        TARGET_KEY_PARAMETER_VALUES,
+        super::commands::TARGET_KEY_EC2_INSTANCE,
+        super::commands::TARGET_KEY_INSTANCE_IDS,
+        TARGET_KEY_INSTANCE_IDS_LOWERCASE,
+        TARGET_KEY_CLOUD_CONNECTOR,
+        TARGET_KEY_AZURE_CLOUD_CONNECTOR,
+        TARGET_KEY_GCP_CLOUD_CONNECTOR,
+    ]
+    .contains(&target.key.as_deref().unwrap_or_default())
+}
 
 /// How an automation start words the refusal of a request that supplies BOTH `Targets` and
 /// `TargetMaps`, which name the targets two ways at once.
@@ -3941,22 +4063,47 @@ fn describes_resources_by_tag(key: &str) -> bool {
 /// The `Key` of a target that NAMES managed nodes this Region holds none of, or `None` when
 /// every node it names is one the Region holds.
 ///
-/// A target keyed by node id NAMES the nodes themselves
-/// ([`super::commands::node_ids_a_target_names`]) rather than describing them, so each of its
-/// values has to be a managed node of this Region: an id the Region holds no node for names no
-/// resource the automation could be run for, which is a value its key does not admit rather
-/// than a criterion that selected nothing. A target that DESCRIBES nodes — a tag, a resource
-/// group, the wildcard — is held to no such rule: criteria that match nothing select nothing,
-/// which is what the targets RESOLVING to nothing reports.
+/// A target keyed by node id NAMES the nodes themselves ([`node_ids_an_automation_target_names`])
+/// rather than describing them, so each of its values has to be a managed node of this Region:
+/// an id the Region holds no node for names no resource the automation could be run for, which
+/// is a value its key does not admit rather than a criterion that selected nothing. A target
+/// that DESCRIBES nodes — a tag, a resource group, the wildcard — is held to no such rule:
+/// criteria that match nothing select nothing, which is what the targets RESOLVING to nothing
+/// reports.
 pub fn unheld_named_node_key<'a>(
     store: &super::ComAmazonawsSsmAmazonssmState,
     region: &str,
     target: &'a Target,
 ) -> Option<&'a str> {
-    super::commands::node_ids_a_target_names(target)
+    node_ids_an_automation_target_names(target)
         .iter()
         .any(|id| store.managed_node(region, id).is_none())
         .then(|| target.key.as_deref().unwrap_or_default())
+}
+
+/// The managed-node ids one automation target NAMES, as opposed to the nodes it describes.
+///
+/// The node-id forms of the key name the nodes themselves, in BOTH spellings an automation
+/// admits ([`TARGET_KEY_INSTANCE_IDS_LOWERCASE`]) and in the EC2 spelling, so the same target
+/// names the same nodes however its key was written; the wildcard describes every node the key
+/// can select rather than naming one, so it is left out.
+#[must_use]
+pub fn node_ids_an_automation_target_names(target: &Target) -> Vec<&str> {
+    let key = target.key.as_deref().unwrap_or_default();
+    if key != super::commands::TARGET_KEY_INSTANCE_IDS
+        && key != TARGET_KEY_INSTANCE_IDS_LOWERCASE
+        && key != super::commands::TARGET_KEY_EC2_INSTANCE
+    {
+        return Vec::new();
+    }
+    target
+        .values
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(String::as_str)
+        .filter(|value| *value != super::commands::TARGET_VALUE_ALL)
+        .collect()
 }
 
 /// The target `Key` whose VALUES are not values that key admits, or `None` for a target whose
@@ -3965,10 +4112,11 @@ pub fn unheld_named_node_key<'a>(
 /// A target selects "by a Key,Value combination that you specify" (`Targets`), so the VALUES
 /// are what it selects by: a target naming a key and no value at all — an absent or empty
 /// `Values`, or values that are all empty text — states no value for its key to select by.
-/// Beyond that, what a value may BE follows from the key: the node-id forms
-/// ([`super::commands::node_ids_a_target_names`]) carry managed-node ids, so a value outside
-/// that identifier space ([`super::managed_node_id_is_well_formed`]) is no value of that key at
-/// all, while a tag, a resource group or a parameter value is free-form text no shape bounds.
+/// Beyond that, what a value may BE follows from the key: the node-id forms carry managed-node
+/// ids, in either spelling of the key ([`TARGET_KEY_INSTANCE_IDS_LOWERCASE`]), so a value
+/// outside that identifier space ([`super::managed_node_id_is_well_formed`]) is no value of
+/// that key at all, while a tag, a resource group or a parameter value is free-form text no
+/// shape bounds.
 /// The wildcard is a value a node-id key admits ("`Key=InstanceIds,Values=*`", the `Target`
 /// doc), so it is never the offending one.
 fn target_value_rejection(target: &Target) -> Option<&str> {
@@ -3978,6 +4126,7 @@ fn target_value_rejection(target: &Target) -> Option<&str> {
         return Some(key);
     }
     if key != super::commands::TARGET_KEY_INSTANCE_IDS
+        && key != TARGET_KEY_INSTANCE_IDS_LOWERCASE
         && key != super::commands::TARGET_KEY_EC2_INSTANCE
     {
         return None;

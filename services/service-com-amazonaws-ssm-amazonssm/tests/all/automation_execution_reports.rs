@@ -252,9 +252,9 @@ fn children_of(engine: &Arc<engine::InMemoryEngine>, execution_id: &str) -> Vec<
 /// picks, the way a start that named one would have recorded it.
 ///
 /// A resource group is a resource of another service and nothing in this emulator registers
-/// one, so a START naming one resolves no resource and is refused (`InvalidTarget`). The
-/// stored target the `TargetResourceGroup` filter reads is therefore written through the
-/// store — the same place the handler reads it from.
+/// one, so a START naming one resolves no resource and runs an execution that fans out over
+/// nothing. The stored target the `TargetResourceGroup` filter reads is therefore written
+/// through the store — the same place the handler reads it from.
 fn target_resource_group(
     engine: &Arc<engine::InMemoryEngine>,
     execution_id: &str,

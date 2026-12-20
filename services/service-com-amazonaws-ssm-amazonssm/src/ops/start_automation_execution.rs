@@ -18,11 +18,10 @@
 //! space ([`crate::state::automation::target_member_rejection`], which states it as
 //! [`crate::state::automation::invalid_target_value_message`]).
 //!
-//! `InvalidTarget` is the refusal of what the targets RESOLVED to, not of how they were
-//! written: a target key an automation does not resolve by, and targets that name no resource
-//! of this Region at all. So a malformed target is the parameter refusal above and a
-//! well-formed one that matches nothing is this one, which is what lets a caller tell a bad
-//! request from a target that matched nothing.
+//! A target key an automation does not resolve by is a fault in the inputs too, stated as the
+//! vocabulary a key is drawn from ([`crate::state::automation::UNRESOLVABLE_TARGET_KEY_MESSAGE`]).
+//! What the targets RESOLVED to refuses nothing: criteria that describe no resource of this
+//! Region describe none, so such a start runs an execution that fans out over no value at all.
 //!
 //! ## Shape of an operation
 //!
@@ -427,6 +426,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // Past that gate, a target that NAMES its resources carries the values
+            // themselves; only one that DESCRIBES them — a tag, a resource group, the
+            // wildcard — is resolved against the Region's own nodes
+            // (`crate::state::automation::automation_target_values`).
             let selected = store
                 .automation_target_values(&region, target)
                 .map_err(|_| {
@@ -445,6 +448,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
         }
+        // Whatever those targets resolved to, the start is SERVED: "a key-value mapping to
+        // target resources" is the fan-out the execution performs, and criteria that
+        // describe no resource of this Region describe none — so such a start runs an
+        // execution that fans out over nothing, reporting an empty `ResolvedTargets`, rather
+        // than being refused. RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+        // `ssm-automation-rate-control-target-forms`).
+
         // "The target isn't valid or doesn't exist. It might not be configured for Systems
         // Manager" (`InvalidTarget`): a target that DESCRIBES its resources by tag is resolved
         // through a resource-type filter built from the type the runbook is typed for, so a

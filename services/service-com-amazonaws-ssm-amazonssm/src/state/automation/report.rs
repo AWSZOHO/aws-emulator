@@ -265,7 +265,8 @@ impl AutomationExecutionRecord {
     /// being left out: a client that reads any of them finds the documented empty value on
     /// every row instead of a null. The same four the execution READ always carries
     /// ([`AutomationExecutionRecord::to_automation_execution`]), so one execution reads
-    /// alike through either.
+    /// alike through either — `ResolvedTargets` excepted, which a listing row summarises as
+    /// the empty resolution whatever this execution's targets resolved to.
     ///
     /// The rate-control members are the exception the other way: they describe the fan-out and
     /// so belong to the parent alone ([`AutomationExecutionRecord::reported_rate_control`]).
@@ -298,8 +299,17 @@ impl AutomationExecutionRecord {
             target_parameter_name,
             targets: Some(self.targets.clone()),
             target_maps: (!self.target_maps.is_empty()).then(|| self.target_maps.clone()),
+            // "A list of resolved targets in the rate control execution": the LISTING
+            // summarises each execution and reports the empty resolution here whatever its
+            // targets resolved to — what they resolved to is reported by the execution read
+            // ([`AutomationExecutionRecord::to_automation_execution`]), which is where a
+            // client reads the fan-out a rate-controlled start performed. The member is on
+            // the wire for every row, holding the documented empty value rather than a null.
+            // RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+            // `ssm-automation-rate-control-target-forms` step `task#9`): the listing's row for
+            // a parent that resolved one target value carries no value under it.
             resolved_targets: Some(ResolvedTargets {
-                parameter_values: Some(self.resolved_target_values.clone()),
+                parameter_values: Some(Vec::new()),
                 truncated: false,
             }),
             max_concurrency,
