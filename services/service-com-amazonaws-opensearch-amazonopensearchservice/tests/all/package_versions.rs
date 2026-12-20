@@ -30,6 +30,12 @@
 //! * successive imports of one package are each served and each record the next version,
 //!   while an import of a package that is not in its available state is refused and
 //!   records none;
+//! * a client that revises a package's content again WITHOUT waiting for anything is
+//!   served: imports issued one straight after another, each naming the same Amazon S3
+//!   location and its own commit message, are each accepted and each recorded, so the
+//!   history ordered by `CreatedAt` holds one entry per accepted import carrying the
+//!   message that import supplied, over a table spanning how many imports follow one
+//!   another and the commit-message forms they carry;
 //! * an id that names no package of the account is refused on both paths, over the
 //!   id forms the model's pattern admits;
 //! * the history is reported newest version first and pages through the whole log
@@ -557,6 +563,156 @@ async fn an_import_is_refused_only_while_the_package_is_not_in_its_available_sta
         ],
         "case {case}: the served import recorded the next version"
     );
+}
+
+/// One client cadence to drive: the commit message each import of a run carries, in the
+/// order the imports are issued.
+struct Cadence {
+    /// What this row varies, named in every assertion it drives.
+    case: &'static str,
+    /// `CommitMessage` per import, in import order; `None` for an import that carries
+    /// none. Its length is how many imports the run issues.
+    messages: Vec<Option<String>>,
+}
+
+/// One row per client cadence, along what the rule generalises over: how many imports
+/// follow one another with nothing waited for in between (one, two, three, six), and
+/// the forms a commit message takes — absent, and present at both ends of the modelled
+/// length constraint (`CommitMessage` is `@length(min: 0, max: 160)`).
+fn cadences() -> Vec<Cadence> {
+    vec![
+        Cadence {
+            case: "one revision",
+            messages: vec![Some("revised".to_string())],
+        },
+        Cadence {
+            case: "two revisions, the second carrying no message",
+            messages: vec![Some("revised".to_string()), None],
+        },
+        Cadence {
+            case: "three revisions in a row",
+            messages: vec![
+                Some("synonyms added".to_string()),
+                Some("synonyms corrected".to_string()),
+                Some("synonyms pruned".to_string()),
+            ],
+        },
+        Cadence {
+            case: "six revisions spanning the message forms",
+            messages: vec![
+                Some(String::new()),
+                Some("c".repeat(160)),
+                None,
+                Some("revised once more".to_string()),
+                Some("\u{e9}t\u{e9} des synonymes".to_string()),
+                Some("last".to_string()),
+            ],
+        },
+    ]
+}
+
+/// Each entry's instant and commit message, in the order the read reported them.
+fn instants_and_messages(reported: &[Value], case: &str) -> Vec<(f64, Option<String>)> {
+    reported
+        .iter()
+        .map(|entry| {
+            let created_at = entry["CreatedAt"].as_f64().unwrap_or_else(|| {
+                panic!("case {case}: expected a CreatedAt on every entry, got {entry:?}")
+            });
+            (
+                created_at,
+                entry["CommitMessage"].as_str().map(str::to_string),
+            )
+        })
+        .collect()
+}
+
+/// A client that revises a package's content again before waiting for anything is served:
+/// an import of a package whose previous import is still being accounted for is accepted
+/// and records the next numbered version, so a run of imports issued one straight after
+/// another leaves one history entry per accepted import — carrying the commit message that
+/// import supplied, and at an instant that never moves backwards along the run.
+#[tokio::test]
+async fn imports_issued_one_after_another_each_record_their_version_in_order() {
+    let emulator = Emulator::new();
+
+    for (index, cadence) in cadences().into_iter().enumerate() {
+        // Every row runs on its own package, so one row's revisions are not another's
+        // precondition.
+        let name = format!("pkg-versions-cadence-{index}");
+        let package_id = available_package(&emulator, &name).await;
+
+        // One import straight after another, with NOTHING waited for in between and every
+        // import naming the same Amazon S3 location the create imported from: a revision
+        // issued while the previous one is still being accounted for is a revision the
+        // service takes.
+        for (issued, message) in cadence.messages.iter().enumerate() {
+            let case = format!("UpdatePackage({}, import {})", cadence.case, issued + 1);
+            let mut body = source_only_update(&package_id, "package-bucket", "synonyms/v1.txt");
+            if let Some(message) = message {
+                body["CommitMessage"] = json!(message);
+            }
+            let answered = details(&update(&emulator, body).await, &case);
+            assert_eq!(
+                answered["PackageID"].as_str(),
+                Some(package_id.as_str()),
+                "case {case}: the import answers the package it was made on, got {answered:?}"
+            );
+        }
+
+        // One entry per accepted import, beside the version the create imported.
+        let case = format!("GetPackageVersionHistory({})", cadence.case);
+        let read = history(&emulator, &package_id, &[]).await;
+        let reported = reported_history(&read, &case);
+        let expected_entries = cadence.messages.len() + 1;
+        assert_eq!(
+            reported.len(),
+            expected_entries,
+            "case {case}: expected one entry per accepted import beside the create's, \
+             got {reported:?}"
+        );
+        let expected_versions: Vec<String> = (1..=expected_entries)
+            .rev()
+            .map(|number| package_version_label(u32::try_from(number).unwrap_or(1)))
+            .collect();
+        assert_eq!(
+            reported_versions(&read, &case),
+            expected_versions,
+            "case {case}: expected the whole numbered sequence, got {reported:?}"
+        );
+
+        // The history is reported newest version first, so reading it backwards is the
+        // order the imports were made: along that order no entry was created before the
+        // one ahead of it.
+        let mut entries = instants_and_messages(&reported, &case);
+        entries.reverse();
+        for pair in entries.windows(2) {
+            assert!(
+                pair[1].0 >= pair[0].0,
+                "case {case}: an import recorded its version before the import ahead of it, \
+                 got {} then {}",
+                pair[0].0,
+                pair[1].0
+            );
+        }
+
+        // And ordered by that instant, the entries carry the commit messages in the order
+        // the imports supplied them — the create's version carrying none, because a create
+        // has no commit message to give.
+        entries.sort_by(|left, right| left.0.total_cmp(&right.0));
+        let ordered: Vec<Option<String>> = entries
+            .iter()
+            .map(|(_, message)| message.clone())
+            .collect();
+        let expected_messages: Vec<Option<String>> = ::std::iter::once(None)
+            .chain(cadence.messages.iter().cloned())
+            .collect();
+        assert_eq!(
+            ordered, expected_messages,
+            "case {case}: expected the commit messages in the order the imports were made, \
+             got {ordered:?}"
+        );
+    }
 }
 
 /// An id that names no package of this account is refused as a bad input value on both
