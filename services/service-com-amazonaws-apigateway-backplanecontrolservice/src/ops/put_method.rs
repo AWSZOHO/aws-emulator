@@ -249,17 +249,20 @@ pub fn wire_verb(verb: &str) -> String {
 }
 
 /// The `authorizationType`s whose method is authorized BY AN `Authorizer` of its own api:
-/// "`CUSTOM` for using a custom authorizer, or `COGNITO_USER_POOLS` for using a Cognito
-/// user pool" (`Method$authorizationType`).
+/// "`CUSTOM` for using a custom authorizer, `COGNITO_USER_POOLS` for using a Cognito
+/// user pool, or `JWT` for using a JWT authorizer" (`Method$authorizationType`).
 ///
 /// Such a method NAMES that authorizer — "specifies the identifier of an `Authorizer` to
 /// use on this `Method`, if the type is `CUSTOM` or `COGNITO_USER_POOLS`"
 /// (`Method$authorizerId`) — so one that names none is authorized by nothing and is
-/// refused rather than stored ([`validate_method`]).
+/// refused rather than stored ([`validate_method`]). A `JWT` method is the same case: the
+/// trusted issuers, audiences, signing algorithms and claim rules a presented token is
+/// verified against are that authorizer's own `jwtConfiguration`, so a method of that type
+/// naming no authorizer declares nothing to verify a token against at all.
 ///
 /// `pub` because the operation that PATCHES a method states the same rule over the same
 /// record (`UpdateMethod`), so the set is resolved in one place.
-pub const AUTHORIZATION_BY_AUTHORIZER: &[&str] = &["CUSTOM", "COGNITO_USER_POOLS"];
+pub const AUTHORIZATION_BY_AUTHORIZER: &[&str] = &["CUSTOM", "COGNITO_USER_POOLS", "JWT"];
 
 /// The prefix of a method request parameter mapping expression: "a key defines a method
 /// request parameter name matching the pattern of `method.request.{location}.{name}`"

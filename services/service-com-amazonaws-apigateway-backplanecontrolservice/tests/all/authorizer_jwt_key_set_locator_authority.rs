@@ -1,30 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Where a `JWT` authorizer's reported key-set locator POINTS: the authority the issuer
-//! actually serves its key set on.
+//! Where a `JWT` authorizer's reported key-set locator POINTS: the authority is the CONFIGURED
+//! issuer's.
 //!
 //! THE RULE UNDER TEST, one level above the recorded case:
 //!
 //! > `jwksUri` is "the JSON Web Key Set (JWKS) URI that API Gateway resolved from the
 //! > issuer's OpenID Connect discovery document. This value is read-only and cannot be set"
-//! > (`JwtIssuer$jwksUri`) — so for an issuer whose document THIS process resolves (a user
-//! > pool of the mounted user-pool service, which publishes its key set under its own
-//! > issuer), the reported locator is the one that pool's own document announces: the
-//! > endpoint of this emulator the pool publishes on, which answers the key set, and never a
-//! > locator composed onto a host nothing here serves.
+//! > (`JwtIssuer$jwksUri`). An issuer publishes that discovery document under its own URL and
+//! > the document locates the key set at the well-known path beneath the same issuer, so the
+//! > reported locator is the issuer the declaration named — authority and path prefix, exactly
+//! > as supplied, bar a trailing slash — with `/.well-known/jwks.json` appended, and never a
+//! > locator rebuilt onto another authority.
 //!
-//! The locator is a fact of the ISSUER, not of the call that read it or of the spelling the
-//! declaration named the issuer by: a pool answers for more than one spelling of its own
-//! issuer (the form AWS documents for a pool of its Region, and the address it publishes its
-//! documents on), and the authorizer calls below are all addressed to this service's own
-//! control-plane host, so a reported locator that followed the request's addressing or the
-//! declared spelling instead of the pool's record would show up here.
+//! Why it matters: `jwksUri` is the read-only member a client, or a token-verifying library fed
+//! from `GetAuthorizer`, locates the signing keys of the issuer it configured by. A value whose
+//! authority is not that issuer's says the authorizer trusts a different key source from the
+//! issuer it reports in the same breath, which is the one thing a reader of a read-only member
+//! cannot check for itself.
 //!
 //! The rows differ along what the rule generalises over: which endpoint of this emulator the
-//! pool was created through, which spelling of that pool's issuer the declaration names, and
-//! — for the contrast row — an issuer this emulator serves no document for at all. Every row
-//! is checked in all three readers of a stored authorizer (the create's own 201, a direct
-//! read, and the listing) and the reported address is then DIALLED for the key set.
+//! issuer's pool was created through, which spelling of that pool's issuer the declaration names
+//! (the form AWS documents for a pool of its Region, the address the pool announces, that
+//! address with a trailing slash), and an issuer no mounted service publishes at all. Every row
+//! is checked in all three readers of a stored authorizer (the create's own 201, a direct read,
+//! and the listing).
 
 use serde_json::{json, Value};
 
@@ -56,7 +56,9 @@ const JWT_IDENTITY_SOURCE: &str = "method.request.header.Authorization";
 /// `host[:port]` a client dialled this emulator at — answering the pool's id.
 ///
 /// The endpoint matters because a pool publishes its documents on the address it was created
-/// through, which is the address a client of this emulator can actually fetch them from.
+/// through, which is an address that differs from the issuer AWS documents for the pool: a
+/// reported locator that followed the pool's address rather than the configured issuer would
+/// show up here.
 async fn create_pool(gateway: &Gateway, endpoint: &str, pool_name: &str) -> String {
     let request = http::Request::builder()
         .method("POST")
@@ -145,6 +147,17 @@ fn reported_locator(body: &Value, case: &str) -> String {
         .to_string()
 }
 
+/// The issuer the authorizer `body` reports for its first trusted issuer, which round-trips as
+/// the declaration wrote it.
+fn reported_issuer(body: &Value, case: &str) -> String {
+    body["jwtConfiguration"]["issuers"][0]["issuer"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: a reported JWT issuer carries its issuer, got {body:?}")
+        })
+        .to_string()
+}
+
 /// `GetAuthorizers` for `api`, as the locators it reports per authorizer id.
 async fn listed_locators(gateway: &Gateway, api: &str) -> Vec<(String, String)> {
     let listed = gateway
@@ -165,23 +178,21 @@ async fn listed_locators(gateway: &Gateway, api: &str) -> Vec<(String, String)> 
         .collect()
 }
 
-/// RULE: the `jwksUri` a `JWT` authorizer reports for an issuer this emulator serves is the
-/// locator that issuer's own discovery document announces — the address of THIS emulator the
-/// issuer publishes its key set on — whichever spelling of the issuer the declaration named
-/// and whichever host the authorizer call was addressed to; the key set is served there. An
-/// issuer this emulator resolves no document for keeps the well-known location under the
-/// issuer itself.
+/// RULE: the `jwksUri` a `JWT` authorizer reports for an issuer is that issuer's own URL with
+/// the key set's well-known path appended — whichever spelling of the issuer the declaration
+/// named, whichever endpoint of this emulator the issuer's own records were created through,
+/// and whichever host the authorizer call was addressed to.
 #[tokio::test]
-async fn a_jwt_authorizer_reports_the_key_set_locator_its_issuer_serves() {
+async fn a_jwt_authorizer_reports_the_key_set_locator_under_the_configured_issuer() {
     let gateway = gateway_with_cognito();
     let (api, _root) = create_api(&gateway, "jwt-key-set-locator").await;
 
     // Two spellings of this emulator's OWN endpoint — an address an operator serves it on,
     // which is the only authority a client of this emulator resolves — so a pool created
-    // through each publishes its documents on a different one.
+    // through each announces its documents on a different one, and neither is the issuer AWS
+    // documents for that pool.
     let endpoints = ["127.0.0.1:9297", "localhost:4566"];
-    // An issuer no mounted service publishes: nothing here dereferences it, so no document
-    // is resolved for it.
+    // An issuer no mounted service publishes: nothing here dereferences it.
     let unserved = "https://issuer.example.com/tenant";
 
     // Every authorizer created below, by id, with the case it was created for and the
@@ -198,14 +209,16 @@ async fn a_jwt_authorizer_reports_the_key_set_locator_its_issuer_serves() {
             &format!("key-set-locator-pool-{endpoint_index}"),
         )
         .await;
-        // The address this pool serves its key set at: what its own discovery document
-        // announces, asserted below against the document itself.
+        // The address this pool SERVES its key set at, which its own discovery document
+        // announces: an address of this emulator, and not the authority of the issuer AWS
+        // documents for the pool.
         let served = format!("https://{endpoint}/{pool}{JWKS_PATH}");
+        // (the case, the issuer the declaration names, the locator the authorizer must report)
         let rows: Vec<(String, String, String)> = vec![
             (
                 format!("the issuer form AWS documents for a pool of this Region, at {endpoint}"),
                 format!("https://cognito-idp.{REGION}.amazonaws.com/{pool}"),
-                served.clone(),
+                format!("https://cognito-idp.{REGION}.amazonaws.com/{pool}{JWKS_PATH}"),
             ),
             (
                 format!("the issuer the pool announces, at {endpoint}"),
@@ -224,8 +237,10 @@ async fn a_jwt_authorizer_reports_the_key_set_locator_its_issuer_serves() {
             ),
         ];
 
-        // The pool's own discovery document states where its key set is published; that is
-        // the locator every reader of an authorizer trusting it has to report.
+        // The pool's own discovery document states where its key set is published — an address
+        // of this emulator — which is NOT the authority of every issuer below: a locator that
+        // followed the issuer's own records rather than the configured issuer would report this
+        // value for all four rows.
         let (status, discovery) = fetch(
             &gateway,
             &format!("https://{endpoint}/{pool}/.well-known/openid-configuration"),
@@ -255,8 +270,22 @@ async fn a_jwt_authorizer_reports_the_key_set_locator_its_issuer_serves() {
             let reported = reported_locator(&created.body, case);
             assert_eq!(
                 &reported, expected,
-                "case {case:?}: CreateAuthorizer reports the locator the issuer publishes, \
-                 expected {expected:?}, got {reported:?}"
+                "case {case:?}: CreateAuthorizer reports the locator under the configured \
+                 issuer, expected {expected:?}, got {reported:?}"
+            );
+            // ... and the locator sits under the issuer the SAME read reports, which is the
+            // declaration as written.
+            let issuer_read_back = reported_issuer(&created.body, case);
+            assert_eq!(
+                &issuer_read_back, issuer,
+                "case {case:?}: the issuer round-trips as declared, expected {issuer:?}, got \
+                 {issuer_read_back:?}"
+            );
+            assert_eq!(
+                reported,
+                format!("{}{JWKS_PATH}", issuer_read_back.trim_end_matches('/')),
+                "case {case:?}: the locator is the reported issuer plus the well-known path, \
+                 got {reported:?}"
             );
 
             let id = string_member(&created.body, "id", case);
@@ -276,8 +305,9 @@ async fn a_jwt_authorizer_reports_the_key_set_locator_its_issuer_serves() {
             created_locators.push((id, case.clone(), expected.clone()));
         }
 
-        // And the address reported for the served issuer ANSWERS the key set the authorizer
-        // verifies a token with: the keys a relying party dialling that locator reads.
+        // And the pool really does publish a key set for the declared algorithm under the
+        // address its own document announces, so the rows above are about WHICH locator is
+        // reported and not about an issuer that publishes nothing.
         let (status, key_set) = fetch(&gateway, &served).await;
         assert_eq!(
             status, 200,

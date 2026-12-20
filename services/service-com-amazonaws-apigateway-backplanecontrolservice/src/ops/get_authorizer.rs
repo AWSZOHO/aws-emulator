@@ -198,7 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some(crate::state::NO_SUCH_AUTHORIZER.to_string()),
             })
         })?;
-        let body = super::create_authorizer::authorizer_body(authorizer, &*self.engine);
+        let body = super::create_authorizer::authorizer_body(authorizer);
         Ok(GetAuthorizerOutput {
             id: body.id,
             name: body.name,

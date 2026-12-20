@@ -410,7 +410,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .insert(input.authorizer_id.clone(), updated.clone());
         // Rendered through the one `Authorizer` body this crate builds, so the update
         // reports the record exactly as `GetAuthorizer` will read it back.
-        let body = super::create_authorizer::authorizer_body(&updated, &*self.engine);
+        let body = super::create_authorizer::authorizer_body(&updated);
         let output = UpdateAuthorizerOutput {
             id: body.id,
             name: body.name,

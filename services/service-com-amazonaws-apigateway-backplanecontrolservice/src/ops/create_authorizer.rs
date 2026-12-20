@@ -171,13 +171,10 @@ use crate::state::{
 /// "For a TOKEN or REQUEST authorizer, this is not defined", and that is what an absent
 /// member says on the wire.
 ///
-/// `engine` is what the `jwtConfiguration` of a `JWT` authorizer is rendered against: its
-/// `jwksUri` is the locator RESOLVED from the issuer's own published document, which is a
-/// fact of the issuer rather than of this record ([`crate::state::jwt_authorizer`]).
-pub fn authorizer_body<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
-    entry: &AuthorizerEntry,
-    engine: &Eng,
-) -> CreateAuthorizerOutput {
+/// The `jwtConfiguration` of a `JWT` authorizer is rendered from the record alone: its
+/// `jwksUri` is the locator resolved from the issuer the record names, which is a fact of
+/// that issuer and of nothing else ([`crate::state::jwt_authorizer`]).
+pub fn authorizer_body(entry: &AuthorizerEntry) -> CreateAuthorizerOutput {
     CreateAuthorizerOutput {
         id: Some(entry.id.clone()),
         name: Some(entry.name.clone()),
@@ -193,9 +190,7 @@ pub fn authorizer_body<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
         jwt_configuration: entry
             .jwt_configuration
             .as_ref()
-            .map(|configuration| {
-                crate::state::jwt_authorizer::configuration_body(configuration, engine)
-            }),
+            .map(crate::state::jwt_authorizer::configuration_body),
     }
 }
 
@@ -696,6 +691,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some(crate::state::NO_SUCH_AUTHORIZER.to_string()),
             })
         })?;
-        Ok(authorizer_body(stored, &*self.engine))
+        Ok(authorizer_body(stored))
     }
 }

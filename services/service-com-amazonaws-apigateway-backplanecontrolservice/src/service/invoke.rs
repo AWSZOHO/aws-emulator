@@ -291,6 +291,9 @@ pub mod execute_api_authorization;
 /// What an authorizer's `identitySource` declaration extracts from a request, read the one
 /// way by this data plane and by a SIMULATED request ([`simulated_authorizer`]).
 mod identity_source;
+/// The native `JWT` authorizer: what the issuers, audiences, signing algorithms and claim
+/// rules its `jwtConfiguration` declares make of one presented token.
+mod jwt_authorizer;
 /// What an integration ANSWERED, and how the integration's own responses map that answer to
 /// the method response — the step applied once per request, including a request the stage's
 /// cache answers.
@@ -427,15 +430,25 @@ const AUTHORIZATION_NONE: &str = "NONE";
 const AUTHORIZATION_AWS_IAM: &str = "AWS_IAM";
 
 /// The `authorizationType`s served by an `Authorizer` of the API: "`CUSTOM` for using a
-/// custom authorizer, or `COGNITO_USER_POOLS` for using a Cognito user pool"
-/// (`Method$authorizationType`).
-const AUTHORIZATION_BY_AUTHORIZER: &[&str] = &["CUSTOM", AUTHORIZATION_COGNITO_USER_POOLS];
+/// custom authorizer, `COGNITO_USER_POOLS` for using a Cognito user pool, or `JWT` for using a
+/// JWT authorizer" (`Method$authorizationType`).
+const AUTHORIZATION_BY_AUTHORIZER: &[&str] = &[
+    "CUSTOM",
+    AUTHORIZATION_COGNITO_USER_POOLS,
+    AUTHORIZATION_JWT,
+];
 
 /// The one `authorizationType` whose authorizer's decision is a function of the request and
 /// of the api's own records rather than of code this emulator cannot run: "`COGNITO_USER_POOLS`
 /// for using a Cognito user pool" (`Method$authorizationType`), evaluated in full by
 /// [`cognito_user_pools`].
 const AUTHORIZATION_COGNITO_USER_POOLS: &str = "COGNITO_USER_POOLS";
+
+/// The `authorizationType` whose authorizer verifies the presented token ITSELF, against the
+/// trusted issuers, audiences, signing algorithms and claim rules its own `jwtConfiguration`
+/// declares: "`JWT` for using a JWT authorizer" (`Method$authorizationType`), evaluated in full
+/// by [`jwt_authorizer`].
+const AUTHORIZATION_JWT: &str = "JWT";
 
 /// The header an API key travels in when the API's `apiKeySource` is `HEADER`, which is
 /// what that member documents: "`HEADER` to read the API key from the `X-API-Key` header of
@@ -3147,222 +3160,6 @@ fn metered_refusal(
     shed
 }
 
-/// What the method's `authorizationType` makes of this request: the claims the authorizer
-/// publishes to the integration, or the refusal the request earns.
-///
-/// `NONE` admits every request and publishes nothing. `AWS_IAM` needs a SigV4 credential, so
-/// only its PRESENCE is read here; whether that credential AUTHENTICATES — the access key id
-/// naming a credential this emulator holds and the signature matching its secret — is
-/// [`sigv4_authentication`]'s decision, and WHETHER the principal it speaks for may invoke
-/// the method is [`execute_api_authorization`]'s, both applied by [`serving`] once the method
-/// is known.
-///
-/// An `Authorizer`-backed type is read in two steps. The part settled before the authorizer
-/// is called at all is the identity source: a source the request does not carry is `401`
-/// without the authorizer running (`Authorizer$identitySource`). Then the DECISION:
-///
-/// * `COGNITO_USER_POOLS` is decided in full, because it is a function of the token, of the
-///   pools the authorizer's `providerARNs` name and of the method's own
-///   `authorizationScopes` — all of which are records this emulator holds
-///   ([`cognito_user_pools`]) — and the claims of an accepted token are what the
-///   integration sees as `$context.authorizer.claims`; a token it does not accept earns the
-///   refusal of the CLASS that failure belongs to ([`cognito_refusal`]);
-/// * `CUSTOM` is a Lambda function's RETURN VALUE ([`custom_authorizer`]): the result the
-///   stage is already holding for this identity decides the call, and otherwise the function
-///   has to be asked — which is a call this cannot make, so it answers
-///   [`Authorized::Pending`] and [`serving`] asks before deciding.
-///
-/// The api's own RESOURCE policy is a separate decision, taken on every request whatever the
-/// authorization type — [`super::resource_policy`], applied by [`serving`] straight after
-/// this.
-fn authorization_refusal<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    api: &RestApiEntry,
-    method: Option<&MethodEntry>,
-    authorization_type: &str,
-    req: &RtRequest,
-    custom: CustomAuthorization<'_>,
-) -> Authorized {
-    if authorization_type == AUTHORIZATION_NONE {
-        return Authorized::Published(Publication::default());
-    }
-    if authorization_type == AUTHORIZATION_AWS_IAM {
-        return if carries_sigv4_credential(req) {
-            Authorized::Published(Publication::default())
-        } else {
-            Authorized::Refused(MISSING_AUTHENTICATION_TOKEN)
-        };
-    }
-    if !AUTHORIZATION_BY_AUTHORIZER.contains(&authorization_type) {
-        // A value outside the documented set is a method this emulator cannot authorize.
-        return Authorized::Refused(API_CONFIGURATION_ERROR);
-    }
-    // A method whose `authorizerId` names no authorizer of this API cannot authorize the
-    // call at all, which is a configuration the stage cannot serve.
-    let Some(authorizer) = method
-        .and_then(|method| method.authorizer_id.as_deref())
-        .and_then(|id| api.authorizers.get(id))
-    else {
-        return Authorized::Refused(API_CONFIGURATION_ERROR);
-    };
-    // The value the authorizer EXTRACTS from the request, which is what it then evaluates:
-    // the first identity source that names a part of the request, in the order the authorizer
-    // declares them, with every one of them keying the result the stage holds. The
-    // declaration is read by the one reader of it ([`identity_source`]), so a request to this
-    // stage and a SIMULATED request are asked about the same sources.
-    let presented = match identity_source::presented(
-        authorizer.identity_source.as_deref(),
-        |header| {
-            req.headers()
-                .get(header.to_ascii_lowercase())
-                .map(str::to_string)
-        },
-        |parameter| {
-            query_of(req.uri()).split('&').find_map(|pair| {
-                pair.split_once('=')
-                    .filter(|(key, value)| *key == parameter && !value.is_empty())
-                    .map(|(_, value)| value.to_string())
-            })
-        },
-    ) {
-        Ok(presented) => presented,
-        // Each identity source the authorizer declares must be PRESENT, or the authorizer is
-        // not called at all: a request carrying none of them authorized nobody.
-        Err(_absent) => return Authorized::Refused(UNAUTHORIZED),
-    };
-    let identity_values = presented.values;
-    let presented = presented.first;
-    if authorization_type == AUTHORIZATION_COGNITO_USER_POOLS
-        && authorizer.r#type == crate::ops::create_authorizer::AUTHORIZER_TYPE_COGNITO_USER_POOLS
-    {
-        // No value extracted at all is an authorizer that was not called: the identity source
-        // it declares is one this emulator could not read, or it declares none.
-        let Some(presented) = presented else {
-            return Authorized::Refused(UNAUTHORIZED);
-        };
-        return match cognito_user_pools::evaluate(
-            engine,
-            authorizer,
-            // The METHOD's own `authorizationScopes`, which "are used with a
-            // `COGNITO_USER_POOLS` authorizer to authorize the method invocation"
-            // (`Method$authorizationScopes`) — read off the live method, since
-            // `Deployment$apiSummary`'s `MethodSnapshot` models them not at all.
-            method.map_or(&[][..], |method| method.authorization_scopes.as_slice()),
-            &presented,
-            SystemTime::now(),
-        ) {
-            // The claims of an accepted token, each under the `$context` member path a
-            // mapping template reads one by.
-            cognito_user_pools::Decision::Authorized(authorized) => Authorized::Published(
-                Publication::of_context(
-                    authorized
-                        .claims
-                        .into_iter()
-                        .map(|(claim, value)| {
-                            (format!("{AUTHORIZER_CLAIMS_MEMBER}.{claim}"), value)
-                        })
-                        .collect(),
-                ),
-            ),
-            cognito_user_pools::Decision::Refused(refusal, reason) => {
-                tracing::warn!(
-                    authorizer = %authorizer.name,
-                    %reason,
-                    "refusing an invoke: the user-pool authorizer does not accept the presented \
-                     token"
-                );
-                Authorized::Refused(cognito_refusal(refusal))
-            }
-        };
-    }
-    // A `CUSTOM` authorizer of either Lambda type: the decision is its function's return
-    // value. A `TOKEN` authorizer carries no request beyond its token, so a call presenting
-    // none was not authorized at all; a `REQUEST` authorizer declaring no identity source is
-    // called for every request, which is what makes its caching turn off
-    // (`crate::ops::create_authorizer` holds that rule).
-    let token = authorizer.r#type == crate::ops::create_authorizer::AUTHORIZER_TYPE_TOKEN;
-    if token && presented.is_none() {
-        return Authorized::Refused(UNAUTHORIZED);
-    }
-    // ... and the token a `TOKEN` authorizer was presented has to satisfy the authorizer's own
-    // `identityValidationExpression` before the function is asked anything at all, which is
-    // the one reading of that member ([`custom_authorizer::unvalidated_token`]).
-    if token {
-        if let Some(reason) = custom_authorizer::unvalidated_token(
-            authorizer,
-            presented.as_deref().unwrap_or_default(),
-        ) {
-            tracing::warn!(authorizer = %authorizer.name, %reason, "refusing an invoke");
-            return Authorized::Refused(UNAUTHORIZED);
-        }
-    }
-    // Where this stage holds a result for this identity, which is both where one is looked
-    // for and where the one the caller obtains is stored.
-    let cache_key = authorizer_cache_key(authorizer, &identity_values);
-    // What the authorizer returned for THIS identity, from the stage or from the invocation
-    // the caller has just made on this module's behalf.
-    let held = match custom.decided {
-        Some(CustomDecision::Returned(held)) => Cow::Borrowed(held),
-        // The function was asked and produced no result: the request is answered through the
-        // gateway response that outcome earns, never by guessing at a decision.
-        Some(CustomDecision::Unobtained(refusal)) => return Authorized::Refused(refusal.clone()),
-        None => match cache_key
-            .as_deref()
-            .and_then(|key| custom.stage.cached_authorizer_result(key))
-        {
-            Some(held) => Cow::Borrowed(held),
-            // Nothing held for this identity: the function has to be asked, which the caller
-            // does off the store lock before deciding this request.
-            None => {
-                let event = if token {
-                    custom_authorizer::token_event(
-                        presented.as_deref().unwrap_or_default(),
-                        custom.method_arn,
-                    )
-                } else {
-                    lambda_proxy::request_authorizer_event(custom.call, custom.method_arn)
-                };
-                return Authorized::Pending(Box::new(custom_authorizer::Pending {
-                    api_id: api.id.clone(),
-                    stage: custom.stage.stage_name.clone(),
-                    region: api.arn_region().to_string(),
-                    authorizer_name: authorizer.name.clone(),
-                    authorizer_uri: authorizer.authorizer_uri.clone().unwrap_or_default(),
-                    authorizer_arn: authorizer_arn(api, &authorizer.id),
-                    authorizer_credentials: authorizer.authorizer_credentials.clone(),
-                    event,
-                    // The trace context this stage propagates onto the authorizer's own
-                    // invocation: the SAME chain and decision the integration's call carries
-                    // ([`trace_context`]), decided once for this request when the method
-                    // request was built, under the stage's own span — an authorizer's function
-                    // is called by the stage itself rather than through the integration's
-                    // call out.
-                    trace_header: custom.call.trace.authorizer_header.clone(),
-                    cache_key,
-                    ttl: authorizer_result_ttl(authorizer),
-                }));
-            }
-        },
-    };
-    match custom_authorizer::decided(&held, custom.method_arn) {
-        // The key the authorizer identified this caller's usage by travels with what it
-        // published: whether it decides anything is the API's own `apiKeySource`, read where
-        // a key-required method is admitted ([`api_key_admission`]).
-        custom_authorizer::Judged::Published(published) => Authorized::Published(Publication {
-            context: published,
-            usage_identifier_key: held.usage_identifier_key.clone(),
-        }),
-        custom_authorizer::Judged::Refused(sentence) => {
-            tracing::warn!(
-                authorizer = %authorizer.name,
-                kind = %authorizer.r#type,
-                "refusing an invoke: the authorizer's policy does not allow this method"
-            );
-            Authorized::Refused(access_denied(sentence))
-        }
-    }
-}
-
 /// The gateway response a `COGNITO_USER_POOLS` authorizer's refusal of a presented token is
 /// answered through — the class of the failure ([`cognito_user_pools::Refusal`]) decides it.
 ///
@@ -4992,3 +4789,8 @@ pub(crate) use wire_response::*;
 /// it is reported by, in a file of its own: the one concern that is about the CONNECTION a
 /// call was made over rather than about which request is served.
 pub mod client_certificate;
+/// What a METHOD's own `authorizationType` makes of one invoke — which authorizer decides the
+/// call, what an admitted one publishes and which gateway response a refused one is answered
+/// through — in a file of its own; its names are reached unqualified by the resolution above.
+mod method_authorization;
+use method_authorization::*;

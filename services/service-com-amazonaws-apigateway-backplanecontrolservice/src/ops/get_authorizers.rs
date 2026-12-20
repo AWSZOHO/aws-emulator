@@ -190,7 +190,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ids
             .iter()
             .filter_map(|id| api.authorizers.get(id))
-            .map(|entry| super::create_authorizer::authorizer_body(entry, &*self.engine))
+            .map(super::create_authorizer::authorizer_body)
             .collect();
         Ok(Paged::new(
             GetAuthorizersOutput {

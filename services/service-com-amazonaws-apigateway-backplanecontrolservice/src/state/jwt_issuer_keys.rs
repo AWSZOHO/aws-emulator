@@ -100,21 +100,6 @@ pub fn published_key_set<Eng: Send + Sync + 'static>(
         published_pool_key_set(engine, issuer)
 }
 
-/// WHERE the issuer `issuer` publishes that key set, as this process resolves it, and `None`
-/// for an issuer this emulator does not serve.
-///
-/// This is the `jwksUri` a read of the authorizer reports: "the JSON Web Key Set (JWKS) URI
-/// that API Gateway resolved from the issuer's OpenID Connect discovery document"
-/// (`JwtIssuer$jwksUri`) — so where the document is RESOLVED, the locator is the one that
-/// document announces, which for an issuer this emulator serves is an address this emulator
-/// answers on. A client handed it can fetch the keys the authorizer was judged against.
-///
-/// LOCK ORDER: as [`published_key_set`].
-pub fn published_jwks_uri<Eng: Send + Sync + 'static>(engine: &Eng, issuer: &str) -> Option<String> {
-    ::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state::
-        published_pool_jwks_uri(engine, issuer)
-}
-
 /// Refuse a declaration naming an issuer whose published key set offers no signing key for
 /// any algorithm it declares, or answer `Ok` for one every resolvable issuer of which offers
 /// one — and for one whose issuers this emulator does not serve.

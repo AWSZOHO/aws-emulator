@@ -207,7 +207,7 @@ pub fn evaluate<Eng: Send + Sync + 'static>(
         );
     }
     Decision::Authorized(Authorized {
-        claims: claims_of(&verified),
+        claims: super::method_authorization::published_claims(&verified),
     })
 }
 
@@ -318,26 +318,6 @@ fn audience_unmatched(authorizer: &AuthorizerEntry, token: &jwt::CompactJws) -> 
          expression"
             .to_string(),
     )
-}
-
-/// The token's claims as the integration reads them: one entry per claim, keyed by its name.
-///
-/// A string claim is its own text. Every other JSON value is rendered as the compact JSON it
-/// is — a number and a boolean as the scalar they are, a list (`cognito:groups`) as the array
-/// — so what the integration sees is what the token carries rather than a lossy flattening of
-/// it.
-fn claims_of(token: &jwt::CompactJws) -> BTreeMap<String, String> {
-    token
-        .claims
-        .iter()
-        .map(|(name, value)| {
-            let rendered = match value {
-                ::serde_json::Value::String(text) => text.clone(),
-                other => other.to_string(),
-            };
-            (name.clone(), rendered)
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -560,16 +540,19 @@ mod tests {
     }
 
     /// RULE: every claim the token carries is published, a string as its own text and every
-    /// other JSON value as the JSON it is.
+    /// other JSON value as the JSON it is — by the one rendering of a verified token's claim
+    /// set this plane publishes.
     #[test]
     fn every_claim_the_token_carries_is_published() {
-        let claims = claims_of(&token(::serde_json::json!({
-            "sub": "user-1",
-            "cognito:username": "alice",
-            "auth_time": 1_700_000_000_i64,
-            "email_verified": true,
-            "cognito:groups": ["admins", "readers"],
-        })));
+        let claims = crate::service::invoke::method_authorization::published_claims(&token(
+            ::serde_json::json!({
+                "sub": "user-1",
+                "cognito:username": "alice",
+                "auth_time": 1_700_000_000_i64,
+                "email_verified": true,
+                "cognito:groups": ["admins", "readers"],
+            }),
+        ));
         // Rows differ along the JSON type of the claim's value.
         let rows: &[(&str, &str, &str)] = &[
             ("a string claim", "sub", "user-1"),
