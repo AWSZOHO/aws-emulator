@@ -230,11 +230,15 @@ fn register_workload(engine: &Arc<engine::InMemoryEngine>, row: &Row, arn: &str,
             port: Some(TRAFFIC_PORT),
             availability_zone: None,
             workload: workload(index),
-            serves_ports: row
-                .serves
-                .iter()
-                .map(|(first, last)| *first..=*last)
-                .collect(),
+            // A scheduler that holds its workload's own servers declares the whole set those
+            // servers are listening on; every row here declares one, so none of them is the
+            // silence a registration nothing declared ports for is.
+            serves_ports: Some(
+                row.serves
+                    .iter()
+                    .map(|(first, last)| *first..=*last)
+                    .collect(),
+            ),
             // This suite's rule is about the PORT, so it declares no security groups: the
             // account's EC2 inventory holds none for this VPC either, so nothing can be
             // observed about whether a check of these registrations arrives.

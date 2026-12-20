@@ -100,6 +100,21 @@ pub struct ContainerRecord {
     /// got to, and `None` for a container with no health check — which is one that reports
     /// `UNKNOWN` for ever ([`ContainerHealthRecord`]).
     pub health: Option<ContainerHealthRecord>,
+    /// Whether this container's run produced NO OUTCOME at all
+    /// ([`super::container_shell::ContainerOutcome::Abandoned`]): its program needed a command,
+    /// command form or expansion this emulator performs none of, a bound of this emulator ended
+    /// the run before the program finished, or no program was ever started for it.
+    ///
+    /// `false` while a container's program is still being performed and for one whose program
+    /// ENDED with a status of its own, which are the runs this emulator has the whole account
+    /// of.
+    ///
+    /// Not a member of `Container`: nothing is CLAIMED about such a container — it reports no
+    /// exit code, because none was produced — and this is what the readers of a container's
+    /// workload ask before reading anything out of its absence, the ports something behind its
+    /// task is listening on among them
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::task_listening_ports`]).
+    pub produced_no_outcome: bool,
 }
 
 /// One Amazon ECS managed agent of a container, in the state the ECS agent last reported

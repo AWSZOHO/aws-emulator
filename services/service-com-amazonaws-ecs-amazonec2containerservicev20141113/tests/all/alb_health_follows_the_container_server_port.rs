@@ -8,7 +8,8 @@
 //! receives traffic on (`TargetDescription$Port`, "the port on which the target is listening",
 //! which for a task Amazon ECS registered is `LoadBalancer$containerPort`) otherwise — and only
 //! a server LISTENING on that port answers it. So a task whose container's own program serves
-//! another port answers no check of it: the registration is never reported `healthy` and settles
+//! another port, or no port at all, answers no check of it: the registration is never reported
+//! `healthy` and settles
 //! on `unhealthy` with the reason the checks failed for and a description, exactly as an
 //! unreachable target does, while a check that reaches the port the container's server listens on
 //! converges to `healthy` with no reason code ("if the target state is `healthy`, a reason code is
@@ -18,7 +19,10 @@
 //! what ANSWERS at the task's address is the server its container's command started
 //! (`state::container_servers`), which is the very server a `forward` of a client's request to
 //! that target is answered by — so the check and the forward cannot disagree about which ports
-//! that task answers on.
+//! that task answers on. A container whose program starts NO server therefore answers nowhere,
+//! however many ports its revision declares: Amazon ECS runs that program itself, so the servers
+//! it recorded for the task are the whole of what is listening at its address and the empty set
+//! is a statement rather than silence.
 //!
 //! Three stores have to agree for that to hold, which is why this suite drives all three over one
 //! engine: this service places the task, runs its container's program and registers the task as a
@@ -29,8 +33,9 @@
 //!
 //! The rows differ along what the rule generalises over: the port the group and the binding name
 //! (the one the container's server listens on, and two that nothing in the task listens on, at
-//! different values), and a target group whose OWN port is not the port the binding registers the
-//! task on — which is checked at the registered port and not at the group's.
+//! different values), whether the container's program starts a server at all, and a target group
+//! whose OWN port is not the port the binding registers the task on — which is checked at the
+//! registered port and not at the group's.
 
 use std::time::{Duration, Instant};
 
@@ -52,6 +57,10 @@ const IMAGE: &str = "public.ecr.aws/nginx/nginx:latest";
 
 /// The port that server listens on, which is the port a check of such a task is answered on.
 const SERVED_PORT: i64 = 80;
+
+/// The program a container that starts NO server runs instead of its image's own command: it
+/// holds the container up and binds nothing, so nothing of that task is listening anywhere.
+const NO_SERVER: &[&str] = &["/bin/sh", "-c", "sleep infinity"];
 
 /// The network this suite builds: the VPC and the two subnets the load balancer and the tasks
 /// are placed in.
@@ -99,6 +108,9 @@ struct Row {
     /// so the binding is one `CreateService` accepts — and which the registration takes the
     /// target at.
     container_port: i64,
+    /// `ContainerDefinition$command` the revision declares, and `None` for a container left to
+    /// run its image's own command — the web server that image ships.
+    command: Option<&'static [&'static str]>,
     /// The `TargetHealth$State` the registration must settle on.
     state: &'static str,
     /// The `TargetHealth$Reason` values AWS gives for that state; empty for a state reported
@@ -116,6 +128,7 @@ const ROWS: &[Row] = &[
         listener_port: "80",
         group_port: "80",
         container_port: SERVED_PORT,
+        command: None,
         state: HEALTHY,
         reasons: &[],
         checked_port: "80",
@@ -127,6 +140,7 @@ const ROWS: &[Row] = &[
         listener_port: "8080",
         group_port: "8080",
         container_port: 8080,
+        command: None,
         state: UNHEALTHY,
         reasons: UNANSWERED_REASONS,
         checked_port: "8080",
@@ -137,9 +151,22 @@ const ROWS: &[Row] = &[
         listener_port: "9000",
         group_port: "9000",
         container_port: 9000,
+        command: None,
         state: UNHEALTHY,
         reasons: UNANSWERED_REASONS,
         checked_port: "9000",
+    },
+    Row {
+        case: "a container whose own program starts no server at all, checked on the very port \
+               its revision declares",
+        label: "unserved",
+        listener_port: "8082",
+        group_port: "80",
+        container_port: SERVED_PORT,
+        command: Some(NO_SERVER),
+        state: UNHEALTHY,
+        reasons: UNANSWERED_REASONS,
+        checked_port: "80",
     },
     Row {
         case: "a group whose own port is not the port its binding registers the task on, which \
@@ -148,6 +175,7 @@ const ROWS: &[Row] = &[
         listener_port: "8081",
         group_port: "8081",
         container_port: SERVED_PORT,
+        command: None,
         state: HEALTHY,
         reasons: &[],
         checked_port: "80",
@@ -305,6 +333,15 @@ async fn target_group(
 async fn place(router: &MultiServiceRouter, row: &Row, group: &str, network: &Network) {
     let case = row.case;
     let family = format!("{}family", row.label);
+    let mut container = json!({
+        "name": CONTAINER,
+        "image": IMAGE,
+        "memory": 128,
+        "portMappings": [{ "containerPort": row.container_port }],
+    });
+    if let Some(command) = row.command {
+        container["command"] = json!(command);
+    }
     ok(
         router,
         "RegisterTaskDefinition",
@@ -314,12 +351,7 @@ async fn place(router: &MultiServiceRouter, row: &Row, group: &str, network: &Ne
             "cpu": "256",
             "memory": "512",
             "requiresCompatibilities": ["FARGATE"],
-            "containerDefinitions": [{
-                "name": CONTAINER,
-                "image": IMAGE,
-                "memory": 128,
-                "portMappings": [{ "containerPort": row.container_port }],
-            }],
+            "containerDefinitions": [container],
         }),
         case,
     )
@@ -520,8 +552,8 @@ async fn a_tasks_target_health_follows_the_port_its_containers_server_listens_on
         } else {
             assert!(
                 !seen.iter().any(|state| state == HEALTHY),
-                "case {case:?}: a registration on a port the container's server does not \
-                 listen on must never be reported {HEALTHY}, got the states {seen:?}"
+                "case {case:?}: a registration on a port nothing of the task is listening on \
+                 must never be reported {HEALTHY}, got the states {seen:?}"
             );
             assert!(
                 row.reasons.contains(&entry.reason.as_str()),

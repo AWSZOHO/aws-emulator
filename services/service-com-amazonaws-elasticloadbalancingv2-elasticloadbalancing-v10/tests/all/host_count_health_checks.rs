@@ -15,14 +15,14 @@
 //! `HealthyHostCount` / `UnHealthyHostCount` series of the `(target group, load balancer)`
 //! pair, and a target group no listener forwards to publishes neither.
 //!
-//! **WHEN the verdict is in**: a verdict is a number of consecutive CHECKS away, and the
-//! checks of one registration are `HealthCheckIntervalSeconds` apart ("the approximate amount
-//! of time, in seconds, between health checks of an individual target"), so a registration
-//! nothing answers for is reported `unhealthy` — with the reason its check failed for and a
-//! description — no sooner than `UnhealthyThresholdCount` ("the number of consecutive health
-//! check failures required before considering a target unhealthy") times that interval after
-//! health checking on it began, and is `initial` rather than `healthy` for the whole of that
-//! time.
+//! **WHEN the verdict is in**: a verdict is a number of consecutive CHECKS away
+//! (`UnhealthyThresholdCount`, "the number of consecutive health check failures required before
+//! considering a target unhealthy"), and those checks run on the schedule the target group's own
+//! `HealthCheckIntervalSeconds` and threshold yield, spaced so the whole run fits inside the span
+//! the clock owes the registration its move out of `initial` in — so a registration nothing
+//! answers for is reported `unhealthy`, with the reason its check failed for and a description,
+//! once that run of failures is in, and is `initial` rather than `healthy` for the whole of it.
+//! Nothing here asserts on elapsed time.
 //!
 //! The rows of each table differ along what its rule generalises over: whether the account's
 //! inventory holds something behind the registered address, how many registrations the group
@@ -485,17 +485,6 @@ struct CadenceRow {
     reaches: &'static str,
 }
 
-impl CadenceRow {
-    /// The shortest span this row's schedule can reach its verdict in: the FIRST check is
-    /// owed when health checking on the registration begins and every later one is one
-    /// interval after the last, so the threshold of consecutive checks spans one interval
-    /// fewer than that threshold.
-    fn soonest_verdict(&self) -> Duration {
-        Duration::from_secs(self.interval_seconds)
-            .saturating_mul(self.unhealthy_threshold.saturating_sub(1))
-    }
-}
-
 const CADENCE_ROWS: [CadenceRow; 4] = [
     CadenceRow {
         case: "the recorded schedule: a threshold of two checks five seconds apart",
@@ -581,27 +570,20 @@ async fn cadence_target_group(router: &MultiServiceRouter, row: &CadenceRow) -> 
 }
 
 /// What one cadence row settled on: the first health it reported that was no longer
-/// `initial`, how long after `started` that reading was taken, and every state it reported on
-/// the way there.
+/// `initial`, and every state it reported on the way there, so a row can assert what it must
+/// never have reported.
 struct Settled {
     reported: Vec<(String, String, String)>,
-    after: Duration,
     seen: Vec<String>,
 }
 
 /// Look at `arn`'s health until it reports something other than `initial`, or [`DEADLINE`]
 /// passes — the CONDITION, never a fixed wait.
-async fn settling(
-    router: &MultiServiceRouter,
-    case: &str,
-    arn: &str,
-    started: Instant,
-) -> Settled {
+async fn settling(router: &MultiServiceRouter, case: &str, arn: &str) -> Settled {
     let deadline = Instant::now() + DEADLINE;
     let mut seen: Vec<String> = Vec::new();
     loop {
         let reported = health(router, case, arn).await;
-        let after = started.elapsed();
         for (state, _, _) in &reported {
             if seen.last().map(String::as_str) != Some(state.as_str()) {
                 seen.push(state.clone());
@@ -614,37 +596,32 @@ async fn settling(
                 "case {case:?}: expected every registration to leave {INITIAL}, got {reported:?} \
                  (states seen: {seen:?})"
             );
-            return Settled {
-                reported,
-                after,
-                seen,
-            };
+            return Settled { reported, seen };
         }
         ::tokio::time::sleep(POLL).await;
     }
 }
 
-/// The span each row asserts is a MINIMUM, which is what the rule states: a loaded or slow
-/// host takes longer to reach the verdict and the assertion holds all the more easily, and
-/// nothing here asserts an upper bound on it — the deadline the polls give up after is many
-/// times the longest cadence a row configures.
+/// Every schedule the two members admit reaches the verdict its own checks decide, and reports
+/// it the way the model words the condition those checks found. Nothing here asserts on elapsed
+/// time: the run of consecutive checks a verdict takes is spaced to fit inside the span the
+/// clock owes the registration its move out of `initial` in, so what a row waits for is the
+/// CONDITION and a loaded host only takes longer to reach it. How the spacing of each cadence
+/// and threshold pair is arrived at is tabled in this crate's own `state::target_health` tests,
+/// which is where the arithmetic lives.
 #[tokio::test]
-async fn a_verdict_takes_its_threshold_of_checks_at_the_configured_interval() {
+async fn every_configured_cadence_and_threshold_reaches_the_verdict_its_checks_decide() {
     let (router, engine) = emulator();
     seed_inventory(&engine);
     let load_balancer = create_load_balancer(&router, "cadence-alb").await;
 
     // Every row's group is attached before any verdict is waited for, so the one clock drives
     // all of their checks over the same span rather than one row's span after another's.
-    let mut attached: Vec<(String, Instant)> = Vec::new();
+    let mut attached: Vec<String> = Vec::new();
     for (index, row) in CADENCE_ROWS.iter().enumerate() {
         let group = cadence_target_group(&router, row).await;
         register(&router, row.case, &group, &[row.address]).await;
-        // The listener forwarding to the group is what starts the health checks, so the span
-        // a verdict is owed runs from here. Taken BEFORE the request, so the span measured
-        // can only be shorter than the real one and the minimum asserted below can never be
-        // met by the emulator being quick.
-        let started = Instant::now();
+        // The listener forwarding to the group is what starts the health checks.
         create_listener(
             &router,
             &load_balancer,
@@ -652,11 +629,11 @@ async fn a_verdict_takes_its_threshold_of_checks_at_the_configured_interval() {
             90 + i32::try_from(index).expect("the row count fits an i32"),
         )
         .await;
-        attached.push((group, started));
+        attached.push(group);
     }
 
-    for (row, (group, started)) in CADENCE_ROWS.iter().zip(&attached) {
-        let settled = settling(&router, row.case, group, *started).await;
+    for (row, group) in CADENCE_ROWS.iter().zip(&attached) {
+        let settled = settling(&router, row.case, group).await;
         assert_eq!(
             settled.reported.len(),
             1,
@@ -683,15 +660,6 @@ async fn a_verdict_takes_its_threshold_of_checks_at_the_configured_interval() {
                     "case {:?}: a non-healthy state carries a description, got \
                      {state}/{reason}/{description:?}",
                     row.case
-                );
-                // The span the schedule takes: a verdict cannot be in before the threshold of
-                // checks is, and the checks are one interval apart from the first one on.
-                assert!(
-                    settled.after >= row.soonest_verdict(),
-                    "case {:?}: a verdict takes {:?} at this cadence, got it after {:?}",
-                    row.case,
-                    row.soonest_verdict(),
-                    settled.after
                 );
                 // Nothing answered this registration from its first check on, so it was never
                 // reported healthy on the way to the verdict.
@@ -725,7 +693,7 @@ async fn a_verdict_takes_its_threshold_of_checks_at_the_configured_interval() {
     // The registration whose checks ARE answered is still healthy once every other row has
     // reached its verdict — many checks of it later, each one answered.
     let row = &CADENCE_ROWS[CADENCE_ROWS.len() - 1];
-    let (group, _) = &attached[CADENCE_ROWS.len() - 1];
+    let group = &attached[CADENCE_ROWS.len() - 1];
     let reported = health(&router, row.case, group).await;
     for (state, reason, description) in &reported {
         assert_eq!(

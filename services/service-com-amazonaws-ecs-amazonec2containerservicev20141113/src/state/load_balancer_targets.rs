@@ -15,11 +15,17 @@
 //! group — through `draining`, for the group's deregistration delay, exactly as
 //! `DeregisterTargets` takes a target out (`ELBv2 state::target_health`).
 //!
-//! A registration also carries the ports the task's containers LISTEN on
-//! ([`revision_container_ports`], bounded by [`MAX_SERVED_PORT_RANGES`]), because that is
+//! A registration also carries the ports something behind the task is LISTENING on
+//! ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::task_listening_ports`], bounded
+//! by [`MAX_SERVED_PORT_RANGES`]), because that is
 //! what the load balancer's health check of it can get an answer on: the check connects to
-//! the target group's effective health-check port, and a port no container of the task
-//! listens on is one the task answers nothing on. It carries the SECURITY GROUPS the
+//! the target group's effective health-check port, and a port nothing behind the task is
+//! listening on is one the task answers nothing on. Those ports are the servers this service
+//! STARTED for the task's containers and recorded under the address they listen at
+//! (`::service_common::served_http_addresses`) — what a revision's `portMappings` declare is
+//! what the task's NETWORKING carries, which is no statement that a server is listening behind
+//! it, so a container whose program starts none answers nowhere however many ports its revision
+//! declares. It carries the SECURITY GROUPS the
 //! placement gave the task's interface for the same reason
 //! (`AwsVpcConfiguration$securityGroups`, [`ComAmazonawsEcsAmazonec2containerservicev20141113State::placement_security_groups`]):
 //! a security group admits only the traffic an inbound rule of it names, so those groups are
@@ -34,6 +40,12 @@
 //! a task that started is registered, a task that is stopping or gone is deregistered, and a
 //! registration a `RegisterTargets` CALLER made is never touched (it carries no
 //! `RegisteredTarget::registered_for`, which is what tells the two apart).
+//!
+//! So is what each registration DECLARES about its task's workload: the ports something behind
+//! it is listening on and the groups governing its address change while the workload does, so
+//! every pass re-declares them on the registrations it owns (`TargetGroupRecord::redeclare_for`),
+//! which touches neither the registration's health probe nor the schedule its next check is due
+//! on.
 //!
 //! A task of any OTHER network mode is reached at the host that runs it instead, so it is a
 //! target of an `instance` group: the target is the Amazon EC2 instance of the container
@@ -55,6 +67,7 @@ use ::std::ops::RangeInclusive;
 use ::service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::{
     GuardingGroups, ServedPorts,
 };
+use ::service_common::served_http_addresses::ServedAddresses;
 
 use super::*;
 
@@ -121,20 +134,22 @@ pub struct TargetRegistration {
     /// marked as owned by — so a later reconcile can take out exactly the registrations of
     /// the tasks that are gone.
     pub task_arn: String,
-    /// The ports the task's containers LISTEN on, as its revision declares them
-    /// ([`revision_container_ports`]).
+    /// The ports the task's containers are LISTENING on, where this service holds that fact
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::task_listening_ports`]),
+    /// and `None` where it holds none of it.
     ///
     /// Carried into the registration because it is what a health check of that target can
     /// get an answer on: the load balancer connects to the target group's effective
-    /// health-check port, and a port no container of the task listens on is a port the task
-    /// answers nothing on — which is what a target group whose `HealthCheckPort` names
-    /// another port finds.
+    /// health-check port, and a port nothing behind the task is listening on is a port the
+    /// task answers nothing on — which is what a target group whose `HealthCheckPort` names
+    /// another port finds, and what a target whose container runs no server at all answers
+    /// everywhere.
     ///
-    /// SHARED: one task's declared ports are read once and the registrations of that task
-    /// hold the same list, so a task bound to several target groups costs one allocation.
-    /// The type is the Elastic Load Balancing v2 service's own alias for the shape, which
-    /// is where this value is stored ([`ServedPorts`]).
-    pub served_ports: ServedPorts,
+    /// SHARED: one task's ports are read once and the registrations of that task hold the
+    /// same list, so a task bound to several target groups costs one allocation. The type is
+    /// the Elastic Load Balancing v2 service's own alias for the shape, which is where this
+    /// value is stored ([`ServedPorts`]).
+    pub served_ports: Option<ServedPorts>,
     /// The security groups GOVERNING the address the load balancer reaches the task at, as
     /// the placement declares them: `AwsVpcConfiguration$securityGroups`, "the IDs of the
     /// security groups associated with the task or service".
@@ -184,7 +199,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// this store holds ([`MAX_TASKS`]) times the bindings one service may carry
     /// ([`MAX_LOAD_BALANCERS`]), and it is ordered so two reconciles of the same state do
     /// the same work in the same order.
-    pub fn load_balancer_target_registrations(&self) -> Vec<TargetRegistration> {
+    pub fn load_balancer_target_registrations(
+        &self,
+        listening: Option<&ServedAddresses>,
+    ) -> Vec<TargetRegistration> {
         let mut registrations = Vec::new();
         let mut seen = HashSet::new();
         for service in self.services.values() {
@@ -214,15 +232,15 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     .iter()
                     .find_map(AttachmentRecord::subnet_id)
                     .map(str::to_string);
-                // The ports this task's containers listen on, read off the revision it runs
-                // once for the task rather than per binding.
-                let served_ports = self.task_container_ports(task);
+                // The ports something behind this task is LISTENING on, read once for the
+                // task rather than per binding.
+                let served_ports = self.task_listening_ports(task, listening);
                 // The security groups governing that address, read off the placement that
                 // placed the task — once for the task, for the same reason.
                 let guarding_groups = self.placement_security_groups(service, task);
                 // The ports a target reached at the task's HOST answers on, which are the
                 // host's and not the container's.
-                let host_ports = ServedPorts::from(self.task_bound_host_ports(task));
+                let host_ports = self.declared_host_ports(task);
                 for binding in self.placement_load_balancers(service, task) {
                     let Some(arn) = self.placement_target_group(service, task, binding) else {
                         continue;
@@ -254,7 +272,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                                     // this store holds no subnet of: carried as none rather
                                     // than as a zone read off another placement's subnet.
                                     None,
-                                    ServedPorts::clone(&host_ports),
+                                    host_ports.clone(),
                                     // The groups governing an instance are Amazon EC2's own
                                     // records of that instance and not this placement's, so
                                     // this registration declares none.
@@ -309,12 +327,88 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         registrations
     }
 
-    /// The ports the containers of `task` listen on, read off the REVISION the task runs
-    /// ([`revision_container_ports`]); empty for a task whose revision this store no longer
-    /// holds, which declares no ports for a check to be read against.
-    fn task_container_ports(&self, task: &TaskRecord) -> ServedPorts {
-        self.revision_of_arn(&task.task_definition_arn)
-            .map_or_else(|| ServedPorts::from(Vec::new()), revision_container_ports)
+    /// The ports something behind `task` is LISTENING on, as the servers this service STARTED
+    /// for its containers record themselves ([`::service_common::served_http_addresses`]) —
+    /// `None` where that fact is not held at all.
+    ///
+    /// A container's program is performed by this service, and a server it starts is recorded
+    /// under the address and port it listens at, so for a task whose containers this emulator
+    /// is performing the programs of those records are the WHOLE of what answers at its address:
+    /// a revision's `portMappings` declare what the task's networking carries, which is no
+    /// statement that a server is listening behind it, and a container whose program starts none
+    /// answers nowhere however many ports its revision declares. The empty set is therefore a
+    /// statement and not silence.    ///
+    /// `None`, which declares nothing, for:
+    ///
+    /// * a task any container of which this emulator is performing no program for: one whose own
+    ///   run has not been started yet, one the emulator holds no program of at all, one whose run
+    ///   has ENDED ([`ContainerRun::is_performing_a_program`]) and one whose run produced NO
+    ///   OUTCOME ([`ContainerRecord::produced_no_outcome`]) — a program that needed something this
+    ///   emulator performs none of, or that was never started. A program a container behind a
+    ///   load balancer runs is there to serve something, so a container whose program this
+    ///   emulator is not performing may be listening on a port no record of it names: what such a
+    ///   task listens on is not known, and nothing is read out of the silence;
+    /// * a task this store holds no address of — one whose own interface is not attached yet and
+    ///   one placed on a host that presented no address, neither of which anything reaches;
+    /// * an engine vending no such records, where no server of any workload is recorded anywhere.
+    ///
+    /// BOUNDED by [`MAX_SERVED_PORT_RANGES`], the same figure every other port list a
+    /// registration carries is held to.
+    fn task_listening_ports(
+        &self,
+        task: &TaskRecord,
+        listening: Option<&ServedAddresses>,
+    ) -> Option<ServedPorts> {
+        if !task
+            .containers
+            .iter()
+            .all(|container| self.container_program_is_being_performed(container))
+        {
+            return None;
+        }
+        let address = self.task_reached_at(task)?;
+        let ports: Vec<RangeInclusive<i32>> = listening?
+            .listening_ports(&address)
+            .into_iter()
+            .map(|port| port..=port)
+            .take(MAX_SERVED_PORT_RANGES)
+            .collect();
+        Some(ServedPorts::from(ports))
+    }
+
+    /// Whether this emulator is PERFORMING `container`'s own program right now — which is what
+    /// makes the servers it has published the whole of what that container is listening with.
+    ///
+    /// `false` for a container whose run this store holds none of (one whose run has not been
+    /// started yet, and one this emulator holds no program of at all) and for one whose run is
+    /// performing no program of its own any longer
+    /// ([`ContainerRun::is_performing_a_program`], which a run that only initialises the
+    /// container's log driver and one that has ENDED both answer `false`), and for one whose run
+    /// produced no outcome ([`ContainerRecord::produced_no_outcome`]): in each of those this
+    /// emulator ran nothing, or stopped running it, so what the container listens on is whatever
+    /// its image would have started and no record here is a statement about it.
+    fn container_program_is_being_performed(&self, container: &ContainerRecord) -> bool {
+        !container.produced_no_outcome
+            && self
+                .container_runs
+                .get(&container.container_arn)
+                .is_some_and(ContainerRun::is_performing_a_program)
+    }
+
+    /// The ports a target reached at the HOST running `task` answers on: the host ports the
+    /// placement BOUND that task's container ports to ([`super::host_port_bindings`]), and `None`
+    /// for a placement that bound none.
+    ///
+    /// A task of any network mode but `awsvpc` shares the networking of the container instance it
+    /// was placed on, so what the load balancer connects to is an Amazon EC2 instance — a machine
+    /// whose listening ports are that service's own record and not this one's
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::task_listening_ports`] is about
+    /// the task's own address). What this service does hold about such a host is which of its
+    /// ports the placement claimed for this task, which is where the load balancer reaches the
+    /// container at all; a placement that claimed none says nothing about the host's ports.
+    fn declared_host_ports(&self, task: &TaskRecord) -> Option<ServedPorts> {
+        let bound = self.task_bound_host_ports(task);
+        (!bound.is_empty()).then(|| ServedPorts::from(bound))
     }
 
     /// The `loadBalancers` bindings the placement that placed `task` registers it into: the
@@ -404,39 +498,6 @@ fn task_receives_traffic(task: &TaskRecord) -> bool {
     task.desired_status != STATUS_STOPPED && task.is_up()
 }
 
-/// The ports the containers of one revision LISTEN on: every `containerPort` its
-/// `containerDefinitions` declare in their `portMappings`, and every port of a
-/// `containerPortRange` declared instead of one.
-///
-/// The ports a target of such a task answers on. A task in the `awsvpc` network mode is
-/// reached at its own interface's address on those very ports — "for containers in a task
-/// with the `awsvpc` network mode, the `hostPortRange` is set to the same value as the
-/// `containerPortRange`" (`PortMapping$containerPortRange`), and `PortMapping$hostPort`
-/// says the same of a single port — so a port the revision declares no container listening
-/// on is a port nothing in the task answers on. A revision that declares no port mapping at
-/// all declares nothing, which is no claim about any port.
-///
-/// BOUNDED by [`MAX_SERVED_PORT_RANGES`]: a revision over it keeps the first that many
-/// ranges it declares and the rest are not read, so the stored list is never sized by the
-/// length of a list a caller chose to send — and a check against a port outside the ones
-/// kept still FAILS, rather than the whole registration falling back to claiming nothing.
-fn revision_container_ports(definition: &TaskDefinitionRecord) -> ServedPorts {
-    let ports: Vec<RangeInclusive<i32>> = definition
-        .container_definitions
-        .iter()
-        .flat_map(|container| container.port_mappings.iter().flatten())
-        .flat_map(|mapping| {
-            mapping
-                .container_port
-                .map(|port| port..=port)
-                .into_iter()
-                .chain(container_port_range(mapping))
-        })
-        .take(MAX_SERVED_PORT_RANGES)
-        .collect();
-    ServedPorts::from(ports)
-}
-
 /// Bring the Elastic Load Balancing v2 target groups in line with the tasks this store now
 /// holds: the ONE call a door — or the clock pump — makes for it.
 ///
@@ -451,9 +512,15 @@ pub fn settle_load_balancer_targets<Eng: Send + Sync + 'static>(engine: &Eng) {
     let Some(state) = service_state(engine) else {
         return;
     };
+    // The records a server a container's program started is published in, resolved before this
+    // store is locked: they are the LAST lock any of this taken, so reading them under this
+    // store's guard keeps the one-directional order this module's header states.
+    let listening = ServedAddresses::of(engine);
     // The guard this statement takes is a TEMPORARY: it is released at the end of the
     // statement, so nothing below holds it.
-    let desired = state.lock().load_balancer_target_registrations();
+    let desired = state
+        .lock()
+        .load_balancer_target_registrations(listening.as_ref());
     reconcile_target_group_registrations(engine, &desired, SystemTime::now());
     // And the listener-rule shifts a blue/green, linear or canary rollout has reached a stage
     // of ([`super::settle_traffic_shifts`]): the same cross-store write, owed by that stage
@@ -563,6 +630,21 @@ pub fn reconcile_target_group_registrations<Eng: Send + Sync + 'static>(
             if group.target_type != registration.target_type {
                 continue;
             }
+            let declared = ::service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::SchedulerRegistration {
+                id: registration.target_id.clone(),
+                port: registration.port,
+                availability_zone: zones.get(&registration.target_id).cloned(),
+                workload: registration.task_arn.clone(),
+                serves_ports: registration.served_ports.clone(),
+                guarded_by: GuardingGroups::clone(&registration.guarding_groups),
+            };
+            // What this scheduler holds about the task's workload NOW — the ports something
+            // behind it is listening on, and the groups governing its address — brought in line
+            // on every pass, because both change while the workload does: a server its
+            // containers start or stop is a change in what a health check of the target can get
+            // an answer on. Done whether or not the registration itself is one this reconcile
+            // still has to make, and it touches nothing else about the registration.
+            group.redeclare_for(&declared);
             // The registration of this task's placement has been made already, so this
             // reconcile makes nothing of it: what the group holds for it now is the Elastic
             // Load Balancing callers' business, a target one of them deregistered included.
@@ -574,17 +656,7 @@ pub fn reconcile_target_group_registrations<Eng: Send + Sync + 'static>(
             // that is not and still is not afterwards is a registration the group had no
             // room for.
             let held = group.targets.contains_key(&key);
-            let registered = group.register_for(
-                &::service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::SchedulerRegistration {
-                    id: registration.target_id.clone(),
-                    port: registration.port,
-                    availability_zone: zones.get(&registration.target_id).cloned(),
-                    workload: registration.task_arn.clone(),
-                    serves_ports: ServedPorts::clone(&registration.served_ports),
-                    guarded_by: GuardingGroups::clone(&registration.guarding_groups),
-                },
-                now,
-            );
+            let registered = group.register_for(&declared, now);
             // A group already holding its quota of targets takes no further registration, so
             // the task is reachable through no target: said rather than left to be read as a
             // task nothing routes to.

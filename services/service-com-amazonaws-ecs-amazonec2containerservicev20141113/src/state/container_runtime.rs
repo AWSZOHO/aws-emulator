@@ -984,8 +984,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         }
     }
 
-    /// Record that one container's run produced NO outcome: no status is claimed for it, and
-    /// the additional detail about the container is what `detail` says.
+    /// Record that one container's run produced NO outcome: no status is claimed for it, the
+    /// container is marked as one nothing is claimed about
+    /// ([`ContainerRecord::produced_no_outcome`]), and the additional detail about it is what
+    /// `detail` says.
     ///
     /// `Container$reason` is "a short (1024 max characters) human-readable string to provide
     /// additional details about a running or stopped container", and the additional detail
@@ -1003,9 +1005,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // The run is over either way, so its entry stops counting against
         // [`MAX_CONTAINER_RUNS`] and the container's program is not restarted.
         self.end_container_run(container_arn);
-        let Some(detail) = detail else {
-            return;
-        };
         for task in self.tasks.values_mut() {
             let Some(container) = task
                 .containers
@@ -1014,8 +1013,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             else {
                 continue;
             };
-            if container.reason.is_none() {
-                container.reason = Some(detail);
+            // Nothing is claimed about this container from here on, which is what every reader
+            // of its workload asks before reading anything out of an absence
+            // ([`ContainerRecord::produced_no_outcome`]).
+            container.produced_no_outcome = true;
+            if let Some(detail) = detail {
+                if container.reason.is_none() {
+                    container.reason = Some(detail);
+                }
             }
             return;
         }

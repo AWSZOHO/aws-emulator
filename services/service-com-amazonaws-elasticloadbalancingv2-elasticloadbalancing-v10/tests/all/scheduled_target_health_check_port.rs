@@ -8,14 +8,17 @@
 //! receives traffic on when it names `traffic-port` or nothing — so a registration whose
 //! workload declares the ports it listens on is reported `healthy` only while that port is
 //! one of them, and settles on `unhealthy` with the reason its check failed for, and a
-//! description, when it is not. On the way to either verdict the registration is `initial`,
+//! description, when it is not — the EMPTY set included, which is a workload whose scheduler
+//! holds its servers and states it is listening on no port at all. On the way to either verdict
+//! the registration is `initial`,
 //! so one whose checks are failing is never reported healthy. A registration nothing
 //! declares ports for is not failed on the port: nothing was observed about it.**
 //!
 //! The rows differ along what the rule generalises over: how the health-check port is
 //! spelled (left out, `traffic-port`, a number equal to the traffic port, a number beside
 //! it), how many ports the workload declares, whether it declares them one by one or as a
-//! range, and whether it declares any at all. The configuration a recording happens to show
+//! range, whether the set it declares is empty, and whether it declares any at all. The
+//! configuration a recording happens to show
 //! — a container port of 80 health-checked on 8888 — is a single row.
 //!
 //! The registrations are made through the state seam another service's scheduler registers
@@ -66,8 +69,9 @@ struct Row {
     /// `HealthCheckPort` as the create spells it, or `None` for a create that leaves it out.
     health_check_port: Option<&'static str>,
     /// The ports the workload behind the registration declares it listens on, as inclusive
-    /// ranges; empty for a workload that declares none.
-    serves: &'static [(i32, i32)],
+    /// ranges; `Some` of an empty slice for a workload whose scheduler holds its servers and
+    /// states it listens on none, and `None` for one that declares nothing about its ports.
+    serves: Option<&'static [(i32, i32)]>,
     /// The `TargetHealth$State` the registration must reach.
     state: &'static str,
     /// The `TargetHealth$Reason` that state is reported with, or `""` for a state reported
@@ -78,12 +82,12 @@ struct Row {
 }
 
 /// The rows, in creation order. Each gets its own listener, one port apart from the first.
-const ROWS: [Row; 8] = [
+const ROWS: [Row; 9] = [
     Row {
         case: "no health-check port, so the traffic port, which the workload serves",
         name: "hcport-default",
         health_check_port: None,
-        serves: &[(80, 80)],
+        serves: Some(&[(80, 80)]),
         state: "healthy",
         reason: "",
         reported_port: "80",
@@ -92,7 +96,7 @@ const ROWS: [Row; 8] = [
         case: "the modelled traffic-port default spelled out",
         name: "hcport-traffic",
         health_check_port: Some("traffic-port"),
-        serves: &[(80, 80)],
+        serves: Some(&[(80, 80)]),
         state: "healthy",
         reason: "",
         reported_port: "80",
@@ -101,7 +105,7 @@ const ROWS: [Row; 8] = [
         case: "the traffic port named as a number",
         name: "hcport-same-number",
         health_check_port: Some("80"),
-        serves: &[(80, 80)],
+        serves: Some(&[(80, 80)]),
         state: "healthy",
         reason: "",
         reported_port: "80",
@@ -110,7 +114,7 @@ const ROWS: [Row; 8] = [
         case: "the recorded configuration: a port the workload does not listen on",
         name: "hcport-mismatch",
         health_check_port: Some("8888"),
-        serves: &[(80, 80)],
+        serves: Some(&[(80, 80)]),
         state: "unhealthy",
         reason: "Target.Timeout",
         reported_port: "8888",
@@ -119,7 +123,7 @@ const ROWS: [Row; 8] = [
         case: "another port the workload does not listen on, one away from one it does",
         name: "hcport-off-by-one",
         health_check_port: Some("81"),
-        serves: &[(80, 80)],
+        serves: Some(&[(80, 80)]),
         state: "unhealthy",
         reason: "Target.Timeout",
         reported_port: "81",
@@ -128,7 +132,7 @@ const ROWS: [Row; 8] = [
         case: "a second port the workload declares beside the traffic port",
         name: "hcport-second-port",
         health_check_port: Some("8080"),
-        serves: &[(80, 80), (8080, 8080)],
+        serves: Some(&[(80, 80), (8080, 8080)]),
         state: "healthy",
         reason: "",
         reported_port: "8080",
@@ -137,17 +141,27 @@ const ROWS: [Row; 8] = [
         case: "a port inside a range the workload declares",
         name: "hcport-in-range",
         health_check_port: Some("8050"),
-        serves: &[(80, 80), (8000, 8100)],
+        serves: Some(&[(80, 80), (8000, 8100)]),
         state: "healthy",
         reason: "",
         reported_port: "8050",
+    },
+    Row {
+        case: "a workload whose scheduler states it listens on NO port at all, checked on the \
+               port its traffic goes to",
+        name: "hcport-serves-nothing",
+        health_check_port: None,
+        serves: Some(&[]),
+        state: "unhealthy",
+        reason: "Target.Timeout",
+        reported_port: "80",
     },
     Row {
         case: "a workload that declares no ports at all, checked on a port beside the \
                traffic one",
         name: "hcport-undeclared",
         health_check_port: Some("8888"),
-        serves: &[],
+        serves: None,
         state: "healthy",
         reason: "",
         reported_port: "8888",
@@ -189,12 +203,16 @@ fn workload(index: usize) -> String {
 /// Register [`ADDRESS`] with `arn` as the target of `workload`, declaring `serves` as the
 /// ports that workload listens on — the seam another emulated service's scheduler registers
 /// a workload's target through.
+///
+/// A scheduler that holds its workload's own servers declares the whole set those servers are
+/// listening on, the EMPTY one included; `None` is a scheduler that declares nothing about the
+/// ports at all.
 fn register_workload(
     engine: &Arc<engine::InMemoryEngine>,
     row: &Row,
     arn: &str,
     index: usize,
-    serves: &[(i32, i32)],
+    serves: Option<&[(i32, i32)]>,
 ) {
     let state = elb::service_state(&**engine).expect("the shared engine holds the ELBv2 store");
     let mut store = state.lock();
@@ -208,7 +226,8 @@ fn register_workload(
             port: Some(TRAFFIC_PORT),
             availability_zone: None,
             workload: workload(index),
-            serves_ports: serves.iter().map(|(first, last)| *first..=*last).collect(),
+            serves_ports: serves
+                .map(|serves| serves.iter().map(|(first, last)| *first..=*last).collect()),
             // This suite's rule is about the PORT, so it declares no security groups: the
             // account's EC2 inventory holds none for this VPC either, so nothing can be
             // observed about whether a check of these registrations arrives.

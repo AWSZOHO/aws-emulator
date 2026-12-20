@@ -521,6 +521,7 @@ mod tests {
             essential: true,
             depends_on: Vec::new(),
             health: None,
+            produced_no_outcome: false,
         }
     }
 

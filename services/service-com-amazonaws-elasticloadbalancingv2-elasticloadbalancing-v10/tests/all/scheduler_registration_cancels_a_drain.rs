@@ -190,7 +190,7 @@ fn register_workload(
             // This suite's rule is about the DRAIN, so the registration declares neither the
             // ports its workload listens on nor the groups governing it: nothing is then
             // observed against it beyond the registration itself.
-            serves_ports: Vec::new().into(),
+            serves_ports: None,
             guarded_by: Vec::new().into(),
         },
         SystemTime::now(),

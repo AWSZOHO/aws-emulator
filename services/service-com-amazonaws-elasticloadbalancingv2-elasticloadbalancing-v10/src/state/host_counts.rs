@@ -1911,7 +1911,7 @@ mod tests {
                 checks_due_at: at + PROBE_INTERVAL,
                 probe: Default::default(),
                 registered_for: None,
-                serves_ports: super::super::ServedPorts::from(Vec::new()),
+                serves_ports: None,
                 guarded_by: GuardingGroups::from(Vec::new()),
             },
         );

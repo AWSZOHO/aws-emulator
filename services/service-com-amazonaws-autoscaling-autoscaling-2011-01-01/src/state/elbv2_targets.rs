@@ -1326,7 +1326,7 @@ pub fn reconcile<Eng: Send + Sync + 'static>(
                     // governing it are the ones its own network interface reports, so both are
                     // read off the instance where the check is performed, exactly as they are
                     // for a `RegisterTargets` caller's instance target.
-                    serves_ports: Vec::new().into(),
+                    serves_ports: None,
                     guarded_by: Vec::new().into(),
                 },
                 now,

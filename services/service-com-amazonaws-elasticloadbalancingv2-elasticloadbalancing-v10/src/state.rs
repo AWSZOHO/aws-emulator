@@ -3216,13 +3216,15 @@ pub struct RegisteredTarget {
     /// remove the registrations it owns and must leave a caller's own alone.
     pub registered_for: Option<String>,
     /// The ports the workload behind this registration LISTENS on, as the scheduler that
-    /// runs it declares them — empty for a registration nothing declares ports for, which
+    /// runs it declares them — `None` for a registration nothing declares ports for, which
     /// is every `RegisterTargets` caller's own ([`ServedPorts`]).
     ///
     /// What a health check of this registration can get an answer on: the check connects to
     /// the group's effective health-check port ([`TargetGroupRecord::health_check_port_of`]),
-    /// and a port the workload does not listen on is answered by nothing.
-    pub serves_ports: ServedPorts,
+    /// and a port the workload does not listen on is answered by nothing. A scheduler that
+    /// holds the workload's own servers declares the whole set, the EMPTY one included, and a
+    /// registration carrying it answers nowhere ([`RegisteredTarget::serves`]).
+    pub serves_ports: Option<ServedPorts>,
     /// The security groups GOVERNING the address this registration names, as the scheduler
     /// that runs the workload declares them — `AwsVpcConfiguration$securityGroups`, "the IDs
     /// of the security groups associated with the task or service", for an Amazon ECS task.

@@ -2108,6 +2108,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     // revision that task runs declared
                     // ([`ContainerHealthRecord::from_definition`]).
                     health: ContainerHealthRecord::from_definition(container.health_check.as_ref()),
+                    // Nothing has run the container's program, so no run of it has produced
+                    // anything either way ([`ContainerRecord::produced_no_outcome`]).
+                    produced_no_outcome: false,
                 }
             })
             .collect()

@@ -157,10 +157,11 @@ pub fn settle_load_balancer_target_health<Eng: Send + Sync + 'static>(engine: &E
     // The guard this statement takes is a TEMPORARY: it is released at the end of the
     // statement, so nothing below holds it. What was read LAST time comes with it, because a
     // verdict that still stands keeps the instant it was first found at.
+    let listening = ::service_common::served_http_addresses::ServedAddresses::of(engine);
     let (wanted, held) = {
         let store = state.lock();
         (
-            store.load_balancer_target_registrations(),
+            store.load_balancer_target_registrations(listening.as_ref()),
             store.load_balancer_target_health.clone(),
         )
     };

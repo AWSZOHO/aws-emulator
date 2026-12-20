@@ -6,8 +6,10 @@
 //! RULE: a request a `forward` action sends to a healthy `ip` target that is an `awsvpc` Amazon
 //! ECS task is answered with the status, media type and bytes the server the task's container
 //! STARTED answers for it, served out of the container's own filesystem on the port that server
-//! listens on; a target whose container started no server is one the load balancer cannot
-//! establish a connection to, and only then does it answer a status of its own.
+//! listens on; a target whose container started no server is one nothing of the task is LISTENING
+//! at, so its registration settles `unhealthy` and the load balancer — holding no healthy target
+//! in the group and failing open to the one it has — cannot establish a connection to it, and
+//! only then does it answer a status of its own.
 //!
 //! The grounds. `LoadBalancer$targetGroupArn` binds a service's tasks into a target group and
 //! "tasks that use the `awsvpc` network mode are associated with an elastic network interface",
@@ -30,7 +32,7 @@
 //! foreground wrapper behind an `exec`, and the interpreter's own HTTP server module), the port
 //! it listens on and the binding names, the directory it serves, a path that directory holds
 //! nothing at (the TARGET's own 404), and a container whose program started no server at all
-//! (the load balancer's own 502, because nothing is listening).
+//! (an `unhealthy` registration and the load balancer's own 502, because nothing is listening).
 //!
 //! The second half pins the NEGATIVE contract that stands on that converged state: a
 //! registration of a Fargate-compatible revision in the `bridge` network mode is refused, an
@@ -86,6 +88,10 @@ const HEALTH_CHECK_INTERVAL_SECONDS: &str = "5";
 /// The `TargetHealth$State` a target the load balancer's checks reached carries.
 pub(crate) const HEALTHY: &str = "healthy";
 
+/// The `TargetHealthStateEnum` value a registration whose checks all failed settles on, which is
+/// what a target nothing of its task is LISTENING at reaches.
+const UNHEALTHY: &str = "unhealthy";
+
 /// How long a clock-owed move is waited for before a row gives up, and how often it looks
 /// again. Generous on purpose: the deadline is here so a failure is a failure rather than a
 /// hang.
@@ -115,6 +121,10 @@ struct Row {
     port: i64,
     /// What the client asks the load balancer for.
     path: &'static str,
+    /// The `TargetHealth$State` the task's registration must settle on: `healthy` for a task
+    /// whose container is listening on the checked port, and `unhealthy` for one nothing of the
+    /// task is listening at.
+    health: &'static str,
     /// The status it must be answered with, and the first whitespace-separated field that
     /// answer's body must carry — the marker the container's own program wrote.
     status: u16,
@@ -143,6 +153,7 @@ const ROWS: &[Row] = &[
         ],
         port: 80,
         path: "/",
+        health: HEALTHY,
         status: OK,
         body: MARKER,
         hostname_in_body: false,
@@ -161,6 +172,7 @@ const ROWS: &[Row] = &[
         ],
         port: 80,
         path: "/",
+        health: HEALTHY,
         status: OK,
         body: MARKER,
         hostname_in_body: false,
@@ -179,6 +191,7 @@ const ROWS: &[Row] = &[
         ],
         port: 8080,
         path: "/",
+        health: HEALTHY,
         status: OK,
         body: MARKER,
         hostname_in_body: false,
@@ -197,6 +210,7 @@ const ROWS: &[Row] = &[
         ],
         port: 80,
         path: "/",
+        health: HEALTHY,
         status: OK,
         body: MARKER,
         hostname_in_body: true,
@@ -215,19 +229,20 @@ const ROWS: &[Row] = &[
         ],
         port: 80,
         path: "/nothing-here",
+        health: HEALTHY,
         status: NOT_FOUND,
         body: "",
         hostname_in_body: false,
     },
-    // The registration of this row is reported `healthy` all the same, and that is the
-    // emulator's own rule rather than an accident of this suite: a task is registered and
-    // health-checked on the `containerPort` its REVISION declares — "for containers in a task
-    // with the `awsvpc` network mode, the `hostPortRange` is set to the same value as the
-    // `containerPortRange`" — which is the fact
-    // `ecs_task_registration_precedes_its_health_verdict.rs` pins, and it is decided by the
-    // declaration and by whether the check arrives at all. WHAT the target then serves is the
-    // separate fact this suite is about, and it is decided by the container's program; this row
-    // is the pair coming apart, which is what makes the load balancer's own status the answer.
+    // The registration of this row settles `unhealthy`, and that is the emulator's own rule
+    // rather than an accident of this suite: a health check CONNECTS to the group's effective
+    // health-check port, and Amazon ECS declares for each registration it makes the ports
+    // something behind the task is really LISTENING on — the servers its containers' programs
+    // started, which for this container is none. A declared `portMappings` entry is a statement
+    // about the task's networking and not a server, so a port nothing of the task is listening
+    // at is a port every check of it fails on. The load balancer holding no healthy target in
+    // the group then FAILS OPEN to the registrations it has, which is what still sends this
+    // request to the target and makes the load balancer's own status the answer.
     Row {
         case: "a container whose program started no server is a target nothing answers at",
         family: "servedsilent",
@@ -241,6 +256,7 @@ const ROWS: &[Row] = &[
         ],
         port: 80,
         path: "/",
+        health: UNHEALTHY,
         status: TARGET_UNREACHABLE,
         body: "",
         hostname_in_body: false,
@@ -722,11 +738,29 @@ pub(crate) async fn healthy_targets(
     service_name: &str,
     expected: usize,
 ) -> Vec<String> {
+    targets_reporting(router, case, group, service_name, expected, HEALTHY).await
+}
+
+/// Wait until `group` reports `expected` registrations and every one of them reports `state`,
+/// answering the addresses they name, in order.
+///
+/// The general form of [`healthy_targets`]: a registration whose task is listening on the checked
+/// port settles `healthy`, and one nothing of its task is listening at settles on the verdict its
+/// failing checks decide. Polls the CONDITION rather than waiting a fixed time, for the same
+/// reason.
+pub(crate) async fn targets_reporting(
+    router: &MultiServiceRouter,
+    case: &str,
+    group: &str,
+    service_name: &str,
+    expected: usize,
+    state: &str,
+) -> Vec<String> {
     let deadline = Instant::now() + DEADLINE;
     loop {
         let reported = health(router, group).await;
         let settled =
-            reported.len() == expected && reported.iter().all(|(_, state)| state == HEALTHY);
+            reported.len() == expected && reported.iter().all(|(_, held)| held == state);
         if settled {
             let mut addresses: Vec<String> =
                 reported.into_iter().map(|(address, _)| address).collect();
@@ -743,7 +777,7 @@ pub(crate) async fn healthy_targets(
             )
             .await;
             panic!(
-                "case {case:?}: expected {expected} registration(s) reported {HEALTHY}, got \
+                "case {case:?}: expected {expected} registration(s) reported {state}, got \
                  {reported:?}; the service reports {described}"
             );
         }
@@ -865,9 +899,15 @@ async fn a_load_balancer_answers_with_the_ecs_containers_own_server() {
             row.port,
         )
         .await;
-        // The registration and its health come first, because a load balancer forwards only to
-        // a target its own checks found healthy.
-        let registered = healthy_target(&router, row.case, &group, row.service_name).await;
+        // The registration and the verdict its checks reach come first: a load balancer
+        // forwards to a target its own checks found healthy, and falls open to the ones it
+        // holds only where the group has none.
+        let registered =
+            targets_reporting(&router, row.case, &group, row.service_name, 1, row.health)
+                .await
+                .into_iter()
+                .next()
+                .expect("a settled poll answers one address per expected registration");
         assert!(
             registered.starts_with("10.90."),
             "case {:?}: the registration must name the task's own address in the VPC, got \
