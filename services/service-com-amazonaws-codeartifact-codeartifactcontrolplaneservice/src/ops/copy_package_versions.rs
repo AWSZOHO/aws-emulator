@@ -16,6 +16,9 @@
 //!   not the one `versionRevisions` pinned is `MISMATCHED_REVISION`, a version the
 //!   destination already holds is `ALREADY_EXISTS` unless `allowOverwrite` is set, and a
 //!   destination package whose origin configuration blocks new versions is `NOT_ALLOWED`;
+//! * the batch is applied WHOLE or not at all ([`crate::state::package_version_batch`]): one
+//!   named version that cannot be copied stops the call, so nothing is written in the
+//!   destination and every version that could have been copied is reported `SKIPPED`;
 //! * a copied version is the SOURCE record, assets and provenance included: its
 //!   `origin.domainEntryPoint.repositoryName` keeps naming the repository the version was
 //!   originally published to, because "if a package version exists in a repository and is
@@ -143,6 +146,10 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// One entry of the `failedVersions` map: the modelled error code and why — the one entry
+/// builder every batch package-version operation of this service reports through.
+use crate::state::package_version_batch::version_error;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -554,6 +561,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyPackageVersio
             to_write.push((version, record));
         }
 
+        // One named version that cannot be copied stops the whole call: the batch is
+        // all-or-nothing ([`crate::state::package_version_batch`]), so nothing is written in
+        // the destination and every version that could have been copied is reported
+        // `SKIPPED` instead of being materialized.
+        if !failed.is_empty() {
+            for (version, _) in to_write.drain(..) {
+                failed.insert(
+                    version.clone(),
+                    crate::state::package_version_batch::skipped(
+                        &input.package,
+                        &version,
+                        crate::state::package_version_batch::WORK_COPIED,
+                    ),
+                );
+            }
+        }
+
         // Every ceiling is checked BEFORE the first write, so a refused copy leaves the
         // destination exactly as it was.
         if !to_write.is_empty() {
@@ -672,15 +696,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyPackageVersio
             if let Some(held) = repository.packages.get(&key) {
                 for (version, operation) in written {
                     if let Some(stored) = held.versions.get(&version) {
+                        // A version the destination did not hold comes into existence with
+                        // this copy, metadata record included; one it already held has only
+                        // the metadata document the copied record carries written over it.
+                        let changed = if operation
+                            == crate::state::package_version_events::OPERATION_CREATED
+                        {
+                            crate::state::package_version_events::VersionChanges::created(
+                                stored.assets.len(),
+                            )
+                        } else {
+                            crate::state::package_version_events::VersionChanges::published(
+                                stored.assets.len(),
+                                stored.manifest.is_some(),
+                            )
+                        };
                         changes.push(crate::state::package_version_events::VersionChange::of(
                             repository,
                             held,
                             stored,
                             operation,
-                            crate::state::package_version_events::VersionChanges::published(
-                                stored.assets.len(),
-                                stored.manifest.is_some(),
-                            ),
+                            changed,
                             ::std::time::SystemTime::now(),
                         ));
                     }
@@ -729,13 +765,6 @@ const NO_VERSION_SELECTOR: &str = "Must provide either version list or version r
 const BOTH_VERSION_SELECTORS: &str =
     "Cannot provide both version list and version revision map.";
 
-/// One entry of the `failedVersions` map: the modelled error code and why.
-fn version_error(error_code: &str, error_message: String) -> PackageVersionError {
-    PackageVersionError {
-        error_code: Some(error_code.to_string()),
-        error_message: Some(error_message),
-    }
-}
 
 /// A `ValidationException` (400): the request cannot be served as sent.
 fn bad_request(message: String) -> CopyPackageVersionsError {

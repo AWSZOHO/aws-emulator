@@ -39,6 +39,11 @@ pub mod package_version_events;
 /// `encryptionKey` against KMS, and of the managed key a create that names none asks for.
 pub mod domain_encryption;
 
+/// The rule every batch package-version write operation shares — one named version that
+/// cannot be written stops the whole call — and the `SKIPPED` entry it reports for the
+/// versions it therefore did not write.
+pub mod package_version_batch;
+
 /// The ONE conversion of a stored instant into the timestamp a response reports, at the
 /// millisecond precision this service publishes.
 pub mod wire_timestamps;

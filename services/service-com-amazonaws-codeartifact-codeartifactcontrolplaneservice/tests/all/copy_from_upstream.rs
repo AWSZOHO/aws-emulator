@@ -27,10 +27,11 @@
 //!    version, the nearer one's record (its own asset bytes and provenance) is the one
 //!    copied.
 //! 4. An upstream-resolved copy still decides every named version on its own: a version no
-//!    reachable repository holds is `NOT_FOUND` in `failedVersions` while its resolvable
-//!    siblings are copied, a `versionRevisions` entry is a precondition on the resolved
-//!    version's content (`MISMATCHED_REVISION` when it does not hold), and a version the
-//!    destination already holds is `ALREADY_EXISTS` unless `allowOverwrite` is set.
+//!    reachable repository holds is `NOT_FOUND` in `failedVersions` and stops the whole
+//!    batch, so its resolvable siblings are `SKIPPED` rather than copied; a `versionRevisions`
+//!    entry is a precondition on the resolved version's content (`MISMATCHED_REVISION` when it
+//!    does not hold), and a version the destination already holds is `ALREADY_EXISTS` unless
+//!    `allowOverwrite` is set.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -61,11 +62,13 @@ const ASSET: &str = "payload.bin";
 /// Disposed, Deleted]).
 const PUBLISHED: &str = "Published";
 
-/// `PackageVersionErrorCode$NOT_FOUND` / `$MISMATCHED_REVISION` / `$ALREADY_EXISTS`, the
-/// per-version codes this suite asserts (`PackageVersionError$errorCode`).
+/// `PackageVersionErrorCode$NOT_FOUND` / `$MISMATCHED_REVISION` / `$ALREADY_EXISTS` /
+/// `$SKIPPED`, the per-version codes this suite asserts
+/// (`PackageVersionError$errorCode`).
 const NOT_FOUND: &str = "NOT_FOUND";
 const MISMATCHED_REVISION: &str = "MISMATCHED_REVISION";
 const ALREADY_EXISTS: &str = "ALREADY_EXISTS";
+const SKIPPED: &str = "SKIPPED";
 
 /// A router holding [`DOMAIN`] with the chain `BACK <- MID <- FRONT`, a [`SOLO`]
 /// repository that upstreams to nothing, and every destination in `destinations`.
@@ -582,8 +585,10 @@ async fn an_upstream_copy_reports_each_named_version_in_one_of_the_two_maps() {
         PerVersion {
             case: "a version no reachable repository holds, beside one that is reachable",
             body: json!({ "versions": ["1.0.0", "9.9.9"], "includeFromUpstream": true }),
-            expected_successful: vec![("1.0.0", PUBLISHED)],
-            expected_failed: vec![("9.9.9", NOT_FOUND)],
+            // The batch is all-or-nothing: the version nothing reachable holds stops the
+            // call, so the resolvable one is SKIPPED rather than copied.
+            expected_successful: Vec::new(),
+            expected_failed: vec![("1.0.0", SKIPPED), ("9.9.9", NOT_FOUND)],
         },
         PerVersion {
             case: "a revision pinned to the resolved version's own content",

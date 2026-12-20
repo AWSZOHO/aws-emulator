@@ -485,7 +485,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PublishPackageVer
                 );
                 announced = Some((
                     crate::state::package_version_events::OPERATION_CREATED,
-                    crate::state::package_version_events::VersionChanges::published(1, false),
+                    crate::state::package_version_events::VersionChanges::created(1),
                 ));
             }
             // An unfinished version is still accepting assets.

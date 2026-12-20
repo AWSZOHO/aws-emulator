@@ -30,7 +30,9 @@
 //! 3. A per-version answer reports each named version in exactly one of the two modelled
 //!    maps: `successfulVersions` with the revision it had and the status the operation
 //!    documents, or `failedVersions` with the `PackageVersionErrorCode` for why — and a
-//!    version reported as failed is left exactly as it was.
+//!    version reported as failed is left exactly as it was. The batch is applied WHOLE or
+//!    not at all: one named version that cannot be written stops the call, so every version
+//!    that could have been written is reported `SKIPPED` and nothing is written.
 //! 4. `CopyPackageVersions` materializes the copied versions in the DESTINATION: a later
 //!    `DescribePackageVersion` against the destination answers the same description the
 //!    source answers, provenance included, while the source keeps the version.
@@ -943,8 +945,9 @@ async fn deleting_package_versions_commits_and_keeps_the_package() {
             published: vec!["1.0.0", "2.0.0"],
             delete: vec!["1.0.0", "9.9.9"],
             expected_status: None,
-            successful: vec![("1.0.0", DELETED)],
-            failed: vec![("9.9.9", "NOT_FOUND")],
+            // The absent version stops the batch, so the held one is SKIPPED, not deleted.
+            successful: vec![],
+            failed: vec![("1.0.0", "SKIPPED"), ("9.9.9", "NOT_FOUND")],
         },
         DeleteCase {
             label: "an expectedStatus that matches",
@@ -1416,8 +1419,8 @@ async fn copy_refusals_report_the_version_code_and_materialize_nothing() {
         assert_eq!(answer.status, 200, "publishing {version}: {answer:?}");
     }
 
-    // A version the source does not hold is NOT_FOUND, and a named one beside it still
-    // copies: the two answers are per version, not per call.
+    // A version the source does not hold stops the whole batch: it is NOT_FOUND, the version
+    // named beside it is SKIPPED, and the destination is left without either.
     let answer = copy_versions(
         &router,
         &source,
@@ -1428,17 +1431,37 @@ async fn copy_refusals_report_the_version_code_and_materialize_nothing() {
     assert_eq!(
         (answer.status, answer.code()),
         (200, String::new()),
-        "a partially satisfiable copy must answer 200, got {answer:?}"
+        "a stopped copy must answer 200, got {answer:?}"
     );
     assert_eq!(
         successful(&answer),
-        rows(&[("1.0.0", PUBLISHED)]),
-        "the held version must copy, got {answer:?}"
+        Vec::<(String, String)>::new(),
+        "a stopped copy must report no success, got {answer:?}"
     );
     assert_eq!(
         failed(&answer),
-        rows(&[("9.9.9", "NOT_FOUND")]),
-        "the absent version must be NOT_FOUND, got {answer:?}"
+        rows(&[("1.0.0", "SKIPPED"), ("9.9.9", "NOT_FOUND")]),
+        "the absent version must be NOT_FOUND and its sibling SKIPPED, got {answer:?}"
+    );
+    assert_eq!(
+        describe_version(&router, &destination, "1.0.0").await.status,
+        404,
+        "a stopped copy must materialize nothing in the destination"
+    );
+
+    // The same copy without the absent version is applied, which is what makes the stop
+    // above a property of the BATCH rather than of the version it named.
+    let answer = copy_versions(
+        &router,
+        &source,
+        "release",
+        json!({ "versions": ["1.0.0"] }),
+    )
+    .await;
+    assert_eq!(
+        successful(&answer),
+        rows(&[("1.0.0", PUBLISHED)]),
+        "the held version must copy on its own, got {answer:?}"
     );
 
     // Copying it again without `allowOverwrite` is ALREADY_EXISTS, and the version the

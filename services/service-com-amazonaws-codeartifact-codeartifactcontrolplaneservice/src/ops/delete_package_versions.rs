@@ -17,6 +17,9 @@
 //!   other named version is removed and reported in `successfulVersions` with the revision
 //!   it last had and status `Deleted` ("The status of every successful version will be
 //!   Deleted" — the member's own documentation);
+//! * the batch is applied WHOLE or not at all ([`crate::state::package_version_batch`]): one
+//!   named version that cannot be removed stops the call, so nothing is removed and every
+//!   version that could have been is reported `SKIPPED`;
 //! * the removal is committed to the store, so neither `DescribePackageVersion` nor
 //!   `ListPackageVersions` can still report a deleted version, and the domain's derived
 //!   `assetSizeBytes` drops by what its assets held;
@@ -125,6 +128,10 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// One entry of the `failedVersions` map: the modelled error code and why — the one entry
+/// builder every batch package-version operation of this service reports through.
+use crate::state::package_version_batch::version_error;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -326,57 +333,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeletePackageVers
         // can be built from the version as it last stood.
         let mut removed: Vec<crate::state::PackageVersion> = Vec::new();
 
+        // PHASE 1 — DECIDE every named version, against the store exactly as this call found
+        // it, and write NOTHING. The batch is all-or-nothing
+        // ([`crate::state::package_version_batch`]), so whether a version is removed depends
+        // on the decisions taken for the OTHER named versions, which cannot be known while
+        // they are being committed one at a time.
+        let mut decided: Vec<(String, Result<(), PackageVersionError>)> = Vec::new();
         for version in &input.versions {
             // Both answers are MAPS keyed by version, so a list that repeats a version
             // carries one outcome for it: the first decision stands, and the repeat is not
-            // re-decided against the store the first one already changed.
-            if successful.contains_key(version) || failed.contains_key(version) {
+            // decided again.
+            if decided.iter().any(|(named, _)| named == version) {
                 continue;
             }
+            decided.push((
+                version.clone(),
+                decide(
+                    &input,
+                    &repository_id,
+                    package.versions.get(version),
+                    version,
+                ),
+            ));
+        }
 
-            let Some(stored) = package.versions.get(version) else {
+        // One failed decision stops the whole call: every version that could have been
+        // removed is reported `SKIPPED` and is still held.
+        let stopped = decided.iter().any(|(_, outcome)| outcome.is_err());
+
+        // PHASE 2 — COMMIT, and only now.
+        for (version, outcome) in decided {
+            if let Err(error) = outcome {
+                failed.insert(version, error);
+                continue;
+            }
+            if stopped {
                 failed.insert(
                     version.clone(),
-                    version_error(
-                        PACKAGE_VERSION_ERROR_NOT_FOUND,
-                        crate::state::package_version_not_found_message(
-                            &repository_id,
-                            &input.format,
-                            input.namespace.as_deref(),
-                            &input.package,
-                            version,
-                        ),
+                    crate::state::package_version_batch::skipped(
+                        &input.package,
+                        &version,
+                        crate::state::package_version_batch::WORK_DELETED,
                     ),
                 );
                 continue;
-            };
-
-            // `expectedStatus` is the caller's precondition on the version they are
-            // deleting: a version in another status is left exactly as it was and reported
-            // as the mismatch, not deleted.
-            if let Some(expected) = &input.expected_status {
-                if &stored.status != expected {
-                    failed.insert(
-                        version.clone(),
-                        version_error(
-                            PACKAGE_VERSION_ERROR_MISMATCHED_STATUS,
-                            format!(
-                                "Package version {} {} is {}, not the expected status {}.",
-                                input.package, version, stored.status, expected
-                            ),
-                        ),
-                    );
-                    continue;
-                }
             }
 
             // Read off the record BEFORE it goes: the revision the version last had is
             // what identifies the content this call removed.
-            let Some(record) = package.versions.remove(version) else {
+            let Some(record) = package.versions.remove(&version) else {
                 continue;
             };
             successful.insert(
-                version.clone(),
+                version,
                 SuccessfulPackageVersionInfo {
                     revision: Some(record.revision()),
                     status: Some(crate::state::PACKAGE_VERSION_STATUS_DELETED.to_string()),
@@ -432,12 +441,48 @@ const PACKAGE_VERSION_ERROR_NOT_FOUND: &str = "NOT_FOUND";
 /// caller's `expectedStatus` pinned.
 const PACKAGE_VERSION_ERROR_MISMATCHED_STATUS: &str = "MISMATCHED_STATUS";
 
-/// One entry of the `failedVersions` map: the modelled error code and why.
-fn version_error(error_code: &str, error_message: String) -> PackageVersionError {
-    PackageVersionError {
-        error_code: Some(error_code.to_string()),
-        error_message: Some(error_message),
+/// The outcome this call owes ONE named version, decided against the stored record and
+/// writing nothing: `Ok` for a version that may be removed, `Err` for the modelled
+/// per-version failure it owes instead.
+///
+/// `stored` is the record the addressed package holds for that version, `None` when it holds
+/// none; `repository_id` is the id of the repository it was looked for in, which the
+/// `NOT_FOUND` outcome names.
+fn decide(
+    input: &DeletePackageVersionsInput,
+    repository_id: &str,
+    stored: Option<&crate::state::PackageVersion>,
+    version: &str,
+) -> Result<(), PackageVersionError> {
+    let Some(stored) = stored else {
+        return Err(version_error(
+            PACKAGE_VERSION_ERROR_NOT_FOUND,
+            crate::state::package_version_not_found_message(
+                repository_id,
+                &input.format,
+                input.namespace.as_deref(),
+                &input.package,
+                version,
+            ),
+        ));
+    };
+
+    // `expectedStatus` is the caller's precondition on the version they are deleting: a
+    // version in another status is left exactly as it was and reported as the mismatch, not
+    // deleted.
+    if let Some(expected) = &input.expected_status {
+        if &stored.status != expected {
+            return Err(version_error(
+                PACKAGE_VERSION_ERROR_MISMATCHED_STATUS,
+                format!(
+                    "Package version {} {} is {}, not the expected status {}.",
+                    input.package, version, stored.status, expected
+                ),
+            ));
+        }
     }
+
+    Ok(())
 }
 
 /// A `ResourceNotFoundException` (404) naming the resource that was addressed, so a caller

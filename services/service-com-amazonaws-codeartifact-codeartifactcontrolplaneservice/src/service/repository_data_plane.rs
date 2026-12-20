@@ -819,7 +819,7 @@ pub fn record_created(
                         held,
                         stored,
                         OPERATION_CREATED,
-                        VersionChanges::published(stored.assets.len(), stored.manifest.is_some()),
+                        VersionChanges::created(stored.assets.len()),
                         now,
                     ));
                 }

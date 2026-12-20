@@ -111,6 +111,19 @@ impl VersionChanges {
         }
     }
 
+    /// The change that brings a version INTO EXISTENCE in a repository: its assets arrive,
+    /// it comes to rest in a status it did not have before, and its metadata is written.
+    ///
+    /// The metadata of a version a repository did not hold is written by the very change
+    /// that creates it — the version's own record, the one `DescribePackageVersion` answers
+    /// from, comes into existence with it — so a creation states `metadataUpdated` whatever
+    /// format-specific document (a `package.json`, a `pom.xml`, none at all) came with the
+    /// assets. A later change to a version the repository already holds states it only when
+    /// that change wrote the metadata again.
+    pub fn created(assets: usize) -> Self {
+        Self::published(assets, true)
+    }
+
     /// The change a STATUS move makes: nothing about the content, only the status.
     pub fn status_moved() -> Self {
         Self {
@@ -193,7 +206,12 @@ impl VersionChange {
     }
 
     /// The change a DELETION announces: the record as it last stood, in the state a
-    /// version the repository no longer holds is in, with its assets counted as removed.
+    /// version the repository no longer holds is in.
+    ///
+    /// The `changes` object counts what happened to the CONTENT of a version the repository
+    /// still holds — assets added to it, taken out of it or rewritten in it, and whether its
+    /// metadata was written — so a change that takes the version away as a whole counts no
+    /// asset at all and reports the status move alone.
     ///
     /// The sequence number is the next one after the record's, because the record itself is
     /// gone and cannot carry it.
@@ -203,11 +221,6 @@ impl VersionChange {
         version: &PackageVersion,
         at: SystemTime,
     ) -> Self {
-        let changes = VersionChanges {
-            assets_removed: i64::try_from(version.assets.len()).unwrap_or(i64::MAX),
-            status_changed: true,
-            ..VersionChanges::default()
-        };
         Self {
             version_state: super::PACKAGE_VERSION_STATUS_DELETED.to_string(),
             sequence_number: version.sequence_number.saturating_add(1),
@@ -216,7 +229,7 @@ impl VersionChange {
                 package,
                 version,
                 OPERATION_DELETED,
-                changes,
+                VersionChanges::status_moved(),
                 at,
             )
         }
@@ -540,7 +553,8 @@ mod tests {
     }
 
     /// RULE: a deletion announces the version in the state a version the repository no
-    /// longer holds is in, with its assets counted as removed and the next sequence number.
+    /// longer holds is in, with the next sequence number and a `changes` object that counts
+    /// no asset: the version went as a whole rather than losing assets.
     #[test]
     fn a_deletion_announces_the_record_it_removed() {
         let package = Package::new(super::super::PACKAGE_FORMAT_NPM, None, "left-pad");
@@ -558,7 +572,10 @@ mod tests {
                 json!(super::super::PACKAGE_VERSION_STATUS_DELETED),
             ),
             ("/operationType", json!(OPERATION_DELETED)),
-            ("/changes/assetsRemoved", json!(1)),
+            ("/changes/assetsAdded", json!(0)),
+            ("/changes/assetsRemoved", json!(0)),
+            ("/changes/assetsUpdated", json!(0)),
+            ("/changes/metadataUpdated", json!(false)),
             ("/changes/statusChanged", json!(true)),
             ("/sequenceNumber", json!(2)),
         ] {

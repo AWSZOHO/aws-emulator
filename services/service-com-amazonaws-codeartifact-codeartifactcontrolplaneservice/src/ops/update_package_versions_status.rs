@@ -136,6 +136,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// One entry of the `failedVersions` map: the modelled error code and why — the one entry
+/// builder every batch package-version operation of this service reports through.
+use crate::state::package_version_batch::version_error;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -366,10 +370,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
         let revisions = input.version_revisions.clone().unwrap_or_default();
 
         // PHASE 1 — DECIDE every named version, against the store exactly as this call
-        // found it, and write NOTHING. The batch is all-or-nothing: `SKIPPED` exists for
-        // the versions of a call that one forbidden transition stopped, so whether a
-        // sibling is applied depends on the decisions taken for the OTHER named versions,
-        // which cannot be known while they are being committed one at a time.
+        // found it, and write NOTHING. The batch is all-or-nothing
+        // ([`crate::state::package_version_batch`]): `SKIPPED` exists for the versions of a
+        // call that one forbidden transition stopped, so whether a sibling is applied depends
+        // on the decisions taken for the OTHER named versions, which cannot be known while
+        // they are being committed one at a time.
         let mut decided: Vec<(String, Result<(), PackageVersionError>)> = Vec::new();
         for version in &input.versions {
             // Both answers are MAPS keyed by version, so a list that repeats a version
@@ -404,9 +409,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
             if stopped {
                 failed.insert(
                     version.clone(),
-                    version_error(
-                        PACKAGE_VERSION_ERROR_SKIPPED,
-                        skipped_message(&input.package, &version),
+                    crate::state::package_version_batch::skipped(
+                        &input.package,
+                        &version,
+                        crate::state::package_version_batch::WORK_UPDATED,
                     ),
                 );
                 continue;
@@ -474,10 +480,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
 /// `PackageVersionErrorCode$NOT_FOUND`: the package holds no version of that name.
 const PACKAGE_VERSION_ERROR_NOT_FOUND: &str = "NOT_FOUND";
 
-/// `PackageVersionErrorCode$SKIPPED`: this version could have moved, and was not moved,
-/// because another version named by the same call could not.
-const PACKAGE_VERSION_ERROR_SKIPPED: &str = "SKIPPED";
-
 /// The `ValidationException` message for a `targetStatus` this operation does not move a
 /// version to.
 ///
@@ -485,15 +487,6 @@ const PACKAGE_VERSION_ERROR_SKIPPED: &str = "SKIPPED";
 /// all six values, so the sentence states that the transition is not allowed rather than
 /// advertising a narrower enum than the model publishes.
 const TARGET_STATUS_NOT_ALLOWED_MESSAGE: &str = "Target status is not allowed.";
-
-/// The `errorMessage` of a `SKIPPED` entry: why this version was not moved, which is
-/// nothing about the version itself.
-fn skipped_message(package: &str, version: &str) -> String {
-    format!(
-        "Package version {package} {version} was skipped because another package version \
-         in the same request could not be updated."
-    )
-}
 
 /// The outcome this call owes ONE named version, decided against the stored record and
 /// writing nothing: `Ok` for a version the move may be applied to, `Err` for the modelled
@@ -582,14 +575,6 @@ const PACKAGE_VERSION_ERROR_MISMATCHED_REVISION: &str = "MISMATCHED_REVISION";
 /// `PackageVersionErrorCode$NOT_ALLOWED`: the move this call asks for is not one the
 /// version can make — a disposed version, whose assets are gone.
 const PACKAGE_VERSION_ERROR_NOT_ALLOWED: &str = "NOT_ALLOWED";
-
-/// One entry of the `failedVersions` map: the modelled error code and why.
-fn version_error(error_code: &str, error_message: String) -> PackageVersionError {
-    PackageVersionError {
-        error_code: Some(error_code.to_string()),
-        error_message: Some(error_message),
-    }
-}
 
 /// A `ResourceNotFoundException` (404) naming the resource that was addressed, so a caller
 /// can tell an unknown domain from an unknown repository or package.

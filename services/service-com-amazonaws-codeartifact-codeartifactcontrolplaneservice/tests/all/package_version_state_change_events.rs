@@ -522,12 +522,13 @@ async fn every_package_version_state_change_is_announced_on_the_default_bus() {
             operation_type: "Created",
             version_state: "Published",
             sequence_number: 1,
-            // A generic publish carries assets and no metadata document.
+            // A generic publish carries no metadata document of its own, and the version
+            // record it creates is still written by this change.
             changes: json!({
                 "assetsAdded": 1,
                 "assetsRemoved": 0,
                 "assetsUpdated": 0,
-                "metadataUpdated": false,
+                "metadataUpdated": true,
                 "statusChanged": true,
             }),
         },
@@ -556,9 +557,10 @@ async fn every_package_version_state_change_is_announced_on_the_default_bus() {
             operation_type: "Deleted",
             version_state: "Deleted",
             sequence_number: 2,
+            // The version went as a whole, so no asset is counted as having left it.
             changes: json!({
                 "assetsAdded": 0,
-                "assetsRemoved": 1,
+                "assetsRemoved": 0,
                 "assetsUpdated": 0,
                 "metadataUpdated": false,
                 "statusChanged": true,
@@ -1034,12 +1036,13 @@ async fn each_change_of_a_held_version_is_announced_with_the_next_sequence_numbe
                 operation_type: "Created",
                 version_state: "Unfinished",
                 sequence_number: 1,
-                // A generic publish carries assets and no metadata document.
+                // The change that brings the version into existence writes its metadata
+                // record, whatever document came with the assets.
                 changes: json!({
                     "assetsAdded": 1,
                     "assetsRemoved": 0,
                     "assetsUpdated": 0,
-                    "metadataUpdated": false,
+                    "metadataUpdated": true,
                     "statusChanged": true,
                 }),
             }),
