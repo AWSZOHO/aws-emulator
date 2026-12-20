@@ -137,6 +137,8 @@ pub mod lending;
 pub mod ocr;
 /// The text a PDF document states, read out of its own pages.
 pub mod pdf;
+/// The resolution every instant this service reports is carried at.
+pub mod reported_instants;
 pub mod s3_source;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -873,7 +875,7 @@ impl AdapterVersionRecord {
         AdapterVersionOverview {
             adapter_id: Some(self.adapter_id.clone()),
             adapter_version: Some(self.adapter_version.clone()),
-            creation_time: Some(::aws_smithy_types::DateTime::from(self.created_at)),
+            creation_time: Some(reported_instants::reported_instant(self.created_at)),
             feature_types: Some(self.feature_types.clone()),
             status: Some(self.status(now).to_string()),
             status_message: self.status_message(now),
@@ -4028,7 +4030,7 @@ pub fn listed_adapters(
         .map(|adapter| AdapterOverview {
             adapter_id: Some(adapter.adapter_id.clone()),
             adapter_name: Some(adapter.adapter_name.clone()),
-            creation_time: Some(::aws_smithy_types::DateTime::from(adapter.created_at)),
+            creation_time: Some(reported_instants::reported_instant(adapter.created_at)),
             feature_types: Some(adapter.feature_types.clone()),
         })
         .collect()

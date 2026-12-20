@@ -216,8 +216,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             splitter_configuration: project.configuration.splitter.clone(),
             sensitive_data_configuration: project.configuration.sensitive_data.clone(),
             encryption_configuration: project.configuration.encryption.clone(),
-            creation_time: ::aws_smithy_types::DateTime::from(project.created_at),
-            last_modified_time: ::aws_smithy_types::DateTime::from(project.last_modified_at),
+            creation_time: crate::state::reported_instants::reported_instant(project.created_at),
+            last_modified_time: crate::state::reported_instants::reported_instant(
+                project.last_modified_at,
+            ),
         })
     }
 }

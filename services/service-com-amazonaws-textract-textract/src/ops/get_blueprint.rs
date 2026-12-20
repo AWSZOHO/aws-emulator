@@ -240,8 +240,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             kms_key_id: encryption.as_ref().map(|encryption| encryption.kms_key_id.clone()),
             kms_encryption_context: encryption
                 .and_then(|encryption| encryption.kms_encryption_context),
-            creation_time: ::aws_smithy_types::DateTime::from(blueprint.created_at),
-            last_modified_time: ::aws_smithy_types::DateTime::from(last_modified),
+            creation_time: crate::state::reported_instants::reported_instant(
+                blueprint.created_at,
+            ),
+            last_modified_time: crate::state::reported_instants::reported_instant(last_modified),
         })
     }
 }

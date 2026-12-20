@@ -429,8 +429,10 @@ impl ProjectRecord {
         ProjectSummary {
             project_arn: self.project_arn.clone(),
             project_name: Some(self.project_name.clone()),
-            creation_time: ::aws_smithy_types::DateTime::from(self.created_at),
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.last_modified_at)),
+            creation_time: super::reported_instants::reported_instant(self.created_at),
+            last_modified_time: Some(super::reported_instants::reported_instant(
+                self.last_modified_at,
+            )),
         }
     }
 
@@ -568,8 +570,10 @@ impl BlueprintRecord {
             blueprint_name: Some(self.blueprint_name.clone()),
             blueprint_version: self.latest_version().map(BlueprintVersionRecord::wire_version),
             resource_owner: Some(self.resource_owner().to_string()),
-            creation_time: ::aws_smithy_types::DateTime::from(self.created_at),
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.last_modified_at)),
+            creation_time: super::reported_instants::reported_instant(self.created_at),
+            last_modified_time: Some(super::reported_instants::reported_instant(
+                self.last_modified_at,
+            )),
         }
     }
 

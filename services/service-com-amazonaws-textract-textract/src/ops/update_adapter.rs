@@ -237,7 +237,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(UpdateAdapterOutput {
             adapter_id: Some(adapter.adapter_id.clone()),
             adapter_name: Some(adapter.adapter_name.clone()),
-            creation_time: Some(::aws_smithy_types::DateTime::from(adapter.created_at)),
+            creation_time: Some(crate::state::reported_instants::reported_instant(
+                adapter.created_at,
+            )),
             description: adapter.description.clone(),
             feature_types: Some(adapter.feature_types.clone()),
             auto_update: Some(adapter.auto_update.clone()),
