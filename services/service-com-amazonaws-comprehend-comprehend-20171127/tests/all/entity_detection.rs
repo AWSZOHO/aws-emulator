@@ -425,8 +425,12 @@ async fn a_request_with_no_text_carries_no_document_whatever_its_bytes_hold() {
     );
 }
 
+/// RULE: the pre-trained recognizer analyses a document in ANY language the modelled
+/// `LanguageCode` enum names and answers 200 for it; the modelled
+/// `UnsupportedLanguageException` is for a language outside that enum, never for a
+/// member of it.
 #[tokio::test]
-async fn a_language_the_recogniser_has_no_lexicon_for_is_refused() {
+async fn every_modelled_language_is_analysed() {
     let comprehend = Comprehend::new();
 
     for code in LANGUAGE_CODE_VALUES {
@@ -437,22 +441,15 @@ async fn a_language_the_recogniser_has_no_lexicon_for_is_refused() {
             )
             .await;
 
-        if *code == "en" {
-            assert_eq!(
-                status, 200,
-                "case {code:?}: the recogniser reads English, expected 200, got {status}: {body}"
-            );
-        } else {
-            assert_eq!(
-                status, 400,
-                "case {code:?}: expected 400, got {status}: {body}"
-            );
-            assert_eq!(
-                error_code(&body),
-                "UnsupportedLanguageException",
-                "case {code:?}: expected UnsupportedLanguageException, got {body}"
-            );
-        }
+        assert_eq!(
+            status, 200,
+            "case {code:?}: every value of the LanguageCode enum is analysed, expected \
+             200, got {status}: {body}"
+        );
+        assert!(
+            body["Entities"].is_array(),
+            "case {code:?}: an analysed document reports an Entities list, got {body}"
+        );
     }
 }
 

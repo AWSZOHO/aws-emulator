@@ -800,7 +800,7 @@ struct ByteSpan {
 /// cannot disagree. Every REQUEST-time caller runs it through [`recognize_pii`],
 /// which keeps the scan off the async worker; this function itself stays available
 /// to a pass that already yields of its own accord.
-pub fn detect_pii_spans(text: &str) -> Vec<PiiSpan> {
+pub fn detect_pii_spans(text: &str, language_code: &str) -> Vec<PiiSpan> {
     let mut matched: Vec<ByteSpan> = Vec::new();
     for rule in rules() {
         let mut collected = 0usize;
@@ -863,7 +863,7 @@ pub fn detect_pii_spans(text: &str) -> Vec<PiiSpan> {
     // a rule above claimed a wider span over the same characters — the street-address
     // rule over the whole address line — the overlap sweep below keeps the wider one.
     for (span, entity_type, reading, extent) in
-        crate::ops::detect_entities::pii_bearing_spans(text)
+        crate::ops::detect_entities::pii_bearing_spans(text, language_code)
     {
         matched.push(ByteSpan {
             entity_type,
@@ -1014,10 +1014,13 @@ pub fn detect_pii_spans(text: &str) -> Vec<PiiSpan> {
 /// the caller's wait, not the blocking task, which runs to its natural end — or did
 /// not run at all, and in both cases nothing was analysed, so no labels may be
 /// fabricated for it.
-pub(crate) async fn recognize_pii(text: String) -> Result<Vec<PiiSpan>, String> {
+pub(crate) async fn recognize_pii(
+    text: String,
+    language_code: String,
+) -> Result<Vec<PiiSpan>, String> {
     match ::tokio::time::timeout(
         RECOGNITION_TIME_BUDGET,
-        ::tokio::task::spawn_blocking(move || detect_pii_spans(&text)),
+        ::tokio::task::spawn_blocking(move || detect_pii_spans(&text, &language_code)),
     )
     .await
     {
@@ -1388,11 +1391,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The scan runs on the blocking pool; a scan that did not finish is this
         // operation's own server error, never an empty label list no analysis
         // produced.
-        let spans = recognize_pii(input.text).await.map_err(|message| {
-            ContainsPiiEntitiesErrorModeled::InternalServerException(InternalServerException {
-                message: Some(message),
-            })
-        })?;
+        let spans = recognize_pii(input.text, input.language_code)
+            .await
+            .map_err(|message| {
+                ContainsPiiEntitiesErrorModeled::InternalServerException(InternalServerException {
+                    message: Some(message),
+                })
+            })?;
 
         Ok(ContainsPiiEntitiesOutput {
             labels: Some(labels_of(&spans)),

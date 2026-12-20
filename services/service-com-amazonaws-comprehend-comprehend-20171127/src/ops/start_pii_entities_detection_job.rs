@@ -12,7 +12,10 @@
 //! S3 location `InputDataConfig` names, analysed in process by the one PII
 //! recognizer this service has, and what the submitted `Mode` asks for — the
 //! entities' offsets, or the document with those entities redacted — is written back
-//! under the prefix `OutputDataConfig` names. What the run could not do is the job's
+//! under the prefix `OutputDataConfig` names, as the PLAIN-TEXT file per analysed
+//! input file that member documents for a PII job ("the output file is plain text,
+//! not a compressed archive. The output file name is the same as the input file,
+//! with `.out` appended at the end"). What the run could not do is the job's
 //! modelled `FAILED` state and its `Message`, never a failure of this request.
 //!
 //! A refused request mints NOTHING: the record is only inserted once every
@@ -246,21 +249,29 @@ impl Report {
     }
 }
 
-/// The output line for one analysed document: the file it came from, its line for a
-/// `ONE_DOC_PER_LINE` input, and what the job's `Mode` asked for.
+/// The output one analysed document contributes to the job's artifact: the entities
+/// the job's `Mode` asked for, or the document itself with those entities redacted.
+///
+/// `OutputDataConfig$S3Uri` documents what a PII job's artifact is — "For a PII
+/// entity detection job, the output file is plain text, not a compressed archive.
+/// The output file name is the same as the input file, with `.out` appended at the
+/// end." — so each document's output stands in the input file's own place
+/// ([`crate::state::run_analysis_job`]): the redacted document for `ONLY_REDACTION`,
+/// and for `ONLY_OFFSETS` the entities found in it, named beside the file and the
+/// line they were found on.
 ///
 /// The entities are found by `super::contains_pii_entities::detect_pii_spans`, the
 /// ONE PII recognizer this service has, so a document analysed by this job carries
 /// the same entities `DetectPiiEntities` reports for it, and a redaction covers
 /// exactly those.
-fn output_entry(document: &Document<'_>, report: &Report) -> ::serde_json::Value {
-    let spans = detect_pii_spans(document.text);
-    let mut entry = ::serde_json::json!({ "File": document.file });
-    if let Some(line) = document.line {
-        entry["Line"] = ::serde_json::json!(line);
-    }
+fn output_entry(document: &Document<'_>, report: &Report, language_code: &str) -> String {
+    let spans = detect_pii_spans(document.text, language_code);
     match report {
         Report::Offsets => {
+            let mut entry = ::serde_json::json!({ "File": document.file });
+            if let Some(line) = document.line {
+                entry["Line"] = ::serde_json::json!(line);
+            }
             let entities: Vec<::serde_json::Value> = spans
                 .iter()
                 .map(|span| {
@@ -273,12 +284,13 @@ fn output_entry(document: &Document<'_>, report: &Report) -> ::serde_json::Value
                 })
                 .collect();
             entry["Entities"] = ::serde_json::json!(entities);
+            entry.to_string()
         }
-        Report::Redaction(redaction) => {
-            entry["RedactedText"] = ::serde_json::json!(redaction.apply(document.text, &spans));
-        }
+        // The redacted document is the artifact itself: plain text, the document's own
+        // characters with the entities the submitted `RedactionConfig` names replaced
+        // and nothing else changed.
+        Report::Redaction(redaction) => redaction.apply(document.text, &spans),
     }
-    entry
 }
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -593,7 +605,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &job_id,
             &input.input_data_config,
             &input.output_data_config,
-            |document| output_entry(document, &report),
+            |document| output_entry(document, &report, &input.language_code),
         )
         .await;
         // The outcome is RECORDED, not revealed: the clock owes the terminal status

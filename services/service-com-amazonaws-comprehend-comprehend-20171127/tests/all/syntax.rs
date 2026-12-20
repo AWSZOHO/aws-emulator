@@ -18,7 +18,7 @@ use service_com_amazonaws_comprehend_comprehend_20171127::ops::types::{
     PART_OF_SPEECH_TAG_TYPE_VALUES, SYNTAX_LANGUAGE_CODE_VALUES,
 };
 
-use crate::comprehend_client::{error_code, Comprehend};
+use crate::comprehend_client::{error_code, error_message, Comprehend};
 
 /// One row of [`TAGGED_DOCUMENTS`]: the case name, the document, and the `(Text,
 /// Tag)` of every token it must come back as.
@@ -401,34 +401,81 @@ async fn detect_syntax_is_deterministic() {
     );
 }
 
+/// RULE: every value of the modelled `SyntaxLanguageCode` enum is a language this
+/// analysis has word classes and word-formation rules for, so a document in it is
+/// tokenised and tagged rather than refused. One sentence per language, each written
+/// in that language, so the row the English tables read and the rows every other
+/// language's own tables read are all covered.
 #[tokio::test]
-async fn detect_syntax_refuses_a_language_the_tagger_cannot_read() {
+async fn every_modelled_syntax_language_is_tokenised() {
     let comprehend = Comprehend::new();
 
-    // Every value of the modelled `SyntaxLanguageCode` enum, so the row the engine
-    // reads and every row it refuses are both covered.
+    // One row per value of `SYNTAX_LANGUAGE_CODE_VALUES`, asserted below to cover the
+    // whole enum: the language, a sentence in it, and a word of that sentence the
+    // token list must carry.
+    let documents: &[(&str, &str, &str)] = &[
+        ("en", "The dog eats bread.", "dog"),
+        ("es", "El perro come pan.", "perro"),
+        ("fr", "Le chien mange du pain.", "chien"),
+        ("de", "Der Hund isst Brot.", "Hund"),
+        ("it", "Il cane mangia il pane.", "cane"),
+        ("pt", "O cachorro come pão.", "cachorro"),
+    ];
+    let covered: Vec<&str> = documents.iter().map(|(code, _, _)| *code).collect();
     for code in SYNTAX_LANGUAGE_CODE_VALUES {
+        assert!(
+            covered.contains(code),
+            "case {code:?}: every value of the SyntaxLanguageCode enum needs a row, \
+             covered: {covered:?}"
+        );
+    }
+
+    for (code, text, word) in documents {
         let (status, body) = comprehend
             .call(
                 "DetectSyntax",
-                &json!({ "Text": "The dog barks loudly.", "LanguageCode": code }),
+                &json!({ "Text": text, "LanguageCode": code }),
             )
             .await;
-
-        if *code == "en" {
+        assert_eq!(
+            status, 200,
+            "case {code:?}: a document in a modelled language is analysed, expected 200, \
+             got {status}: {body}"
+        );
+        let tokens = body["SyntaxTokens"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {code:?}: expected SyntaxTokens, got {body}"));
+        let texts: Vec<&str> = tokens
+            .iter()
+            .map(|token| token["Text"].as_str().unwrap_or_default())
+            .collect();
+        assert!(
+            texts.contains(word),
+            "case {code:?}: expected the token {word:?} of {text:?}, got {texts:?}"
+        );
+        // The offsets index the submitted text in characters, whatever script it is
+        // written in.
+        let characters: Vec<char> = text.chars().collect();
+        for token in tokens {
+            let begin = token["BeginOffset"].as_u64().unwrap_or_default() as usize;
+            let end = token["EndOffset"].as_u64().unwrap_or_default() as usize;
+            let spanned: String = characters[begin.min(characters.len())..end.min(characters.len())]
+                .iter()
+                .collect();
             assert_eq!(
-                status, 200,
-                "case {code:?}: the tagger reads English, expected 200, got {status}: {body}"
+                spanned,
+                token["Text"].as_str().unwrap_or_default(),
+                "case {code:?}: the offsets of {token} must span its own text in {text:?}"
             );
-        } else {
-            assert_eq!(
-                status, 400,
-                "case {code:?}: expected 400, got {status}: {body}"
+            let tag = token["PartOfSpeech"]["Tag"].as_str().unwrap_or_default();
+            assert!(
+                PART_OF_SPEECH_TAG_TYPE_VALUES.contains(&tag),
+                "case {code:?}: {tag:?} is outside the modelled tag set, got {token}"
             );
-            assert_eq!(
-                error_code(&body),
-                "UnsupportedLanguageException",
-                "case {code:?}: expected UnsupportedLanguageException, got {body}"
+            let score = token["PartOfSpeech"]["Score"].as_f64().unwrap_or_default();
+            assert!(
+                score > 0.0 && score <= 1.0,
+                "case {code:?}: expected a Score in (0, 1], got {token}"
             );
         }
     }
@@ -438,11 +485,15 @@ async fn detect_syntax_refuses_a_language_the_tagger_cannot_read() {
 // shares, so it is asserted in `tests/all/realtime_text_quotas.rs` (the
 // `DetectSyntax` row of its `QUOTAS` table) rather than a second time here.
 
+/// RULE: a `LanguageCode` OUTSIDE the modelled `SyntaxLanguageCode` enum is refused by
+/// the protocol's enum validation — 400 `ValidationException`, naming the member and
+/// the enum's value set — and never with the modelled `UnsupportedLanguageException`,
+/// which reports a language the service cannot process.
 #[tokio::test]
 async fn a_language_code_outside_the_modelled_enum_is_refused() {
     let comprehend = Comprehend::new();
 
-    for code in ["xx", "EN", "english", "zh", ""] {
+    for code in ["xx", "EN", "english", "zh", "ja", ""] {
         let (status, body) = comprehend
             .call(
                 "DetectSyntax",
@@ -454,6 +505,24 @@ async fn a_language_code_outside_the_modelled_enum_is_refused() {
             "case {code:?}: expected 400 for a value outside the SyntaxLanguageCode \
              enum, got {status}: {body}"
         );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {code:?}: a value outside the enum is the validator's refusal, got {body}"
+        );
+        let message = error_message(&body);
+        assert!(
+            message.contains("languageCode") && message.contains("enum value set"),
+            "case {code:?}: expected the enum-constraint clause naming the member, got \
+             {message:?}"
+        );
+        for value in SYNTAX_LANGUAGE_CODE_VALUES {
+            assert!(
+                message.contains(value),
+                "case {code:?}: the clause names the whole value set, {value:?} is \
+                 missing from {message:?}"
+            );
+        }
     }
 }
 

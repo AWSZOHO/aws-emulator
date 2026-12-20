@@ -967,6 +967,28 @@ pub fn output_archive_key(prefix: &str, family: JobFamily, job_id: &str) -> Stri
     )
 }
 
+/// The S3 object key the output for ONE analysed input file is written to, for a
+/// family whose artifact is a file per input file rather than one archive
+/// ([`JobFamily::output_is_archive`]).
+///
+/// `OutputDataConfig$S3Uri` states the naming: "For a PII entity detection job, the
+/// output file is plain text, not a compressed archive. The output file name is the
+/// same as the input file, with `.out` appended at the end." So the key is the input
+/// file's own name — the key with the submitted input prefix removed, as every output
+/// entry names it — with [`OUTPUT_DOCUMENT_SUFFIX`] appended, inside the job's own
+/// output directory ([`output_directory_key`]).
+pub fn output_document_key(
+    prefix: &str,
+    family: JobFamily,
+    job_id: &str,
+    file: &str,
+) -> String {
+    format!(
+        "{}{file}{OUTPUT_DOCUMENT_SUFFIX}",
+        output_directory_key(prefix, family, job_id)
+    )
+}
+
 /// The `OutputDataConfig$S3Uri` an analysis job of `family` reports, given the URI
 /// its submission supplied.
 ///
@@ -1414,6 +1436,11 @@ pub const OUTPUT_ARCHIVE_ENTRY: &str = "output";
 /// creates for a finished job is "called `output.tar.gz`".
 pub const OUTPUT_ARCHIVE_FILE: &str = "output.tar.gz";
 
+/// What a family whose output is a file PER ANALYSED INPUT FILE appends to that
+/// file's name: `OutputDataConfig$S3Uri` states that for such a job "the output file
+/// name is the same as the input file, with `.out` appended at the end".
+pub const OUTPUT_DOCUMENT_SUFFIX: &str = ".out";
+
 /// An `s3://bucket/key` URI split into its parts.
 ///
 /// The modelled `S3Uri` pattern (`^s3://[a-z0-9][\.\-a-z0-9]{1,61}[a-z0-9](/.*)?$`)
@@ -1632,6 +1659,14 @@ pub struct Document<'a> {
     pub file: &'a str,
     /// The document's line within that file, for `ONE_DOC_PER_LINE` only.
     pub line: Option<usize>,
+    /// Where the document's text starts inside its file's body, in BYTES.
+    ///
+    /// What lets a run write an output file that keeps the input's own layout: a
+    /// family whose artifact is one file per input file writes the file's bytes with
+    /// every document in it replaced by that document's output, so what stands
+    /// BETWEEN two documents — a blank line, the newline that ends one — is copied
+    /// across untouched ([`run_analysis_job`]).
+    pub offset: usize,
     pub text: &'a str,
 }
 
@@ -1649,20 +1684,33 @@ pub fn documents_in<'a>(
     input_format: &str,
 ) -> Box<dyn Iterator<Item = Document<'a>> + Send + 'a> {
     if input_format == "ONE_DOC_PER_LINE" {
+        // `split_inclusive` keeps each line's own terminator, which is what makes the
+        // running byte offset of every line computable without holding the lines; the
+        // terminator itself is not part of the document.
         return Box::new(
-            body.lines()
+            body.split_inclusive('\n')
+                .scan(0usize, |start, raw| {
+                    let offset = *start;
+                    *start += raw.len();
+                    Some((offset, raw))
+                })
                 .enumerate()
-                .filter(|(_, line)| !line.trim().is_empty())
-                .map(move |(index, line)| Document {
-                    file,
-                    line: Some(index),
-                    text: line,
+                .filter_map(move |(index, (offset, raw))| {
+                    let text = raw.strip_suffix('\n').unwrap_or(raw);
+                    let text = text.strip_suffix('\r').unwrap_or(text);
+                    (!text.trim().is_empty()).then_some(Document {
+                        file,
+                        line: Some(index),
+                        offset,
+                        text,
+                    })
                 }),
         );
     }
     Box::new(::std::iter::once(Document {
         file,
         line: None,
+        offset: 0,
         text: body,
     }))
 }
@@ -1708,11 +1756,23 @@ pub fn output_archive(body: &str) -> ::std::io::Result<Vec<u8>> {
 }
 
 /// Run one asynchronous analysis job: read every input document, analyse it with
-/// `analyse`, and write the output archive under the submitted output prefix.
+/// `analyse`, and write what it produced back under the submitted output prefix.
 ///
 /// The ONE batch run every family shares. `analyse` is the only per-family part —
-/// the JSON entry the family's analysis produces for one document — so the way an
-/// input is listed, bounded, split and reported is identical for all of them.
+/// the output one document's analysis produces — so the way an input is listed,
+/// bounded, split and reported is identical for all of them.
+///
+/// WHERE the output goes follows from the family's own artifact
+/// ([`JobFamily::output_is_archive`]), which `OutputDataConfig$S3Uri` documents:
+///
+/// * one compressed [`OUTPUT_ARCHIVE_FILE`] for the whole job, holding one entry per
+///   analysed document, for every family whose output is that archive;
+/// * one PLAIN-TEXT object per analysed input file, named after that file with
+///   [`OUTPUT_DOCUMENT_SUFFIX`] appended, for a family whose output is a file per
+///   input file. Its body is the input file's own bytes with every document in it
+///   replaced by that document's output, so what stands between two documents — a
+///   blank line, the newline ending one — is copied across untouched and only what
+///   the analysis rewrote differs from the input.
 ///
 /// Answers a [`JobOutcome`] rather than an error channel: the run is the job's own
 /// work, so what it could not do is the job's modelled `FAILED` state and its
@@ -1727,7 +1787,7 @@ pub async fn run_analysis_job<Analyse>(
     mut analyse: Analyse,
 ) -> JobOutcome
 where
-    Analyse: FnMut(&Document<'_>) -> ::serde_json::Value,
+    Analyse: FnMut(&Document<'_>) -> String,
 {
     let Some(input) = parse_s3_uri(&input_data_config.s3_uri) else {
         return JobOutcome::failed(format!(
@@ -1762,9 +1822,12 @@ where
         .input_format
         .as_deref()
         .unwrap_or(DEFAULT_INPUT_FORMAT);
-    // The output is accumulated as the single archive member it becomes, entry by
-    // entry, so it is never held twice and never grows past [`MAX_OUTPUT_BYTES`].
+    let as_archive = family.output_is_archive();
+    // The output is accumulated as the member it becomes, entry by entry, so it is
+    // never held twice; `written` is every output byte the run has produced, which is
+    // what [`MAX_OUTPUT_BYTES`] bounds however many files the output is written in.
     let mut output_body = String::new();
+    let mut written = 0usize;
     let mut documents = 0usize;
     let mut remaining_bytes = MAX_TOTAL_INPUT_BYTES;
     for (key, _) in &objects {
@@ -1773,6 +1836,10 @@ where
             Err(reason) => return JobOutcome::failed(reason),
         };
         let file = output_entry_file(&input, key);
+        // This input object's own output, and how much of the object's bytes it has
+        // copied across — the part a per-input-file artifact keeps from the input.
+        let mut file_body = String::new();
+        let mut copied = 0usize;
         for document in documents_in(file, &text, input_format) {
             documents += 1;
             if documents > MAX_OUTPUT_DOCUMENTS {
@@ -1805,17 +1872,54 @@ where
             {
                 ::tokio::task::yield_now().await;
             }
-            let entry = analyse(&document).to_string();
-            if output_body.len() + entry.len() + 1 > MAX_OUTPUT_BYTES {
+            let entry = analyse(&document);
+            if written + entry.len() + 1 > MAX_OUTPUT_BYTES {
                 return JobOutcome::failed(format!(
                     "The output for {} is larger than the {MAX_OUTPUT_BYTES} bytes this \
                      emulator writes in one job.",
                     input_data_config.s3_uri,
                 ));
             }
-            output_body.push_str(&entry);
-            output_body.push('\n');
+            written += entry.len() + 1;
+            if as_archive {
+                file_body.push_str(&entry);
+                file_body.push('\n');
+                continue;
+            }
+            // The bytes of the input file in front of this document — a blank line,
+            // the newline that ended the document before it — are no part of any
+            // document, so they are copied across as the input wrote them.
+            file_body.push_str(&text[copied..document.offset]);
+            file_body.push_str(&entry);
+            copied = document.offset + document.text.len();
         }
+        if as_archive {
+            output_body.push_str(&file_body);
+            continue;
+        }
+        file_body.push_str(&text[copied.min(text.len())..]);
+        let document_key = output_document_key(&output.key, family, job_id, file);
+        if let Err(error) = client
+            .put_object()
+            .bucket(&output.bucket)
+            .key(&document_key)
+            .body(::aws_sdk_s3::primitives::ByteStream::from(
+                file_body.into_bytes(),
+            ))
+            .content_type("text/plain")
+            .send()
+            .await
+        {
+            return JobOutcome::failed(format!(
+                "Analyzed {documents} document(s) but could not write the output to \
+                 s3://{}/{document_key}: {}",
+                output.bucket,
+                ::aws_smithy_types::error::display::DisplayErrorContext(&error),
+            ));
+        }
+    }
+    if !as_archive {
+        return JobOutcome::completed();
     }
 
     let archive = match output_archive(&output_body) {

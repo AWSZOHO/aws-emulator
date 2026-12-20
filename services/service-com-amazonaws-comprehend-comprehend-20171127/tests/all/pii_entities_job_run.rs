@@ -5,13 +5,17 @@
 //!
 //! RULE: a `Start*DetectionJob` READS every input document from the Amazon S3
 //! location `InputDataConfig` names, analyses it in process with the service's own
-//! analysis for that family, and writes the `output.tar.gz` back under the prefix
+//! analysis for that family, and writes what it produced back under the prefix
 //! `OutputDataConfig` names, walking `SUBMITTED` -> `IN_PROGRESS` -> `COMPLETED`; for
 //! this family the per-document analysis is the ONE PII recognizer the service has —
-//! the same one `DetectPiiEntities` answers from — and what each entry carries is
-//! what the submitted `Mode` asks for: where the entities are (`ONLY_OFFSETS`), or
-//! the document with the entity types `RedactionConfig` names replaced as its
-//! `MaskMode` and `MaskCharacter` say (`ONLY_REDACTION`).
+//! the same one `DetectPiiEntities` answers from — and what each document's output
+//! carries is what the submitted `Mode` asks for: where the entities are
+//! (`ONLY_OFFSETS`), or the document with the entity types `RedactionConfig` names
+//! replaced as its `MaskMode` and `MaskCharacter` say (`ONLY_REDACTION`).
+//!
+//! The ARTIFACT is the one `OutputDataConfig$S3Uri` documents for a PII job: "the
+//! output file is plain text, not a compressed archive. The output file name is the
+//! same as the input file, with `.out` appended at the end."
 //!
 //! Every expectation below is computed from what `DetectPiiEntities` reports for the
 //! SAME text, so the suites assert the two paths agree rather than pinning a
@@ -22,7 +26,6 @@
 // carries no `time` feature, so there is no timer driver. It is safe here only
 // because every call below is awaited sequentially on a current-thread runtime with
 // nothing in the background.
-use std::io::Read;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -156,14 +159,14 @@ async fn run(comprehend: &Comprehend, case: &str, body: &Value) -> (Vec<String>,
     }
 }
 
-/// The entries of the `output.tar.gz` the job wrote, fetched from the output
-/// directory the completed job reports in `OutputDataConfig$S3Uri`.
+/// The plain-text body of the `.out` object the job wrote for [`INPUT_FILE`], fetched
+/// from the output directory the completed job reports in `OutputDataConfig$S3Uri`.
 ///
-/// The reported location is that DIRECTORY for this family — `PiiOutputDataConfig`
-/// documents a PII job's output as plain text named after the input file rather than
-/// one compressed archive — and the archive this emulator's run writes for every
-/// family sits in it.
-async fn output_entries(comprehend: &Comprehend, case: &str, properties: &Value) -> Vec<Value> {
+/// The reported location is that DIRECTORY for this family, and the object inside it
+/// is the one the member documents: "For a PII entity detection job, the output file
+/// is plain text, not a compressed archive. The output file name is the same as the
+/// input file, with `.out` appended at the end."
+async fn output_body(comprehend: &Comprehend, case: &str, properties: &Value) -> String {
     assert_eq!(
         properties["JobStatus"].as_str(),
         Some("COMPLETED"),
@@ -181,39 +184,33 @@ async fn output_entries(comprehend: &Comprehend, case: &str, properties: &Value)
         "case {case:?}: expected the reported location to name the job's output \
          directory, got {directory_uri:?}"
     );
-    let path = format!("{directory}output.tar.gz");
-    let (status, archive) = comprehend.s3("GET", &format!("/{path}"), &[]).await;
+    let path = format!("{directory}{INPUT_FILE}.out");
+    let (status, body) = comprehend.s3("GET", &format!("/{path}"), &[]).await;
     assert_eq!(
         status, 200,
-        "case {case:?}: the reported output archive must be readable, got {status}"
+        "case {case:?}: the job's output for {INPUT_FILE:?} must be readable at \
+         {path:?}, got {status}"
     );
+    // Nothing of the compressed-archive layout the other families write may stand in
+    // a PII job's output directory.
+    let (archive_status, _) = comprehend
+        .s3("GET", &format!("/{directory}output.tar.gz"), &[])
+        .await;
+    assert_ne!(
+        archive_status, 200,
+        "case {case:?}: a PII job's output is plain text per input file, so no \
+         output.tar.gz may be written"
+    );
+    String::from_utf8(body)
+        .unwrap_or_else(|error| panic!("case {case:?}: the output is not UTF-8 text: {error}"))
+}
 
-    let decoder = flate2::read::GzDecoder::new(archive.as_slice());
-    let mut tar = tar::Archive::new(decoder);
-    let mut body = String::new();
-    let mut names: Vec<String> = Vec::new();
-    for entry in tar
-        .entries()
-        .unwrap_or_else(|error| panic!("case {case:?}: the output archive is not a tar: {error}"))
-    {
-        let mut entry = entry
-            .unwrap_or_else(|error| panic!("case {case:?}: unreadable archive entry: {error}"));
-        names.push(
-            entry
-                .path()
-                .map(|path| path.to_string_lossy().to_string())
-                .unwrap_or_default(),
-        );
-        entry
-            .read_to_string(&mut body)
-            .unwrap_or_else(|error| panic!("case {case:?}: unreadable archive member: {error}"));
-    }
-    assert_eq!(
-        names,
-        vec!["output".to_string()],
-        "case {case:?}: expected the archive to hold one `output` member, got {names:?}"
-    );
-    body.lines()
+/// The JSON entries an `ONLY_OFFSETS` job wrote for [`INPUT_FILE`]: its `.out` object
+/// holds one entry per analysed document, in document order.
+async fn output_entries(comprehend: &Comprehend, case: &str, properties: &Value) -> Vec<Value> {
+    output_body(comprehend, case, properties)
+        .await
+        .lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
             serde_json::from_str(line).unwrap_or_else(|error| {
@@ -461,29 +458,22 @@ async fn a_redaction_job_writes_each_document_with_the_configured_types_replaced
             &submission("ONLY_REDACTION", row.output_prefix, Some(config)),
         )
         .await;
-        let entries = output_entries(&comprehend, case, &properties).await;
+        // The artifact is the input file itself, redacted: its documents stand where
+        // the input wrote them and every byte between them is the input's own.
+        let written = output_body(&comprehend, case, &properties).await;
+        let expected: String = DOCUMENTS
+            .iter()
+            .enumerate()
+            .map(|(line, document)| expected_redaction(row, document, &entities[line]))
+            .collect::<Vec<String>>()
+            .join("\n");
         assert_eq!(
-            entries.len(),
-            DOCUMENTS.len(),
-            "case {case:?}: expected one entry per analysed document, got {entries:?}"
+            written, expected,
+            "case {case:?}: the output must be the input file with the configured \
+             types replaced and every other byte unchanged"
         );
 
         for (line, document) in DOCUMENTS.iter().enumerate() {
-            let entry = &entries[line];
-            assert_eq!(
-                entry["Line"].as_u64(),
-                Some(line as u64),
-                "case {case:?}: an entry names the line it came from, got {entry}"
-            );
-            let redacted = entry["RedactedText"].as_str().unwrap_or_else(|| {
-                panic!("case {case:?}: expected the redacted document, got {entry}")
-            });
-            let expected = expected_redaction(row, document, &entities[line]);
-            assert_eq!(
-                redacted, expected,
-                "case {case:?}: line {line} of {document:?} must be written with the \
-                 configured types replaced"
-            );
             // A redacted entity's own text is gone, and an entity of a type this row
             // does not name is left exactly as it was.
             for entity in &entities[line] {
@@ -498,18 +488,138 @@ async fn a_redaction_job_writes_each_document_with_the_configured_types_replaced
                     .any(|wanted| *wanted == "ALL" || *wanted == entity_type);
                 if named {
                     assert!(
-                        !redacted.contains(&text),
+                        !written.contains(&text),
                         "case {case:?}: the {entity_type:?} text {text:?} must not survive \
-                         the redaction, got {redacted:?}"
+                         the redaction, got {written:?}"
                     );
                 } else {
                     assert!(
-                        redacted.contains(&text),
+                        written.contains(&text),
                         "case {case:?}: the {entity_type:?} text {text:?} is not redacted by \
-                         this configuration, so it must survive, got {redacted:?}"
+                         this configuration, so it must survive, got {written:?}"
                     );
                 }
             }
         }
     }
+}
+
+/// RULE: the artifact of a PII entity detection job is one PLAIN-TEXT object per
+/// analysed input FILE, keyed by that file's own name with `.out` appended inside the
+/// job's output directory — never the one compressed archive the other analysis
+/// families write.
+///
+/// The rows are the input files, differing along what the rule generalises over: how
+/// many documents a file holds, whether the file sits under a further prefix of its
+/// own, whether it holds any PII at all, and the blank lines and the trailing newline
+/// that stand between its documents and must come across untouched.
+#[tokio::test]
+async fn a_redaction_job_writes_one_plain_text_out_object_per_input_file() {
+    let comprehend = Comprehend::with_object_storage();
+    let (status, body) = comprehend
+        .s3(
+            "PUT",
+            &format!("/{BUCKET}"),
+            create_bucket_payload().as_bytes(),
+        )
+        .await;
+    assert_eq!(
+        status,
+        200,
+        "CreateBucket {BUCKET}: expected 200, got {status}: {:?}",
+        String::from_utf8_lossy(&body)
+    );
+
+    // `(the key under the input prefix, the file's bytes)`.
+    let files: &[(&str, &str)] = &[
+        (
+            "first.txt",
+            "Contact Amy Jones at amy.jones@example.com.\n\nHer IP is 192.0.2.44.\n",
+        ),
+        ("nested/second.txt", "Nothing sensitive in this line.\n"),
+    ];
+    for (name, body) in files {
+        let (status, response) = comprehend
+            .s3(
+                "PUT",
+                &format!("/{BUCKET}/{INPUT_PREFIX}{name}"),
+                body.as_bytes(),
+            )
+            .await;
+        assert_eq!(
+            status,
+            200,
+            "PutObject {name}: expected 200, got {status}: {:?}",
+            String::from_utf8_lossy(&response)
+        );
+    }
+
+    let case = "two input files, one document per line";
+    let config = json!({ "PiiEntityTypes": ["ALL"], "MaskMode": "REPLACE_WITH_PII_ENTITY_TYPE" });
+    let (_, properties) = run(
+        &comprehend,
+        case,
+        &submission("ONLY_REDACTION", "per-file-out/", Some(config)),
+    )
+    .await;
+    assert_eq!(
+        properties["JobStatus"].as_str(),
+        Some("COMPLETED"),
+        "case {case:?}: expected the run to COMPLETE, got {properties}"
+    );
+    let directory = properties["OutputDataConfig"]["S3Uri"]
+        .as_str()
+        .unwrap_or_default()
+        .strip_prefix("s3://")
+        .unwrap_or_else(|| panic!("case {case:?}: expected an S3 URI, got {properties}"))
+        .to_string();
+
+    for (name, body) in files {
+        let path = format!("{directory}{name}.out");
+        let (status, written) = comprehend.s3("GET", &format!("/{path}"), &[]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the plain-text output of {name:?} at {path:?}, got \
+             {status}"
+        );
+        let written = String::from_utf8(written)
+            .unwrap_or_else(|error| panic!("case {case:?}: {name:?} is not UTF-8: {error}"));
+        // Every byte that is not part of a redacted entity is the input's own, the
+        // blank line and the trailing newline included.
+        for (line, input) in body.lines().enumerate() {
+            let redacted = written.lines().nth(line).unwrap_or_else(|| {
+                panic!("case {case:?}: {name:?} must keep the layout of its input, got {written:?}")
+            });
+            // A blank line holds no document at all, so nothing was analysed in it and
+            // it comes across as the input wrote it.
+            if input.trim().is_empty() || detected(&comprehend, input).await.is_empty() {
+                assert_eq!(
+                    redacted, input,
+                    "case {case:?}: line {line} of {name:?} holds no PII, so it comes \
+                     across unchanged"
+                );
+            }
+        }
+        assert_eq!(
+            written.ends_with('\n'),
+            body.ends_with('\n'),
+            "case {case:?}: {name:?} keeps the newline its input ended with, got \
+             {written:?}"
+        );
+        assert!(
+            !written.contains("amy.jones@example.com"),
+            "case {case:?}: the redacted copy of {name:?} must not carry the entity's \
+             own text, got {written:?}"
+        );
+    }
+
+    // Nothing of the compressed-archive layout the other families write stands in a
+    // PII job's output directory.
+    let (status, _) = comprehend
+        .s3("GET", &format!("/{directory}output.tar.gz"), &[])
+        .await;
+    assert_ne!(
+        status, 200,
+        "case {case:?}: a PII job writes no output.tar.gz"
+    );
 }

@@ -8,8 +8,10 @@
 //! every token is labelled in-process by the lexicon-and-morphology part-of-speech
 //! tagger below, over the modelled `PartOfSpeechTagType` set — so the token list, its
 //! offsets, its tags and its confidences are all computed from the submitted text
-//! rather than matched out of the request. A `LanguageCode` the tagger has no lexicon
-//! for is answered with the modelled `UnsupportedLanguageException`.
+//! rather than matched out of the request. The analysis is made in the language the
+//! request names: every value of the modelled `SyntaxLanguageCode` enum has its own
+//! word classes and word-formation rules ([`lexicons`]), and a value outside that
+//! enum is refused by the enum validation at the boundary.
 //!
 //! ## Shape of an operation
 //!
@@ -85,6 +87,18 @@ use super::types::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
+/// One word-class lexicon and one set of word-formation rules per language this
+/// analysis reads, the English tables below among them.
+///
+/// The path is spelled out because this operation's module is itself declared with
+/// one (the generated `ops` module declares every handler by path), which leaves a
+/// child module looked for beside the handler rather than in a directory of its own.
+#[path = "detect_syntax/lexicons.rs"]
+mod lexicons;
+
+pub(crate) use lexicons::language;
+pub use lexicons::Lang;
+
 /// The largest `Text` this operation accepts, in UTF-8 bytes: the real-time quota
 /// Comprehend publishes for a single-document inference call, stated once for every
 /// real-time inference operation in [`crate::state::REALTIME_TEXT_QUOTA_BYTES`].
@@ -92,14 +106,19 @@ use std::sync::OnceLock;
 /// operation declares.
 const MAX_TEXT_BYTES: usize = crate::state::REALTIME_TEXT_QUOTA_BYTES;
 
-/// The `SyntaxLanguageCode` values the in-process tagger has a lexicon for.
+/// The `LanguageCode` values the in-process tagger has a lexicon for: every value of
+/// the modelled `SyntaxLanguageCode` enum
+/// (`smithy_query(query="shape", shape="SyntaxLanguageCode")`), each with its own
+/// word classes and word-formation rules ([`lexicons`]).
 ///
-/// The lexicon and the morphological rules below are English. Every other value the
-/// modelled `SyntaxLanguageCode` enum names is answered with the modelled
-/// `UnsupportedLanguageException` rather than with a token list no analysis of that
-/// language produced. Shared with `crate::ops::batch_detect_syntax`, whose one
-/// `LanguageCode` covers every document in the batch.
-pub(crate) const TAGGABLE_LANGUAGES: &[&str] = &["en"];
+/// So no value this operation's own member admits is refused for want of resources,
+/// and the modelled `UnsupportedLanguageException` — "Amazon Comprehend can't process
+/// the language of the input text" — is left for a language OUTSIDE the set, which
+/// the enum validation at the boundary is what answers. Shared with
+/// `crate::ops::batch_detect_syntax`, whose one `LanguageCode` covers every document
+/// in the batch, and read by the operations whose own `LanguageCode` enum is wider
+/// than this one.
+pub(crate) const TAGGABLE_LANGUAGES: &[&str] = &["de", "en", "es", "fr", "it", "pt"];
 
 // ---------------------------------------------------------------------------
 // What a reported confidence IS.
@@ -312,10 +331,10 @@ const DEGREE_ADVERBS: &[&str] = &[
 ///
 /// Longer than the ending it is matched on, which is the same bound the derivational
 /// suffix rules apply, so a word that IS the ending is not read as a form built on one.
-fn is_participle_form(word: &str) -> bool {
+fn is_participle_form(lang: &Lang, word: &str) -> bool {
     let formed_with =
-        |ending: &str| word.chars().count() > ending.chars().count() + 1 && word.ends_with(ending);
-    PARTICIPLE_ENDINGS.iter().any(|ending| formed_with(ending)) || formed_with(GERUND_ENDING)
+        |ending: &&str| word.chars().count() > ending.chars().count() + 1 && word.ends_with(*ending);
+    lang.participle_endings.iter().any(formed_with) || lang.gerund_endings.iter().any(formed_with)
 }
 
 /// The tags a clause's own predicate carries: a finite verb (`that uses`, `Amazon
@@ -904,33 +923,51 @@ impl Readings {
     }
 }
 
-/// The part-of-speech tagger: the lexicon indexed by word, plus the verb stems the
-/// inflectional rules derive forms from.
+/// The part-of-speech tagger of ONE language: that language's lexicon indexed by
+/// word, plus the verb stems its inflectional rules derive forms from.
 #[derive(Debug)]
 struct Tagger {
-    /// Word -> every modelled tag a word class of [`LEXICON`] claims it for, in that
-    /// list's precedence order, which is the order of how frequent the readings are.
+    /// The language whose words and word formation this tagger reads.
+    lang: &'static Lang,
+    /// Word -> every modelled tag a word class of the language's own lexicon claims
+    /// it for, in that list's precedence order, which is the order of how frequent
+    /// the readings are.
     lexicon: HashMap<&'static str, Vec<&'static str>>,
-    /// The verb stems of [`VERBS`], for recognising regular inflections.
+    /// The verb stems of the language's verb list, for recognising regular
+    /// inflections.
     verb_stems: HashSet<&'static str>,
-    /// The common nouns of [`COMMON_NOUNS`] no class of [`LEXICON`] claims, so this
-    /// list adds a reading only where the word had none from a word class at all.
+    /// The common nouns of the language's own common-noun class that no word class of
+    /// its lexicon claims, so that list adds a reading only where the word had none
+    /// from a word class at all.
     common_nouns: HashSet<&'static str>,
 }
 
-/// The shared tagger. Built once: indexing the lexicon is far more expensive than
-/// tagging one document, and it is immutable afterwards.
-fn tagger() -> &'static Tagger {
-    static TAGGER: OnceLock<Tagger> = OnceLock::new();
-    TAGGER.get_or_init(Tagger::build)
+/// The tagger of `lang`. Built once per language: indexing a lexicon is far more
+/// expensive than tagging one document, and each one is immutable afterwards.
+///
+/// `None` for a profile [`lexicons::LANGUAGES`] does not name, which no caller can
+/// construct — every profile reaching here came from that list — and which is
+/// answered by reading no word of the document rather than by ending a request.
+fn tagger(lang: &'static Lang) -> Option<&'static Tagger> {
+    static TAGGERS: OnceLock<Vec<Tagger>> = OnceLock::new();
+    TAGGERS
+        .get_or_init(|| {
+            lexicons::LANGUAGES
+                .iter()
+                .copied()
+                .map(Tagger::build)
+                .collect()
+        })
+        .iter()
+        .find(|tagger| tagger.lang.code == lang.code)
 }
 
 impl Tagger {
-    /// Index [`LEXICON`] in precedence order, keeping EVERY class that claims a word
-    /// so an ambiguous one carries each of its readings.
-    fn build() -> Self {
+    /// Index one language's word classes in precedence order, keeping EVERY class that
+    /// claims a word so an ambiguous one carries each of its readings.
+    fn build(lang: &'static Lang) -> Self {
         let mut lexicon: HashMap<&'static str, Vec<&'static str>> = HashMap::new();
-        for (tag, words) in LEXICON {
+        for (tag, words) in lang.lexicon {
             for word in *words {
                 let readings = lexicon.entry(*word).or_default();
                 if !readings.contains(tag) {
@@ -939,13 +976,15 @@ impl Tagger {
             }
         }
         Self {
-            common_nouns: COMMON_NOUNS
+            common_nouns: lang
+                .common_nouns
                 .iter()
                 .copied()
                 .filter(|word| !lexicon.contains_key(word))
                 .collect(),
             lexicon,
-            verb_stems: VERBS.iter().copied().collect(),
+            verb_stems: lang.verbs.iter().copied().collect(),
+            lang,
         }
     }
 
@@ -1011,8 +1050,9 @@ impl Tagger {
             }
             readings.claimed = true;
         }
-        // A clitic UAX#29 kept attached: the stem before it carries the readings.
-        if let Some(stem) = strip_clitic(&lower) {
+        // A clitic the word rules kept attached: the stem before it carries the
+        // readings.
+        if let Some(stem) = strip_clitic(self.lang, &lower) {
             if let Some(claimed) = self.lexicon.get(stem) {
                 for tag in claimed {
                     readings.support(tag, CUE_CLITIC_STEM);
@@ -1074,14 +1114,14 @@ impl Tagger {
             && (capital_speaks_for_a_name
                 || !(readings.claimed
                     || self.common_nouns.contains(lower.as_str())
-                    || reads_as_plural(&lower)))
+                    || reads_as_plural(self.lang, &lower)))
         {
             readings.support("PROPN", CUE_NAME_LEXICON);
             capital_alone = false;
         }
         // Derivational morphology: the first suffix that matches, longest first.
         let length = lower.chars().count();
-        for (suffix, tag) in SUFFIX_RULES {
+        for (suffix, tag) in self.lang.suffix_rules {
             // Longer than the suffix it is matched on, counted in characters like
             // every other length in this handler.
             if length > suffix.chars().count() + 1 && lower.ends_with(suffix) {
@@ -1170,8 +1210,8 @@ pub(crate) fn inflection_stems(word: &str) -> Vec<String> {
 }
 
 /// `word` without a trailing English clitic, when it carries one.
-fn strip_clitic(word: &str) -> Option<&str> {
-    CLITICS.iter().find_map(|clitic| {
+fn strip_clitic<'a>(lang: &Lang, word: &'a str) -> Option<&'a str> {
+    lang.clitics.iter().find_map(|clitic| {
         word.strip_suffix(clitic)
             .filter(|stem| stem.chars().count() >= 2)
     })
@@ -1271,8 +1311,8 @@ fn word_end(characters: &[(usize, char)], start: usize) -> usize {
 /// Shared with `crate::ops::batch_detect_syntax`: batching changes how many documents
 /// one request carries, never how a document is segmented or tagged, so the two
 /// operations cannot drift apart.
-pub(crate) fn syntax_tokens(text: &str) -> Vec<SyntaxToken> {
-    analyse(text)
+pub(crate) fn syntax_tokens(text: &str, lang: &'static Lang) -> Vec<SyntaxToken> {
+    analyse(text, lang)
         .into_iter()
         .enumerate()
         .map(|(position, analysed)| SyntaxToken {
@@ -1289,16 +1329,24 @@ pub(crate) fn syntax_tokens(text: &str) -> Vec<SyntaxToken> {
 }
 
 /// The tag this service's part-of-speech tagger reads at each token of `text`, keyed
-/// by the token's BYTE offset.
+/// by the token's BYTE offset, for a document in the language `language_code` names.
 ///
-/// The ONE place a caller asks what English makes of a word HERE — whether a capital
-/// marks a name (`Amazon Comprehend is a service`) or is the orthography of a
+/// The ONE place a caller asks what a language makes of a word HERE — whether a
+/// capital marks a name (`Amazon Comprehend is a service`) or is the orthography of a
 /// sentence's first word (`Contact John Smith at …`), and whether a word is the noun
 /// a phrase is headed by. The tagger answers from the word's own evidence and the
 /// position it stands in, and the entity and targeted-sentiment recognisers read that
 /// answer rather than deciding it a second way.
-pub(crate) fn tags_by_offset(text: &str) -> HashMap<usize, &'static str> {
-    analyse(text)
+///
+/// A language this analysis has no lexicon for — a value of the wider `LanguageCode`
+/// enum that the modelled `SyntaxLanguageCode` enum does not name — has no tag to
+/// report for any word of it, so the answer is EMPTY rather than another language's
+/// reading of the document.
+pub(crate) fn tags_by_offset(text: &str, language_code: &str) -> HashMap<usize, &'static str> {
+    let Some(lang) = language(language_code) else {
+        return HashMap::new();
+    };
+    analyse(text, lang)
         .into_iter()
         .map(|token| (token.byte_begin, token.tag()))
         .collect()
@@ -1511,8 +1559,11 @@ fn capitals_are_evidence(pieces: &[SegmentedPiece<'_>], sentences: usize) -> Vec
 ///
 /// Rules 1, 1b, 2 and 2b run before rule 3, because whether an auxiliary accompanies a
 /// main verb depends on what the word behind it was resolved to.
-pub(crate) fn analyse(text: &str) -> Vec<AnalysedToken<'_>> {
-    let tagger = tagger();
+pub(crate) fn analyse<'a>(text: &'a str, lang: &'static Lang) -> Vec<AnalysedToken<'a>> {
+    let Some(tagger) = tagger(lang) else {
+        // No word classes to read the document by, so no reading of any word of it.
+        return Vec::new();
+    };
     let characters: Vec<(usize, char)> = text.char_indices().collect();
     // The words whose own form says where they end, read before the word rules, since
     // those rules break on the separators inside one.
@@ -1589,10 +1640,15 @@ pub(crate) fn analyse(text: &str) -> Vec<AnalysedToken<'_>> {
             tagger.readings(
                 piece.text,
                 piece.sentence_initial,
-                capitals_are_evidence
-                    .get(piece.sentence)
-                    .copied()
-                    .unwrap_or(true),
+                // In a language whose orthography writes every common noun with a
+                // capital there is no name evidence in a capital anywhere: the writer
+                // put it there whatever the word's class, so the word is read from its
+                // own classes and its position ([`Lang::capitalises_common_nouns`]).
+                !lang.capitalises_common_nouns
+                    && capitals_are_evidence
+                        .get(piece.sentence)
+                        .copied()
+                        .unwrap_or(true),
             )
         };
 
@@ -1611,12 +1667,12 @@ pub(crate) fn analyse(text: &str) -> Vec<AnalysedToken<'_>> {
     }
 
     resolve_proper_names(&mut tokens);
-    resolve_relative_pronouns(&mut tokens);
-    resolve_determiner_phrases(&mut tokens);
-    resolve_noun_phrases(&mut tokens);
-    resolve_clause_predicates(&mut tokens);
-    resolve_subject_names(&mut tokens);
-    resolve_auxiliaries(&mut tokens);
+    resolve_relative_pronouns(&mut tokens, lang);
+    resolve_determiner_phrases(&mut tokens, lang);
+    resolve_noun_phrases(&mut tokens, lang);
+    resolve_clause_predicates(&mut tokens, lang);
+    resolve_subject_names(&mut tokens, lang);
+    resolve_auxiliaries(&mut tokens, lang);
     tokens
 }
 
@@ -1748,8 +1804,10 @@ fn names_the_subject(
 /// standing anywhere else is the determiner of the phrase behind it, which leaves the
 /// complementiser (`said that it works`) and a demonstrative inside a verb's object
 /// alone, and a word only ONE of the two classes claims keeps that class.
-fn resolve_relative_pronouns(tokens: &mut [AnalysedToken<'_>]) {
-    let tagger = tagger();
+fn resolve_relative_pronouns(tokens: &mut [AnalysedToken<'_>], lang: &'static Lang) {
+    let Some(tagger) = tagger(lang) else {
+        return;
+    };
     for position in 0..tokens.len() {
         let word = tokens[position].lowercase.clone();
         if !tagger.claims(&word, "DET") || !tagger.claims(&word, "PRON") {
@@ -1805,8 +1863,10 @@ fn resolve_relative_pronouns(tokens: &mut [AnalysedToken<'_>]) {
 ///   of its own `-ly` suffix modifies the head rather than a verb (`the quarterly
 ///   report`, `a monthly summary`). A word English's adverb class really claims keeps
 ///   its reading (`the only option`), which is what [`Tagger::claims`] tells apart.
-fn resolve_determiner_phrases(tokens: &mut [AnalysedToken<'_>]) {
-    let tagger = tagger();
+fn resolve_determiner_phrases(tokens: &mut [AnalysedToken<'_>], lang: &'static Lang) {
+    let Some(tagger) = tagger(lang) else {
+        return;
+    };
     for position in 0..tokens.len() {
         if tokens[position].tag() != "DET" {
             continue;
@@ -1861,8 +1921,14 @@ fn resolve_determiner_phrases(tokens: &mut [AnalysedToken<'_>]) {
 /// of it.
 fn heads_a_noun_phrase(tagger: &Tagger, token: &AnalysedToken<'_>) -> bool {
     !tagger.is_inflected_verb(&token.lowercase)
-        && !token.lowercase.ends_with(GERUND_ENDING)
-        && !PARTICIPLE_ENDINGS
+        && !tagger
+            .lang
+            .gerund_endings
+            .iter()
+            .any(|ending| token.lowercase.ends_with(ending))
+        && !tagger
+            .lang
+            .participle_endings
             .iter()
             .any(|ending| token.lowercase.ends_with(ending))
 }
@@ -1896,18 +1962,24 @@ fn heads_a_noun_phrase(tagger: &Tagger, token: &AnalysedToken<'_>) -> bool {
 /// its readings, because the noun-phrase chunking needs the POSITION and not only the
 /// tag: an adjective of a clause's predicate is not a modifier inside the noun phrase
 /// standing behind it, so a phrase chunked over it covers text the phrase does not.
-fn resolve_predicative(tokens: &mut [AnalysedToken<'_>], position: usize) -> bool {
+fn resolve_predicative(
+    tokens: &mut [AnalysedToken<'_>],
+    position: usize,
+    lang: &'static Lang,
+) -> bool {
     // The word carrying the predicate, past the adverbs standing between it and this
     // one (`is rather pleasant`), and whether one of them grades a DEGREE.
     let mut before = position;
     let mut graded = false;
     while before > 0 && AUXILIARY_SKIPPABLE_TAGS.contains(&tokens[before - 1].tag()) {
         before -= 1;
-        graded |= DEGREE_ADVERBS.contains(&tokens[before].lowercase.as_str());
+        graded |= lang
+            .degree_adverbs
+            .contains(&tokens[before].lowercase.as_str());
     }
     // A participle a degree adverb grades is the one word carrying a verbal reading
     // that is read as its predicate's adjective: a verb phrase takes no degree.
-    let graded_participle = graded && is_participle_form(&tokens[position].lowercase);
+    let graded_participle = graded && is_participle_form(lang, &tokens[position].lowercase);
     // The readings a predicate's adjective can be read from: the open classes a
     // describing word belongs to. Punctuation, a figure, a name and the closed-class
     // words opening a predicate are not candidates, and neither is a word carrying a
@@ -1921,7 +1993,7 @@ fn resolve_predicative(tokens: &mut [AnalysedToken<'_>], position: usize) -> boo
     let predicate_of = before
         .checked_sub(1)
         .map(|copula| tokens[copula].lowercase.clone())
-        .is_some_and(|word| COPULA_FORMS.contains(&word.as_str()));
+        .is_some_and(|word| lang.copula_forms.contains(&word.as_str()));
     // A determiner, a pronoun or a name behind it makes the predicate a nominal, and
     // a `by` behind it an agent phrase; a bare common noun does not, because an
     // adjective takes adjuncts of its own (`is due next Friday`).
@@ -1943,12 +2015,12 @@ fn resolve_predicative(tokens: &mut [AnalysedToken<'_>], position: usize) -> boo
 
 /// Rules 1 and 2 of [`analyse`], left to right: a resolved token is the context the
 /// next one is read in.
-fn resolve_noun_phrases(tokens: &mut [AnalysedToken<'_>]) {
+fn resolve_noun_phrases(tokens: &mut [AnalysedToken<'_>], lang: &'static Lang) {
     for position in 0..tokens.len() {
         // Rule 2 is asked of EVERY word, because what makes one the predicate's
         // adjective is the position it stands in rather than the class its own
         // evidence claims it for.
-        if resolve_predicative(tokens, position) {
+        if resolve_predicative(tokens, position, lang) {
             continue;
         }
         // Rule 1 is about a verb reading.
@@ -1979,11 +2051,15 @@ fn resolve_noun_phrases(tokens: &mut [AnalysedToken<'_>]) {
         let compound_modifier = NOMINAL_COMPOUND_MODIFIER_TAGS.contains(&previous_tag);
         let nominal_modifier = NOUN_PHRASE_MODIFIER_TAGS.contains(&previous_tag)
             && next.is_some_and(|(tag, _)| NOUN_PHRASE_HEAD_TAGS.contains(&tag));
-        let gerund = tokens[position].lowercase.ends_with(GERUND_ENDING);
-        let participle = PARTICIPLE_ENDINGS
+        let gerund = lang
+            .gerund_endings
             .iter()
             .any(|ending| tokens[position].lowercase.ends_with(ending));
-        if previous_tag == "DET" || ARTICLES.contains(&previous_word.as_str()) {
+        let participle = lang
+            .participle_endings
+            .iter()
+            .any(|ending| tokens[position].lowercase.ends_with(ending));
+        if previous_tag == "DET" || lang.articles.contains(&previous_word.as_str()) {
             // A determiner opens a noun phrase, so the word it opens heads one. The
             // relative reading of a relativizer is already resolved
             // ([`resolve_relative_pronouns`]), so a clause's predicate is not demoted
@@ -2028,7 +2104,7 @@ fn resolve_noun_phrases(tokens: &mut [AnalysedToken<'_>]) {
 /// A run the document does NOT punctuate as a sentence is a fragment rather than a
 /// clause — a heading, a list entry, a label — and a fragment need not predicate
 /// anything, so nothing in it is read as a predicate.
-fn resolve_clause_predicates(tokens: &mut [AnalysedToken<'_>]) {
+fn resolve_clause_predicates(tokens: &mut [AnalysedToken<'_>], lang: &'static Lang) {
     let mut opens = 0usize;
     for position in 0..tokens.len() {
         // The token that closes a sentence: the mark the document ends it with.
@@ -2039,14 +2115,19 @@ fn resolve_clause_predicates(tokens: &mut [AnalysedToken<'_>]) {
         {
             continue;
         }
-        resolve_clause_predicate(tokens, opens, position);
+        resolve_clause_predicate(tokens, opens, position, lang);
         opens = position + 1;
     }
 }
 
 /// Read the predicate of the clause `tokens[from..to]`, when it carries none. See
 /// [`resolve_clause_predicates`].
-fn resolve_clause_predicate(tokens: &mut [AnalysedToken<'_>], from: usize, to: usize) {
+fn resolve_clause_predicate(
+    tokens: &mut [AnalysedToken<'_>],
+    from: usize,
+    to: usize,
+    lang: &'static Lang,
+) {
     let clause = &tokens[from..to];
     if clause
         .iter()
@@ -2067,14 +2148,14 @@ fn resolve_clause_predicate(tokens: &mut [AnalysedToken<'_>], from: usize, to: u
     // standing where the phrase has already ended ([`closes_a_noun_phrase`]) or carrying
     // the inflection a predicate carries.
     if let Some(subject) = subject {
-        let closed = closes_a_noun_phrase(&tokens[from + subject]);
+        let closed = closes_a_noun_phrase(&tokens[from + subject], lang);
         let mut position = from + subject + 1;
         while position < to {
             let token = &tokens[position];
             let verbal = token.readings.has("VERB");
             if verbal
                 || (!token.readings.claimed
-                    && (closed || carries_finite_inflection(&token.lowercase)))
+                    && (closed || carries_finite_inflection(lang, &token.lowercase)))
             {
                 // The position admits the predicate reading and excludes the nominal
                 // one: the clause has a predicate and this is the word standing in it.
@@ -2173,16 +2254,20 @@ fn resolve_imperative(tokens: &mut [AnalysedToken<'_>], from: usize, to: usize) 
 /// standing where the phrase has ended — from the further noun of `customer feedback
 /// matters`, where the phrase runs on and the predicate is the word carrying a
 /// predicate's own inflection.
-fn closes_a_noun_phrase(head: &AnalysedToken<'_>) -> bool {
-    head.tag() == "PRON" || head.tag() == "PROPN" || reads_as_plural(&head.lowercase)
+fn closes_a_noun_phrase(head: &AnalysedToken<'_>, lang: &Lang) -> bool {
+    head.tag() == "PRON" || head.tag() == "PROPN" || reads_as_plural(lang, &head.lowercase)
 }
 
 /// Whether `word` is written as an English PLURAL: the `-s` of a plural noun, which the
 /// endings a singular word happens to carry (`-ss`, `-us`, `-is`) are not.
-fn reads_as_plural(word: &str) -> bool {
+fn reads_as_plural(lang: &Lang, word: &str) -> bool {
     word.chars().count() > 2
-        && word.ends_with('s')
-        && !["ss", "us", "is"]
+        && lang
+            .plural_endings
+            .iter()
+            .any(|ending| word.ends_with(ending))
+        && !lang
+            .plural_exceptions
             .iter()
             .any(|ending| word.ends_with(ending))
 }
@@ -2190,8 +2275,8 @@ fn reads_as_plural(word: &str) -> bool {
 /// Whether `word` carries one of the inflections an English finite verb form does,
 /// counted in characters and longer than the ending itself, which is the same bound
 /// the derivational suffix rules apply.
-fn carries_finite_inflection(word: &str) -> bool {
-    FINITE_VERB_ENDINGS.iter().any(|ending| {
+fn carries_finite_inflection(lang: &Lang, word: &str) -> bool {
+    lang.finite_verb_endings.iter().any(|ending| {
         word.chars().count() > ending.chars().count() + 1 && word.ends_with(ending)
     })
 }
@@ -2228,7 +2313,7 @@ fn carries_finite_inflection(word: &str) -> bool {
 ///
 /// Runs AFTER [`resolve_clause_predicates`], because whether this word is its clause's
 /// own predicate is known only once that rule has read the clause.
-fn resolve_subject_names(tokens: &mut [AnalysedToken<'_>]) {
+fn resolve_subject_names(tokens: &mut [AnalysedToken<'_>], lang: &'static Lang) {
     let mut opens = Some(0usize);
     for (position, token) in tokens.iter_mut().enumerate() {
         let sentence_initial = opens == Some(position);
@@ -2245,7 +2330,7 @@ fn resolve_subject_names(tokens: &mut [AnalysedToken<'_>]) {
             || !starts_uppercase(token.text)
             || token.tag() == "PROPN"
             || !token.readings.open_class_default
-            || reads_as_plural(&token.lowercase)
+            || reads_as_plural(lang, &token.lowercase)
             // The word standing in its clause's own predicate is that predicate and
             // not the subject this rule is about.
             || PREDICATE_TAGS.contains(&token.tag())
@@ -2272,9 +2357,12 @@ fn resolve_subject_names(tokens: &mut [AnalysedToken<'_>]) {
 /// of the auxiliary class standing behind this one puts this one inside that group and
 /// not in front of a predicate of its own — whichever of the two the run's last word
 /// turns out to be, it is the verb this one accompanies.
-fn resolve_auxiliaries(tokens: &mut [AnalysedToken<'_>]) {
+fn resolve_auxiliaries(tokens: &mut [AnalysedToken<'_>], lang: &'static Lang) {
     for position in 0..tokens.len() {
-        if !AUXILIARIES.contains(&tokens[position].lowercase.as_str()) {
+        if !lang
+            .auxiliaries
+            .contains(&tokens[position].lowercase.as_str())
+        {
             continue;
         }
         // The word the group is headed by, past the adverbs and the negator an
@@ -2284,7 +2372,7 @@ fn resolve_auxiliaries(tokens: &mut [AnalysedToken<'_>]) {
             behind += 1;
         }
         let accompanies = tokens.get(behind).is_some_and(|candidate| {
-            candidate.tag() == "VERB" || AUXILIARIES.contains(&candidate.lowercase.as_str())
+            candidate.tag() == "VERB" || lang.auxiliaries.contains(&candidate.lowercase.as_str())
         });
         let readings = &mut tokens[position].readings;
         if accompanies {
@@ -2386,24 +2474,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Membership of the `SyntaxLanguageCode` enum is enforced at the boundary;
-        // whether this emulator's tagger has a lexicon for that language is not.
-        if !TAGGABLE_LANGUAGES.contains(&input.language_code.as_str()) {
-            return Err(DetectSyntaxErrorModeled::UnsupportedLanguageException(
-                UnsupportedLanguageException {
-                    message: Some(format!(
-                        "This emulator's syntax engine cannot process the language '{}'. \
-                         Supported languages: {}.",
-                        input.language_code,
-                        TAGGABLE_LANGUAGES.join(", ")
-                    )),
-                },
-            )
-            .into());
-        }
+        // Membership of the `SyntaxLanguageCode` enum is enforced at the boundary, and
+        // every value it admits has its own word classes and word-formation rules
+        // ([`TAGGABLE_LANGUAGES`]), so no value this member accepts is refused here:
+        // the document is analysed in the language the request names. A value the enum
+        // does not name never reaches this handler — the validator answers it with the
+        // enum-constraint refusal — and the clause below is that same refusal, so a
+        // value reaching here is answered as the boundary would answer it rather than
+        // with a token list no analysis produced.
+        let Some(lang) = language(&input.language_code) else {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::enum_value_set_refusal(
+                    crate::state::LANGUAGE_CODE_PATH,
+                    &input.language_code,
+                    TAGGABLE_LANGUAGES,
+                ),
+            ));
+        };
 
         Ok(DetectSyntaxOutput {
-            syntax_tokens: Some(syntax_tokens(&input.text)),
+            syntax_tokens: Some(syntax_tokens(&input.text, lang)),
         })
     }
 }

@@ -18,9 +18,9 @@
 //!
 //! One rule, asserted over a table whose rows differ along what it generalises over: how
 //! many words the extension adds, where it adds them (in front of the span, inside it),
-//! how many words the span already held, and which analyser reads the document (the
-//! part-of-speech chunker reads `en`; every other code the modelled `LanguageCode` enum
-//! admits is read by the content-run extractor, so each is a row).
+//! how many words the span already held, and which language's word classes read the
+//! document (the part-of-speech chunker reads every value of the modelled
+//! `SyntaxLanguageCode` enum, each with its own lexicon, so each is a row).
 //!
 //! Every row writes the bare span and the extended one in ONE document, so both are
 //! weighed against the same material and what separates them is the extension alone.
@@ -60,18 +60,18 @@ const EXTENDED_SPANS: &[(&str, &str, &str, &str, &str)] = &[
         "The language processing service",
     ),
     (
-        "a content run the german extractor also reads extended",
+        "a german noun phrase the document also writes with a modifier",
         "de",
         "Der Bericht, der genaue Bericht.",
-        "Bericht",
-        "genaue Bericht",
+        "Der Bericht",
+        "der genaue Bericht",
     ),
     (
-        "a content run the spanish extractor also reads extended",
+        "a spanish noun phrase the document also writes with a modifier",
         "es",
         "El informe, el informe anual.",
-        "informe",
-        "informe anual",
+        "El informe",
+        "el informe anual",
     ),
 ];
 

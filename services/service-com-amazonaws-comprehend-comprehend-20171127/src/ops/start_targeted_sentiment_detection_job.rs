@@ -454,7 +454,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &job_id,
             &input.input_data_config,
             &input.output_data_config,
-            |document| output_entry(document, &input.language_code),
+            |document| output_entry(document, &input.language_code).to_string(),
         )
         .await;
         // The outcome is RECORDED, not revealed: the clock owes the terminal status

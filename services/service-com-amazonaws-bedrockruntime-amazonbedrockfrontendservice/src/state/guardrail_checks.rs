@@ -181,6 +181,14 @@ pub fn too_much_text_message(characters: usize) -> String {
 /// refused, and the bound is far above the entity count of any realistic message.
 pub const MAX_SENSITIVE_INFORMATION_FINDINGS: usize = 100;
 
+/// The language the PII recognizer reads a guardrail's text in.
+///
+/// A guardrail's sensitive-information policy names the entity TYPES to look for and
+/// no language, and the recognizer's own documentation for those types is English, so
+/// the text a guardrail evaluates is read as English. `pub(crate)` because the
+/// evaluation pass reads the same text through the same recognizer.
+pub(crate) const GUARDRAIL_TEXT_LANGUAGE: &str = "en";
+
 /// The text units `characters` of submitted text consume.
 ///
 /// Every configured check reads the whole submitted text, so each one consumes the
@@ -982,7 +990,7 @@ fn sensitive_information_findings(
 ) -> SensitiveInformationFindings {
     let mut findings: Vec<EntityFinding> = Vec::new();
     for block in texts {
-        for span in detect_pii_spans(&block.text) {
+        for span in detect_pii_spans(&block.text, GUARDRAIL_TEXT_LANGUAGE) {
             let Some(entity_type) = modelled_entity_type(span.entity_type) else {
                 continue;
             };

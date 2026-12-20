@@ -577,7 +577,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &job_id,
             &input.input_data_config,
             &input.output_data_config,
-            |document| output_entry(document, &model, &mut budget, &mut stopped),
+            |document| output_entry(document, &model, &mut budget, &mut stopped).to_string(),
         )
         .await;
         // A pass that could not classify every document it read reports the reason it

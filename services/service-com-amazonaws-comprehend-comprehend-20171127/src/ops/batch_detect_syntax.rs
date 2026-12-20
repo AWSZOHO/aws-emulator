@@ -9,8 +9,8 @@
 //! out of the request, and a document cannot be analysed differently for having
 //! travelled in a batch. Batching changes only how many documents one request carries:
 //! the documented document-count and per-document byte quotas are refused with this
-//! operation's own modelled errors, and a `LanguageCode` the tagger has no lexicon for
-//! with the modelled `UnsupportedLanguageException`.
+//! operation's own modelled errors, and the one `LanguageCode` the batch carries picks
+//! the language the tagger reads every document of it in.
 //!
 //! ## Shape of an operation
 //!
@@ -234,26 +234,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // Membership of the `SyntaxLanguageCode` enum is enforced at the boundary;
-        // whether this emulator's tagger has a lexicon for that language is not. One
-        // `LanguageCode` covers the whole batch ("All documents must be in the same
-        // language"), so a language the tagger cannot read refuses the call rather
-        // than failing each document in turn.
-        if !TAGGABLE_LANGUAGES.contains(&input.language_code.as_str()) {
-            return Err(
-                BatchDetectSyntaxErrorModeled::UnsupportedLanguageException(
-                    UnsupportedLanguageException {
-                        message: Some(format!(
-                            "This emulator's syntax engine cannot process the language \
-                             '{}'. Supported languages: {}.",
-                            input.language_code,
-                            TAGGABLE_LANGUAGES.join(", ")
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
+        // Membership of the `SyntaxLanguageCode` enum is enforced at the boundary, and
+        // every value it admits has its own word classes and word-formation rules, so
+        // no value this member accepts is refused here: each document of the batch is
+        // analysed in the language the request names. One `LanguageCode` covers the
+        // whole batch ("All documents must be in the same language"), so the profile
+        // is resolved once for every document of it. A value the enum does not name
+        // never reaches this handler — the validator answers it with the
+        // enum-constraint refusal — and the clause below is that same refusal.
+        let Some(lang) = crate::ops::detect_syntax::language(&input.language_code) else {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::enum_value_set_refusal(
+                    crate::state::LANGUAGE_CODE_PATH,
+                    &input.language_code,
+                    TAGGABLE_LANGUAGES,
+                ),
+            ));
+        };
 
         // Every precondition holds, so the whole batch is analysed: `ResultList` is
         // built in input order, so it is "sorted in ascending order by the Index
@@ -266,7 +263,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .enumerate()
             .map(|(position, text)| BatchDetectSyntaxItemResult {
                 index: i32::try_from(position).ok(),
-                syntax_tokens: Some(syntax_tokens(text)),
+                syntax_tokens: Some(syntax_tokens(text, lang)),
             })
             .collect();
 

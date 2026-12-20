@@ -395,7 +395,7 @@ async fn a_value_that_fails_its_own_check_digit_is_not_labelled() {
 #[test]
 fn every_recognizer_rule_is_declared_for_a_modelled_entity_type() {
     assert!(
-        detect_pii_spans("").is_empty(),
+        detect_pii_spans("", "en").is_empty(),
         "case \"empty document\": a document with no text carries no PII"
     );
 
@@ -406,7 +406,7 @@ fn every_recognizer_rule_is_declared_for_a_modelled_entity_type() {
         .map(|(_, text, _)| *text)
         .collect::<Vec<&str>>()
         .join("\n");
-    let spans = detect_pii_spans(&document);
+    let spans = detect_pii_spans(&document, "en");
     assert!(
         spans.len() >= DOCUMENTS.len(),
         "case \"every row at once\": expected at least {} spans, got {}",
@@ -449,7 +449,7 @@ fn the_recognizer_reports_character_offsets_in_document_order() {
     let text = "Precio 100\u{20ac}: escribe a jane.roe@example.com o llama al 206-555-0147.";
     let expected = [("EMAIL", "jane.roe@example.com"), ("PHONE", "206-555-0147")];
 
-    let spans = detect_pii_spans(text);
+    let spans = detect_pii_spans(text, "es");
     assert_eq!(
         spans.len(),
         expected.len(),

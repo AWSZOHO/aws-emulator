@@ -48,9 +48,9 @@ use service_com_amazonaws_comprehend_comprehend_20171127::ops::contains_pii_enti
 
 use super::enforced_guardrail::{blocking_severity, is_whole_word, FILTER_PROMPT_ATTACK};
 use super::guardrail_checks::{
-    self, CheckedText, RequestedChecks, CONTENT_FILTER_RESULT_ORDER, MILD_SEVERITY,
-    MODERATE_SEVERITY, PROMPT_ATTACK_RESULT_ORDER, SENSITIVE_INFORMATION_ENTITY_TYPES,
-    SEVERE_SEVERITY,
+    self, CheckedText, RequestedChecks, CONTENT_FILTER_RESULT_ORDER, GUARDRAIL_TEXT_LANGUAGE,
+    MILD_SEVERITY, MODERATE_SEVERITY, PROMPT_ATTACK_RESULT_ORDER,
+    SENSITIVE_INFORMATION_ENTITY_TYPES, SEVERE_SEVERITY,
 };
 use super::guardrail_registry::{
     self, DeniedTopic, GuardrailPolicies, PolicyAction, ResolvedGuardrail, ASSESSED_NONE,
@@ -960,7 +960,7 @@ fn pii_findings(
         return (findings, maskings);
     }
     for (index, text) in texts.iter().enumerate() {
-        for span in detect_pii_spans(text) {
+        for span in detect_pii_spans(text, GUARDRAIL_TEXT_LANGUAGE) {
             let Some(entity_type) = modelled_entity_type(span.entity_type) else {
                 continue;
             };

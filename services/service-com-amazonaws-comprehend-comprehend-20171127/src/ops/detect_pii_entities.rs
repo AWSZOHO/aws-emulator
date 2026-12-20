@@ -229,18 +229,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // Nothing about the analysis itself depends on the accepted language code: the
-        // recognizer places entities by the published form of each identifier, which a
-        // document writes the same way whichever of the accepted languages it is in.
+        // The identifiers the recognizer places by their published form are written the
+        // same way whichever of the accepted languages the document is in; the names
+        // and places it reads from the words around them are read in the document's own
+        // language, which is the one this request names.
         //
         // The scan runs on the blocking pool; a scan that did not finish is this
         // operation's own server error, never an empty entity list no analysis
         // produced.
-        let spans = recognize_pii(input.text).await.map_err(|message| {
-            DetectPiiEntitiesErrorModeled::InternalServerException(InternalServerException {
-                message: Some(message),
-            })
-        })?;
+        let spans = recognize_pii(input.text, input.language_code)
+            .await
+            .map_err(|message| {
+                DetectPiiEntitiesErrorModeled::InternalServerException(InternalServerException {
+                    message: Some(message),
+                })
+            })?;
 
         Ok(DetectPiiEntitiesOutput {
             entities: Some(entities_of(spans)),

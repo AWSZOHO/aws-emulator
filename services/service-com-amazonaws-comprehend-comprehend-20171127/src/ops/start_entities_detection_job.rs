@@ -161,17 +161,19 @@ const READER_CONFIG_NEEDS_A_SEMI_STRUCTURED_RECOGNIZER: &str =
      Recognizer trained with Semi-Structured documents.";
 
 /// The output line for one analysed document: the file it came from, its line for a
-/// `ONE_DOC_PER_LINE` input, and the entities the recognizer found in it.
+/// `ONE_DOC_PER_LINE` input, and the entities the recognizer found in it, read in the
+/// job's own `LanguageCode`.
 ///
 /// Found by `super::detect_entities::detect_entities`, the ONE named-entity
 /// recognizer this service has, so a document analysed by this job carries the same
-/// entities `DetectEntities` reports for it.
+/// entities `DetectEntities` reports for it in that language.
 ///
 /// The entry's members are the modelled `Entity` members, named one by one so the
 /// archive's shape is this file's own statement rather than whatever a serializer
 /// derive would render.
-fn output_entry(document: &Document<'_>) -> ::serde_json::Value {
-    let entities: Vec<::serde_json::Value> = super::detect_entities::detect_entities(document.text)
+fn output_entry(document: &Document<'_>, language_code: &str) -> ::serde_json::Value {
+    let entities: Vec<::serde_json::Value> =
+        super::detect_entities::detect_entities(document.text, language_code)
         .into_iter()
         .map(|entity| {
             ::serde_json::json!({
@@ -509,7 +511,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &job_id,
             &input.input_data_config,
             &input.output_data_config,
-            output_entry,
+            |document| output_entry(document, &input.language_code).to_string(),
         )
         .await;
         // The outcome is RECORDED, not revealed: the clock owes the terminal status

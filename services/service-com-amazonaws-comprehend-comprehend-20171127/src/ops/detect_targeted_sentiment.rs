@@ -931,8 +931,8 @@ type Recognition = crate::ops::detect_entities::Recognition;
 /// ends: it types the parts of a compound name separately where its rules fire
 /// separately. A mention is a whole name, so [`place_mentions`] reads these as
 /// evidence about the name it is placing rather than as the name's extent.
-fn recognised_entities(text: &str) -> Vec<Recognition> {
-    crate::ops::detect_entities::recognised_spans(text)
+fn recognised_entities(text: &str, language_code: &str) -> Vec<Recognition> {
+    crate::ops::detect_entities::recognised_spans(text, language_code)
         .into_iter()
         .map(|(span, entity_type, confidence)| (span, targeted_type_of(entity_type), confidence))
         .collect()
@@ -1939,8 +1939,8 @@ fn descriptive_mention_index(order: &[usize], mentions: &[Mention]) -> Vec<i32> 
 /// the same rules, so there is one analyser rather than two.
 pub(crate) fn analyse(text: &str, language_code: &str) -> Vec<TargetedSentimentEntity> {
     let (words, sentences) = segment(text);
-    let tags = crate::ops::detect_syntax::tags_by_offset(text);
-    let entities = recognised_entities(text);
+    let tags = crate::ops::detect_syntax::tags_by_offset(text, language_code);
+    let entities = recognised_entities(text, language_code);
     // The document every mention's own characters are counted against, built once per
     // document and read once per mention.
     let document = Characters::of(text);

@@ -167,6 +167,17 @@ use std::time::Duration;
 
 use regex::Regex;
 
+/// What each language's writing system leaves the recogniser to read, and the name
+/// lists of the scripts that carry no capital at all.
+///
+/// The path is spelled out because this operation's module is itself declared with
+/// one (the generated `ops` module declares every handler by path), which leaves a
+/// child module looked for beside the handler rather than in a directory of its own.
+#[path = "detect_entities/gazetteers.rs"]
+mod gazetteers;
+
+pub(crate) use gazetteers::{writing, Script};
+
 /// The largest document this operation accepts, in UTF-8 bytes.
 ///
 /// This operation's OWN modelled member states its maximum, and it is not the one
@@ -183,16 +194,23 @@ use regex::Regex;
 /// reporting it does not.
 const MAX_TEXT_BYTES: usize = 100_000;
 
-/// The `LanguageCode` values the in-process recogniser has lexical resources for.
+/// The `LanguageCode` values this recogniser analyses a document in: every value of
+/// the modelled enum (`smithy_query(query="shape", shape="LanguageCode")`).
 ///
-/// Every lexicon and cue below is English, so every other value Comprehend's
-/// `LanguageCode` enum names is answered with the modelled
-/// `UnsupportedLanguageException` rather than with an entity list no analysis of that
-/// language produced.
+/// The pre-trained recogniser answers for each of them, in the language the request
+/// names: what it can read off a document is a property of the WRITING SYSTEM that
+/// document uses ([`gazetteers`]) — in a cased script the capitals its phrase rules
+/// rest on, and in a script that draws no case distinction the name lists and the
+/// words a language writes beside a name — so no value of the enum is refused for
+/// want of resources. The modelled `UnsupportedLanguageException`, "Amazon Comprehend
+/// can't process the language of the input text", is for a language OUTSIDE the
+/// enum, which the enum validation at the boundary is what answers.
 ///
 /// `pub(crate)` because the batch sibling reads the SAME list: whether a document can
 /// be analysed cannot depend on being submitted alone or in a batch.
-pub(crate) const ANALYSABLE_LANGUAGES: &[&str] = &["en"];
+pub(crate) const ANALYSABLE_LANGUAGES: &[&str] = &[
+    "ar", "de", "en", "es", "fr", "hi", "it", "ja", "ko", "pt", "zh", "zh-TW",
+];
 
 /// The most tokens one candidate span may cover.
 ///
@@ -947,6 +965,16 @@ const COUNTRIES_AND_REGIONS: &[&str] = &[
     "northern ireland", "uruguay", "uzbekistan", "venezuela", "vietnam", "yemen", "zambia",
     "zimbabwe", "africa", "antarctica", "asia", "europe", "north america", "south america",
     "oceania", "middle east", "scandinavia", "caribbean", "balkans",
+    // The ENDONYMS and the names the other languages of the `LanguageCode` enum write
+    // these countries with, for the same reason the city list carries them.
+    //
+    // Source: the local-language and the Spanish, French, German, Italian and
+    // Portuguese names of the countries above.
+    "españa", "deutschland", "österreich", "schweiz", "italia", "brasil", "méxico", "japón",
+    "japão", "alemania", "allemagne", "espagne", "italie", "brésil", "estados unidos",
+    "reino unido", "royaume-uni", "großbritannien", "vereinigte staaten", "frankreich",
+    "spanien", "italien", "schweden", "norwegen", "dänemark", "polen", "russland", "rusia",
+    "russie", "suisse", "suiza", "grecia", "grèce", "griechenland", "turquía", "türkei",
 ];
 
 /// US state and federal-district names.
@@ -1000,6 +1028,17 @@ const MAJOR_CITIES: &[&str] = &[
     "cologne", "stuttgart", "dusseldorf", "leipzig", "dresden", "bremen", "hannover",
     "turin", "florence", "venice", "bologna", "palermo", "bergen", "gothenburg", "malmo",
     "aarhus", "tampere", "gdansk", "wroclaw", "brno", "bratislava", "ljubljana", "sarajevo",
+    // The ENDONYMS: the same cities as the languages the `LanguageCode` enum names write
+    // them. A document is analysed in its own language, so a name list read for a Spanish,
+    // French, German, Italian or Portuguese document has to hold the spelling that
+    // language uses.
+    //
+    // Source: the local-language names of the cities above, in the languages of this
+    // service's `LanguageCode` enum.
+    "roma", "milano", "napoli", "torino", "firenze", "venezia", "genova", "lisboa", "coimbra",
+    "braga", "köln", "münchen", "nürnberg", "düsseldorf", "wien", "zürich", "genève", "genf",
+    "basel", "bruxelles", "den haag", "praha", "warszawa", "kraków", "moskva", "sevilla",
+    "zaragoza", "málaga", "valência", "são paulo", "brasília", "ciudad de méxico",
 ];
 
 /// Given names, so a personal name carrying no honorific is still typed.
@@ -1739,8 +1778,14 @@ fn pattern_entities(text: &str, characters: &Characters) -> Vec<Recognised> {
     found
 }
 
-/// Every entity a capitalized phrase in running text yields.
-fn phrase_entities(text: &str, characters: &Characters) -> Vec<Recognised> {
+/// Every entity a capitalized phrase in running text yields, in a language whose
+/// script draws a case distinction.
+fn phrase_entities(
+    text: &str,
+    characters: &Characters,
+    script: &Script,
+    language_code: &str,
+) -> Vec<Recognised> {
     let tokens = tokenize(text);
     // Where this service's part-of-speech tagger reads a proper noun. A capital is
     // evidence of a name everywhere EXCEPT at the start of a sentence, where
@@ -1750,7 +1795,11 @@ fn phrase_entities(text: &str, characters: &Characters) -> Vec<Recognised> {
     // names it. With neither, the capital says nothing and the word is left out of the
     // candidate — `Contact John Smith` names John Smith. A function word is left to
     // the rule below, which is what reads the article of a name that carries one.
-    let proper_nouns = crate::ops::detect_syntax::tags_by_offset(text);
+    //
+    // The tagger reads the document in its OWN language, and answers nothing for a
+    // language it has no word classes for, which leaves the lexicons here as the
+    // evidence about such a document's first words.
+    let proper_nouns = crate::ops::detect_syntax::tags_by_offset(text, language_code);
     let mut found = Vec::new();
     let mut index = 0;
     while index < tokens.len() {
@@ -1816,7 +1865,7 @@ fn phrase_entities(text: &str, characters: &Characters) -> Vec<Recognised> {
             break;
         }
         for part in divide_phrase(&tokens, index..end) {
-            if let Some(entity) = classify_phrase(text, characters, &tokens, part) {
+            if let Some(entity) = classify_phrase(text, characters, &tokens, part, script) {
                 found.push(entity);
             }
         }
@@ -1833,6 +1882,209 @@ fn named_by_a_lexicon(word: &str) -> bool {
     organizations().contains(canonical.as_str())
         || places().contains(canonical.as_str())
         || given_names().contains(word)
+}
+
+/// The most characters the run beside a kind-word or an honorific may hold.
+///
+/// A name is a few characters long in the scripts this rule reads, so this bounds the
+/// run to what a name is written with and keeps a document of unbroken text from
+/// having a whole clause read as one name.
+const MARKED_NAME_CHARS: usize = 10;
+
+/// The fewest characters that run may hold.
+///
+/// A kind-word is also a word of the language's own vocabulary — the word for a city
+/// stands inside the compound that means `city` — so ONE character in front of one is
+/// as readily the rest of that compound as a name; a name written with the kind-word
+/// beside it carries at least two.
+const MARKED_NAME_FLOOR: usize = 2;
+
+/// Which WRITING SYSTEM one character belongs to, for the run beside a kind-word.
+///
+/// A name in a script that draws no case distinction is written in the script's own
+/// letters, and what divides it from the grammatical material around it is a CHANGE of
+/// writing system: Japanese writes its names in Han characters or in katakana and its
+/// particles in hiragana, so a run of one kind is the name and the character after it
+/// of another kind is not part of it. Whitespace, punctuation and figures belong to no
+/// name at all and divide every run.
+///
+/// Source: the Unicode blocks of the scripts the modelled `LanguageCode` values are
+/// written in (Han, Hiragana, Katakana, Hangul, Arabic, Devanagari); every other
+/// letter is read as one further class, so a run of them is still divided from a run
+/// of another script.
+fn script_class(character: char) -> u8 {
+    match character as u32 {
+        0x3040..=0x309F => 1,                            // Hiragana
+        0x30A0..=0x30FF | 0xFF66..=0xFF9D => 2,          // Katakana
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF => 3, // Han
+        0x1100..=0x11FF | 0xA960..=0xA97F | 0xAC00..=0xD7FF => 4, // Hangul
+        0x0600..=0x06FF | 0x0750..=0x077F | 0xFB50..=0xFDFF => 5, // Arabic
+        0x0900..=0x097F => 6,                            // Devanagari
+        _ if character.is_alphabetic() => 7,             // every other letter
+        _ => 0,                                          // no name is written with it
+    }
+}
+
+/// The run of name characters ending at the byte `end` of `text`: the maximal run of
+/// characters of ONE writing system, no longer than [`MARKED_NAME_CHARS`].
+fn name_run_before(text: &str, end: usize) -> Range<usize> {
+    let mut start = end;
+    let mut class = 0u8;
+    for (taken, character) in text[..end].chars().rev().enumerate() {
+        let character_class = script_class(character);
+        if character_class == 0 || (class != 0 && character_class != class) {
+            break;
+        }
+        if taken == MARKED_NAME_CHARS {
+            break;
+        }
+        class = character_class;
+        start -= character.len_utf8();
+    }
+    start..end
+}
+
+/// The run of name characters starting at the byte `start` of `text`, read the way
+/// [`name_run_before`] reads the one in front of a marker.
+fn name_run_after(text: &str, start: usize) -> Range<usize> {
+    let mut end = start;
+    let mut class = 0u8;
+    for (taken, character) in text[start..].chars().enumerate() {
+        let character_class = script_class(character);
+        if character_class == 0 || (class != 0 && character_class != class) {
+            break;
+        }
+        if taken == MARKED_NAME_CHARS {
+            break;
+        }
+        class = character_class;
+        end += character.len_utf8();
+    }
+    start..end
+}
+
+/// Every entity a document in a script that draws NO case distinction yields.
+///
+/// RULE: what places a name is the evidence the document carries about it, and in such
+/// a script there is no capital to read — so the evidence is LEXICAL: a name list of
+/// that language spelling the name out, and the words the language writes beside a
+/// name to say what kind of thing it names (the honorific beside a person, the word
+/// for a city or a province after a place, the word for a company after a body). Both
+/// are readings of the document's own characters, and the span reported is the one the
+/// document writes.
+fn gazetteer_entities(text: &str, characters: &Characters, script: &Script) -> Vec<Recognised> {
+    let mut found = Vec::new();
+    // What the language's own name lists spell out. A list entry names every
+    // character of the span, as a lexicon entry does in a cased script, so nothing in
+    // it is left unaccounted for.
+    for (entries, entity_type) in script.gazetteer {
+        for entry in *entries {
+            let mut from = 0usize;
+            while let Some(at) = text[from..].find(entry) {
+                let start = from + at;
+                let end = start + entry.len();
+                let narrowing = characters.narrowing_in(&text[start..end]);
+                found.push(Recognised {
+                    start,
+                    end,
+                    entity_type,
+                    evidence: Evidence {
+                        support: EVIDENCE_PER_LEXICON_CHAR
+                            * entry.chars().count() as f64
+                            * narrowing,
+                        competing: 0.0,
+                    },
+                    priority: 1,
+                });
+                from = end;
+            }
+        }
+    }
+    // The words the language writes BESIDE a name. The marker names what KIND of thing
+    // the run beside it is, exactly as an honorific or a thoroughfare type does in a
+    // cased script, so its own characters are the evidence and the rest of the span
+    // stays as far unaccounted for as its length says.
+    //
+    // A kind-word that is part of the place's own name is reported WITH the name (a
+    // city's name and the word for a city are written as one), while an honorific is
+    // not part of the person's name and is left out of the span.
+    for (markers, entity_type, part_of_the_name) in [
+        (script.place_markers, TYPE_LOCATION, true),
+        (script.organization_markers, TYPE_ORGANIZATION, true),
+        (script.person_markers_after, TYPE_PERSON, false),
+    ] {
+        for marker in markers {
+            let mut from = 0usize;
+            while let Some(at) = text[from..].find(marker) {
+                let marker_start = from + at;
+                let marker_end = marker_start + marker.len();
+                from = marker_end;
+                let run = name_run_before(text, marker_start);
+                if text[run.clone()].chars().count() < MARKED_NAME_FLOOR {
+                    continue;
+                }
+                let end = if part_of_the_name {
+                    marker_end
+                } else {
+                    run.end
+                };
+                found.push(marked_name(
+                    text,
+                    characters,
+                    run.start..end,
+                    marker,
+                    entity_type,
+                ));
+            }
+        }
+    }
+    // The honorifics the language writes IN FRONT of a personal name, which name the
+    // run behind them the same way.
+    for marker in script.person_markers_before {
+        let mut from = 0usize;
+        while let Some(at) = text[from..].find(marker) {
+            let marker_end = from + at + marker.len();
+            from = marker_end;
+            // Past the space the language writes between the honorific and the name.
+            let name_start = marker_end
+                + text[marker_end..]
+                    .len()
+                    .min(text[marker_end..].find(|c: char| !c.is_whitespace()).unwrap_or(0));
+            let run = name_run_after(text, name_start);
+            if text[run.clone()].chars().count() < MARKED_NAME_FLOOR {
+                continue;
+            }
+            found.push(marked_name(text, characters, run, marker, TYPE_PERSON));
+        }
+    }
+    found
+}
+
+/// One name a kind-word or an honorific placed: the span `named`, typed from the
+/// characters of `marker` and weighed over what those characters narrow in this
+/// document.
+fn marked_name(
+    text: &str,
+    characters: &Characters,
+    named: Range<usize>,
+    marker: &str,
+    entity_type: &'static str,
+) -> Recognised {
+    let narrowing = characters.narrowing_in(&text[named.clone()]);
+    let marker_chars = marker.chars().count();
+    let span_chars = text[named.clone()].chars().count();
+    Recognised {
+        start: named.start,
+        end: named.end,
+        entity_type,
+        evidence: Evidence {
+            support: EVIDENCE_PER_CUE_CHAR * marker_chars as f64 * narrowing,
+            competing: READING_UNNAMED_CHAR
+                * span_chars.saturating_sub(marker_chars) as f64
+                * narrowing,
+        },
+        priority: 1,
+    }
 }
 
 /// How many characters of the phrase the tokens in `cues` hold, or `None` when the
@@ -2175,6 +2427,7 @@ fn classify_phrase(
     characters: &Characters,
     tokens: &[Token],
     phrase: Range<usize>,
+    script: &Script,
 ) -> Option<Recognised> {
     // The phrase as the document writes it, before an honorific or an article in
     // front of the name is trimmed off.
@@ -2342,6 +2595,15 @@ fn classify_phrase(
         // The span is a name — that is what its orthography says — but no rule
         // places it in a category, so the modelled `OTHER` is the reading reported
         // and the typed readings nothing could confirm stay open.
+        //
+        // Unless the orthography says no such thing: in a language that writes every
+        // common noun with a capital there is no name evidence in a capital at all
+        // ([`Script::capitalises_common_nouns`]), so a span no rule above placed from
+        // the words inside or beside it carries no evidence of naming anything, and
+        // nothing is reported for it.
+        if script.capitalises_common_nouns {
+            return None;
+        }
         return Some(Recognised {
             start,
             end,
@@ -2630,10 +2892,10 @@ fn weigh_document_framing(text: &str, found: &mut [Recognised]) {
 /// character index the entity starts at and `EndOffset` the index one past its last
 /// character, so the entity's `Text` is exactly the substring they delimit, and the
 /// span covers the WHOLE mention the document writes.
-pub fn detect_entities(text: &str) -> Vec<Entity> {
+pub fn detect_entities(text: &str, language_code: &str) -> Vec<Entity> {
     let char_starts: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
     let char_offset = |byte: usize| char_starts.partition_point(|&start| start < byte) as i32;
-    recognised_spans(text)
+    recognised_spans(text, language_code)
         .into_iter()
         .map(|(span, entity_type, confidence)| Entity {
             score: Some(confidence),
@@ -2666,12 +2928,20 @@ pub(crate) type RecognisedReading = (Range<usize>, &'static str, Reading);
 /// members carry, `DetectTargetedSentiment` types and scores its mentions from it, and
 /// the PII family reads [`pii_bearing_spans`] off it — so no two operations can
 /// disagree about what a document names or about how well evidenced each name is.
-pub(crate) fn recognised_readings(text: &str) -> Vec<RecognisedReading> {
+pub(crate) fn recognised_readings(text: &str, language_code: &str) -> Vec<RecognisedReading> {
     // The characters this document is written with: what every match made in it is
     // weighed against, built once for the whole pass.
     let characters = Characters::of(text);
+    // How the language of the document is WRITTEN, which is what decides the evidence
+    // the pass can read: the capitals a cased script marks its names with, or the name
+    // lists and the kind-words of a script that carries no capital at all.
+    let script = writing(language_code);
     let mut found = pattern_entities(text, &characters);
-    found.extend(phrase_entities(text, &characters));
+    if script.cased {
+        found.extend(phrase_entities(text, &characters, script, language_code));
+    } else {
+        found.extend(gazetteer_entities(text, &characters, script));
+    }
     let mut recognised = resolve_overlaps(found);
     align_repeated_readings(text, &mut recognised);
     weigh_document_framing(text, &mut recognised);
@@ -2691,8 +2961,8 @@ pub(crate) fn recognised_readings(text: &str) -> Vec<RecognisedReading> {
 /// Every entity the recogniser places in `text`, each as a [`Recognition`], in
 /// document order: [`recognised_readings`] with every reading reported as the
 /// confidence the ENTITY question is answered at.
-pub(crate) fn recognised_spans(text: &str) -> Vec<Recognition> {
-    recognised_readings(text)
+pub(crate) fn recognised_spans(text: &str, language_code: &str) -> Vec<Recognition> {
+    recognised_readings(text, language_code)
         .into_iter()
         .map(|(span, entity_type, reading)| (span, entity_type, reading.confidence()))
         .collect()
@@ -2707,8 +2977,8 @@ pub(crate) fn recognised_spans(text: &str) -> Vec<Recognition> {
 /// a span, so the spans are the same either way, and one pass that every caller shares
 /// is what keeps the recognition from forking into two that can disagree.
 #[allow(dead_code)]
-pub(crate) fn entity_spans(text: &str) -> Vec<(Range<usize>, &'static str)> {
-    recognised_spans(text)
+pub(crate) fn entity_spans(text: &str, language_code: &str) -> Vec<(Range<usize>, &'static str)> {
+    recognised_spans(text, language_code)
         .into_iter()
         .map(|(span, entity_type, _)| (span, entity_type))
         .collect()
@@ -2764,8 +3034,9 @@ pub(crate) enum PiiExtent {
 /// members carry.
 pub(crate) fn pii_bearing_spans(
     text: &str,
+    language_code: &str,
 ) -> Vec<(Range<usize>, &'static str, Reading, PiiExtent)> {
-    recognised_readings(text)
+    recognised_readings(text, language_code)
         .into_iter()
         .filter_map(|(span, entity_type, reading)| {
             let (pii_type, extent) = match entity_type {
@@ -2794,10 +3065,13 @@ pub(crate) fn pii_bearing_spans(
 /// `pub(crate)` because every other caller recognises a document through this SAME
 /// seam — the batch sibling runs it once per document — so one document's entities
 /// cannot depend on which operation submitted it.
-pub(crate) async fn recognize_entities(text: String) -> Result<Vec<Entity>, String> {
+pub(crate) async fn recognize_entities(
+    text: String,
+    language_code: String,
+) -> Result<Vec<Entity>, String> {
     match ::tokio::time::timeout(
         RECOGNITION_TIME_BUDGET,
-        ::tokio::task::spawn_blocking(move || detect_entities(&text)),
+        ::tokio::task::spawn_blocking(move || detect_entities(&text, &language_code)),
     )
     .await
     {
@@ -2951,17 +3225,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "LanguageCode must be specified when EndpointArn is not provided.".to_string(),
             ));
         };
+        // Membership of the `LanguageCode` enum is enforced at the boundary, and the
+        // pre-trained recogniser answers for every value of it
+        // ([`ANALYSABLE_LANGUAGES`]): the document is analysed in the language the
+        // request names, from the evidence that language's writing system carries. The
+        // modelled `UnsupportedLanguageException` reports a language the service
+        // cannot process, which is a language OUTSIDE the enum — the validator's own
+        // refusal, which is what a value reaching here is answered with rather than an
+        // entity list no analysis produced.
         if !ANALYSABLE_LANGUAGES.contains(&language_code) {
-            return Err(DetectEntitiesErrorModeled::UnsupportedLanguageException(
-                UnsupportedLanguageException {
-                    message: Some(format!(
-                        "Amazon Comprehend can't process the language {language_code}: this \
-                         emulator's entity recognizer has lexical resources for {} only.",
-                        ANALYSABLE_LANGUAGES.join(", ")
-                    )),
-                },
-            )
-            .into());
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::enum_value_set_refusal(
+                    crate::state::LANGUAGE_CODE_PATH,
+                    language_code,
+                    ANALYSABLE_LANGUAGES,
+                ),
+            ));
         }
 
         // The ceiling the analysed member documents: "A UTF-8 text string. The
@@ -2977,7 +3256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let entities = recognize_entities(text.to_string())
+        let entities = recognize_entities(text.to_string(), language_code.to_string())
             .await
             .map_err(|message| {
                 DetectEntitiesErrorModeled::InternalServerException(InternalServerException {

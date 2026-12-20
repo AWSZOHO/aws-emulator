@@ -16,11 +16,12 @@
 //!
 //! Every documented batch PRECONDITION is a precondition OF THE REQUEST, checked
 //! before any document is analysed and refusing the call whole: a `TextList` longer
-//! than [`MAX_BATCH_DOCUMENTS`] with `BatchSizeLimitExceededException`, a document
-//! larger than [`MAX_DOCUMENT_BYTES`] with `TextSizeLimitExceededException`, and a
-//! `LanguageCode` the recogniser has no lexical resources for with
-//! `UnsupportedLanguageException` — so the batch is either analysed whole or refused
-//! whole, never answered with a partial `ResultList` beside a per-index `ErrorList`.
+//! than [`MAX_BATCH_DOCUMENTS`] with `BatchSizeLimitExceededException`, and a document
+//! larger than [`MAX_DOCUMENT_BYTES`] with `TextSizeLimitExceededException` — so the
+//! batch is either analysed whole or refused whole, never answered with a partial
+//! `ResultList` beside a per-index `ErrorList`. The one `LanguageCode` the batch
+//! carries is the language every document of it is read in, and the recogniser reads
+//! every value the modelled enum names.
 //!
 //! The operation holds NO state: the answer is a function of `TextList` and
 //! `LanguageCode` alone, so repeating the call returns the same entities in the same
@@ -243,26 +244,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // Membership of the `LanguageCode` enum is enforced at the boundary; whether
-        // this emulator's recogniser has lexical resources for that language is not.
-        // One `LanguageCode` covers the whole batch ("All documents must be in the
-        // same language"), so a language the recogniser cannot read refuses the call
-        // rather than failing each document in turn. Checked after the two quotas
-        // AWS itself applies, since this restriction is the emulator's own.
+        // Membership of the `LanguageCode` enum is enforced at the boundary, and the
+        // pre-trained recogniser answers for every value of it, in the language the
+        // request names ([`ANALYSABLE_LANGUAGES`]). One `LanguageCode` covers the whole
+        // batch ("All documents must be in the same language"), so the language is read
+        // once for every document of it. A value the enum does not name never reaches
+        // this handler — the validator answers it with the enum-constraint refusal —
+        // and the clause below is that same refusal.
         if !ANALYSABLE_LANGUAGES.contains(&input.language_code.as_str()) {
-            return Err(
-                BatchDetectEntitiesErrorModeled::UnsupportedLanguageException(
-                    UnsupportedLanguageException {
-                        message: Some(format!(
-                            "Amazon Comprehend can't process the language {}: this emulator's \
-                             entity recognizer has lexical resources for {} only.",
-                            input.language_code,
-                            ANALYSABLE_LANGUAGES.join(", ")
-                        )),
-                    },
-                )
-                .into(),
-            );
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::enum_value_set_refusal(
+                    crate::state::LANGUAGE_CODE_PATH,
+                    &input.language_code,
+                    ANALYSABLE_LANGUAGES,
+                ),
+            ));
         }
 
         // Every precondition holds, so the whole batch is analysed: `ResultList` is
@@ -276,11 +272,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // runtime worker for the whole call.
         let mut result_list = Vec::new();
         for (position, text) in input.text_list.into_iter().enumerate() {
-            let entities = recognize_entities(text).await.map_err(|message| {
-                BatchDetectEntitiesErrorModeled::InternalServerException(InternalServerException {
-                    message: Some(message),
-                })
-            })?;
+            let entities = recognize_entities(text, input.language_code.clone())
+                .await
+                .map_err(|message| {
+                    BatchDetectEntitiesErrorModeled::InternalServerException(
+                        InternalServerException {
+                            message: Some(message),
+                        },
+                    )
+                })?;
             result_list.push(BatchDetectEntitiesItemResult {
                 index: i32::try_from(position).ok(),
                 entities: Some(entities),

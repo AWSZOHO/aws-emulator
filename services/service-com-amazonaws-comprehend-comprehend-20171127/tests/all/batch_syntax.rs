@@ -45,9 +45,9 @@ const MAX_BATCH_DOCUMENTS: usize = 25;
 /// member prose rounds to "The maximum size for each document is 5 KB".
 const MAX_DOCUMENT_BYTES: usize = 5_000;
 
-/// The language the emulator's syntax tagger has a lexicon for, of the modelled
-/// `SyntaxLanguageCode` values; every other one is refused with
-/// `UnsupportedLanguageException`, as `DetectSyntax` refuses it.
+/// The language the documents of these suites are written in, of the modelled
+/// `SyntaxLanguageCode` values. Every value of that enum is analysed; which language
+/// a document is READ in is what the member names.
 const TAGGABLE_LANGUAGE: &str = "en";
 
 /// Documents the batch suites submit. The rows differ along token count, the word
@@ -448,12 +448,15 @@ async fn a_batch_whose_documents_all_fit_the_byte_ceiling_is_tagged_whole() {
     }
 }
 
+/// RULE: every value of the modelled `SyntaxLanguageCode` enum is a language this
+/// analysis has resources for, so a batch naming one is analysed whole — batching
+/// changes how many documents a request carries, never which languages are read.
 #[tokio::test]
-async fn a_language_the_tagger_cannot_read_is_refused_for_the_whole_batch() {
+async fn every_modelled_language_is_analysed_for_the_whole_batch() {
     let comprehend = Comprehend::new();
 
-    // The catalog is the model's own `SyntaxLanguageCode` enum, so the one value the
-    // tagger reads and every value it refuses are both covered.
+    // The catalog is the model's own `SyntaxLanguageCode` enum, so every value it
+    // names is covered.
     for code in SYNTAX_LANGUAGE_CODE_VALUES {
         let (status, response) = comprehend
             .call(
@@ -462,23 +465,19 @@ async fn a_language_the_tagger_cannot_read_is_refused_for_the_whole_batch() {
             )
             .await;
 
-        if *code == TAGGABLE_LANGUAGE {
-            assert_eq!(
-                status, 200,
-                "case {code:?}: the tagger reads this language, expected 200, got \
-                 {status}: {response}"
-            );
-        } else {
-            assert_eq!(
-                status, 400,
-                "case {code:?}: expected 400, got {status}: {response}"
-            );
-            assert_eq!(
-                error_code(&response),
-                "UnsupportedLanguageException",
-                "case {code:?}: expected UnsupportedLanguageException, got {response}"
-            );
-        }
+        assert_eq!(
+            status, 200,
+            "case {code:?}: every value of the enum is analysed, expected 200, got \
+             {status}: {response}"
+        );
+        let results = response["ResultList"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {code:?}: expected a ResultList, got {response}"));
+        assert_eq!(
+            results.len(),
+            2,
+            "case {code:?}: expected one result per document, got {response}"
+        );
     }
 }
 

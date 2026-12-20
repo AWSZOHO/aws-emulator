@@ -355,8 +355,8 @@ fn stopwords(language_code: &str) -> HashSet<String> {
 #[derive(Debug)]
 pub enum KeyPhraseAnalyser {
     /// A language the part-of-speech tagger reads: the phrases are the document's own
-    /// noun phrases, as `crate::ops::detect_syntax` analyses it.
-    NounPhrases,
+    /// noun phrases, as `crate::ops::detect_syntax` analyses it in that language.
+    NounPhrases(&'static crate::ops::detect_syntax::Lang),
     /// Every other language: the runs of content words between the language's stop
     /// words and its punctuation.
     ContentRuns(HashSet<String>),
@@ -365,10 +365,9 @@ pub enum KeyPhraseAnalyser {
 impl KeyPhraseAnalyser {
     /// The analyser for `language_code`.
     pub fn for_language(language_code: &str) -> Self {
-        if crate::ops::detect_syntax::TAGGABLE_LANGUAGES.contains(&language_code) {
-            Self::NounPhrases
-        } else {
-            Self::ContentRuns(stopwords(language_code))
+        match crate::ops::detect_syntax::language(language_code) {
+            Some(lang) => Self::NounPhrases(lang),
+            None => Self::ContentRuns(stopwords(language_code)),
         }
     }
 
@@ -380,7 +379,7 @@ impl KeyPhraseAnalyser {
     /// with the document.
     pub fn key_phrases(&self, text: &str) -> Vec<KeyPhrase> {
         let mut phrases = match self {
-            Self::NounPhrases => noun_phrases(text),
+            Self::NounPhrases(lang) => noun_phrases(text, lang),
             Self::ContentRuns(stopwords) => content_runs(text, stopwords),
         };
         if phrases.len() > MAX_KEY_PHRASES_PER_DOCUMENT {
@@ -453,8 +452,8 @@ impl KeyPhraseAnalyser {
 /// IMPORTANT the span is to the document is a different question, and this member does
 /// not answer it. Nothing here is invented: both the phrase and its confidence come from
 /// the analysis of the submitted document.
-fn noun_phrases(text: &str) -> Vec<KeyPhrase> {
-    let tokens = crate::ops::detect_syntax::analyse(text);
+fn noun_phrases(text: &str, lang: &'static crate::ops::detect_syntax::Lang) -> Vec<KeyPhrase> {
+    let tokens = crate::ops::detect_syntax::analyse(text, lang);
     // The document every phrase's own characters are counted against, built once per
     // document and read once per phrase.
     let document = Characters::of(text);
@@ -1001,7 +1000,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &job_id,
             &input.input_data_config,
             &input.output_data_config,
-            |document| output_entry(document, &analyser),
+            |document| output_entry(document, &analyser).to_string(),
         )
         .await;
         // The outcome is RECORDED, not revealed: the clock owes the terminal status
