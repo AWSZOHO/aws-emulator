@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListSegmentDefinitions
-//! Lists the segment definitions one domain holds: one page of the definitions
-//! `CreateSegmentDefinition` stored, in segment-definition-name order, plus the
-//! `NextToken` the next page resumes at. A definition no create stored is not listed and
-//! one that was deleted stops being listed, because every item is projected from the
-//! stored record ([`crate::state::StoredSegmentDefinition::item`]) — the same record
+//! Lists the segment definitions one domain holds: one page of the definitions the domain
+//! holds — the ones the SERVICE provisions with the domain
+//! ([`crate::state::service_segment_definitions`]) and the ones
+//! `CreateSegmentDefinition` stored — in segment-definition-name order, plus the
+//! `NextToken` the next page resumes at. A definition the domain does not hold is not
+//! listed and one that was deleted stops being listed, because every item is projected from
+//! the stored record ([`crate::state::StoredSegmentDefinition::item`]) — the same record
 //! `GetSegmentDefinition` answers from, so a listing and a read cannot disagree about one
 //! definition.
 //!

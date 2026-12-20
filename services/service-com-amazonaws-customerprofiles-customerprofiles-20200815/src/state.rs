@@ -184,6 +184,16 @@ pub use segment_definitions::{
     SEGMENT_TYPE_CLASSIC, SEGMENT_TYPE_ENHANCED,
 };
 
+/// The segment definitions the SERVICE provisions: the catalog every domain holds from the
+/// moment it is created, which the definition readers report beside the ones a caller
+/// created.
+pub mod service_segment_definitions;
+
+pub use service_segment_definitions::{
+    is_service_segment_definition, seeded_segment_definitions, service_segment_definition_metadata,
+    service_segment_definition_names,
+};
+
 /// Whether a profile is a member of a segment: the reading of the criteria a segment
 /// definition persisted, against the profile its domain holds.
 pub mod segment_membership;
@@ -638,9 +648,22 @@ impl ComAmazonawsCustomerprofilesCustomerprofiles20200815State {
     /// comes from the caller's own credential scope, so the number of per-Region budgets it
     /// can open is capped. For a create path only, AFTER the request is known to be
     /// acceptable.
-    pub fn insert_domain(&mut self, region: &str, domain: Domain) -> bool {
+    ///
+    /// This is where a domain is PROVISIONED, so it is where the resources the service
+    /// provisions WITH a domain come into existence: the segment definitions the service
+    /// holds in every domain are seeded here rather than in [`Domain::new`], because their
+    /// `SegmentDefinitionArn` is scoped to the Region the domain is stored in and only this
+    /// step knows it ([`service_segment_definitions`]). A definition the domain already
+    /// carries under one of those names is left as it is, so this seeds rather than
+    /// overwrites.
+    pub fn insert_domain(&mut self, region: &str, mut domain: Domain) -> bool {
         if !self.regions.contains_key(region) && self.regions.len() >= MAX_REGIONS {
             return false;
+        }
+        for (name, definition) in
+            seeded_segment_definitions(region, &domain.name, domain.created_at)
+        {
+            domain.segment_definitions.entry(name).or_insert(definition);
         }
         self.regions
             .entry(region.to_string())
@@ -776,7 +799,9 @@ pub struct Domain {
     /// The domain's segment definitions, keyed by `SegmentDefinitionName` — the name is
     /// the definition's identity within the domain (`@httpLabel` on every
     /// segment-definition operation), so the (domain, name) pair identifies exactly one
-    /// definition. A `BTreeMap`, so a listing walks them in one stable order.
+    /// definition. A `BTreeMap`, so a listing walks them in one stable order. Holds the
+    /// definitions the SERVICE provisions in every domain beside the ones a caller created
+    /// ([`service_segment_definitions`]).
     pub segment_definitions: BTreeMap<String, StoredSegmentDefinition>,
     /// The domain's segment snapshots, keyed by the `SnapshotId` `CreateSegmentSnapshot`
     /// minted — the id is the snapshot's identity (`@httpLabel` on the read of one), and the
@@ -1352,6 +1377,11 @@ impl Domain {
             // creates are added beside them
             // ([`standard_calculated_attributes`]).
             calculated_attributes: seeded_definitions(now),
+            // The segment definitions the SERVICE provisions exist in a domain from the
+            // moment it is created too, but their ARNs are scoped to the Region the domain
+            // is stored in, so they are seeded by the store's own provisioning step
+            // ([`ComAmazonawsCustomerprofilesCustomerprofiles20200815State::insert_domain`])
+            // and a caller's own creates are added beside them.
             segment_definitions: BTreeMap::new(),
             segment_snapshots: BTreeMap::new(),
             intent_definitions: BTreeMap::new(),

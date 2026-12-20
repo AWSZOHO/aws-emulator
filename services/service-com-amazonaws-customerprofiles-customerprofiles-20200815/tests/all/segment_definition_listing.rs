@@ -16,6 +16,8 @@
 
 use serde_json::{json, Value};
 
+use service_com_amazonaws_customerprofiles_customerprofiles_20200815::state::service_segment_definition_names;
+
 use crate::domain_profile_lifecycle::{error_code, Emulator};
 use crate::profile_object_types::error_message;
 
@@ -155,10 +157,15 @@ fn definition_cases() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// Create every case of [`definition_cases`] in `domain`, returning their names in the
-/// order the listing must report them (ascending `SegmentDefinitionName`).
+/// Create every case of [`definition_cases`] in `domain`, returning the names the listing
+/// must report (ascending `SegmentDefinitionName`) — the created ones beside the
+/// definitions the service provisions with every domain, which a create neither adds to nor
+/// displaces.
 async fn seed(emulator: &Emulator, domain: &str) -> Vec<String> {
-    let mut names = Vec::new();
+    let mut names: Vec<String> = service_segment_definition_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     for (name, body) in definition_cases() {
         let (status, created) = create(emulator, domain, name, body).await;
         assert_eq!(
@@ -314,8 +321,9 @@ async fn the_listing_pages_through_the_definitions_in_name_order() {
     }
 }
 
-/// RULE: a domain the service holds but that has no definitions is an EMPTY page, while a
-/// domain the service does not hold is `ResourceNotFoundException` (404) with the
+/// RULE: a domain the service holds reports the definitions it holds — for a domain nobody
+/// has created a definition in, exactly the set the service provisions with every domain —
+/// while a domain the service does not hold is `ResourceNotFoundException` (404) with the
 /// service's sentence for an absent domain; a pagination argument outside its modelled
 /// bounds is `BadRequestException` (400).
 #[tokio::test]
@@ -326,17 +334,22 @@ async fn the_listing_separates_an_empty_domain_from_an_absent_one() {
     let (status, body) = list(&emulator, "emptydom", "").await;
     assert_eq!(
         status, 200,
-        "case \"a domain holding no definitions\": expected 200, got {status} {body:?}"
+        "case \"a domain holding no definitions of its own\": expected 200, got {status} {body:?}"
     );
+    let provisioned: Vec<String> = service_segment_definition_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     assert_eq!(
         item_names(&body),
-        Vec::<String>::new(),
-        "case \"a domain holding no definitions\": expected an empty page, got {body:?}"
+        provisioned,
+        "case \"a domain holding no definitions of its own\": expected the definitions the \
+         service provisions, got {body:?}"
     );
     assert_eq!(
         body.get("NextToken"),
         None,
-        "case \"a domain holding no definitions\": expected no NextToken, got {:?}",
+        "case \"a domain holding no definitions of its own\": expected no NextToken, got {:?}",
         body.get("NextToken")
     );
 
@@ -416,14 +429,19 @@ async fn one_domains_listing_reports_only_its_own_definitions() {
         "case \"the right domain's definition\": expected 200, got {status} {created:?}"
     );
 
-    for (case, domain, expected) in [
-        ("the left domain", "leftdom", vec!["Shared_name".to_string()]),
-        (
-            "the right domain",
-            "rightdom",
-            vec!["Other_name".to_string()],
-        ),
+    for (case, domain, own) in [
+        ("the left domain", "leftdom", "Shared_name"),
+        ("the right domain", "rightdom", "Other_name"),
     ] {
+        // Its own definition beside the set the service provisions with every domain: what
+        // belongs to ONE domain is what the caller created in it.
+        let mut expected: Vec<String> = service_segment_definition_names()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        expected.push(own.to_string());
+        expected.sort();
+
         let (status, body) = list(&emulator, domain, "?max-results=500").await;
         assert_eq!(
             status, 200,

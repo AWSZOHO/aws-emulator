@@ -4,6 +4,9 @@
 //! persisted, the ARN it minted, and the sentences every operation addressing one words
 //! its refusals with.
 //!
+//! A domain also holds the definitions the SERVICE provisions with it, stored as the same
+//! record and read through the same projections ([`super::service_segment_definitions`]).
+//!
 //! A segment definition is a resource OF its domain, identified by the
 //! (`DomainName`, `SegmentDefinitionName`) pair — the name is the `@httpLabel` of every
 //! segment-definition operation — so the records live on [`super::Domain`] and are dropped
