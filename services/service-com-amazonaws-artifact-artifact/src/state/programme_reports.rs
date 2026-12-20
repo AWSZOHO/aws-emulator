@@ -64,7 +64,7 @@ use ::service_common::date_time_json::FractionalSeconds;
 /// a report is published under, the publication cycle its periods run on (the annual
 /// November one, the mid-year one a guide applies from, and the anniversary one a
 /// certification is granted on), and how many versions it
-/// publishes (two, three, seven and nine) — a
+/// publishes (two, three, seven and ten) — a
 /// published title carries punctuation that `ShortStringAttribute`'s `@pattern` (a bound on
 /// what a REQUEST may send) does not admit, and a response reports the title as published.
 pub(super) const SEED: &[SeedReport] = &[
@@ -195,13 +195,14 @@ pub(super) const SEED: &[SeedReport] = &[
         ],
     },
     SeedReport {
-        // Id, title, series, category, acceptance type, published description, published
-        // version count and the reporting-period start of the version the key names
-        // TRANSCRIBED from the recorded catalog entry keyed
-        // `arn:aws:artifact:us-east-1::report/report-6tWXUYrEgWzLlxAR:9`, which discloses
-        // this report's published identity: the title below, `series` "Healthcare",
-        // `category` "Alignment Documents", `acceptanceType` PASSTHROUGH, nine published
-        // versions, the description below and `periodStart` `2026-04-21T00:00:00Z`.
+        // Id, title, series, category, acceptance type, published description and published
+        // version count TRANSCRIBED from the recorded catalog entries keyed
+        // `arn:aws:artifact:us-east-1::report/report-6tWXUYrEgWzLlxAR:9` and, in the later
+        // recording of the same listing, `…:10`, which disclose this report's published
+        // identity: the title below, `series` "Healthcare", `category` "Alignment
+        // Documents", `acceptanceType` PASSTHROUGH, the description below, `periodStart`
+        // `2026-04-21T00:00:00Z` for the ninth version and a TENTH published version, which
+        // is the one a listing now reports.
         id: "report-6tWXUYrEgWzLlxAR",
         // The title AWS publishes this certification document under, spelled as published:
         // the certification and the language the document is published in.
@@ -228,10 +229,11 @@ pub(super) const SEED: &[SeedReport] = &[
         period_fraction: FractionalSeconds::Canonical,
         // A certification is granted on a day and stands until the next one is granted, so
         // this report runs on the ANNIVERSARY cycle of its issue day rather than on the
-        // November one the assessments above carry: the recorded entry reports the version
-        // it names opening on 21 April, so that version covers the year from that day and
-        // the versions before it the preceding years of the same cycle, one per cycle for
-        // the nine the recorded key reports. A certification is issued for the period that
+        // November one the assessments above carry: the recorded entry reports the ninth
+        // version opening on 21 April, so that version covers the year from that day, the
+        // versions before it the preceding years of the same cycle, and the tenth the
+        // cycle that follows it — one per cycle for the ten the recorded keys report. A
+        // certification is issued for the period that
         // FOLLOWS the audit which granted it, so a version's `published_at` opens the window
         // it covers — unlike the assessment above, which reports on a period that has
         // already elapsed.
@@ -298,6 +300,13 @@ pub(super) const SEED: &[SeedReport] = &[
                 period_end: T2027APR21,
                 published_at: T2026APR21,
                 sequence_number: 9,
+            },
+            SeedVersion {
+                version: 10,
+                period_start: T2027APR21,
+                period_end: T2028APR21,
+                published_at: T2027APR21,
+                sequence_number: 10,
             },
         ],
     },

@@ -36,8 +36,8 @@ use crate::harness::{
 /// Source: the ids a recording of a live `ListReports` discloses, which is what makes them
 /// published identities — `report-073F0fUCdVVNKJrF`, `report-5eevElBv6MyRmQsD`,
 /// `report-6tWXUYrEgWzLlxAR` and `report-CKWRe4CwVxUEA8yg`, and `report-0QjvdIs6Bsw4uPxb`,
-/// `report-0c1IXmudeXuTlHJJ`,
-/// `report-7g5j2DTVeNXWx7St` and `report-EoPCqoQjoEEMygkU` of the
+/// `report-0c1IXmudeXuTlHJJ`, `report-7e9Lry5mRqaZefUf`,
+/// `report-7g5j2DTVeNXWx7St`, `report-EoPCqoQjoEEMygkU` and `report-G1t3WuRDBH148xiD` of the
 /// accessibility-conformance class, plus `report-6V7DLoWXc5DU5VeM`,
 /// `report-ACMviMe3x6fbaA9b`,
 /// `report-Cd8YrsCXl2dESBcz` and `report-Ci1od57vfDdFobb2`, three more ids of the same
@@ -54,12 +54,14 @@ const PUBLISHED_IDS: &[&str] = &[
     "report-5eevElBv6MyRmQsD",
     "report-6V7DLoWXc5DU5VeM",
     "report-6tWXUYrEgWzLlxAR",
+    "report-7e9Lry5mRqaZefUf",
     "report-7g5j2DTVeNXWx7St",
     "report-ACMviMe3x6fbaA9b",
     "report-CKWRe4CwVxUEA8yg",
     "report-Cd8YrsCXl2dESBcz",
     "report-Ci1od57vfDdFobb2",
     "report-EoPCqoQjoEEMygkU",
+    "report-G1t3WuRDBH148xiD",
 ];
 
 /// Well-formed `ReportId`s the catalog does not publish, each with the form it stands for.

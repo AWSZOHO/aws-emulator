@@ -3319,6 +3319,8 @@ const T2024JAN: u64 = 1_704_067_200;
 const T2024JUL: u64 = 1_719_792_000;
 /// Seconds since the Unix epoch at 2025-01-01T00:00:00Z.
 const T2025JAN: u64 = 1_735_689_600;
+/// Seconds since the Unix epoch at 2025-07-01T00:00:00Z.
+const T2025JUL: u64 = 1_751_328_000;
 /// Seconds since the Unix epoch at 2025-10-01T00:00:00Z.
 const T2025OCT: u64 = 1_759_276_800;
 /// Seconds since the Unix epoch at 2026-01-01T00:00:00Z.
@@ -3402,6 +3404,8 @@ const T2025APR21: u64 = 1_745_193_600;
 const T2026APR21: u64 = 1_776_729_600;
 /// Seconds since the Unix epoch at 2027-04-21T00:00:00Z.
 const T2027APR21: u64 = 1_808_265_600;
+/// Seconds since the Unix epoch at 2028-04-21T00:00:00Z.
+const T2028APR21: u64 = 1_839_888_000;
 
 /// The message `UploadState` `COMPLETE` carries — one of `StatusMessage`'s documented
 /// upload messages.

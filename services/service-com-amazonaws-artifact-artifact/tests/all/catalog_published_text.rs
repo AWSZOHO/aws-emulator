@@ -19,7 +19,7 @@
 //! along what the rule generalises over: the publication class (an alignment document, a
 //! certification, an independent assessment and a per-product accessibility-conformance
 //! report), the series and category, how many versions the report publishes (one, two,
-//! three, seven and nine), and the shape of the publisher's text — one sentence, two, a
+//! three, seven and ten), and the shape of the publisher's text — one sentence, two, a
 //! paragraph, and a paragraph carrying the punctuation (a typographic apostrophe,
 //! typographic quotation marks, an abbreviation's full stops and a date) that a paraphrase
 //! of it drops and an ASCII folding of it rewrites.
@@ -110,15 +110,15 @@ const PUBLISHED: &[Published] = &[
         ),
     },
     Published {
-        // Title, series, category, acceptance type, nine published versions and
-        // — as of the recorded entry this row is read from — the publisher's own
-        // description text, all disclosed.
+        // Title, series, category, acceptance type and — as of the recorded entry this row is
+        // read from — the publisher's own description text, all disclosed; the later
+        // recording of the same listing keys this report at a tenth published version.
         id: "report-6tWXUYrEgWzLlxAR",
         name: "HDS Certification in English",
         series: "Healthcare",
         category: "Alignment Documents",
         acceptance_type: "PASSTHROUGH",
-        versions: &[1, 2, 3, 4, 5, 6, 7, 8, 9],
+        versions: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
         // Two sentences: the certification and what the standard behind it provides.
         description: Some(
             "This certification, issued by an independent third-party auditor, validates \
@@ -153,6 +153,24 @@ const PUBLISHED: &[Published] = &[
         // the class reports on, so every report of the class carries that one text.
         id: "report-EoPCqoQjoEEMygkU",
         name: "Accessibility Conformance Report (VPAT) - Amazon SageMaker Neo",
+        series: "ACR",
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        versions: &[1],
+        description: Some(
+            "This document is an Accessibility Conformance Report (ACR) based on the ITI \
+             VPAT\u{00ae} and is intended to provide information on the accessibility of \
+             the relevant AWS product or service. The VPAT references accessibility \
+             standards for information and communications technology including: Section 508 \
+             (U.S.), EN 301 549 (EU), and W3C/WAI WCAG.",
+        ),
+    },
+    Published {
+        // The same class, under a title whose separator is U+00A0 NO-BREAK SPACE where the
+        // recorded entry keyed `…/report/report-G1t3WuRDBH148xiD:1` publishes it.
+        id: "report-G1t3WuRDBH148xiD",
+        name: "Accessibility Conformance Report (VPAT) -\u{a0}AWS Console Mobile \
+               Application (ACMA) for Android",
         series: "ACR",
         category: "Certifications and Attestations",
         acceptance_type: "PASSTHROUGH",

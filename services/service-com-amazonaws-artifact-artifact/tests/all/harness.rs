@@ -256,7 +256,7 @@ pub fn a_gated_report() -> &'static Expected {
 /// `@pattern` (a bound on what a REQUEST may send) does not admit.
 ///
 /// The rows differ along everything the rules generalise over: report series, category and
-/// how many versions a report has (one, two, three, seven and nine), the width its published
+/// how many versions a report has (one, two, three, seven and ten), the width its published
 /// reporting period is stated at (none and three digits), and how much of a row's published
 /// identity the corpus discloses (a whole entry, an entry without its period text, and a key
 /// whose acceptance class, category and document are named while its title and series are
@@ -324,11 +324,12 @@ pub const CATALOG: &[Expected] = &[
         period_width_is_recorded: false,
         versions: &[1, 2],
     },
-    // The recorded catalog entry keyed `report-6tWXUYrEgWzLlxAR:9` discloses this report's
+    // The recorded catalog entries keyed `report-6tWXUYrEgWzLlxAR:9` and, in the later
+    // recording of the same listing, `report-6tWXUYrEgWzLlxAR:10` disclose this report's
     // published identity: the title below, the `Healthcare` series, the `Alignment
-    // Documents` category, `PASSTHROUGH` acceptance, nine published versions and the
-    // `periodStart` of the version it names (`2026-04-21T00:00:00Z`, no fractional group),
-    // so the width beside it is a recorded one.
+    // Documents` category, `PASSTHROUGH` acceptance, ten published versions and the
+    // `periodStart` of the ninth (`2026-04-21T00:00:00Z`, no fractional group), so the width
+    // beside it is a recorded one.
     Expected {
         id: "report-6tWXUYrEgWzLlxAR",
         name: "HDS Certification in English",
@@ -337,7 +338,21 @@ pub const CATALOG: &[Expected] = &[
         acceptance_type: "PASSTHROUGH",
         period_fraction_digits: 0,
         period_width_is_recorded: true,
-        versions: &[1, 2, 3, 4, 5, 6, 7, 8, 9],
+        versions: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    },
+    // The recorded catalog entry keyed `report-7e9Lry5mRqaZefUf:1` discloses a whole entry of
+    // the per-product accessibility-conformance class: the title below, the `ACR` series, the
+    // category, `PASSTHROUGH` acceptance, one published version, that class's published
+    // description and a `periodStart` of `2024-11-01T00:00:00.000Z`.
+    Expected {
+        id: "report-7e9Lry5mRqaZefUf",
+        name: "Accessibility Conformance Report (VPAT) - AWS Resource Explorer",
+        series: "ACR",
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 3,
+        period_width_is_recorded: true,
+        versions: &[1],
     },
     Expected {
         id: "report-7g5j2DTVeNXWx7St",
@@ -411,6 +426,21 @@ pub const CATALOG: &[Expected] = &[
         category: "Certifications and Attestations",
         acceptance_type: "PASSTHROUGH",
         period_fraction_digits: 3,
+        period_width_is_recorded: true,
+        versions: &[1],
+    },
+    // The recorded catalog entry keyed `report-G1t3WuRDBH148xiD:1` discloses this report's
+    // title, acceptance type, one published version and a `periodStart` of
+    // `2025-07-01T00:00:00Z` — the mid-year batch of the per-product class. Its title
+    // separates the template from the product with U+00A0 NO-BREAK SPACE, as published.
+    Expected {
+        id: "report-G1t3WuRDBH148xiD",
+        name: "Accessibility Conformance Report (VPAT) -\u{a0}AWS Console Mobile \
+               Application (ACMA) for Android",
+        series: "ACR",
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
         period_width_is_recorded: true,
         versions: &[1],
     },

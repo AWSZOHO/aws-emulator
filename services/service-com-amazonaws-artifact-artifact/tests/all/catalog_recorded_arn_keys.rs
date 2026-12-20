@@ -29,7 +29,7 @@
 //!
 //! The rows differ along what the rule generalises over: the acceptance class of the report
 //! the key names (both of `AcceptanceType`'s values), the publication class and category, how
-//! many versions it publishes (one, two and nine), and how much of its identity the recording
+//! many versions it publishes (one, two and ten), and how much of its identity the recording
 //! discloses (a title and series, or neither).
 
 use aws_smithy_types::DateTime;
@@ -94,7 +94,8 @@ struct Keyed {
 /// `category` "Certifications and Attestations", two published versions and the document the
 /// entry is published for (the AWS European Sovereign Cloud SOC 2 Type 1 report);
 /// `…/report/report-6tWXUYrEgWzLlxAR:9` discloses that entry's title, series, category,
-/// acceptance type, nine versions and the period start of the version it names; and
+/// acceptance type and the period start of the version it names, and the later recording of
+/// the same listing keys the report `…:10`, a tenth published version; and
 /// `…/report/report-EoPCqoQjoEEMygkU:1` discloses a whole entry of the per-product class.
 /// Spelled out here from those recorded entries rather than from `harness::CATALOG` or the
 /// seed, so an inventory reseeded without one of these keys — or with another report's
@@ -110,7 +111,7 @@ const KEYED: &[Keyed] = &[
     },
     Keyed {
         id: "report-6tWXUYrEgWzLlxAR",
-        versions: &[1, 2, 3, 4, 5, 6, 7, 8, 9],
+        versions: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
         acceptance_type: ACCEPTANCE_PASSTHROUGH,
         category: "Alignment Documents",
         series: Some("Healthcare"),

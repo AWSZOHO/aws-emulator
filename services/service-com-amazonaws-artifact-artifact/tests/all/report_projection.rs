@@ -95,10 +95,12 @@ const PUBLIC: &str = "PUBLIC";
 const ACR_SERIES: &str = "ACR";
 
 /// How AWS titles every report of that class: the kind of document, the template it is
-/// reported on, and then the product evaluated. Source: the title the recorded
-/// `ListReports` body carries for an entry of this class, as the issue in this suite's
-/// commit quotes it.
-const ACR_TITLE_FORM: &str = "Accessibility Conformance Report (VPAT) - ";
+/// reported on, and then the product evaluated. Source: the titles the recorded
+/// `ListReports` body carries for entries of this class, as the issues in this suite's
+/// commits quote them. The separator between this stem and the product is the one the entry
+/// is PUBLISHED with — a recorded entry of this class carries an ASCII space there and
+/// another a U+00A0 NO-BREAK SPACE — so it is not part of the stem.
+const ACR_TITLE_FORM: &str = "Accessibility Conformance Report (VPAT) -";
 
 /// The members of an entry that are a property of the REPORT and so take the same value at
 /// every published version of it. Source:
@@ -779,12 +781,20 @@ async fn the_accessibility_conformance_class_reports_its_published_title_and_des
     let mut descriptions: BTreeSet<&str> = BTreeSet::new();
     for (id, entry) in &class {
         let title = entry["name"].as_str().unwrap_or_default();
-        let product = title.strip_prefix(ACR_TITLE_FORM).unwrap_or_else(|| {
+        let separated = title.strip_prefix(ACR_TITLE_FORM).unwrap_or_else(|| {
             panic!(
                 "case {id:?}: a report of this class is titled {ACR_TITLE_FORM:?} followed by \
                  the product evaluated, got {title:?}"
             )
         });
+        let product = separated
+            .strip_prefix(|character: char| character.is_whitespace())
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {id:?}: the title separates the template from the product by the \
+                     space character it is published with, got {title:?}"
+                )
+            });
         assert!(
             !product.trim().is_empty(),
             "case {id:?}: the title must name the product evaluated, got {title:?}"
@@ -855,8 +865,9 @@ fn published_instant(published: &str) -> i64 {
 /// together — and covers the window the batch opens, closing on the 1 January that follows
 /// it.
 ///
-/// The last two rows are the windows the corpus records for this class (the AWS Transfer
-/// Family report's only version and the Amazon Polly report's third); the rows before them
+/// The last rows are the windows the corpus records for this class (the AWS Transfer
+/// Family report's only version, the AWS Console Mobile Application report's, and the Amazon
+/// Polly report's third); the rows before them
 /// are the same cycle in the preceding years, which this catalog publishes
 /// (`accessibility_reports` in `src/state.rs`). Spelled out here so a reseeded class whose
 /// versions carry a window off the cycle fails this suite.
@@ -864,6 +875,7 @@ const ACR_BATCHES: &[(&str, &str)] = &[
     ("2022-11-01T00:00:00Z", "2023-01-01T00:00:00Z"),
     ("2023-11-01T00:00:00Z", "2024-01-01T00:00:00Z"),
     ("2024-11-01T00:00:00Z", "2025-01-01T00:00:00Z"),
+    ("2025-07-01T00:00:00Z", "2026-01-01T00:00:00Z"),
     ("2025-10-01T00:00:00Z", "2026-01-01T00:00:00Z"),
 ];
 

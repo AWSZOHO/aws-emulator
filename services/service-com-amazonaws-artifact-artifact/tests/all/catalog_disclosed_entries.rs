@@ -28,7 +28,7 @@
 //! They differ along what the rule generalises over: the publication class (an alignment
 //! document, a certification, an independent assessment and the per-product
 //! accessibility-conformance reports), the series and category, how many versions the report
-//! publishes (one, two, three, seven and nine), the cycle its period runs on (a mid-year
+//! publishes (one, two, three, seven and ten), the cycle its period runs on (a mid-year
 //! window, the annual November one and the anniversary of a certification's issue day), and
 //! the fractional-second width its boundaries are published at — two of
 //! the rows state a boundary at the SAME instant and different widths, which is why the
@@ -80,8 +80,9 @@ struct Disclosed {
 /// The disclosed published identities, keyed by the ARN the recorded listing keys them by.
 ///
 /// Source: the recorded `ListReports` entries quoted in
-/// `issues/things-that-now-work/20261130T193055Z-artifact-listreports-serves-a-subset-of-the-report.md`
-/// and `issues/things-that-now-work/20261124T210041Z-artifact-catalog-and-inquiry-reads-omit-recorded-records.md`
+/// `issues/things-that-now-work/20261130T193055Z-artifact-listreports-serves-a-subset-of-the-report.md`,
+/// `issues/things-that-now-work/20261124T210041Z-artifact-catalog-and-inquiry-reads-omit-recorded-records.md`
+/// and `issues/things-that-now-work/20261216T200920Z-artifact-listreports-catalog-diverges-absent-report-entries-and.md`
 /// — one entry per report, each disclosing the id, the title, the series, the category, the
 /// acceptance type, the published version and the reporting-period boundaries that entry
 /// carries. A report the recording keys but discloses no published identity for is NOT a row
@@ -115,17 +116,32 @@ const DISCLOSED: &[Disclosed] = &[
     },
     Disclosed {
         // The recorded entry keyed `…/report/report-6tWXUYrEgWzLlxAR:9` discloses this
-        // report's title, series, category, acceptance type, nine published versions and
-        // the period start of the version it names.
+        // report's title, series, category, acceptance type and the period start of the
+        // version it names; the later recording of the same listing keys it `…:10`, so the
+        // report publishes a tenth version and that is the one the enumeration reports. Its
+        // window is the next turn of the anniversary cycle the ninth's recorded start opens.
         id: "report-6tWXUYrEgWzLlxAR",
         name: "HDS Certification in English",
         series: "Healthcare",
         category: "Alignment Documents",
         acceptance_type: "PASSTHROUGH",
-        latest: 9,
-        versions: &[1, 2, 3, 4, 5, 6, 7, 8, 9],
+        latest: 10,
+        versions: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
         // The anniversary cycle a certification is granted on, with no fractional group.
-        period_start: "2026-04-21T00:00:00Z",
+        period_start: "2027-04-21T00:00:00Z",
+        period_end: None,
+    },
+    Disclosed {
+        // The recorded entry keyed `…/report/report-7e9Lry5mRqaZefUf:1` discloses this whole
+        // identity of the per-product accessibility-conformance class.
+        id: "report-7e9Lry5mRqaZefUf",
+        name: "Accessibility Conformance Report (VPAT) - AWS Resource Explorer",
+        series: "ACR",
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        latest: 1,
+        versions: &[1],
+        period_start: "2024-11-01T00:00:00.000Z",
         period_end: None,
     },
     Disclosed {
@@ -163,6 +179,22 @@ const DISCLOSED: &[Disclosed] = &[
         latest: 1,
         versions: &[1],
         period_start: "2024-11-01T00:00:00.000Z",
+        period_end: None,
+    },
+    Disclosed {
+        // The recorded entry keyed `…/report/report-G1t3WuRDBH148xiD:1` discloses this
+        // report's title — whose separator is U+00A0 NO-BREAK SPACE where it is published —
+        // its acceptance type, one published version and a period start on the mid-year
+        // batch of this class.
+        id: "report-G1t3WuRDBH148xiD",
+        name: "Accessibility Conformance Report (VPAT) -\u{a0}AWS Console Mobile \
+               Application (ACMA) for Android",
+        series: "ACR",
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        latest: 1,
+        versions: &[1],
+        period_start: "2025-07-01T00:00:00Z",
         period_end: None,
     },
 ];

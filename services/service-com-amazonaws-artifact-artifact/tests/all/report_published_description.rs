@@ -19,7 +19,7 @@
 //!
 //! The rows below span the whole catalog, which differs along what the rule generalises
 //! over: the report series it publishes, two categories, both `AcceptanceType` values,
-//! reports publishing one, two, three and seven versions, and a published description that
+//! reports publishing one, two, three, seven and ten versions, and a published description that
 //! is one sentence as well as ones that run to a paragraph. The texts the corpus records
 //! are quoted from it — `report-073F0fUCdVVNKJrF`'s in
 //! `issues/things-that-now-work/20261029T192742Z-artifact-read-plane-serves-an-incomplete-report-catalog.md`,
@@ -98,6 +98,14 @@ const PUBLISHED: &[(&str, &str)] = &[
     ),
     (
         "report-7g5j2DTVeNXWx7St",
+        ACCESSIBILITY_DESCRIPTION,
+    ),
+    (
+        "report-7e9Lry5mRqaZefUf",
+        ACCESSIBILITY_DESCRIPTION,
+    ),
+    (
+        "report-G1t3WuRDBH148xiD",
         ACCESSIBILITY_DESCRIPTION,
     ),
     (

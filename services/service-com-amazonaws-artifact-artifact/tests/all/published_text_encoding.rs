@@ -7,7 +7,8 @@
 //! wrote, so the service stores and reports them as the exact Unicode text they are
 //! published as, transliterating nothing: a typographic character of the published text —
 //! U+2019 RIGHT SINGLE QUOTATION MARK, U+201C/U+201D LEFT/RIGHT DOUBLE QUOTATION MARK, a
-//! U+00AE REGISTERED SIGN — is reported as itself and never folded to an ASCII lookalike.
+//! U+00AE REGISTERED SIGN, a U+00A0 NO-BREAK SPACE — is reported as itself and never folded
+//! to an ASCII lookalike.
 //! Nothing in the model asks for a folding: `ReportSummary$description` and
 //! `ReportDetail$description` target `LongStringAttribute`, whose `@pattern ^[^<>]*$`
 //! excludes `<` and `>` and nothing else, and the `@pattern` on the `ShortStringAttribute`
@@ -24,9 +25,9 @@
 //!
 //! The rows differ along what the rule generalises over: the member the text is carried by
 //! (a title and a description), the class of non-ASCII character (a lone quotation mark, a
-//! matched pair of them, and a symbol), how many such characters one string carries (one,
-//! three) and the publication class of the report carrying it (an alignment document and a
-//! per-product accessibility-conformance report).
+//! matched pair of them, a symbol, and a space that is not the ASCII one), how many such
+//! characters one string carries (one, three) and the publication class of the report
+//! carrying it (an alignment document and a per-product accessibility-conformance report).
 
 use serde_json::Value;
 
@@ -109,6 +110,18 @@ const ENCODED: &[Encoded] = &[
                  technology including: Section 508 (U.S.), EN 301 549 (EU), and W3C/WAI \
                  WCAG.",
         marks: &['\u{00ae}'],
+    },
+    Encoded {
+        // The recorded entry keyed `…/report/report-G1t3WuRDBH148xiD:1` carries this title
+        // with U+00A0 NO-BREAK SPACE between the template and the product evaluated, where
+        // the other titles of its class carry an ASCII space.
+        id: "report-G1t3WuRDBH148xiD",
+        member: "name",
+        published: "Accessibility Conformance Report (VPAT) -\u{a0}AWS Console Mobile \
+                    Application (ACMA) for Android",
+        folded: "Accessibility Conformance Report (VPAT) - AWS Console Mobile \
+                 Application (ACMA) for Android",
+        marks: &['\u{00a0}'],
     },
 ];
 

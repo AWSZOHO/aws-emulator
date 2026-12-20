@@ -17,7 +17,8 @@
 //! seeded only for a report whose PUBLISHED IDENTITY is known, as
 //! [`super::programme_reports`] states the rule for the catalog as a whole. The rows below
 //! are therefore the ones a recorded `ListReports` body discloses for this class —
-//! `report-7g5j2DTVeNXWx7St` and `report-EoPCqoQjoEEMygkU` at one published version,
+//! `report-7e9Lry5mRqaZefUf`, `report-7g5j2DTVeNXWx7St`, `report-EoPCqoQjoEEMygkU` and
+//! `report-G1t3WuRDBH148xiD` at one published version,
 //! `report-0QjvdIs6Bsw4uPxb` at two and `report-0c1IXmudeXuTlHJJ` at three — each under the
 //! id AWS publishes it with.
 //!
@@ -35,7 +36,11 @@
 //! version names). A published title carries punctuation that
 //! `ShortStringAttribute`'s `@pattern` — a constraint on what a REQUEST may send — does not
 //! admit; a response reports the title as it is published, which is what the recorded
-//! catalog entry of this class shows. Each `description` satisfies `LongStringAttribute`'s
+//! catalog entry of this class shows. That extends to the WHITESPACE of a title: one
+//! recorded entry of this class separates the template from the product with U+00A0
+//! NO-BREAK SPACE rather than an ASCII space, so the row carrying it stores that character
+//! — a title whose spacing has been normalised is a title no publisher published. Each
+//! `description` satisfies `LongStringAttribute`'s
 //! `^[^<>]*$` within 1..=2048 characters.
 
 use super::*;
@@ -104,6 +109,14 @@ const BATCH_2024: Batch = Batch {
 /// Amazon Polly report is published in.
 const BATCH_2025: Batch = Batch {
     published_at: T2025OCT,
+    effective_to: T2026JAN,
+};
+/// The batch published in the third quarter of 2025 — the one the recorded entry of the
+/// AWS Console Mobile Application report is published in (`periodStart`
+/// `2025-07-01T00:00:00Z`), which is why the class's cycle is read as the batch a version
+/// was published in rather than as one fixed month of the year.
+const BATCH_2025JUL: Batch = Batch {
+    published_at: T2025JUL,
     effective_to: T2026JAN,
 };
 
@@ -186,6 +199,29 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         ],
     },
     SeedReport {
+        // Id, title, series, category, acceptance type, published description, published
+        // version count and reporting-period start TRANSCRIBED from the recorded catalog
+        // entry keyed `arn:aws:artifact:us-east-1::report/report-7e9Lry5mRqaZefUf:1`, which
+        // discloses this report's whole published identity: the title below, `series` ACR,
+        // `category` "Certifications and Attestations", `acceptanceType` PASSTHROUGH, one
+        // published version, the class's published description and `periodStart`
+        // `2024-11-01T00:00:00.000Z` — the batch [`BATCH_2024`] publishes (quoted in
+        // `issues/things-that-now-work/20261216T200920Z-artifact-listreports-catalog-diverges-absent-report-entries-and.md`).
+        id: "report-7e9Lry5mRqaZefUf",
+        name: "Accessibility Conformance Report (VPAT) - AWS Resource Explorer",
+        description: ACCESSIBILITY_DESCRIPTION,
+        series: ACCESSIBILITY_SERIES,
+        category: ACCESSIBILITY_CATEGORY,
+        acceptance_type: ACCESSIBILITY_ACCEPTANCE,
+        document_object: "Accessibility-Conformance-Report-AWS-Resource-Explorer.pdf",
+        term_object: "Accessibility-Conformance-Report-AWS-Resource-Explorer-Term.txt",
+        // Published at MILLISECOND resolution, as the recorded entry for this id reports its
+        // period start (`2024-11-01T00:00:00.000Z`) — the very instant another row of the
+        // catalog reports with no fractional group.
+        period_fraction: FractionalSeconds::Milliseconds,
+        versions: &[published_in(1, BATCH_2024)],
+    },
+    SeedReport {
         id: "report-7g5j2DTVeNXWx7St",
         name: "Accessibility Conformance Report (VPAT) - AWS Transfer Family",
         description: ACCESSIBILITY_DESCRIPTION,
@@ -222,5 +258,30 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         // catalog reports without a fractional group.
         period_fraction: FractionalSeconds::Milliseconds,
         versions: &[published_in(1, BATCH_2024)],
+    },
+    SeedReport {
+        // Id, title, acceptance type, state, visibility and reporting-period start
+        // TRANSCRIBED from the recorded catalog entry keyed
+        // `arn:aws:artifact:us-east-1::report/report-G1t3WuRDBH148xiD:1`: one published
+        // version, `acceptanceType` PASSTHROUGH and `periodStart` `2025-07-01T00:00:00Z` —
+        // the batch [`BATCH_2025JUL`] publishes.
+        id: "report-G1t3WuRDBH148xiD",
+        // The published title, character for character: the separator between the template
+        // and the product evaluated is U+00A0 NO-BREAK SPACE where this entry is published,
+        // not the ASCII space the rows above carry. A published title is reported as
+        // published, so the character is stored as published — collapsing it to a space
+        // would serve a title the publisher did not publish.
+        name: "Accessibility Conformance Report (VPAT) -\u{a0}AWS Console Mobile \
+               Application (ACMA) for Android",
+        description: ACCESSIBILITY_DESCRIPTION,
+        series: ACCESSIBILITY_SERIES,
+        category: ACCESSIBILITY_CATEGORY,
+        acceptance_type: ACCESSIBILITY_ACCEPTANCE,
+        document_object: "Accessibility-Conformance-Report-AWS-Console-Mobile-Application-Android.pdf",
+        term_object: "Accessibility-Conformance-Report-AWS-Console-Mobile-Application-Android-Term.txt",
+        // Published at SECOND resolution: the recorded entry for this id reports
+        // `periodStart` as `2025-07-01T00:00:00Z`, with no fractional group.
+        period_fraction: FractionalSeconds::Canonical,
+        versions: &[published_in(1, BATCH_2025JUL)],
     },
 ];
