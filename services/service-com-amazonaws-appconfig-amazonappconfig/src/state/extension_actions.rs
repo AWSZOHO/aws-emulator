@@ -392,7 +392,7 @@ pub fn targets_at(
                 .collect();
             for (key, value) in dynamic_parameters {
                 if let Some(name) =
-                    dynamic_parameter_name(key, &association_id, &extension.name)
+                    dynamic_parameter_name(key, &association_id, &extension, version_number)
                 {
                     merged.insert(name.to_string(), value.clone());
                 }
@@ -419,15 +419,134 @@ pub fn targets_at(
 }
 
 /// The parameter one `DynamicExtensionParameters` key supplies a value for, when the key
-/// names this association (by its id) or its extension (by name); `None` when it names
-/// another one.
+/// names this association (by its id) or the extension version it bound; `None` when it
+/// names another one.
 fn dynamic_parameter_name<'key>(
     key: &'key str,
     association_id: &str,
-    extension_name: &str,
+    extension: &super::Extension,
+    version_number: i32,
 ) -> Option<&'key str> {
     let (named, parameter) = key.split_once('#')?;
-    (named == association_id || named == extension_name).then_some(parameter)
+    (named == association_id || names_extension(named, extension, version_number))
+        .then_some(parameter)
+}
+
+/// Whether `named` is one of the spellings that address `extension` at the version an
+/// association pinned: its id, its name, or the ARN of THAT version — the same three an
+/// `ExtensionIdentifier` carries ("the name, the ID, or the Amazon Resource Name (ARN) of the
+/// extension",
+/// `smithy_query(query="doc",shape="GetExtensionRequest",member="ExtensionIdentifier")`), so
+/// a dynamic parameter key names an extension the way every other member naming one does.
+///
+/// The ARN form addresses ONE version, so it is compared against the version the association
+/// bound and no other: a value addressed to a version an association did not pin is not a
+/// value that association's actions are handed.
+fn names_extension(named: &str, extension: &super::Extension, version_number: i32) -> bool {
+    named == extension.id
+        || named == extension.name
+        || extension
+            .versions
+            .get(&version_number)
+            .is_some_and(|version| version.arn == named)
+}
+
+/// Why `dynamic_parameters` name an extension this workflow cannot pass a value to, or
+/// `None` when every key names one it can.
+///
+/// The member they came from carries "a map of dynamic extension parameter names to values
+/// to pass to associated extensions with `PRE_START_DEPLOYMENT` actions"
+/// (`smithy_query(query="doc",shape="StartDeploymentRequest",member="DynamicExtensionParameters")`),
+/// so the extension a key names has to BE one of those: associated to a resource this
+/// workflow runs on, and binding an action at `action_point` in the version its association
+/// pinned. A key naming anything else carries a value no action would ever be handed, so the
+/// call is refused rather than served with the value silently dropped.
+///
+/// Which keys name which association is [`dynamic_parameter_name`]'s reading, the same one
+/// the delivery uses ([`targets_at`]), so a key this serves is a key that reaches an action.
+/// The keys are judged in key ORDER, so a request breaking the rule in more than one of them
+/// is refused with one sentence however the map iterated.
+///
+/// One key is judged by NEITHER half: one carrying no `#` at all, which names no extension to
+/// report and no parameter to supply. The model's `DynamicParameterKey` pattern admits no such
+/// key and no recording shows what AppConfig answers one, so it is left exactly as the delivery
+/// leaves it — supplying nothing — rather than refused with a sentence nothing states.
+pub fn first_dynamic_parameter_rejection(
+    store: &ServiceStore,
+    action_point: &str,
+    scope: &Scope<'_>,
+    region: &str,
+    dynamic_parameters: &HashMap<String, String>,
+) -> Option<String> {
+    let mut keys: Vec<&str> = dynamic_parameters.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    keys.into_iter().find_map(|key| {
+        let (named, _) = key.split_once('#')?;
+        (!passes_to_an_action_bound_at(store, action_point, scope, region, key)).then(|| {
+            not_associated_with_action(
+                &named_extension_id(store, region, named)
+                    .unwrap_or_else(|| named.to_string()),
+                action_point,
+            )
+        })
+    })
+}
+
+/// The ID of the extension a dynamic parameter key NAMES, or `None` when this account holds
+/// none for that spelling.
+///
+/// The key spells it as "the name, the ID, or the Amazon Resource Name (ARN) of the
+/// extension" or as the id of one of its associations ([`dynamic_parameter_name`]), while a
+/// refusal naming it states the ID — the one spelling every reader of an extension resolves
+/// to — so the identifier the request carried is resolved here through the same lookup every
+/// other operation taking an `ExtensionIdentifier` uses, and an association's id through the
+/// association that carries it.
+fn named_extension_id(store: &ServiceStore, region: &str, named: &str) -> Option<String> {
+    if let Some((extension, _)) = store.resolve_extension(named, region) {
+        return Some(extension.id);
+    }
+    store
+        .extension_associations()
+        .find(|association| association.id == named)
+        .map(|association| association.extension_id.clone())
+}
+
+/// Whether the dynamic parameter `key` names an association bound to `scope` whose extension
+/// binds an action at `action_point`.
+fn passes_to_an_action_bound_at(
+    store: &ServiceStore,
+    action_point: &str,
+    scope: &Scope<'_>,
+    region: &str,
+    key: &str,
+) -> bool {
+    store
+        .extension_associations()
+        .filter(|association| association_binds(&association.resource_arn, scope))
+        .any(|association| {
+            let Some((extension, _)) = store.resolve_extension(&association.extension_id, region)
+            else {
+                return false;
+            };
+            dynamic_parameter_name(
+                key,
+                &association.id,
+                &extension,
+                association.extension_version_number,
+            )
+            .is_some()
+                && extension
+                    .versions
+                    .get(&association.extension_version_number)
+                    .is_some_and(|version| version.actions.contains_key(action_point))
+        })
+}
+
+/// How AppConfig refuses a call naming an extension that binds no action where the call
+/// would have passed it a value: the service's own template, naming the extension by its ID
+/// ([`named_extension_id`]) and the action point the value would have been passed at.
+pub fn not_associated_with_action(extension_id: &str, action_point: &str) -> String {
+    format!("The extension {extension_id} is not associated with action {action_point}")
 }
 
 /// The event one action point hands its targets, built member by member.
@@ -1374,6 +1493,192 @@ fn previous_deployment_number(environment: &super::Environment, deployment_numbe
 mod tests {
     use super::*;
 
+    /// One row of [`a_dynamic_parameter_may_only_name_an_extension_bound_at_the_point`]:
+    /// the case, the dynamic parameter keys the call carried, and the refusal they earn —
+    /// `None` for keys every one of which names an extension the point would hand its value
+    /// to.
+    type DynamicParameterRow = (&'static str, Vec<String>, Option<String>);
+
+    /// The application the gate's fixtures live under (the model's `Id` shape).
+    const GATE_APPLICATION: &str = "gateapp";
+    /// The configuration profile the gate's associations are bound to.
+    const GATE_PROFILE: &str = "gatecfg";
+    /// The Region the gate's fixtures mint their ARNs in.
+    const GATE_REGION: &str = "us-east-1";
+
+    /// What [`store_with_associated_extensions`] built: the ids of the extension bound at
+    /// `PRE_START_DEPLOYMENT`, of the one bound at another point and of the one associated to
+    /// nothing, with the id of the association that bound the first.
+    struct GateFixtures {
+        store: ServiceStore,
+        at_the_point: String,
+        elsewhere: String,
+        unassociated: String,
+        association: String,
+    }
+
+    /// A store holding one configuration profile's associations: an extension binding an
+    /// action at `PRE_START_DEPLOYMENT`, one binding its action at another point, and a third
+    /// this account created and associated to nothing.
+    fn store_with_associated_extensions() -> GateFixtures {
+        let mut store = ServiceStore::default();
+        let resource_arn =
+            super::super::configuration_profile_arn(GATE_REGION, GATE_APPLICATION, GATE_PROFILE);
+        let rows = [
+            ("bound-at-the-point", PRE_START_DEPLOYMENT, true),
+            ("bound-elsewhere", ON_DEPLOYMENT_COMPLETE, true),
+            ("associated-to-nothing", PRE_START_DEPLOYMENT, false),
+        ];
+        let mut ids: Vec<String> = Vec::new();
+        let mut association = String::new();
+        for (index, (name, action_point, associated)) in rows.into_iter().enumerate() {
+            let extension_id = format!("ext000{index}");
+            let version = super::super::ExtensionVersion {
+                version_number: 1,
+                arn: super::super::extension_arn(GATE_REGION, &extension_id, 1),
+                description: None,
+                actions: HashMap::from([(
+                    action_point.to_string(),
+                    vec![crate::ops::types::Action {
+                        name: Some(format!("{name}-action")),
+                        uri: Some("arn:aws:sqs:us-east-1:000000000000:q".to_string()),
+                        ..crate::ops::types::Action::default()
+                    }],
+                )]),
+                parameters: HashMap::new(),
+                tags: HashMap::new(),
+            };
+            assert!(
+                store.try_insert_extension(super::super::Extension::new(
+                    extension_id.clone(),
+                    name.to_string(),
+                    version,
+                )),
+                "case {name:?}: the extension is stored"
+            );
+            if associated {
+                let association_id = format!("asc000{index}");
+                assert!(
+                    store.try_insert_extension_association(super::super::ExtensionAssociation {
+                        id: association_id.clone(),
+                        arn: super::super::extension_association_arn(GATE_REGION, &association_id),
+                        extension_id: extension_id.clone(),
+                        provided_identifier: extension_id.clone(),
+                        extension_arn: super::super::extension_arn(GATE_REGION, &extension_id, 1),
+                        extension_version_number: 1,
+                        resource_arn: resource_arn.clone(),
+                        parameters: HashMap::new(),
+                        tags: HashMap::new(),
+                    }),
+                    "case {name:?}: the association is stored"
+                );
+                if action_point == PRE_START_DEPLOYMENT {
+                    association = association_id;
+                }
+            }
+            ids.push(extension_id);
+        }
+        GateFixtures {
+            store,
+            at_the_point: ids[0].clone(),
+            elsewhere: ids[1].clone(),
+            unassociated: ids[2].clone(),
+            association,
+        }
+    }
+
+    /// A dynamic extension parameter may only name an extension the action point would hand
+    /// its value to — one associated to a resource the workflow runs on AND binding an
+    /// action at that point — and the refusal names that extension by its ID whichever
+    /// spelling the key used.
+    ///
+    /// The rows span what the rule generalises over: how the key spells the extension (its
+    /// id, its name, the id of the association that bound it), why a named extension is not
+    /// one the point would reach (bound at another point, associated to nothing, not an
+    /// extension of this account at all), how many keys one call carries, and a call
+    /// carrying none.
+    #[test]
+    fn a_dynamic_parameter_may_only_name_an_extension_bound_at_the_point() {
+        let fixtures = store_with_associated_extensions();
+        let scope = Scope {
+            application_id: GATE_APPLICATION,
+            environment_id: Some("gateenv"),
+            configuration_profile_id: Some(GATE_PROFILE),
+        };
+        let bound_elsewhere =
+            not_associated_with_action(&fixtures.elsewhere, PRE_START_DEPLOYMENT);
+        let rows: Vec<DynamicParameterRow> = vec![
+            ("no dynamic parameter at all", Vec::new(), None),
+            (
+                "the extension bound at the point, named by its id",
+                vec![format!("{}#limit", fixtures.at_the_point)],
+                None,
+            ),
+            (
+                "the same extension, named by its name",
+                vec!["bound-at-the-point#limit".to_string()],
+                None,
+            ),
+            (
+                "the same extension, named by the id of the association that bound it",
+                vec![format!("{}#limit", fixtures.association)],
+                None,
+            ),
+            (
+                "an extension associated at ANOTHER action point",
+                vec!["bound-elsewhere#limit".to_string()],
+                Some(bound_elsewhere.clone()),
+            ),
+            (
+                "an extension this account created and associated to nothing",
+                vec!["associated-to-nothing#limit".to_string()],
+                Some(not_associated_with_action(
+                    &fixtures.unassociated,
+                    PRE_START_DEPLOYMENT,
+                )),
+            ),
+            (
+                "a spelling no extension of this account answers to",
+                vec!["no-such-extension#limit".to_string()],
+                Some(not_associated_with_action(
+                    "no-such-extension",
+                    PRE_START_DEPLOYMENT,
+                )),
+            ),
+            (
+                "a key carrying no separator, which names no extension to report",
+                vec!["limit".to_string()],
+                None,
+            ),
+            (
+                "two keys, one of them naming an extension bound elsewhere",
+                vec![
+                    format!("{}#limit", fixtures.at_the_point),
+                    "bound-elsewhere#limit".to_string(),
+                ],
+                Some(bound_elsewhere),
+            ),
+        ];
+
+        for (case, keys, expected) in &rows {
+            let supplied: HashMap<String, String> = keys
+                .iter()
+                .map(|key| (key.clone(), "value".to_string()))
+                .collect();
+            let actual = first_dynamic_parameter_rejection(
+                &fixtures.store,
+                PRE_START_DEPLOYMENT,
+                &scope,
+                GATE_REGION,
+                &supplied,
+            );
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected the refusal {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
     /// One row of [`a_replacement_content_is_the_base64_the_answer_carried`]: the case,
     /// the answer the target gave and the replacement it asks for, with the decode
     /// failure flattened to `Err(())` so a row is comparable.
@@ -1557,20 +1862,42 @@ mod tests {
     }
 
     /// A dynamic parameter reaches the association its key names, by the association's id
-    /// or by its extension's name, and no other.
+    /// or by any spelling of its extension, and no other.
     #[test]
     fn a_dynamic_parameter_reaches_the_association_its_key_names() {
-        let rows = [
-            ("by association id", "abc1234#limit", Some("limit")),
-            ("by extension name", "gate#limit", Some("limit")),
-            ("another association", "zzz9999#limit", None),
-            ("no separator", "limit", None),
-            ("a parameter name carrying a dot", "gate#team.limit", Some("team.limit")),
+        let extension = super::super::Extension::new(
+            "ext1234".to_string(),
+            "gate".to_string(),
+            super::super::ExtensionVersion {
+                version_number: 1,
+                arn: super::super::extension_arn(GATE_REGION, "ext1234", 1),
+                description: None,
+                actions: HashMap::new(),
+                parameters: HashMap::new(),
+                tags: HashMap::new(),
+            },
+        );
+        let by_arn = format!("{}#limit", super::super::extension_arn(GATE_REGION, "ext1234", 1));
+        let by_another_version =
+            format!("{}#limit", super::super::extension_arn(GATE_REGION, "ext1234", 2));
+        let rows: Vec<(&str, String, Option<&str>)> = vec![
+            ("by association id", "abc1234#limit".to_string(), Some("limit")),
+            ("by extension name", "gate#limit".to_string(), Some("limit")),
+            ("by extension id", "ext1234#limit".to_string(), Some("limit")),
+            ("by the ARN of the version it bound", by_arn, Some("limit")),
+            ("by the ARN of another version", by_another_version, None),
+            ("another association", "zzz9999#limit".to_string(), None),
+            ("no separator", "limit".to_string(), None),
+            (
+                "a parameter name carrying a dot",
+                "gate#team.limit".to_string(),
+                Some("team.limit"),
+            ),
         ];
-        for (case, key, expected) in rows {
-            let actual = dynamic_parameter_name(key, "abc1234", "gate");
+        for (case, key, expected) in &rows {
+            let actual = dynamic_parameter_name(key, "abc1234", &extension, 1);
             assert_eq!(
-                actual, expected,
+                actual, *expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }

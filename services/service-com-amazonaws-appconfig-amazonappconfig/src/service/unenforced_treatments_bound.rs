@@ -82,9 +82,15 @@ pub(super) enum Judgement {
 ///
 /// The violations come from the framework's OWN deserializer and constraint walk, collected
 /// by the one shared helper every service that words its own pre-handler refusal uses
-/// (`service_common::validation::refusing_violations`), so this and the walk that follows it
-/// cannot find a different set. A request the codec cannot read at all yields none and so
-/// falls through to the framework's sequence, which answers it in its own envelope.
+/// (`service_common::validation::refusing_violations_withholding_sensitive`), so this and the
+/// walk that follows it cannot find a different set. A request the codec cannot read at all
+/// yields none and so falls through to the framework's sequence, which answers it in its own
+/// envelope.
+///
+/// The withholding half of that helper is this service's: a clause of AppConfig quotes the
+/// bytes the caller sent for every member EXCEPT one the model marks `@sensitive`, whose
+/// value the validating walk drops as it records the violation and which is never read back
+/// (`super::map_value_clauses`, where such a member's clause is stated).
 ///
 /// A refusal is worded over the ENFORCED violations ALONE, so a refusal never states a
 /// requirement this service does not apply.
@@ -93,11 +99,14 @@ pub(super) fn judged<O: Operation>(svc: &dyn Service, req: &RtRequest) -> Judgem
     // from the service definition is held across the caller's await: `&dyn
     // ErasedServiceDefinition` is not `Sync`.
     let (unenforced, enforced): (Vec<Violation>, Vec<Violation>) =
-        service_common::validation::refusing_violations::<O>(svc.definition().protocol(), req)
-            .into_iter()
-            .partition(is_unenforced);
+        service_common::validation::refusing_violations_withholding_sensitive::<O>(
+            svc.definition().protocol(),
+            req,
+        )
+        .into_iter()
+        .partition(is_unenforced);
     if !enforced.is_empty() {
-        return match super::constraint_refusal(svc, req, enforced) {
+        return match super::constraint_refusal(svc, req, enforced, O::INPUT_SCHEMA) {
             Some(response) => Judgement::Refused(Box::new(response)),
             None => Judgement::TheFrameworksSequence,
         };

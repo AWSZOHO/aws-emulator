@@ -288,6 +288,25 @@ pub fn refusing_violations<O: Operation>(
     walked!(O, protocol, req, Echoes::Submitted).violations
 }
 
+/// [`refusing_violations`] with the redaction the validating walk made for a `@sensitive`
+/// member KEPT: such a violation carries no value and keeps [`Violation::sensitive`] set,
+/// which is what the clause builder of a service that states the member and the requirement
+/// alone reads.
+///
+/// The two readings of one mark ([`submitted_values_up_to`] states both): a service whose
+/// published clause quotes the value needs the redaction UNDONE, which is
+/// [`refusing_violations`]; a service whose recordings show the member and the requirement
+/// with no value between them keeps it, which is this. Everything else is the same — the
+/// same collecting walk, the same violations, and the echo of every member the model does
+/// NOT mark restored to the bytes the caller sent.
+#[must_use]
+pub fn refusing_violations_withholding_sensitive<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<Violation> {
+    walked!(O, protocol, req, Echoes::SubmittedWithholdingSensitive).violations
+}
+
 /// As [`refusing_violations`], and with it every list of SCALAR elements the request
 /// carried — keyed by the member path the walk reports that list at, rendered as the value
 /// AWS states AT that member ([`submitted_lists`]).
@@ -1148,6 +1167,10 @@ pub(crate) enum Echoes {
     /// Restore each echo, quoting one value up to the bound the SERVICE states
     /// ([`with_submitted_values_up_to`]) instead of [`MAX_RESTORED_ECHO`].
     SubmittedUpTo(usize),
+    /// As [`Self::Submitted`], with the redaction the validating walk made for a
+    /// `@sensitive` member KEPT rather than undone
+    /// ([`refusing_violations_withholding_sensitive`]).
+    SubmittedWithholdingSensitive,
     /// Leave the framework's own rendering in place.
     Rendered,
     /// Leave the framework's own rendering in place, EXCEPT where the validating walk
@@ -1654,6 +1677,17 @@ fn refusing_of_built_input(
                         input,
                         schema,
                         max_echo,
+                    ),
+                    lists: HashMap::new(),
+                    echoes: Vec::new(),
+                },
+                Echoes::SubmittedWithholdingSensitive => Refusing {
+                    violations: submitted_values_up_to(
+                        violations,
+                        input,
+                        schema,
+                        MAX_RESTORED_ECHO,
+                        SensitiveValues::Withheld,
                     ),
                     lists: HashMap::new(),
                     echoes: Vec::new(),

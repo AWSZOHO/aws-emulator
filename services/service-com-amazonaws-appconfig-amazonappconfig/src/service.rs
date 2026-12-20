@@ -41,6 +41,8 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 mod immutable_profile_type;
+mod map_value_clauses;
+mod path_label_order;
 mod unenforced_treatments_bound;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
@@ -407,22 +409,50 @@ const CONSTRAINT_REFUSAL_CODE: &str = "BadRequestException";
 ///
 /// The violations are the ones the collecting walk found and this service ENFORCES
 /// ([`unenforced_treatments_bound::judged`], which calls this): the values they quote are
-/// the bytes the CALLER SENT, because `service_common::validation` re-reads the same built
-/// input the constraint walk validated to restore each echo — the framework stores a long
-/// value already shortened to a prefix plus a byte-count annotation, text no AWS service
-/// emits, and the echoed value is part of the request-derived rule a caller reads the
-/// rejected input back out of.
+/// the bytes the CALLER SENT — except a value the model marks `@sensitive`, which stays
+/// withheld — because `service_common::validation` re-reads the same built input the
+/// constraint walk validated to restore each echo: the framework stores a long value already
+/// shortened to a prefix plus a byte-count annotation, text no AWS service emits, and the
+/// echoed value is part of the request-derived rule a caller reads the rejected input back
+/// out of.
+///
+/// Two things about the refusal are AppConfig's own and neither is the per-clause text:
+///
+/// * the ORDER, which is not the order the walk collected them in when more than one member
+///   bound to the request's URI PATH broke a constraint — the deeper path member's clause
+///   comes first ([`path_label_order`], which reads the nesting off `input_schema`'s own
+///   `@http` URI pattern);
+/// * the MEMBER a constraint one of a map's VALUES broke is stated at, which is the MAP
+///   member carrying the value shape's whole declared set ([`map_value_clauses`]) rather
+///   than the entry the walk found it at.
+///
+/// Clauses are stated once per distinct text, so one offending map — whose every entry earns
+/// the same grouped clause — is ONE validation error, and the envelope counts what it states.
 fn constraint_refusal(
     svc: &dyn Service,
     req: &RtRequest,
     violations: Vec<Violation>,
+    input_schema: &'static ::aws_smithy_schema::Schema,
 ) -> Option<RtResponse> {
-    let stated: Vec<Violation> = violations.iter().map(as_stated).collect();
-    let message = envelope(&stated)?;
+    let grouped = map_value_clauses::stated_clauses(&violations, req, input_schema);
+    let ordered: Vec<Violation> = path_label_order::in_stated_order(input_schema, &violations)
+        .into_iter()
+        .cloned()
+        .collect();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let clauses: Vec<String> = ordered
+        .iter()
+        .map(|violation| match grouped.get(&violation.path) {
+            Some(grouped) => grouped.clone(),
+            None => as_stated(violation).message(),
+        })
+        .filter(|clause| seen.insert(clause.clone()))
+        .collect();
+    let message = service_common::validation_message::envelope_over(&clauses)?;
     Some(service_common::front_door::worded_rejection(
         svc,
         req,
-        violations,
+        ordered,
         Refused {
             code: CONSTRAINT_REFUSAL_CODE.to_string(),
             message,
@@ -806,7 +836,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The one thing this seam cannot do is quote a long value as the caller sent it:
         // it is handed the violations alone, not the request they were collected from,
         // and the framework shortens such a value as it BUILDS the violation. That is
-        // why the wrapper collects the refusal itself.
+        // why the wrapper collects the refusal itself. For the same reason it cannot order
+        // the clauses the way this service states them ([`path_label_order`]): the order is
+        // read off the called operation's own URI pattern, and no operation is named here.
         //
         // `Unauthenticated` keeps the framework's wording: authentication is the
         // emulator's, not AppConfig's, and this service models no error for it.

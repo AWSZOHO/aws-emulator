@@ -686,6 +686,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             environment_id: Some(&environment_id),
             configuration_profile_id: Some(&configuration_profile_id),
         };
+        // The dynamic parameter values this call carries are "passed to associated
+        // extensions with PRE_START_DEPLOYMENT actions", so a key naming an extension that
+        // is not one of those names nothing this deployment could hand it to: the call is
+        // refused as the request's own fault — before the action point is invoked and before
+        // anything is written — rather than served with the value dropped. The scope above
+        // is what "associated" is read against, so an association bound at any of the three
+        // levels this deployment runs on answers for it.
+        if let Some(reason) = crate::state::extension_actions::first_dynamic_parameter_rejection(
+            &store,
+            crate::state::extension_actions::PRE_START_DEPLOYMENT,
+            &scope,
+            &region,
+            &dynamic_parameters,
+        ) {
+            return Err(StartDeploymentErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(reason),
+                    reason: None,
+                    details: None,
+                },
+            )
+            .into());
+        }
         let targets = crate::state::extension_actions::targets_at(
             &mut store,
             crate::state::extension_actions::PRE_START_DEPLOYMENT,
