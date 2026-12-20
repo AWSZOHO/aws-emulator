@@ -143,10 +143,32 @@ pub(super) fn enlarged_outline_sheet(
     lines: &[&str],
     face: &[u8],
     size: f32,
-    (width, pitch): (usize, usize),
+    sheet: (usize, usize),
     larger: u32,
     filter: image::imageops::FilterType,
 ) -> Vec<u8> {
+    let page = tracked_outline_sheet(lines, face, size, sheet, larger, filter, 1.0);
+    let mut out = Cursor::new(Vec::new());
+    page.write_to(&mut out, ImageFormat::Png)
+        .expect("a grey page encodes as a PNG");
+    out.into_inner()
+}
+
+/// The same sheet as the PIXELS of one page, with each character set on `tracking` of its own
+/// advance.
+///
+/// `tracking` below one sets the face TIGHTER than it cuts itself, which is how a condensed face
+/// and a renderer that rounds its advances down both set a line: the letters then stand a
+/// fraction of a pixel apart and the enlargement's halo runs their ink together.
+pub(super) fn tracked_outline_sheet(
+    lines: &[&str],
+    face: &[u8],
+    size: f32,
+    (width, pitch): (usize, usize),
+    larger: u32,
+    filter: image::imageops::FilterType,
+    tracking: f32,
+) -> image::GrayImage {
     let font =
         fontdue::Font::from_bytes(face, fontdue::FontSettings::default()).expect("the face parses");
     let margin = 10usize;
@@ -182,20 +204,15 @@ pub(super) fn enlarged_outline_sheet(
                     );
                 }
             }
-            pen += font.metrics(ch, size).advance_width;
+            pen += font.metrics(ch, size).advance_width * tracking;
         }
     }
-    let enlarged = image::imageops::resize(
+    image::imageops::resize(
         &drawn,
         width as u32 * larger,
         height as u32 * larger,
         filter,
-    );
-    let mut out = Cursor::new(Vec::new());
-    enlarged
-        .write_to(&mut out, ImageFormat::Png)
-        .expect("a grey page encodes as a PNG");
-    out.into_inner()
+    )
 }
 
 /// The characters of `text`, with the whitespace left out: WHERE a line is broken into words is

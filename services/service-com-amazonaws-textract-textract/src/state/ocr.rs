@@ -46,7 +46,11 @@
 //!    drawn at it can hold two whose strokes touch, two whose boxes merely overlap — a
 //!    proportional face sets letters whose ink reaches back under the letter before them
 //!    ([`Ink::regions_in`]) — or be what is left of one whose thin stroke broke: which it
-//!    is, is settled by NAMING ([`settle`]).
+//!    is, is settled by NAMING ([`settle`]). Where such a run is divided, it is divided where its
+//!    characters' facing sides MEET and never down the inside of one of them: a column crossing a
+//!    COUNTER — ground a character's own strokes close around ([`Ink::counters_in`]) — runs
+//!    through one character rather than between two, which is exactly where the ink of a word of
+//!    round letters narrows most.
 //! 4. **Recognise** — each mark is resampled into a frame anchored on the line it sits in
 //!    and scored against every printable ASCII character of a bank of typefaces — the
 //!    embedded 8x8 font, a pre-rasterised sans-serif face at several weights and sizes, the
@@ -110,6 +114,7 @@ use image::{GrayImage, ImageFormat, Limits};
 
 use super::Unreadable;
 
+mod counters;
 mod glyphs;
 mod rules;
 mod sheet;
@@ -400,6 +405,19 @@ fn one_character(cap: f32) -> f32 {
 /// tight measures half again what one of them does at the very narrowest.
 const NAMED_WIDTH_HALO: f32 = 0.35;
 
+/// How much of the cut it was named from the ink of ONE character may fall short of, as a share
+/// of that cut's own width ([`narrower_than_its_name`]).
+///
+/// What a mark may fall short by at all: the column or two the floor that tells ink from ground
+/// takes off either edge of a stroke, and a stroke the page's own rendering dropped. A share of
+/// the character's own width rather than a width of its own, because that is what the shortfall
+/// is measured against: a stem inks a tenth of a capital height and a `W` the better part of
+/// one, so a fixed margin is a whole letterform of the one and a hair of the other. A third,
+/// because ink missing more of its character's width than that is PART of a character — the
+/// piece a cut through the middle of a letter leaves — and no reading may report a part of one
+/// letter as another.
+const NAMED_WIDTH_SHORT: f32 = 0.34;
+
 /// How wide one mark of a line may be, as a multiple of the width of that line's OWN marks,
 /// before the segmentation looks for a cut inside it.
 ///
@@ -408,6 +426,25 @@ const NAMED_WIDTH_HALO: f32 = 0.35;
 /// mark on such a line looks wide against it — while against the line's own marks none of
 /// them does.
 const MAX_MARK_PITCH: f32 = 1.6;
+
+/// How wide ground a character's ink encloses must stand to be a COUNTER of that character, in
+/// its line's capital heights ([`Ink::counters_in`]).
+///
+/// A face draws every counter it has — the ring of an `O`, the bowl of a `D`, the eye of an `e`
+/// — a good part of the character's own width across, because a counter is what its strokes
+/// close AROUND. What two characters set close leave between their facing sides is narrower than
+/// that at its widest: a crescent the two sides pinch to nothing at the place they come nearest,
+/// which is no counter of either of them.
+const MIN_COUNTER_WIDTH: f32 = 0.12;
+
+/// How much ink the stroke that closes a COUNTER carries, as the share of the way from a page's
+/// own ground to its ink that the stroke's own body lies ([`Ink::counter_patches`]).
+///
+/// Well above the floor a mark is segmented through ([`INK_FLOOR`]) and below the body of a
+/// stroke: a counter is ground a character's own strokes close AROUND, while two characters set
+/// tight close the ground between their facing sides with the halo their rendering spread
+/// between them, which is a hair of ink standing nowhere near a stroke's own weight.
+const COUNTER_STROKE: f32 = 0.6;
 
 /// The most places inside one run of ink the segmentation considers cutting it at. NOT an
 /// AWS limit: naming one piece costs a comparison against the recogniser's bank, and the
@@ -2111,6 +2148,13 @@ impl Ink {
     /// together than a character of this line could be narrow, in column order; a cut nearer
     /// an end of the run than that separates no character from the rest, so the ends are left
     /// out by the same measure ([`MIN_PIECE_WIDTH`]).
+    ///
+    /// No candidate crosses a COUNTER the run's own ink encloses ([`Ink::counters_in`]). A
+    /// counter is ground a character's own strokes close around, so a column that crosses one
+    /// runs down the inside of ONE character and divides that character rather than two: the
+    /// deepest narrowings of a run of ROUND letters set tight are exactly their counters — the
+    /// bowl of a `D`, the ring of an `O` — while the place two of them really divide is where
+    /// their facing sides meet, which carries the most ink of any column between them.
     fn cut_candidates(
         &self,
         run: &GlyphBox,
@@ -2152,10 +2196,20 @@ impl Ink {
                 .total_cmp(&other.0)
                 .then_with(|| one.1.cmp(&other.1))
         });
+        let counters = self.counters_in(run, band, line);
+        let crosses_a_counter = |x: usize| {
+            counters
+                .get(x.saturating_sub(run.x0))
+                .copied()
+                .unwrap_or(false)
+        };
         let apart = (MIN_PIECE_WIDTH * line.cap).max(1.0) as usize;
         let most = most.min(MAX_CUT_CANDIDATES);
         let mut kept: Vec<usize> = Vec::new();
         for (_, x) in valleys {
+            if crosses_a_counter(x) {
+                continue;
+            }
             if kept.len() >= most {
                 break;
             }
@@ -2172,6 +2226,9 @@ impl Ink {
         // closer than a character of this line could be narrow, and the naming settles which
         // of them hold its characters ([`cut_apart`]).
         for x in (from..=to).step_by(apart.max(1)) {
+            if crosses_a_counter(x) {
+                continue;
+            }
             if kept.len() >= most {
                 break;
             }
@@ -2640,6 +2697,27 @@ fn wider_than_its_name(run: &GlyphBox, whole: &Settled, line: glyphs::Line) -> b
         .is_some_and(|cut| (run.width() as f32) > (cut + NAMED_WIDTH_HALO) * line.cap)
 }
 
+/// Whether the ink a mark was named from is NARROWER than the character it was named as is
+/// drawn.
+///
+/// The mirror of [`wider_than_its_name`], and true for the same reason: a face sets each of its
+/// characters in the width of that character's own ink, so ink much narrower than the cut it was
+/// named from is not one drawing of that character either — it is PART of one, which is what a
+/// cut through the middle of a letter leaves. The halo a page's own rendering spreads either side
+/// of a stroke only ever makes a mark measure WIDER than the letterform it draws, so what a mark
+/// may fall short of its character by is the column or two the floor that tells ink from ground
+/// takes off each edge of it and the stroke a rendering dropped — a share of the cut rather than
+/// a width of its own ([`NAMED_WIDTH_SHORT`]), since a narrow character leaves a narrow margin
+/// and a wide one a wide margin.
+///
+/// Asked of a PIECE of a cut run, of the ink that piece was named over ([`name_piece`]): what the
+/// width of a whole run says is that it holds more than one character, which is already asked
+/// there, while what the width of a piece says is that the cut severed one.
+fn narrower_than_its_name(mark: &GlyphBox, named: glyphs::Named, line: glyphs::Line) -> bool {
+    glyphs::cut_of_width(&named)
+        .is_some_and(|cut| (mark.width() as f32) < (1.0 - NAMED_WIDTH_SHORT) * cut * line.cap)
+}
+
 /// Whether this mark names a character a WORD is set with: a letter or a figure, or a bare
 /// stem one of them is what it would be read as ([`glyphs::Named::letter`]).
 fn names_a_character_of_a_word(mark: &Settled) -> bool {
@@ -2753,7 +2831,9 @@ fn name_region(
 /// severed cross-stroke leaves — the crossing stroke settles it.
 ///
 /// Both readings are reported, because which of them the ink IS is the question: see
-/// [`Piece::instead`].
+/// [`Piece::instead`]. Neither of them names a character the ink it was named over is too narrow
+/// to be ([`narrower_than_its_name`]): a piece named as a character a face draws half again as
+/// wide is a part of one character reported as another.
 fn name_piece(
     ink: &Ink,
     glyph: GlyphBox,
@@ -2763,12 +2843,14 @@ fn name_piece(
     budget: &mut Budget,
 ) -> Result<Piece, Unreadable> {
     budget.spend()?;
-    let own = glyphs::recognise(ink, &glyph, line);
+    let own = glyphs::recognise(ink, &glyph, line)
+        .filter(|found| !narrower_than_its_name(&glyph, *found, line));
     let crossing = ink
         .piece_in(glyph.x0, glyph.x1, within, band, Follow::of(line.cap))
         .filter(|piece| piece.glyph.width() > glyph.width())
         .and_then(|piece| {
             glyphs::recognise_region(ink, piece.glyph, line, &|x, y| piece.holds(x, y))
+                .filter(|found| !narrower_than_its_name(&piece.glyph, *found, line))
         });
     let (named, instead) = match (own, crossing) {
         // A piece whose own ink is NOTHING BUT A STEM is the ink of several characters at
@@ -3831,26 +3913,62 @@ fn separate(marks: &[Settled], line: glyphs::Line) -> Separated {
         Separators::Monospaced { .. } => None,
         Separators::Proportional { .. } => spacing::Letterforms::of(marks, line),
     };
-    let mut separated: Vec<(usize, Separation)> = Vec::new();
-    let mut previous: Option<(&GlyphBox, char)> = None;
-    for (at, mark) in marks.iter().enumerate() {
-        let Some(named) = mark.named else {
-            continue;
-        };
-        let separation = match previous {
-            None => Separation::Word,
-            Some((before, before_ch)) => match separators.between(before, &mark.glyph) {
-                // A gap of several character pitches is the boundary of two COLUMNS
-                // whatever the letterforms either side of it leave, which no space covers.
-                Separation::Column => Separation::Column,
-                measured => letterforms
-                    .and_then(|set| set.between(before, before_ch, &mark.glyph, named.letterform()))
-                    .unwrap_or(measured),
-            },
-        };
-        separated.push((at, separation));
-        previous = Some((&mark.glyph, named.letterform()));
-    }
+    let separated_with = |shown: bool| -> Vec<(usize, Separation)> {
+        let mut separated: Vec<(usize, Separation)> = Vec::new();
+        let mut previous: Option<(&GlyphBox, char)> = None;
+        for (at, mark) in marks.iter().enumerate() {
+            let Some(named) = mark.named else {
+                continue;
+            };
+            let separation = match previous {
+                None => Separation::Word,
+                Some((before, before_ch)) => match separators.between(before, &mark.glyph) {
+                    // A gap of several character pitches is the boundary of two COLUMNS
+                    // whatever the letterforms either side of it leave, which no space covers.
+                    Separation::Column => Separation::Column,
+                    // Where the line's OWN GAPS fell into a cluster of bearings and a cluster of
+                    // spaces, and this gap stands in the second of them, the line itself has
+                    // shown a space here — measured on the page as it was rendered, halo and all
+                    // — and what the letterforms are then asked for is only that the gap stand
+                    // as wide as the two of them leave ([`spacing::Letterforms::between`]).
+                    measured => letterforms
+                        .and_then(|set| {
+                            set.between(
+                                before,
+                                before_ch,
+                                &mark.glyph,
+                                named.letterform(),
+                                separators
+                                    .clustered_word_gap()
+                                    .filter(|_| shown && measured == Separation::Word),
+                            )
+                        })
+                        .unwrap_or(measured),
+                },
+            };
+            separated.push((at, separation));
+            previous = Some((&mark.glyph, named.letterform()));
+        }
+        separated
+    };
+    // The letterforms' own reading of the line first. A line they read as ONE WORD holds one
+    // word: a space is set on an advance that covers a good part of a character's pitch, so a
+    // line that really sets one shows at least one gap standing clear of the letterforms either
+    // side of it by that much. Only where such a gap stands does the line hold more than one
+    // word — and only then is the boundary its own gaps cluster at the evidence of a space that
+    // [`spacing::Letterforms::between`] takes it for, since a line of one word clusters its own
+    // BEARINGS into exactly such a boundary whenever the page's rendering widened some of them
+    // and closed others.
+    let separated = separated_with(false);
+    let mut separated = if separated
+        .iter()
+        .skip(1)
+        .any(|(_, separation)| *separation == Separation::Word)
+    {
+        separated_with(true)
+    } else {
+        separated
+    };
     let named = settle_stems(marks, &separated);
     // A face sets its FIGURES on one advance, so the gap a narrow figure leaves inside its
     // own cell is as wide as a space's: where the line shows that advance, a mark that
@@ -4140,7 +4258,15 @@ enum Separators {
     Monospaced { cell: f32 },
     /// The line's marks fit no cell; its characters are set at this pitch, in pixels, and
     /// a gap of `word` pixels or more separates two of its words.
-    Proportional { pitch: f32, word: f32 },
+    Proportional {
+        pitch: f32,
+        word: f32,
+        /// Whether that boundary was read off the line's OWN GAPS, which fell into a cluster
+        /// of bearings and a cluster of spaces with a clear step between them
+        /// ([`Separators::clustered_gap`]), rather than fixed at a part of its pitch because
+        /// they showed no such step.
+        clustered: bool,
+    },
 }
 
 impl Separators {
@@ -4162,7 +4288,29 @@ impl Separators {
             None => Self::Proportional {
                 pitch,
                 word: Self::word_gap(gaps, pitch),
+                clustered: Self::clustered_gap(gaps, pitch).is_some(),
             },
+        }
+    }
+
+    /// The gap this line's OWN GAPS divide its words at, where they fell into a cluster of
+    /// bearings and a cluster of spaces with a clear step between them
+    /// ([`Separators::clustered_gap`]): `None` for a line whose gaps showed no such step, whose
+    /// boundary is a fixed part of its pitch instead.
+    ///
+    /// A line like that carries its own evidence of what a space of ITS setting measures, which
+    /// is what no estimate taken off the letterforms its marks were named as can be: the step
+    /// the boundary was read off is the clear space between the widest BEARING of the line and
+    /// its narrowest SPACE, both of them this line's own and both measured on the page as it was
+    /// rendered, halo and all.
+    fn clustered_word_gap(&self) -> Option<f32> {
+        match *self {
+            Self::Proportional {
+                word,
+                clustered: true,
+                ..
+            } => Some(word),
+            _ => None,
         }
     }
 
@@ -4321,7 +4469,7 @@ impl Separators {
                 LATTICE_WORD_CELLS * cell,
                 LATTICE_COLUMN_CELLS * cell,
             ),
-            Self::Proportional { pitch, word } => (
+            Self::Proportional { pitch, word, .. } => (
                 after.x0.saturating_sub(before.x1 + 1) as f32,
                 word,
                 COLUMN_GAP_PITCH * pitch,
@@ -4378,6 +4526,11 @@ impl Separators {
         .max(1.0)
     }
 }
+
+/// Reading a page whose letters were set so tight that their ink runs together.
+#[cfg(test)]
+#[path = "ocr/zzz_tmp_probe.rs"]
+mod letters_set_tight;
 
 #[cfg(test)]
 mod probe;

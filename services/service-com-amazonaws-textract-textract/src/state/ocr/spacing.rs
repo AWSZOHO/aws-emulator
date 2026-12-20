@@ -146,6 +146,28 @@ const SPACE_SHARE: f32 = 0.6;
 /// moved.
 const MAX_INK_EDGE: f32 = 0.5;
 
+/// How much of the face's own space advance the boundary a line's own GAPS cluster at must cover
+/// for that cluster to be evidence of a space standing at a gap ([`Letterforms::between`]).
+///
+/// What a space leaves between two marks is its own advance, less the bearings of the two
+/// letterforms either side of it and less the halo the page's rendering spread over the gap, so a
+/// boundary read off a line of several words stands at a good part of that advance however
+/// tightly the line was set. One standing well below it is the step between two clusters of the
+/// line's own BEARINGS — a page whose halo widened some of a word's gaps and closed others leaves
+/// exactly such a step — and no bearing is a space however the line's gaps fall into clusters.
+const CLUSTER_SPACE_SHARE: f32 = 0.55;
+
+/// How much further than the line's own excesses show the floor that tells ink from ground may
+/// have taken off ONE gap, in capital heights ([`Letterforms::between`]).
+///
+/// What the allowance cannot see. A gap is measured between the ink of two marks and cannot come
+/// out NARROWER than nothing, so on a page whose letters the halo ran together every gap of a
+/// word measures zero however much of it the halo covered: the excesses such a line carries are
+/// clipped at what their letterforms leave, and the allowance read off them understates the halo
+/// by as much. A column or two of a capital height is what one gap can lose that way, which is
+/// what the bar comes down by where the line's own gaps show a space at it independently.
+const CLOSED_GAP_EDGE: f32 = 0.1;
+
 /// Which of a line's own gaps measure where its marks' ink stands against their letterforms:
 /// a low quantile of them, since most neighbouring pairs of a line of text stand INSIDE a
 /// word.
@@ -227,21 +249,47 @@ impl Letterforms {
     /// Whether a word space stands between `before` and `after`, the marks named as
     /// `before_ch` and `after_ch`: `None` where those two letterforms leave nothing to
     /// measure the gap against, so the line's own gaps have to settle it.
+    ///
+    /// `shown` is the gap the LINE's own gaps divide its words at, where they fell into a
+    /// cluster of bearings and a cluster of spaces and THIS gap stands in the second of them
+    /// ([`super::Separators::clustered_word_gap`]). Where that boundary itself stands at a good
+    /// part of what a space's own advance covers ([`CLUSTER_SPACE_SHARE`]), what this measure
+    /// asks of the gap is only that it stand as wide as the two letterforms leave between them:
+    /// the two pieces of evidence are independent and they agree, and asking for the whole of a
+    /// space's advance on top of that asks for what the page's own rendering has already taken
+    /// off every gap of the line. A boundary BELOW that part of a space is no evidence of one —
+    /// it is the step between two clusters of this line's own BEARINGS, which a page whose halo
+    /// widened some of its gaps and not others leaves as readily as a line of several words
+    /// does. The bar is never raised either way: a page whose ink spread further still leaves
+    /// its own lower bar where it stands.
     pub(super) fn between(
         &self,
         before: &super::GlyphBox,
         before_ch: char,
         after: &super::GlyphBox,
         after_ch: char,
+        shown: Option<f32>,
     ) -> Option<super::Separation> {
         let excess = excess(before, before_ch, after, after_ch, self.cap)?;
-        Some(
-            if excess >= self.allowance + SPACE_SHARE * self.space {
-                super::Separation::Word
-            } else {
-                super::Separation::None
-            },
-        )
+        let asked = self.allowance + SPACE_SHARE * self.space;
+        // Not beside a FIGURE: a face sets its figures on ONE advance, so a narrow figure leaves
+        // a gap as wide as a space inside its own cell and the line's own gaps say nothing about
+        // a space standing there. What separates two marks the line sets on that advance is the
+        // step they cover past it ([`super::Separators::between_set_on`]).
+        let figures = before_ch.is_ascii_digit() || after_ch.is_ascii_digit();
+        let asked = match shown {
+            Some(boundary)
+                if !figures && boundary >= CLUSTER_SPACE_SHARE * self.space =>
+            {
+                asked - CLOSED_GAP_EDGE * self.cap
+            }
+            _ => asked,
+        };
+        Some(if excess >= asked {
+            super::Separation::Word
+        } else {
+            super::Separation::None
+        })
     }
 }
 
