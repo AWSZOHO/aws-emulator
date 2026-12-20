@@ -7,7 +7,7 @@
 //! A segment is ONE component of the plan the run generated code for. The components are
 //! the ones the execution's MAPPING stage translated: one per source configuration the
 //! definition names, which is the same count that stage reports
-//! ([`NetworkMigrationMappingJob::segment_count`]). The definition's target network is where
+//! ([`NetworkMigrationMappingJob::segments`]). The definition's target network is where
 //! the generated code DEPLOYS TO rather than a component the mapping translated, so a run of
 //! a definition that names no source configuration generates no segment at all and the
 //! listing answers an empty page. Each component carries one artifact per output format the
@@ -197,11 +197,6 @@ const fn code_generation_output_format_type(wanted: &str) -> &str {
     )
 }
 
-/// The `SourceEnvironment` value the model spells `wanted`, likewise.
-const fn source_environment(wanted: &str) -> &str {
-    declared_value(crate::ops::types::SOURCE_ENVIRONMENT_VALUES, wanted)
-}
-
 /// The entry of `declared` that spells `wanted`, resolved at compile time: the one place the
 /// catalogues above check a name against the model's own generated value list.
 const fn declared_value(declared: &[&'static str], wanted: &str) -> &'static str {
@@ -215,26 +210,15 @@ const fn declared_value(declared: &[&'static str], wanted: &str) -> &'static str
     panic!("the model declares no such value")
 }
 
-/// The `SourceEnvironment` values that describe a network APPLIANCE — a firewall or a
-/// traffic manager — rather than an inventory of workloads, so the component generated for
-/// such a source is an appliance.
-///
-/// Source of the value list: the model's `SourceEnvironment` member of `SourceConfiguration`
-/// (`smithy_query(query="shape",shape="SourceEnvironment")`), every name below checked
-/// against it at compile time. The split is the one the model itself draws for the segments
-/// the mapping stage produces, whose `NetworkMigrationMapperSegmentType` is `APPLIANCE` or
-/// `WORKLOAD` and nothing else.
-const APPLIANCE_SOURCE_ENVIRONMENTS: [&str; 3] = [
-    source_environment("FORTIGATE_FIREWALL"),
-    source_environment("PALO_ALTO_FIREWALL"),
-    source_environment("F5_BIGIP"),
-];
-
 /// What kind of component a run generates for a source configuration naming
-/// `environment`: an appliance for a source that IS one
-/// ([`APPLIANCE_SOURCE_ENVIRONMENTS`]), a workload component for every other.
+/// `environment`: an appliance for a source that IS one, a workload component for every
+/// other.
+///
+/// The split of the source environments is the mapping stage's
+/// ([`source_environment_is_appliance`]): a run generates code for the groupings that stage
+/// translated, so the two stages read one source configuration the same way.
 pub fn code_generation_segment_type_of(environment: &str) -> &'static str {
-    if APPLIANCE_SOURCE_ENVIRONMENTS.contains(&environment) {
+    if source_environment_is_appliance(environment) {
         CODE_GENERATION_SEGMENT_TYPE_APPLIANCE
     } else {
         CODE_GENERATION_SEGMENT_TYPE_WORKLOAD

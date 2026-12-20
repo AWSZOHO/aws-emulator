@@ -193,10 +193,13 @@ pub struct NetworkMigrationMappingJob {
     /// The request's `securityGroupMappingStrategy`: one of the model's
     /// `SecurityGroupMappingStrategy` values, or absent when the request named none.
     pub security_group_mapping_strategy: Option<String>,
-    /// How many segments this run translates: one per source configuration the definition
-    /// named when the run was started, which is the work the translating step reports the
-    /// counts of.
-    pub segment_count: usize,
+    /// The segments this run translates, recorded with the run itself: one grouping per
+    /// source configuration the definition named when the run was started (see
+    /// `super::network_migration_mapper_segments`), which is also the work the translating
+    /// step reports the counts of. Stored rather than computed per read, so two reads
+    /// answer the same segments, and reported only once the run's completion is owed —
+    /// until then it has translated nothing.
+    pub segments: Vec<NetworkMigrationMapperSegmentRecord>,
     pub created_at: SystemTime,
     /// The instant this job's work is due to have finished: until then the job is
     /// running, from then on it has succeeded.
@@ -205,15 +208,15 @@ pub struct NetworkMigrationMappingJob {
 
 impl NetworkMigrationMappingJob {
     /// The job a mapping start records: minted for `execution_id` under `definition_id`
-    /// in `account_id`, translating `segment_count` segments, running from `at` and due to
-    /// have finished one [`MAPPING_JOB_DURATION`] later.
+    /// in `account_id`, translating `segments`, running from `at` and due to have finished
+    /// one [`MAPPING_JOB_DURATION`] later.
     pub fn started(
         job_id: String,
         definition_id: &str,
         execution_id: &str,
         account_id: &str,
         security_group_mapping_strategy: Option<String>,
-        segment_count: usize,
+        segments: Vec<NetworkMigrationMapperSegmentRecord>,
         at: SystemTime,
     ) -> Self {
         Self {
@@ -222,7 +225,7 @@ impl NetworkMigrationMappingJob {
             network_migration_definition_id: definition_id.to_string(),
             account_id: account_id.to_string(),
             security_group_mapping_strategy,
-            segment_count,
+            segments,
             created_at: at,
             completes_at: at + MAPPING_JOB_DURATION,
         }
@@ -287,7 +290,7 @@ impl NetworkMigrationMappingJob {
             .map(|(index, name)| {
                 let status = self.step_status(index, now);
                 let translating = index == MAPPING_JOB_TRANSLATING_STEP;
-                let count = i32::try_from(self.segment_count).unwrap_or(i32::MAX);
+                let count = i32::try_from(self.segments.len()).unwrap_or(i32::MAX);
                 NetworkMigrationMappingJobProgressStep {
                     name: Some((*name).to_string()),
                     status: Some(status.to_string()),

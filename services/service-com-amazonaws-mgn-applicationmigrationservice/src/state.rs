@@ -54,6 +54,13 @@ pub use network_migration_deployer_jobs::*;
 mod network_migration_code_generation_segments;
 pub use network_migration_code_generation_segments::*;
 
+/// The network-migration MAPPER SEGMENT concern: the groupings of network resources a
+/// mapping run translates a definition's sources into, which
+/// `ListNetworkMigrationMapperSegments` reports. Re-exported like every other part of this
+/// state.
+mod network_migration_mapper_segments;
+pub use network_migration_mapper_segments::*;
+
 /// The TARGET NETWORK CIDR concern: the subnets the service provisions for a network
 /// migration definition's target network, and the space it provisions them from.
 /// Re-exported like every other part of this state.

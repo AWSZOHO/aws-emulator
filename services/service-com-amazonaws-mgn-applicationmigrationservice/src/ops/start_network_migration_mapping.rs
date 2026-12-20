@@ -315,13 +315,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let job_id = store.mint_network_migration_job_id();
         // What the mapping translates: one segment per source configuration the
         // definition names, which is what the job's progress reports the segment counts
-        // of. Read off the definition this execution runs, so the count a read reports is
-        // backed by the record the mapping ran against.
-        let segment_count = store
+        // of and what `ListNetworkMigrationMapperSegments` reports once the run has
+        // finished. Read off the definition this execution runs and recorded WITH the run,
+        // so every later read of them answers the same records rather than a composition
+        // computed per read.
+        let source_environments: Vec<String> = store
             .network_migration_definition_of(&account, &definition_id)
-            .map_or(0, |definition| {
-                definition.configuration.source_configurations.len()
-            });
+            .map(|definition| {
+                definition
+                    .configuration
+                    .source_configurations
+                    .iter()
+                    .map(|source| source.source_environment.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let segments = store.translated_mapper_segments(&source_environments);
         let stored = store.insert_network_migration_mapping_job(
             crate::state::NetworkMigrationMappingJob::started(
                 job_id.clone(),
@@ -329,7 +338,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &execution_id,
                 &account,
                 strategy,
-                segment_count,
+                segments,
                 now,
             ),
         );
