@@ -4500,6 +4500,34 @@ async fn dead_letter(
         .send_message()
         .queue_url(queue)
         .message_body(body);
+    // The event's own trace header travels onto the dead letter, as it travels
+    // onto a queue TARGET's message ([`queue_sends`]): "an X-Ray trace header …
+    // that contains the trace-id associated with the event" belongs to the event,
+    // and a dead letter carries the event — so the one message system attribute
+    // Amazon SQS takes on a send carries it, under the name that attribute
+    // publishes, and a consumer of the dead-letter queue reads the trace the
+    // publisher named. Text that is NOT a trace header carries nothing here, in
+    // the attribute or anywhere else: the publication already dropped it
+    // ([`crate::state::published_trace_header`]), so a handover carrying none
+    // leaves the attribute off.
+    if let Some(trace_header) = handover.trace_header {
+        match ::aws_sdk_sqs::types::MessageSystemAttributeValue::builder()
+            .data_type(STRING_ATTRIBUTE_TYPE)
+            .string_value(trace_header)
+            .build()
+        {
+            Ok(attribute) => {
+                request = request.message_system_attributes(
+                    ::aws_sdk_sqs::types::MessageSystemAttributeNameForSends::AwsTraceHeader,
+                    attribute,
+                );
+            }
+            Err(error) => ::tracing::warn!(
+                error = %error,
+                "an event's trace header could not be carried to its dead-letter queue"
+            ),
+        }
+    }
     for (name, value) in attributes {
         match ::aws_sdk_sqs::types::MessageAttributeValue::builder()
             .data_type(STRING_ATTRIBUTE_TYPE)
