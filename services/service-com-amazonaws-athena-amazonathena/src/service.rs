@@ -76,6 +76,12 @@
 
 pub mod input_validation;
 
+/// This front door's AUDIT leg: every call it serves recorded as a management event of
+/// `athena.amazonaws.com`, where CloudTrail's `LookupEvents` reports it. See the module docs
+/// of that file; it is wired in where the entry is built below, so the table every request is
+/// routed from is the audited one.
+pub mod management_events;
+
 /// The status a response whose body is a byte SLICE of a larger one answers with. See the
 /// module docs of that file: the model binds nothing to the status, so no value a handler
 /// returns can carry `206 Partial Content`.
@@ -131,7 +137,9 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// ([`rpc_wire_form`]), with its framework-level error renderers wrapped so a response no
     /// operation produced still names the request it answers.
     entry: RequestIdEnvelopeDefinition<
-        rpc_wire_form::AlsoServingTheRpcForm<crate::ServiceDefinition<Eng>>,
+        rpc_wire_form::AlsoServingTheRpcForm<
+            management_events::AuditedDefinition<crate::ServiceDefinition<Eng>>,
+        >,
     >,
     /// Serves every modelled operation: the refusal-body wrapper this service's own rule
     /// needs ([`input_validation::REFUSAL_BODY`]), composed inside the request-id report so
@@ -154,10 +162,17 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
+            // The AUDIT leg sits INNERMOST, so the routing table every layer above resolves
+            // an operation from — the RPC wire form, the request-id envelope, and the
+            // refusal-body wrapper that delegates to the table — is the audited one (see
+            // [`management_events`]).
             entry: RequestIdEnvelopeDefinition::header_only(
-                rpc_wire_form::AlsoServingTheRpcForm::new(crate::ServiceDefinition::new(
-                    Arc::clone(&engine),
-                )),
+                rpc_wire_form::AlsoServingTheRpcForm::new(
+                    management_events::AuditedDefinition::new(
+                        crate::ServiceDefinition::new(Arc::clone(&engine)),
+                        management_events::audited_table(&engine),
+                    ),
+                ),
             ),
             refusal_body: RequestIdReportingOperation::header(input_validation::REFUSAL_BODY),
             notebook_editor: notebook_editor::NotebookEditorRoute::new(Arc::clone(&engine)),
