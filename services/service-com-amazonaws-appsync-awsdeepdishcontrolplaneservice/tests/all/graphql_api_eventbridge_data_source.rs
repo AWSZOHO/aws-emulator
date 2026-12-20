@@ -11,19 +11,21 @@
 //! > A step whose data source is of the `AMAZON_EVENTBRIDGE` type PUBLISHES the events its
 //! > request half returned onto the bus that data source was configured with
 //! > (`eventBridgeConfig.eventBusArn`), under the permissions of the role it names
-//! > (`serviceRoleArn`): every event of the request is published, in the order the request
-//! > states them, so each is routed by the bus's own rules independently of the rest, and the
-//! > result the response half is handed is EventBridge's own answer — `Entries`, one per event
-//! > with the `EventId` that service minted, and `FailedEntryCount`. A request this data source
-//! > cannot act on — one whose event carries a `detail` that is not a JSON object among them —
-//! > publishes NONE of its events and is reported as an error of the request's own member, and
-//! > a role whose identity-based documents withhold `events:PutEvents` on that bus publishes
-//! > none either.
+//! > (`serviceRoleArn`): every event of the request is forwarded, in the order the request
+//! > states them, so each is judged and routed by the bus's own service independently of the
+//! > rest, and the result the response half is handed is EventBridge's own answer — `Entries`,
+//! > one row per request entry carrying either the `EventId` that service minted or the
+//! > `ErrorCode` and `ErrorMessage` of the entry it failed, and `FailedEntryCount`. An entry
+//! > that service fails is reported on ITS row, with the events around it published, and no
+//! > error of the field is raised for it; what the step refuses before the hop is only a
+//! > request no publication can be built from at all (more events than one carries, an event
+//! > that is not an object, a `time` no entry can carry), and a role whose identity-based
+//! > documents withhold `events:PutEvents` on that bus publishes nothing.
 //!
 //! The rows span what the rule generalises over: how many events one request carries (one,
 //! several, the most a publication carries and one past it), which of them the bus's rules
 //! match, the members an event states (`resources` and `time` beside the three required ones),
-//! the member that makes a request one this data source cannot act on, what the role's
+//! which entry of a batch the owning service fails and why, what the role's
 //! documents say (an allow for this bus, an allow for another bus, an allow for another action,
 //! an explicit deny, and no document at all), and which KIND of step resolves the field — a
 //! `UNIT` resolver on the data source, and a FUNCTION of a `PIPELINE` resolver on it, alone in
@@ -73,7 +75,8 @@ const SCHEMA: &str = "schema { query: Query mutation: Mutation }\n\
                       publishPiped(events: AWSJSON!): Published\n  \
                       publishStashedPiped(events: AWSJSON!): Published\n}\n\
                       \n\
-                      type Published {\n  failedCount: Int\n  eventIds: [String]\n}\n";
+                      type Published {\n  failedCount: Int\n  eventIds: [String]\n  \
+                      errorCodes: [String]\n  errorMessages: [String]\n}\n";
 
 /// The resolver attached to that mutation: its request half returns the `PutEvents` request the
 /// data source is called with, and its response half re-raises what went wrong with the
@@ -85,7 +88,12 @@ const RESOLVER_CODE: &str = "export function request(ctx) {\n\
                              if (ctx.error) { util.error(ctx.error.message, ctx.error.type); }\n\
                              return {\n\
                              failedCount: ctx.result.FailedEntryCount,\n\
-                             eventIds: ctx.result.Entries.map(function (e) { return e.EventId; }),\n\
+                             eventIds: ctx.result.Entries.map(function (e) {\n\
+                             return e.EventId ? e.EventId : null; }),\n\
+                             errorCodes: ctx.result.Entries.map(function (e) {\n\
+                             return e.ErrorCode ? e.ErrorCode : null; }),\n\
+                             errorMessages: ctx.result.Entries.map(function (e) {\n\
+                             return e.ErrorMessage ? e.ErrorMessage : null; }),\n\
                              };\n\
                              }\n";
 
@@ -125,7 +133,12 @@ const PUBLISHER_CODE: &str = "export function request(ctx) {\n\
                               if (ctx.error) { util.error(ctx.error.message, ctx.error.type); }\n\
                               return {\n\
                               failedCount: ctx.result.FailedEntryCount,\n\
-                              eventIds: ctx.result.Entries.map(function (e) { return e.EventId; }),\n\
+                              eventIds: ctx.result.Entries.map(function (e) {\n\
+                              return e.EventId ? e.EventId : null; }),\n\
+                              errorCodes: ctx.result.Entries.map(function (e) {\n\
+                              return e.ErrorCode ? e.ErrorCode : null; }),\n\
+                              errorMessages: ctx.result.Entries.map(function (e) {\n\
+                              return e.ErrorMessage ? e.ErrorMessage : null; }),\n\
                               };\n\
                               }\n";
 
@@ -157,6 +170,29 @@ const MAX_EVENTS: usize = 10;
 /// owning service refused.
 const REQUEST_ERROR_TYPE: &str = "Code";
 const ACCESS_DENIED_ERROR_TYPE: &str = "EventBridge:AccessDeniedException";
+
+/// The per-entry codes EventBridge answers on one row of `Entries`. Source:
+/// `PutEventsResultEntry$ErrorCode` — "A specified parameter is not valid" for the first, "The
+/// JSON provided is not valid" for the second
+/// (`smithy_query(query="doc", shape="PutEventsResultEntry", member="ErrorCode")`).
+const INVALID_ARGUMENT: &str = "InvalidArgument";
+const MALFORMED_DETAIL: &str = "MalformedDetail";
+
+/// The sentence that accompanies a `MalformedDetail` row: the document the entry carried is not
+/// the "valid JSON object" `PutEventsRequestEntry$Detail` is.
+const MALFORMED_DETAIL_MESSAGE: &str = "Detail is malformed.";
+
+/// The three properties an event is published by, as a per-entry refusal names them:
+/// "Detail, DetailType, and Source are required for EventBridge to successfully send an event
+/// to an event bus" (`PutEventsRequestEntry$Detail`).
+const SOURCE_PARAMETER: &str = "Source";
+const DETAIL_TYPE_PARAMETER: &str = "DetailType";
+const DETAIL_PARAMETER: &str = "Detail";
+
+/// What an entry's `ErrorMessage` states when the entry does not provide one of them.
+fn required_argument(parameter: &str) -> String {
+    format!("Parameter {parameter} is not valid. Reason: {parameter} is a required argument.")
+}
 
 /// A router with AppSync, EventBridge, Amazon SQS and IAM over ONE engine: the bus the data
 /// source publishes onto, the queue its rule targets and the documents the publication is
@@ -316,41 +352,36 @@ async fn a_request_this_data_source_cannot_act_on_publishes_none_of_its_events()
     });
     let rows: Vec<(&str, Vec<Value>, &str)> = vec![
         (
-            "a detail that is not an object, in the second event of the request",
-            vec![
-                good.clone(),
-                json!({
-                    "source": MATCHED_SOURCE, "detailType": DETAIL_TYPE,
-                    "detail": "not-an-object",
-                }),
-            ],
-            "[events][1][detail]",
-        ),
-        (
-            "a detail that is a list rather than an object",
-            vec![json!({
-                "source": MATCHED_SOURCE, "detailType": DETAIL_TYPE,
-                "detail": [{"orderId": "G-2"}],
-            })],
-            "[events][0][detail]",
-        ),
-        (
-            "an event that states no detailType",
-            vec![json!({"source": MATCHED_SOURCE, "detail": {"orderId": "G-3"}})],
-            "[events][0][detailType]",
-        ),
-        (
-            "an event that states no source",
-            vec![json!({"detailType": DETAIL_TYPE, "detail": {"orderId": "G-4"}})],
-            "[events][0][source]",
-        ),
-        (
             "a time that is no timestamp",
             vec![json!({
                 "source": MATCHED_SOURCE, "detailType": DETAIL_TYPE,
                 "detail": {"orderId": "G-5"}, "time": "half past two",
             })],
             "[events][0][time]",
+        ),
+        (
+            "a time that is no timestamp, in the second event of the request",
+            vec![
+                good.clone(),
+                json!({
+                    "source": MATCHED_SOURCE, "detailType": DETAIL_TYPE,
+                    "detail": {"orderId": "G-6"}, "time": 7,
+                }),
+            ],
+            "[events][1][time]",
+        ),
+        (
+            "resources that are not a list of ARNs",
+            vec![json!({
+                "source": MATCHED_SOURCE, "detailType": DETAIL_TYPE,
+                "detail": {"orderId": "G-7"}, "resources": "arn:aws:s3:::a-bucket",
+            })],
+            "[events][0][resources]",
+        ),
+        (
+            "an event that is not a JSON object",
+            vec![json!("not-an-event")],
+            "[events][0]",
         ),
         (
             "one event more than a publication carries",
@@ -381,6 +412,154 @@ async fn a_request_this_data_source_cannot_act_on_publishes_none_of_its_events()
         assert!(
             delivered.is_empty(),
             "case {case:?}: a refused request publishes none of its events, got {delivered:?}"
+        );
+    }
+}
+
+/// RULE: the members the OWNING service judges per entry — an event's `source`, `detailType`
+/// and `detail` — are forwarded as the request states them, so an entry that service fails is
+/// reported on ITS OWN row of `Entries`, carrying the code and the sentence that service
+/// answered for it, while the events around it are published onto the bus and the field raises
+/// no error at all.
+#[tokio::test]
+async fn an_entry_the_owning_service_fails_is_reported_on_its_own_row() {
+    let router = emulator();
+    let bus = given_bus(&router, "partial").await;
+    let queue = given_queue(&router, "partial-queue").await;
+    given_rule(&router, &bus, "partial-rule", &queue, MATCHED_SOURCE).await;
+    let role = given_role(&router, "appsync-partial", Some(&allowing(&bus))).await;
+    let api = create_api(&router, "partial", &bus, &role).await;
+
+    /// One row: the events the mutation is handed, what each row of the answer must carry
+    /// (`None` where the event was published, the code and the sentence where the owning
+    /// service failed it) and the details the rule's queue must receive.
+    struct Row<'a> {
+        case: &'a str,
+        events: Vec<Value>,
+        answered: Vec<Option<(&'a str, String)>>,
+        delivered: Vec<Value>,
+    }
+    let order = |id: &str| json!({"orderId": id});
+    let event = |id: &str| {
+        json!({"source": MATCHED_SOURCE, "detailType": DETAIL_TYPE, "detail": order(id)})
+    };
+    let rows: Vec<Row> = vec![
+        Row {
+            case: "a batch whose middle event states a blank detailType",
+            events: vec![
+                event("J-1"),
+                json!({"source": MATCHED_SOURCE, "detailType": "", "detail": order("J-2")}),
+                event("J-3"),
+            ],
+            answered: vec![
+                None,
+                Some((INVALID_ARGUMENT, required_argument(DETAIL_TYPE_PARAMETER))),
+                None,
+            ],
+            delivered: vec![order("J-1"), order("J-3")],
+        },
+        Row {
+            case: "a first event that states no detailType at all",
+            events: vec![
+                json!({"source": MATCHED_SOURCE, "detail": order("J-4")}),
+                event("J-5"),
+            ],
+            answered: vec![
+                Some((INVALID_ARGUMENT, required_argument(DETAIL_TYPE_PARAMETER))),
+                None,
+            ],
+            delivered: vec![order("J-5")],
+        },
+        Row {
+            case: "a last event that states no source",
+            events: vec![
+                event("J-6"),
+                json!({"detailType": DETAIL_TYPE, "detail": order("J-7")}),
+            ],
+            answered: vec![
+                None,
+                Some((INVALID_ARGUMENT, required_argument(SOURCE_PARAMETER))),
+            ],
+            delivered: vec![order("J-6")],
+        },
+        Row {
+            case: "an event that states no detail",
+            events: vec![
+                json!({"source": MATCHED_SOURCE, "detailType": DETAIL_TYPE}),
+                event("J-8"),
+            ],
+            answered: vec![
+                Some((INVALID_ARGUMENT, required_argument(DETAIL_PARAMETER))),
+                None,
+            ],
+            delivered: vec![order("J-8")],
+        },
+        Row {
+            case: "an event whose detail is text rather than an object",
+            events: vec![
+                event("J-9"),
+                json!({
+                    "source": MATCHED_SOURCE, "detailType": DETAIL_TYPE,
+                    "detail": "not-an-object",
+                }),
+            ],
+            answered: vec![None, Some((MALFORMED_DETAIL, MALFORMED_DETAIL_MESSAGE.to_string()))],
+            delivered: vec![order("J-9")],
+        },
+        Row {
+            case: "an event whose detail is a list rather than an object",
+            events: vec![json!({
+                "source": MATCHED_SOURCE, "detailType": DETAIL_TYPE, "detail": [order("J-10")],
+            })],
+            answered: vec![Some((MALFORMED_DETAIL, MALFORMED_DETAIL_MESSAGE.to_string()))],
+            delivered: Vec::new(),
+        },
+    ];
+    for row in &rows {
+        let case = row.case;
+        let answered = publish(case, &api, &row.events).await;
+        assert_eq!(
+            answered["errors"].as_array(),
+            None,
+            "case {case:?}: an entry the owning service failed raises no error of the field, \
+             got {answered}"
+        );
+        let published = &answered["data"]["publish"];
+        let failed = row.answered.iter().filter(|row| row.is_some()).count();
+        assert_eq!(
+            published["failedCount"],
+            json!(failed),
+            "case {case:?}: expected {failed} failed entries, got {answered}"
+        );
+        for (index, expected) in row.answered.iter().enumerate() {
+            let event_id = &published["eventIds"][index];
+            let code = &published["errorCodes"][index];
+            let message = &published["errorMessages"][index];
+            match expected {
+                Some((expected_code, expected_message)) => {
+                    assert_eq!(
+                        (code, message, event_id),
+                        (&json!(expected_code), &json!(expected_message), &Value::Null),
+                        "case {case:?}: entry {index} must carry the code and sentence the \
+                         owning service answered and no event id, got {answered}"
+                    );
+                }
+                None => {
+                    assert!(
+                        event_id.as_str().is_some_and(|id| !id.is_empty())
+                            && code == &Value::Null
+                            && message == &Value::Null,
+                        "case {case:?}: entry {index} must carry an event id and no error, got \
+                         {answered}"
+                    );
+                }
+            }
+        }
+        let delivered = delivered_before_sentinel(case, &router, &bus, &queue, case).await;
+        assert_eq!(
+            delivered, row.delivered,
+            "case {case:?}: expected the rule's queue to receive {:?}, got {delivered:?}",
+            row.delivered
         );
     }
 }
@@ -743,7 +922,12 @@ async fn a_response_half_that_handles_the_error_decides_the_field() {
         );
         assert_eq!(
             answered["data"][field],
-            json!({"failedCount": 1, "eventIds": []}),
+            json!({
+                "failedCount": 1, "eventIds": [],
+                // The response halves of this case answer a value of their own, which states
+                // nothing about any entry's own row.
+                "errorCodes": Value::Null, "errorMessages": Value::Null,
+            }),
             "case {case:?}: expected the value the response half answered, got {answered}"
         );
     }
@@ -837,19 +1021,20 @@ async fn a_function_of_a_pipeline_publishes_onto_the_data_sources_bus_too() {
                 event("P-8", MATCHED_SOURCE),
                 json!({
                     "source": MATCHED_SOURCE, "detailType": DETAIL_TYPE,
-                    "detail": "not-an-object",
+                    "detail": {"orderId": "P-8b"}, "time": "half past two",
                 }),
             ],
-            outcome: Outcome::Refused("[events][1][detail]", REQUEST_ERROR_TYPE),
+            outcome: Outcome::Refused("[events][1][time]", REQUEST_ERROR_TYPE),
         },
         Row {
             case: "the same, in the second step of its pipeline",
             api: &allowed,
             field: TWO_STEP_FIELD,
             events: vec![json!({
-                "source": MATCHED_SOURCE, "detailType": DETAIL_TYPE, "detail": [1, 2],
+                "source": MATCHED_SOURCE, "detailType": DETAIL_TYPE,
+                "detail": {"orderId": "P-8c"}, "resources": "arn:aws:s3:::a-bucket",
             })],
-            outcome: Outcome::Refused("[events][0][detail]", REQUEST_ERROR_TYPE),
+            outcome: Outcome::Refused("[events][0][resources]", REQUEST_ERROR_TYPE),
         },
         Row {
             case: "a pipeline function whose data-source role is allowed another bus only",
@@ -1030,7 +1215,7 @@ async fn published_through(case: &str, api: &Api, field: &str, events: &[Value])
     let document = json!({
         "query": format!(
             "mutation Publish($events: AWSJSON!) {{ \
-             {field}(events: $events) {{ failedCount eventIds }} }}"
+             {field}(events: $events) {{ failedCount eventIds errorCodes errorMessages }} }}"
         ),
         "variables": {"events": Value::Array(events.to_vec()).to_string()},
     });
