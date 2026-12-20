@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-controlplane.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudextensions#DeleteProfileInput")]
+// `skip_validation` names the label this request NAMES, for the reason given on
+// `CreateProfileInput`: the operation judges it itself (`crate::state::input_fields`) and
+// states the modelled `ValidationException` with the `reason` and the `errors` a caller is
+// told to read.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudextensions#DeleteProfileInput",
+    skip_validation = ["identifier"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DeleteProfileInput {
     pub identifier: String,

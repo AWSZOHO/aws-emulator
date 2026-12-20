@@ -13480,6 +13480,8 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "percent-encoding",
+ "regex",
  "semver",
  "serde_json",
  "service-common",

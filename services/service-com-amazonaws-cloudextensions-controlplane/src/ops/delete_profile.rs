@@ -168,8 +168,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `identifier`'s length and pattern are already refused with a 400
-        // `ValidationException` before this handler runs.
+        // The label is this service's own to judge: see `GetProfile` for why the refusal is
+        // the modelled `ValidationException` and not the centralized walk's.
+        if let Some(refusal) = crate::state::field_refusal(vec![
+            crate::state::IDENTIFIER.violation(&input.identifier)
+        ]) {
+            return Err(DeleteProfileErrorModeled::ValidationException(refusal).into());
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DeleteProfileErrorModeled::InternalServerException(
                 crate::state::store_unavailable(),

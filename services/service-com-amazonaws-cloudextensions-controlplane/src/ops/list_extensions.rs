@@ -150,8 +150,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `maxResults`'s range and `nextToken`'s length and pattern are already refused
-        // with a 400 `ValidationException` before this handler runs.
+        // Both members this request names are this service's own to judge: see `GetProfile`
+        // for why the refusal is the modelled `ValidationException` and not the centralized
+        // walk's.
+        if let Some(refusal) = crate::state::field_refusal(vec![
+            crate::state::MAX_RESULTS.violation_in(input.max_results),
+            crate::state::NEXT_TOKEN.violation_in(input.next_token.as_deref()),
+        ]) {
+            return Err(ListExtensionsErrorModeled::ValidationException(refusal).into());
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListExtensionsErrorModeled::InternalServerException(
                 crate::state::store_unavailable(),

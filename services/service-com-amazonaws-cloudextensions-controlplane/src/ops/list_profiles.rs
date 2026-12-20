@@ -145,8 +145,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `maxResults`'s range and `name`'s and `nextToken`'s lengths are already refused
-        // with a 400 `ValidationException` before this handler runs.
+        // Every member this request names is this service's own to judge: see `GetProfile`
+        // for why the refusal is the modelled `ValidationException` and not the centralized
+        // walk's. A `nextToken` outside the token alphabet is refused without echoing it,
+        // as a token this listing did not issue is.
+        if let Some(refusal) = crate::state::field_refusal(vec![
+            crate::state::NAME_FILTER.violation_in(input.name.as_deref()),
+            crate::state::MAX_RESULTS.violation_in(input.max_results),
+            crate::state::NEXT_TOKEN.violation_in(input.next_token.as_deref()),
+        ]) {
+            return Err(ListProfilesErrorModeled::ValidationException(refusal).into());
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListProfilesErrorModeled::InternalServerException(
                 crate::state::store_unavailable(),

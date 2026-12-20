@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-controlplane.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudextensions#ListTagsForResourceInput")]
+// `skip_validation` names the one member this request NAMES: the ARN-addressed tagging
+// operations are served by the resource-tagging layer in front of this service, which reads
+// the ARN itself — the vendor first, which it refuses a foreign one on, and then the
+// resource it names, which decides a value that resolves to nothing (one past the modelled
+// length among them) as the layer's not-found rather than as a refusal of the label's shape
+// (`crate::state::tagged_resources`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudextensions#ListTagsForResourceInput",
+    skip_validation = ["resourceArn"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListTagsForResourceInput {
     pub resource_arn: String,

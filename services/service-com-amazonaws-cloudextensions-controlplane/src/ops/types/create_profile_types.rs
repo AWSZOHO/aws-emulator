@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-controlplane.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudextensions#CreateProfileInput")]
+// `skip_validation` names every member this request NAMES, because the OPERATION judges
+// each of them: a constraint one of the scalar members breaks is stated as the modelled
+// `ValidationException` (`crate::state::input_fields`), carrying the `reason` the shape
+// requires and the `fieldConstraint` a caller is told to read, and a tag that breaks a bound
+// is stated as the report the resource-tagging layer in front of this service words
+// (`crate::state::tag_rules`) — neither of which the centralized walk can state.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudextensions#CreateProfileInput",
+    skip_validation = ["clientToken", "name", "description", "tags"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateProfileInput {
     pub client_token: Option<String>,

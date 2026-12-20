@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetExtension
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetExtension`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetExtension::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -109,11 +100,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-control
 // here — hence the `GetExtensionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.cloudextensions#GetExtension")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.cloudextensions#GetExtension",
+    // `InternalServerException` is widened in through `extra_errors`: this SERVICE models
+    // it on its own shape rather than on each operation, and it is the one failure this
+    // handler can meet that is not about the request (see `handle`).
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum GetExtensionErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -167,18 +165,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetExtension` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetExtensionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // The catalog is one published set of releases for the whole partition (the
+        // `Extension` resource is annotated `noRegion`), so nothing here depends on the
+        // region this request is signed for.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetExtension"))
+        // `ctx` is read for one thing: the base every address this emulator announces for a
+        // caller to FETCH is rooted at, which a release's documentation link is one of
+        // (`crate::state::announced_documentation_base`), read before the store is locked so
+        // no address is composed while the store is held.
+        let announced_base = crate::state::announced_documentation_base(ctx);
+        // `extensionVersion` is this service's own to judge: see `GetProfile` for why the
+        // refusal is the modelled `ValidationException` and not the centralized walk's. The
+        // `identifier` label is judged by the CATALOG below instead — it addresses a release
+        // out of a published, immutable set, so an identifier that set does not hold names
+        // no extension whatever its spelling.
+        if let Some(refusal) = crate::state::field_refusal(vec![
+            crate::state::EXTENSION_VERSION.violation_in(input.extension_version.as_deref())
+        ]) {
+            return Err(GetExtensionErrorModeled::ValidationException(refusal).into());
+        }
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetExtensionErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+
+        let store = state.lock();
+        let Some(extension) = store.extension(&input.identifier) else {
+            return Err(GetExtensionErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::EXTENSION_RESOURCE_TYPE,
+                    &input.identifier,
+                ),
+            )
+            .into());
+        };
+
+        // "By default returns the latest version; use the version parameter to retrieve a
+        // specific release": a version this extension never published names no release of
+        // it, which is the same not-found the identifier earns.
+        let release = match input.extension_version.as_deref() {
+            Some(version) => extension.version(version),
+            None => extension.latest(),
+        };
+        let Some(release) = release else {
+            return Err(GetExtensionErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::EXTENSION_RESOURCE_TYPE,
+                    &input.identifier,
+                ),
+            )
+            .into());
+        };
+
+        // Answered from the catalog record, so this read and every listing that reports the
+        // same release report it identically — the `id` is the catalog's own spelling of the
+        // extension's id rather than the request's.
+        Ok(GetExtensionOutput {
+            id: extension.id.clone(),
+            display_name: extension.display_name.clone(),
+            arn: crate::state::extension_arn(&extension.id),
+            version: release.version.clone(),
+            overview: release.overview.clone(),
+            documentation_link: release.documentation_link(&announced_base),
+            release_notes: release.release_notes.clone(),
+            released_at: crate::state::timestamp(release.released_at_millis),
+            description: extension.description.clone(),
+            configuration: release.configuration.clone(),
+        })
     }
 }

@@ -16,17 +16,30 @@
 //! entry's policy selects, the defaults the entry inherits, the settings in force — is
 //! COMPUTED from those two at read time ([`views`]) rather than copied into the entry, so
 //! a reader cannot drift from the catalog.
+//!
+//! Beside the records, this module owns how a request is JUDGED and how a refusal is
+//! WORDED: the constraints the service applies to the fields of a request it was handed
+//! ([`input_fields`]), the rules its TAGS are held to and the report the tagging layer in
+//! front of it states for one that breaks them ([`tag_rules`]), the refusals it states
+//! ([`refusals`]), and how a caller-supplied ARN resolves to the resource it names
+//! ([`tagged_resources`]).
 
 mod catalog;
+mod input_fields;
 mod pagination;
 mod profiles;
 mod refusals;
+mod tag_rules;
+// Nothing is re-exported: the module's whole surface is one method on the store itself.
+mod tagged_resources;
 mod views;
 
 pub use catalog::*;
+pub use input_fields::*;
 pub use pagination::*;
 pub use profiles::*;
 pub use refusals::*;
+pub use tag_rules::*;
 pub use views::*;
 
 use std::collections::BTreeMap;

@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTagsForResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTagsForResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTagsForResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -82,11 +73,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-control
 // here — hence the `ListTagsForResourceError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.cloudextensions#ListTagsForResource")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.cloudextensions#ListTagsForResource",
+    // `InternalServerException` is widened in through `extra_errors`: this SERVICE models
+    // it on its own shape rather than on each operation, and it is the one failure this
+    // handler can meet that is not about the request (see `handle`).
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum ListTagsForResourceErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -140,18 +138,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTagsForResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTagsForResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTagsForResource"))
+        // A tagging call names the resource it reports on itself, and the ARN carries the
+        // Region that resource lives in, so nothing here depends on request metadata.
+        let _ = ctx;
+        // The resource-tagging layer in front of this service reads the ARN ITSELF before it
+        // looks anything up — its syntax, then its vendor — and refuses what it decides there
+        // in its own class, with a sentence carrying no member beyond the message. An ARN of
+        // another vendor can name none of this service's resources however the account
+        // changes, so it is a refusal of the input rather than a resource that is missing.
+        if let Some(sentence) = crate::state::foreign_resource_arn(&input.resource_arn) {
+            return Err(crate::scaffolded::Scaffolded::bad_request(sentence));
+        }
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListTagsForResourceErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+
+        let store = state.lock();
+        // "The ARN of the profile or profile entry whose tags to list": a value this store
+        // resolves to no such resource names nothing to report on — a value past the length
+        // of any ARN this service mints among them, since that names no resource either —
+        // and the layer's not-found is the answer.
+        let Some(tags) = store.tags_by_arn(&input.resource_arn) else {
+            return Err(crate::scaffolded::Scaffolded::tagging_layer(
+                crate::state::tagged_resource_not_found(),
+            ));
+        };
+
+        // "The resource's tags", reported as the member whether or not the resource holds
+        // any, so a caller can read it without first asking whether it is there.
+        Ok(ListTagsForResourceOutput {
+            tags: Some(
+                tags.iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect(),
+            ),
+        })
     }
 }

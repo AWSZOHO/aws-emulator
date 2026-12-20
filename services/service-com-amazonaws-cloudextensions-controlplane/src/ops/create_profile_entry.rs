@@ -230,11 +230,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Every modelled constraint on the input — the two label patterns,
-        // `extensionIdentifier`'s shape, `name`'s and `description`'s, the `executionRole`
-        // ARN pattern, `versionPolicy.versionSelector`'s shape, and the bounds on
-        // `interfaces`, `approve` and `tags` — is already refused with a 400
-        // `ValidationException` before this handler runs.
+        // Every scalar member this request names is this service's own to judge: see
+        // `GetProfile` for why the refusal is the modelled `ValidationException` and not the
+        // centralized walk's. The bounds on `interfaces` and `approve` — their own and their
+        // element shapes' — stay with that walk, which reports them at the collection member.
+        if let Some(refusal) = crate::state::field_refusal(vec![
+            crate::state::PROFILE_IDENTIFIER.violation(&input.profile_identifier),
+            crate::state::EXTENSION_IDENTIFIER.violation(&input.extension_identifier),
+            crate::state::NAME.violation_in(input.name.as_deref()),
+            crate::state::DESCRIPTION.violation_in(input.description.as_deref()),
+            crate::state::CLIENT_TOKEN.violation_in(input.client_token.as_deref()),
+            crate::state::EXECUTION_ROLE.violation_in(input.execution_role.as_deref()),
+            crate::state::VERSION_SELECTOR.violation_in(
+                input
+                    .version_policy
+                    .as_ref()
+                    .and_then(|policy| policy.version_selector.as_deref()),
+            ),
+        ]) {
+            return Err(CreateProfileEntryErrorModeled::ValidationException(refusal).into());
+        }
+        // As `CreateProfile`: a tag outside the bounds the model declares is reported by the
+        // resource-tagging layer in front of this service, in that layer's own class.
+        if let Some(report) = crate::state::tag_map_report(
+            crate::state::TAGS_MEMBER,
+            input.tags.as_ref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::bad_request(report));
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateProfileEntryErrorModeled::InternalServerException(
                 crate::state::store_unavailable(),

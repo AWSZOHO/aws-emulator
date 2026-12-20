@@ -134,6 +134,28 @@ pub async fn call(
     call_in(router, REGION, method, uri, body).await
 }
 
+/// One value percent-escaped the way an AWS SDK escapes a single URI path segment or one
+/// query-parameter value: a resource ARN carries both `:` and `/`, and a non-greedy
+/// `@httpLabel` admits neither raw.
+///
+/// Every byte outside the unreserved set is escaped (`NON_ALPHANUMERIC` keeps `-`, `_`, `.`
+/// and `~` as the set's own members), which is what an SDK does for a value that may hold
+/// any character.
+pub fn uri_label(value: &str) -> String {
+    ::percent_encoding::utf8_percent_encode(value, ::percent_encoding::NON_ALPHANUMERIC)
+        .to_string()
+}
+
+/// A tag map as a request body carries it, built from entries whose keys are not literals.
+pub fn tag_map(entries: &[(&str, &str)]) -> Value {
+    Value::Object(
+        entries
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), json!(value)))
+            .collect(),
+    )
+}
+
 /// The modelled error shape a failed call reported, without its namespace.
 pub fn error_code(body: &Value) -> String {
     body.get("__type")

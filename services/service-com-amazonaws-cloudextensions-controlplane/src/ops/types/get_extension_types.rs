@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-controlplane.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudextensions#GetExtensionInput")]
+// `skip_validation` names both members this request NAMES. `extensionVersion` is judged by
+// the operation itself, for the reason given on `CreateProfileInput`. `identifier` is judged
+// by the CATALOG: it addresses a release out of a published, immutable set, so an identifier
+// that set does not hold names no extension whatever its spelling, and the lookup's verdict
+// — `ResourceNotFoundException`, naming the resource type and the identifier used — is the
+// answer rather than a refusal of the label's shape.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudextensions#GetExtensionInput",
+    skip_validation = ["identifier", "extensionVersion"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetExtensionInput {
     pub identifier: String,

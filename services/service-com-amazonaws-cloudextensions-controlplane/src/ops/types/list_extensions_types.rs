@@ -11,7 +11,12 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-controlplane.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudextensions#ListExtensionsInput")]
+// `skip_validation` names both members this request NAMES, for the reason given on
+// `CreateProfileInput`.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudextensions#ListExtensionsInput",
+    skip_validation = ["maxResults", "nextToken"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListExtensionsInput {
     pub max_results: Option<i32>,

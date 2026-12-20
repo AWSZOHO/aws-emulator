@@ -109,7 +109,14 @@ pub struct ExtensionSummary {
     pub released_at: ::aws_smithy_types::DateTime,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudextensions#ExtensionDefaults")]
+// `skip_validation` names the member a request carries INSIDE this structure, for the
+// reason given on `CreateProfileInput`: the operation that carries it judges it itself, at
+// the dotted path a refusal names a nested member by
+// (`crate::state::DEFAULT_EXECUTION_ROLE`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudextensions#ExtensionDefaults",
+    skip_validation = ["executionRole"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ExtensionDefaults {
     pub execution_role: Option<String>,
@@ -221,7 +228,14 @@ pub struct HttpInterfaceOptions {
     pub base_path: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudextensions#VersionPolicy")]
+// `skip_validation` names the member a request carries INSIDE this structure, for the reason
+// given on `ExtensionDefaults`: the operation judges it at the dotted path a refusal names a
+// nested member by (`crate::state::VERSION_SELECTOR`). `updateStrategy` is an enumerated
+// member, whose value set the centralized walk still judges.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudextensions#VersionPolicy",
+    skip_validation = ["versionSelector"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct VersionPolicy {
     pub update_strategy: Option<String>,

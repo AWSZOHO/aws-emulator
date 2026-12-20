@@ -50,6 +50,8 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+mod constraint_report;
+
 /// The `com-amazonaws-cloudextensions-controlplane` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -115,15 +117,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // service reword it.
+        //
+        // The one class this service words itself is a constraint a value inside a
+        // COLLECTION broke: the walk reports it at the offending entry with the single
+        // bound that failed, where this service reports it at the collection member, quoting
+        // the entries it carried and naming the element shape's whole declared requirement
+        // set (see [`constraint_report`]). Both the code and the message come back together,
+        // as they must: a client branches on the code.
+        //
+        // A constraint on a member the request NAMES does not reach here at all — those
+        // members carry `skip_validation`, and each operation states the modelled
+        // `ValidationException` for them itself, with the `reason` and the `errors` a caller
+        // is told to read (`crate::state::input_fields`).
+        constraint_report::reworded(refusal)
     }
 
     fn override_routing_error(

@@ -30,6 +30,9 @@ hex = { workspace = true }
 # `state::catalog`: reads an extension release's `SemanticVersion` and orders two of them
 # by semantic-version precedence rather than by byte order.
 semver = "1"
+# `state::input_fields`: applies the `@pattern` the model declares on a member this service
+# judges itself, as the regular expression the model writes it as.
+regex = "1"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -37,6 +40,10 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 automod = { workspace = true }
 sha2 = { workspace = true }
+# The suites address a resource by an ARN in a non-greedy `@httpLabel`, which admits neither
+# `:` nor `/` raw, so the label is percent-escaped by the maintained encoder this workspace
+# already escapes URI components with.
+percent-encoding = "2"
 
 [lints]
 workspace = true

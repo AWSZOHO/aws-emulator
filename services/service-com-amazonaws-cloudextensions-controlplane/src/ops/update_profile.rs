@@ -171,9 +171,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Every modelled constraint on the input — `identifier`'s and `name`'s length and
-        // pattern, and `description`'s, which admits the empty string that clears it — is
-        // already refused with a 400 `ValidationException` before this handler runs.
+        // Every member this request names is this service's own to judge: see `GetProfile`
+        // for why the refusal is the modelled `ValidationException` and not the centralized
+        // walk's. The `description` is the clearable one, which admits the empty string that
+        // removes a stored description.
+        if let Some(refusal) = crate::state::field_refusal(vec![
+            crate::state::IDENTIFIER.violation(&input.identifier),
+            crate::state::NAME.violation_in(input.name.as_deref()),
+            crate::state::CLEARABLE_DESCRIPTION.violation_in(input.description.as_deref()),
+            crate::state::DEFAULT_EXECUTION_ROLE.violation_in(
+                input
+                    .extension_defaults
+                    .as_ref()
+                    .and_then(|defaults| defaults.execution_role.as_deref()),
+            ),
+        ]) {
+            return Err(UpdateProfileErrorModeled::ValidationException(refusal).into());
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateProfileErrorModeled::InternalServerException(
                 crate::state::store_unavailable(),

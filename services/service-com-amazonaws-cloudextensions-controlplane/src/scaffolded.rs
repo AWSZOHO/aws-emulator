@@ -177,6 +177,68 @@ impl SerializableStruct for ValidationException {
     }
 }
 
+/// The `message` member of the synthetic `BadRequestException` error shape \u2014 lower-case on
+/// the wire, which is the name a client reads the sentence out of.
+static BAD_REQUEST_EXCEPTION_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#BadRequestException$message",
+        "smithy.framework",
+        "message",
+    ),
+    ShapeType::String,
+    "message",
+    0,
+);
+
+/// Schema for the synthetic `BadRequestException` error shape.
+///
+/// In the `smithy.framework` namespace for the same reason as the two above: this service's
+/// model declares NO `BadRequestException` shape at all — the code belongs to the
+/// resource-tagging layer that sits IN FRONT of this service, not to an operation — so the
+/// shape cannot collide with a modelled one.
+pub static BAD_REQUEST_EXCEPTION_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#BadRequestException",
+        "smithy.framework",
+        "BadRequestException",
+    ),
+    ShapeType::Structure,
+    &[&BAD_REQUEST_EXCEPTION_MESSAGE],
+);
+
+/// The payload of a `BadRequestException`: why the layer refused the request.
+///
+/// Only `message` — the model declares no `BadRequestException`, so it declares no
+/// structured member for one either, and `message` is the one member such a refusal carries.
+#[derive(Debug, Clone)]
+pub struct BadRequestException {
+    pub message: String,
+}
+
+impl BadRequestException {
+    /// A `BadRequestException` carrying `message`.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for BadRequestException {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "BadRequestException: {}", self.message)
+    }
+}
+
+impl std::error::Error for BadRequestException {}
+
+impl SerializableStruct for BadRequestException {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&BAD_REQUEST_EXCEPTION_MESSAGE, self.message.as_str())?;
+        Ok(())
+    }
+}
+
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
 #[derive(Debug)]
@@ -196,6 +258,21 @@ pub enum Scaffolded<E> {
     /// `MalformedQueryString` rather than `ValidationException`, so a client
     /// matching on the error code there sees two codes for one logical failure.
     ValidationException(ValidationException),
+    /// A refusal of the RESOURCE-TAGGING layer in front of this service, in one of that
+    /// layer's own fixed-sentence classes
+    /// (`::service_common::tagging_refusal`): a `resourceArn` it could not parse, and an ARN
+    /// it parsed and resolved to no resource.
+    ///
+    /// Deliberately NOT one of this model's error shapes: the ARN-addressed tagging
+    /// operations are served by a layer that is not the service, and it answers with codes
+    /// this model declares for no operation, so the modelled enum cannot carry them. Every
+    /// refusal the SERVICE itself states keeps its modelled shape, with the `reason` and the
+    /// `errors` a caller is told to read.
+    TaggingLayer(::service_common::tagging_refusal::TaggingRefusal),
+    /// A request-validation REPORT that same layer words and passes on, which it answers
+    /// under its bad-request class. The sentence is built per request, so it cannot travel
+    /// as one of the layer's fixed classes above.
+    BadRequest(BadRequestException),
 }
 
 impl<E> Scaffolded<E> {
@@ -221,6 +298,18 @@ impl<E> Scaffolded<E> {
     pub fn validation(message: impl Into<String>) -> Self {
         Self::ValidationException(ValidationException::new(message))
     }
+
+    /// Refuse the request the way the resource-tagging layer in front of this service
+    /// refuses one, in one of that layer's own fixed-sentence classes.
+    pub fn tagging_layer(refusal: ::service_common::tagging_refusal::TaggingRefusal) -> Self {
+        Self::TaggingLayer(refusal)
+    }
+
+    /// Answer `report` — a request-validation report that layer worded — under its
+    /// bad-request class.
+    pub fn bad_request(report: impl Into<String>) -> Self {
+        Self::BadRequest(BadRequestException::new(report))
+    }
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
@@ -229,6 +318,8 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
             Self::NotImplemented(e) => write!(f, "{e}"),
             Self::Modeled(e) => write!(f, "{e}"),
             Self::ValidationException(e) => write!(f, "{e}"),
+            Self::TaggingLayer(e) => write!(f, "{e}"),
+            Self::BadRequest(e) => write!(f, "{e}"),
         }
     }
 }
@@ -241,6 +332,8 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
             Self::NotImplemented(e) => e.source(),
             Self::Modeled(e) => e.source(),
             Self::ValidationException(e) => e.source(),
+            Self::TaggingLayer(e) => e.source(),
+            Self::BadRequest(e) => e.source(),
         }
     }
 }
@@ -255,6 +348,8 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(e) => e,
             Self::Modeled(e) => e.as_serializable(),
             Self::ValidationException(e) => e,
+            Self::TaggingLayer(e) => e,
+            Self::BadRequest(e) => e,
         }
     }
 
@@ -263,6 +358,8 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => &NOT_IMPLEMENTED_SCHEMA,
             Self::Modeled(e) => e.variant_schema(),
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
+            Self::TaggingLayer(e) => e.schema(),
+            Self::BadRequest(_) => &BAD_REQUEST_EXCEPTION_SCHEMA,
         }
     }
 
@@ -275,6 +372,9 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => "NotImplemented",
             Self::Modeled(e) => e.shape_name(),
             Self::ValidationException(_) => "ValidationException",
+            // The layer's own class names, which a client branches on.
+            Self::TaggingLayer(e) => e.error_code(),
+            Self::BadRequest(_) => ::service_common::tagging_refusal::TAG_BAD_REQUEST_ERROR_CODE,
         }
     }
 
@@ -287,6 +387,8 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => 501,
             Self::Modeled(e) => e.http_status(),
             Self::ValidationException(_) => 400,
+            Self::TaggingLayer(e) => e.http_status(),
+            Self::BadRequest(_) => ::service_common::tagging_refusal::TAG_BAD_REQUEST_STATUS,
         }
     }
 
@@ -299,6 +401,9 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.query_error_code(),
             // Same reason: the synthetic shape carries no `awsQueryError` trait.
             Self::ValidationException(_) => None,
+            // Neither does a shape of the layer in front of this service, which no model
+            // declares at all.
+            Self::TaggingLayer(_) | Self::BadRequest(_) => None,
         }
     }
 }

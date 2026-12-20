@@ -170,9 +170,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Every modelled constraint on the input — `name`'s length and pattern,
-        // `description`'s, `clientToken`'s, and `tags`'s bound — is already refused with a
-        // 400 `ValidationException` before this handler runs.
+        // Every member this request names is this service's own to judge: see `GetProfile`
+        // for why the refusal is the modelled `ValidationException` and not the centralized
+        // walk's. The tags it carries are the tagging layer's, reported in that layer's own
+        // class.
+        if let Some(refusal) = crate::state::field_refusal(vec![
+            crate::state::NAME.violation(&input.name),
+            crate::state::DESCRIPTION.violation_in(input.description.as_deref()),
+            crate::state::CLIENT_TOKEN.violation_in(input.client_token.as_deref()),
+            crate::state::DEFAULT_EXECUTION_ROLE.violation_in(
+                input
+                    .extension_defaults
+                    .as_ref()
+                    .and_then(|defaults| defaults.execution_role.as_deref()),
+            ),
+        ]) {
+            return Err(CreateProfileErrorModeled::ValidationException(refusal).into());
+        }
+        // A tag outside the bounds the model declares is reported by the resource-tagging
+        // layer in front of this service, in that layer's own class and at this request's own
+        // `tags` member, quoting the whole map it carried.
+        if let Some(report) = crate::state::tag_map_report(
+            crate::state::TAGS_MEMBER,
+            input.tags.as_ref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::bad_request(report));
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateProfileErrorModeled::InternalServerException(
                 crate::state::store_unavailable(),
