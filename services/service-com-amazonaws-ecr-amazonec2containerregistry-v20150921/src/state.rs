@@ -3126,7 +3126,8 @@ pub struct ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// The socket this emulator serves each of this account's registries at, by the Region
     /// whose registry it answers for — holding that socket's own address, the address a client
     /// that dialled the socket rather than resolving the name published over it reaches that
-    /// registry at (`state/registry_socket.rs`).
+    /// registry at, and the NAME that registry's repositories are published at
+    /// (`state/registry_socket.rs`).
     ///
     /// A registry of this emulator belongs to one account ([`registry_id`]) and serves one
     /// Region, so the Region identifies one. An entry is added the first time a registry has an
@@ -3193,7 +3194,8 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// ([`dialled_registry_region`]). The comparison is case-insensitive, as a host is.
     ///
     /// An address recorded for MORE THAN ONE registry names none of them: a registry this
-    /// emulator could open no socket of its own for publishes the endpoint the publishing call
+    /// emulator could open no socket of its own for publishes its own name over the endpoint the
+    /// publishing call
     /// reached this emulator on ([`registry_socket::published_registry_authority`]), and that
     /// endpoint is the front door, which answers for every registry this emulator holds. A
     /// request arriving there says which registry it addresses by the credential it presents

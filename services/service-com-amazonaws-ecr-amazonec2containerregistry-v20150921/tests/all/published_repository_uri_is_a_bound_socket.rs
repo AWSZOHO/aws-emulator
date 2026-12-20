@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Whether what `Repository$repositoryUri` announces is an address this emulator answers on.
+//! Whether what `Repository$repositoryUri` announces is this registry's own name over an address
+//! this emulator answers on.
 //!
 //! The rule under test: **the authority a repository is announced at is the registry's own
 //! documented NAME — the owning account's registry id, the fixed `dkr` and `ecr` labels and the

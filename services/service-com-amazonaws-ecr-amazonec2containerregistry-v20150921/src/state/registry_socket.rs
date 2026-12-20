@@ -62,7 +62,8 @@
 //! The socket below
 //! is the transport:
 //! it is opened through the core, and every spelling of it — the socket's own `host:port` and the
-//! registry's own name over it — is recorded as a plane this emulator serves
+//! registry's own name over it, which is what is published — is recorded as a plane this emulator
+//! serves
 //! ([`::service_common::dialable_data_planes`], [`::service_common::published_data_planes`]), so
 //! a client INSIDE this process that holds nothing but the published value opens a connection to
 //! it and is served this registry's registry API, and a request that arrives with that name as
@@ -88,7 +89,8 @@
 //! registry is given is kept for as long as the store lives, so a URI a client is holding keeps
 //! naming the address that serves it, and every later read of that repository reports the same
 //! value. An emulator whose engine vends no listener at all has no socket of its own to
-//! publish, and then the endpoint the caller reached this emulator on is published instead
+//! publish, and then that registry's name over the endpoint the caller reached this emulator on
+//! is published instead
 //! ([`super::announced_registry_endpoint`]), which the front door serves this same plane at.
 //!
 //! That is why a REPORTING operation may open one. A registry is not a resource a caller
@@ -223,8 +225,9 @@ impl RegistrySocket {
 /// tag or a digest to the value reaches the repository it names and the path this address is
 /// asked for is exactly that repository's name.
 ///
-/// WHICH registry holds the repository is recovered from the address the value carries, which
-/// serves that registry and no other
+/// WHICH registry holds the repository is recovered from the value's own labels
+/// ([`super::registry_host_parts`]) and from the address those labels stand over, which serves
+/// that registry and no other
 /// ([`registry_region_served_at`],
 /// `super::ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`) — and it
 /// is reported beside the value as well, on the very response that carries it, by the members
@@ -235,9 +238,9 @@ impl RegistrySocket {
 /// ([`record_published_registry_authority`]) and READ BACK from that record by every later
 /// caller, so what a repository of this registry is reported at is the value it was PUBLISHED at
 /// rather than one composed again per call: a repository created through one endpoint and read
-/// back through another reads back at the create's own value. The address a socket of its own is
-/// published at is the address that socket answers at ([`ensure_registry_socket`]), so an
-/// announced address can never drift from an answered one.
+/// back through another reads back at the create's own value. The name a socket of its own is
+/// published under is written over the address that socket answers at
+/// ([`ensure_registry_socket`]), so an announced address can never drift from an answered one.
 ///
 /// An engine that vends no listener at all leaves a registry with no socket of its own, and then
 /// the registry's name is written over the endpoint the CALLER reached this emulator on
@@ -326,7 +329,8 @@ pub use ::service_common::data_plane_addressing::authority_names_a_bound_socket;
 /// It is SERVED and PUBLISHED ([`RegistrySocket::name`], [`published_registry_authority`]): a
 /// client that resolves it reaches this registry at it — the socket answers a
 /// request addressed to it ([`addresses_a_published_registry`]), an in-process client opens a
-/// connection to it ([`::service_common::dialable_data_planes`]), and a reference written in it
+/// connection to it ([`::service_common::dialable_data_planes`]), the front door answers a
+/// request that arrives carrying it (`crate::service`), and a reference written in it
 /// resolves in the registry its labels name (`super::registry_pull::parse_reference`). Writing
 /// the labels over the zone of an address this emulator answers on is what keeps that name one
 /// this process answers: the same labels over a zone AWS serves its own registries in would

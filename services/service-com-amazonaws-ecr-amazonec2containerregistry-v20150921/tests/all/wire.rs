@@ -180,13 +180,36 @@ pub fn assert_published_registry_authority(case: &str, authority: &str) {
         !authority.contains("://") && !authority.contains('/'),
         "case {case:?}: a published authority is a host, not a URL, got {authority:?}"
     );
+    assert!(
+        service_common::data_plane_addressing::is_host_shaped(authority),
+        "case {case:?}: a published authority is an address a client can dial, got {authority:?}"
+    );
+    let host = service_common::data_plane_addressing::host_only(authority);
     for suffix in service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES {
         assert!(
-            !service_common::data_plane_addressing::host_only(authority).ends_with(suffix),
+            !host.ends_with(suffix),
             "case {case:?}: a published authority must not sit in a zone AWS serves, got \
              {authority:?}"
         );
     }
+    // The labels of the registry host AWS publishes, read off the value by a consumer holding
+    // nothing but it: `<registryId>.dkr.ecr.<region>.<zone>`.
+    let labels: Vec<&str> = host.split('.').collect();
+    assert!(
+        labels.len() >= 5,
+        "case {case:?}: a published authority carries the registry id, the `dkr` and `ecr` \
+         labels, the Region and the zone it is served in, got {authority:?}"
+    );
+    assert_eq!(
+        (labels[0], labels[1], labels[2]),
+        (REGISTRY_ID, "dkr", "ecr"),
+        "case {case:?}: expected the owning account and the fixed registry labels ahead of the \
+         Region of {authority:?}"
+    );
+    assert!(
+        !labels[3].is_empty() && !labels[4..].iter().any(|label| label.is_empty()),
+        "case {case:?}: expected a Region label over a zone of its own in {authority:?}"
+    );
     let port = service_common::data_plane_addressing::addressed_port(Some(authority));
     assert!(
         port.is_some_and(|port| (1..=i32::from(u16::MAX)).contains(&port)),

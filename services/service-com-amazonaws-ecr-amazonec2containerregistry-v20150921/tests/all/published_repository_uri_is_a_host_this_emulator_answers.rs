@@ -59,8 +59,8 @@ use crate::wire::{
 
 /// The addresses the rows serve this emulator's own API at: two ports of the loopback interface,
 /// the name RFC 6761 reserves for that interface, this service's own endpoint host under it, and
-/// a host an operator serves the process under — the addresses a published value deriving a name
-/// of its own from the serving endpoint would follow into.
+/// a host an operator serves the process under — the addresses the published value's own labels
+/// are written over.
 const SERVED_BASES: [(&str, &str); 5] = [
     ("a loopback literal", "https://127.0.0.1:9297"),
     ("another port of the loopback interface", "https://127.0.0.1:34567"),
@@ -248,7 +248,7 @@ async fn an_emulator_served_at_no_address_publishes_the_socket_it_opened() {
 /// registry API — while the value a client is HANDED is the name, which carries the registry's
 /// own labels.
 #[tokio::test]
-async fn the_registrys_own_name_is_served_beside_the_address_it_publishes() {
+async fn the_socket_address_is_served_beside_the_name_it_publishes() {
     let (router, engine) = emulator_served_at_with_engine("https://127.0.0.1:9297");
     for region in HOLDING_REGIONS {
         let case = format!("{region}, the registry's own name");
