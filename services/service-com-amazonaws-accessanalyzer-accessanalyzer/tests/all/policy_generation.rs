@@ -25,6 +25,12 @@
 //! one principal has, and the page size a listing asks for. The recorded
 //! missing-`cloudTrailDetails` refusal and the single-trail generation that follows it are
 //! each ONE row.
+//!
+//! The last tables are about the ROLE the generation reads those trails under
+//! (`cloudTrailDetails.accessRole`): a start acts UNDER that role, so what the permissions in
+//! force on it say about reading the trails decides whether the start is served at all. Those
+//! rows mount this emulator's own IAM beside this service and create the role through IAM's
+//! OWN API, so a grant is believed only where the service that holds it says so.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -33,7 +39,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_accessanalyzer_accessanalyzer::state::POLICY_GENERATION_SPAN;
 
 use crate::harness::{
-    is_timestamp, member, policy_generation_body as start_body, role_arn,
+    is_timestamp, member, named_fields, policy_generation_body as start_body, role_arn,
     start_policy_generation_ok as start_ok, timestamp_at_least, trail_arn, user_arn, wire_reason,
     Emulator, Reply,
 };
@@ -1143,4 +1149,437 @@ async fn the_listing_filters_by_principal_and_pages_over_the_stored_jobs() {
         "a nextToken this service never issued: expected {BAD_REQUEST} {VALIDATION}, \
          got {bad_token:?}"
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// The ACCESS ROLE a generation reads its trails under.
+// ---------------------------------------------------------------------------------------
+
+/// The host IAM claims, which is what routes an `awsQuery` call to the IAM mounted beside
+/// this service — IAM is a global service, so its endpoint names no Region.
+const IAM_HOST: &str = "iam.amazonaws.com";
+
+/// The `Version` every IAM `awsQuery` call carries, as that API publishes it.
+const IAM_API_VERSION: &str = "2010-05-08";
+
+/// The service principal a policy generation's access role trusts: IAM Access Analyzer is
+/// what takes the role on.
+const ACCESS_ANALYZER_PRINCIPAL: &str = "access-analyzer.amazonaws.com";
+
+/// The action the read of one trail is authorized as, which is the one a refusal names.
+const GET_TRAIL: &str = "cloudtrail:GetTrail";
+
+/// The clause a refusal closes with when NO document in force allows the read.
+const NOTHING_ALLOWS: &str =
+    "because no identity-based policy allows the cloudtrail:GetTrail action";
+
+/// The clause a refusal closes with when a statement about the role DENIES the read.
+const EXPLICIT_DENY: &str = "with an explicit deny in an identity-based policy";
+
+/// The name of the inline policy a row puts in force on its role.
+const INLINE_POLICY_NAME: &str = "generation-reads";
+
+/// One value of IAM's `application/x-www-form-urlencoded` body, percent-encoded as an SDK
+/// encodes one.
+fn form_value(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
+/// The trust document an access role carries: IAM Access Analyzer may take it on.
+fn access_analyzer_trust() -> String {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "Service": ACCESS_ANALYZER_PRINCIPAL },
+            "Action": "sts:AssumeRole",
+        }],
+    })
+    .to_string()
+}
+
+/// Create the role `name` through IAM's OWN API and answer the ARN IAM minted for it — read
+/// off the response rather than constructed, so the value a start names is the one IAM holds.
+async fn create_role(emulator: &Emulator, case: &str, name: &str) -> String {
+    let (status, xml) = emulator
+        .send_query(
+            IAM_HOST,
+            format!(
+                "Action=CreateRole&Version={IAM_API_VERSION}&RoleName={}\
+                 &AssumeRolePolicyDocument={}",
+                form_value(name),
+                form_value(&access_analyzer_trust())
+            ),
+        )
+        .await;
+    assert_eq!(
+        status, OK,
+        "case {case:?}: IAM must create the role {name:?}, got {status} {xml}"
+    );
+    let opening = xml
+        .find("<Arn>")
+        .unwrap_or_else(|| panic!("case {case:?}: CreateRole reported no <Arn>: {xml}"))
+        + "<Arn>".len();
+    let closing = xml[opening..]
+        .find("</Arn>")
+        .unwrap_or_else(|| panic!("case {case:?}: CreateRole left <Arn> unclosed: {xml}"));
+    xml[opening..opening + closing].to_string()
+}
+
+/// Put `document` in force as the role's inline policy, through IAM's own API — what a client
+/// does with `iam:PutRolePolicy`.
+async fn put_role_policy(emulator: &Emulator, case: &str, name: &str, document: &Value) {
+    let (status, xml) = emulator
+        .send_query(
+            IAM_HOST,
+            format!(
+                "Action=PutRolePolicy&Version={IAM_API_VERSION}&RoleName={}&PolicyName={}\
+                 &PolicyDocument={}",
+                form_value(name),
+                form_value(INLINE_POLICY_NAME),
+                form_value(&document.to_string())
+            ),
+        )
+        .await;
+    assert_eq!(
+        status, OK,
+        "case {case:?}: IAM must put the inline policy on {name:?}, got {status} {xml}"
+    );
+}
+
+/// A policy document with the statements `statements`.
+fn document(statements: Value) -> Value {
+    json!({ "Version": "2012-10-17", "Statement": statements })
+}
+
+/// A `StartPolicyGeneration` body naming `principal`, the trails `trails` and the access role
+/// `access_role` — the member every row of these tables varies.
+fn start_body_with_role(principal: &str, access_role: &str, trails: &[String]) -> Value {
+    json!({
+        "policyGenerationDetails": { "principalArn": principal },
+        "cloudTrailDetails": {
+            "trails": trails
+                .iter()
+                .map(|arn| json!({ "cloudTrailArn": arn }))
+                .collect::<Vec<_>>(),
+            "accessRole": access_role,
+            "startTime": RANGE_BASE,
+            "endTime": RANGE_BASE + DAY,
+        },
+    })
+}
+
+/// Assert that `reply` is the refusal of a read of `trail` the role `role_name` may not make:
+/// the modelled `ValidationException`, worded as the call that was refused and the
+/// authorization refusal of that call, blaming the member the request supplied the role in.
+///
+/// The session the service opened on the role is named by a UUID it minted for that call, so
+/// only its SHAPE is asserted; every other part of the sentence is fixed text or comes from
+/// the request.
+fn assert_read_withheld(case: &str, reply: &Reply, role_name: &str, trail: &str, clause: &str) {
+    assert_eq!(
+        (reply.status, reply.code()),
+        (BAD_REQUEST, VALIDATION),
+        "case {case:?}: expected {BAD_REQUEST} {VALIDATION}, got {reply:?}"
+    );
+    let message = reply
+        .member("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let opening = format!(
+        "Validation error occurred while calling {GET_TRAIL}: User: \
+         arn:aws:sts::{}:assumed-role/{role_name}/",
+        engine::emulator_account_id()
+    );
+    let closing =
+        format!(" is not authorized to perform: {GET_TRAIL} on resource: {trail} {clause}");
+    assert!(
+        message.starts_with(&opening) && message.ends_with(&closing),
+        "case {case:?}: expected a message opening with {opening:?} and closing with \
+         {closing:?}, got {message:?}"
+    );
+    let session = &message[opening.len()..message.len() - closing.len()];
+    assert!(
+        session.len() == 36 && session.split('-').map(str::len).eq([8, 4, 4, 4, 12]),
+        "case {case:?}: expected the session to be named by a UUID, got {session:?}"
+    );
+    assert_eq!(
+        reply.member("reason").and_then(Value::as_str),
+        Some(field_validation_failed()),
+        "case {case:?}: expected the modelled reason, got {reply:?}"
+    );
+    assert_eq!(
+        named_fields(reply),
+        vec!["cloudTrailDetails.accessRole".to_string()],
+        "case {case:?}: expected the refusal to blame the access role, got {reply:?}"
+    );
+}
+
+/// Assert that no job exists for `principal`, which is what a synchronously refused start
+/// leaves behind.
+async fn assert_no_job(emulator: &Emulator, case: &str, principal: &str) {
+    let listed = emulator
+        .list_policy_generations(&format!("?principalArn={principal}"))
+        .await;
+    assert_eq!(
+        (listed.status, listed.code()),
+        (OK, ""),
+        "case {case:?}: expected ListPolicyGenerations to answer {OK}, got {listed:?}"
+    );
+    assert_eq!(
+        listed_ids(&listed),
+        Vec::<String>::new(),
+        "case {case:?}: a refused start records no job, got {listed:?}"
+    );
+}
+
+/// One row of the access-role table: the policy in force on the role, and what the start must
+/// answer.
+struct AccessRoleCase {
+    /// What this row varies, named in every assertion.
+    case: &'static str,
+    /// The suffix that keeps the row's role and principal its own.
+    suffix: &'static str,
+    /// The statements of the inline policy in force on the role, or `None` for a role
+    /// carrying no identity-based policy at all.
+    statements: Option<Value>,
+    /// The clause the refusal must close with, or `None` when the start must be served.
+    withheld: Option<&'static str>,
+}
+
+/// RULE: a start reads the trails it names UNDER `cloudTrailDetails.accessRole`, so a role
+/// whose identity-based policies do not allow `cloudtrail:GetTrail` on a named trail cannot
+/// make that read: the start is refused with the modelled `ValidationException` (HTTP 400),
+/// worded as that call's own authorization refusal, and records nothing. A role the
+/// permissions in force DO allow the read to is served and the job is minted.
+///
+/// The rows span what the rule generalises over: whether the role carries any
+/// identity-based policy at all, whether its statements name the action and the resource of
+/// the read or other ones, whether the grant is scoped to the trail or wildcarded, and
+/// whether a statement DENIES the read — which is the other decision IAM can answer and the
+/// other clause the refusal closes with.
+#[tokio::test]
+async fn a_start_is_refused_when_its_access_role_may_not_read_a_trail() {
+    let (emulator, _engine) = Emulator::beside(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new,
+    );
+    let read_trail = trail_arn("pg-access-role-read");
+    let other_trail = trail_arn("pg-access-role-other");
+
+    let rows: Vec<AccessRoleCase> = vec![
+        AccessRoleCase {
+            case: "a role carrying no identity-based policy at all",
+            suffix: "none",
+            statements: None,
+            withheld: Some(NOTHING_ALLOWS),
+        },
+        AccessRoleCase {
+            case: "a role allowed other services' reads but not the trail read",
+            suffix: "elsewhere",
+            statements: Some(json!([{
+                "Effect": "Allow",
+                "Action": ["s3:GetObject", "s3:ListBucket"],
+                "Resource": "*",
+            }])),
+            withheld: Some(NOTHING_ALLOWS),
+        },
+        AccessRoleCase {
+            case: "a role allowed the trail read on ANOTHER trail",
+            suffix: "othertrail",
+            statements: Some(json!([{
+                "Effect": "Allow",
+                "Action": GET_TRAIL,
+                "Resource": other_trail,
+            }])),
+            withheld: Some(NOTHING_ALLOWS),
+        },
+        AccessRoleCase {
+            case: "a role a statement explicitly denies the trail read to",
+            suffix: "denied",
+            statements: Some(json!([
+                { "Effect": "Allow", "Action": GET_TRAIL, "Resource": "*" },
+                { "Effect": "Deny", "Action": GET_TRAIL, "Resource": read_trail },
+            ])),
+            withheld: Some(EXPLICIT_DENY),
+        },
+        AccessRoleCase {
+            case: "a role allowed the trail read on exactly this trail",
+            suffix: "granted",
+            statements: Some(json!([{
+                "Effect": "Allow",
+                "Action": GET_TRAIL,
+                "Resource": read_trail,
+            }])),
+            withheld: None,
+        },
+        AccessRoleCase {
+            case: "a role allowed every CloudTrail read on every resource",
+            suffix: "wildcard",
+            statements: Some(json!([{
+                "Effect": "Allow",
+                "Action": "cloudtrail:*",
+                "Resource": "*",
+            }])),
+            withheld: None,
+        },
+    ];
+
+    for AccessRoleCase {
+        case,
+        suffix,
+        statements,
+        withheld,
+    } in rows
+    {
+        let role_name = format!("pg-access-{suffix}");
+        let access_role = create_role(&emulator, case, &role_name).await;
+        if let Some(statements) = statements {
+            put_role_policy(&emulator, case, &role_name, &document(statements)).await;
+        }
+        let principal = role_arn(&format!("pg_access_principal_{suffix}"));
+        let reply = emulator
+            .start_policy_generation(start_body_with_role(
+                &principal,
+                &access_role,
+                ::std::slice::from_ref(&read_trail),
+            ))
+            .await;
+        match withheld {
+            Some(clause) => {
+                assert_read_withheld(case, &reply, &role_name, &read_trail, clause);
+                assert_no_job(&emulator, case, &principal).await;
+            }
+            None => {
+                assert_eq!(
+                    (reply.status, reply.code()),
+                    (OK, ""),
+                    "case {case:?}: expected the start to be served, got {reply:?}"
+                );
+                let job_id = reply
+                    .member("jobId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                assert!(
+                    !job_id.is_empty(),
+                    "case {case:?}: expected a jobId in the response, got {reply:?}"
+                );
+                // The job the start minted is the one a later read resolves.
+                let read = emulator.get_generated_policy(&job_id, "").await;
+                assert_eq!(
+                    (read.status, read.code()),
+                    (OK, ""),
+                    "case {case:?}: expected GetGeneratedPolicy to answer {OK}, got {read:?}"
+                );
+            }
+        }
+    }
+}
+
+/// RULE applied per trail: the read is made of EVERY trail the request names, so a start is
+/// refused for the first one the role may not read, worded for THAT trail.
+#[tokio::test]
+async fn a_start_is_refused_for_the_trail_of_the_list_its_access_role_may_not_read() {
+    let (emulator, _engine) = Emulator::beside(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new,
+    );
+    let case = "the SECOND of two trails is the one the role may not read";
+    let readable = trail_arn("pg-access-list-readable");
+    let unreadable = trail_arn("pg-access-list-unreadable");
+    let role_name = "pg-access-list";
+    let access_role = create_role(&emulator, case, role_name).await;
+    put_role_policy(
+        &emulator,
+        case,
+        role_name,
+        &document(json!([{
+            "Effect": "Allow",
+            "Action": GET_TRAIL,
+            "Resource": readable,
+        }])),
+    )
+    .await;
+
+    let principal = role_arn("pg_access_principal_list");
+    let reply = emulator
+        .start_policy_generation(start_body_with_role(
+            &principal,
+            &access_role,
+            &[readable.clone(), unreadable.clone()],
+        ))
+        .await;
+    assert_read_withheld(case, &reply, role_name, &unreadable, NOTHING_ALLOWS);
+    assert_no_job(&emulator, case, &principal).await;
+
+    // The same two trails, with the grant covering both: nothing is withheld, so the start is
+    // served.
+    let case = "both trails readable";
+    let role_name = "pg-access-list-both";
+    let access_role = create_role(&emulator, case, role_name).await;
+    put_role_policy(
+        &emulator,
+        case,
+        role_name,
+        &document(json!([{
+            "Effect": "Allow",
+            "Action": GET_TRAIL,
+            "Resource": [readable, unreadable],
+        }])),
+    )
+    .await;
+    let principal = role_arn("pg_access_principal_list_both");
+    let _ = start_ok(
+        &emulator,
+        case,
+        start_body_with_role(
+            &principal,
+            &access_role,
+            &[trail_arn("pg-access-list-readable"), trail_arn("pg-access-list-unreadable")],
+        ),
+    )
+    .await;
+}
+
+/// RULE's other side: a refusal rests on what IAM ANSWERED about the role, so a role this
+/// account's IAM holds nothing under — and an emulator with no IAM to ask at all — establish
+/// nothing about the permissions in force and refuse nothing.
+#[tokio::test]
+async fn a_start_is_served_where_nothing_is_known_about_the_access_role() {
+    let case = "a role this account's IAM holds nothing under";
+    let (with_iam, _engine) = Emulator::beside(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new,
+    );
+    let principal = role_arn("pg_access_principal_unheld");
+    let _ = start_ok(
+        &with_iam,
+        case,
+        start_body_with_role(
+            &principal,
+            &role_arn("pg-access-never-created"),
+            &[trail_arn("pg-access-unheld")],
+        ),
+    )
+    .await;
+
+    let case = "no IAM to ask at all";
+    let alone = Emulator::new();
+    let principal = role_arn("pg_access_principal_no_iam");
+    let _ = start_ok(
+        &alone,
+        case,
+        start_body_with_role(
+            &principal,
+            &role_arn("pg-access-unanswerable"),
+            &[trail_arn("pg-access-no-iam")],
+        ),
+    )
+    .await;
 }

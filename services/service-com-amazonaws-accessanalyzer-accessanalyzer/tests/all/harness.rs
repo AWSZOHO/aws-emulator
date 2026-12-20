@@ -337,6 +337,29 @@ impl Emulator {
         }
     }
 
+    /// Call an operation of a service mounted BESIDE this one that speaks the `awsQuery`
+    /// envelope: `POST /` with the whole call in an `application/x-www-form-urlencoded`
+    /// body, addressed to the HOST that service claims, which is what routes the request
+    /// to it.
+    ///
+    /// The sibling of [`Emulator::send_rpc`] for a service whose API is not JSON — the IAM
+    /// records the access role of a policy generation is resolved against — so such a
+    /// prerequisite is created through that service's OWN API rather than written into its
+    /// store. The answer is that API's XML, handed back as text with the status.
+    pub async fn send_query(&self, host: &str, body: String) -> (u16, String) {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", host)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(bytes::Bytes::from(body))
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let text = String::from_utf8_lossy(response.body()).into_owned();
+        (status, text)
+    }
+
     /// `GET /policy/generation/{jobId}{query}`.
     pub async fn get_generated_policy(&self, job_id: &str, query: &str) -> Reply {
         self.send(

@@ -15,7 +15,9 @@
 //! or a time range that ends before it starts) is refused with the modelled
 //! `ValidationException` (HTTP 400) and records nothing — and so is one naming a trail
 //! CloudTrail does not hold, which is resolved against that service before the job is
-//! minted ([`crate::state::resolve_trail`]), and one naming more trails than
+//! minted ([`crate::state::resolve_trail`]), one whose `cloudTrailDetails.accessRole` may
+//! not read a trail it names, which is the role the service would read it UNDER
+//! ([`crate::state::access_role_trail_read_refusal`]), and one naming more trails than
 //! [`crate::state::MAX_RESOLVED_TRAILS`], which is this emulator's ceiling on how much
 //! resolution a single request may drive.
 //!
@@ -239,6 +241,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for trail in &cloud_trail_details.trails {
             if !resolved.insert(trail.cloud_trail_arn.as_str()) {
                 continue;
+            }
+            // What READS the trail is this service acting under the request's own
+            // `accessRole`, so the read is authorized against THAT role's identity-based
+            // policies: a role they do not allow the read to cannot make the call, and
+            // neither may this service, so the start is refused before the trail is
+            // resolved — as IAM decides a call's authorization before the resource it names
+            // is looked up ([`crate::state::access_role_trail_read_refusal`]).
+            if let Some(refusal) = crate::state::access_role_trail_read_refusal(
+                ctx,
+                &region,
+                &cloud_trail_details.access_role,
+                &trail.cloud_trail_arn,
+            )
+            .await
+            {
+                crate::state::audit(Self::NAME, ctx, crate::state::AuditOutcome::ValidationRefused);
+                return Err(StartPolicyGenerationErrorModeled::ValidationException(refusal).into());
             }
             // The loop also stops at the FIRST trail CloudTrail does not hold, so a refused
             // request puts no question about the trails behind it.

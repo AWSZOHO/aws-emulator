@@ -40,6 +40,11 @@ pub use external_access::*;
 mod analyzed_trails;
 pub use analyzed_trails::*;
 
+/// Whether the service role a policy generation reads those trails UNDER may read them —
+/// asked of IAM, which holds the permissions in force on it.
+mod generation_access_role;
+pub use generation_access_role::*;
+
 /// The findings an analyzer HAS REPORTED: the one thing about a finding that cannot be read
 /// back out of today's policies, which is what makes a resolved finding reportable.
 mod reported_findings;
