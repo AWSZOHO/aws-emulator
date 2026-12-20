@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListStreams
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListStreams`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListStreams::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +139,103 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListStreams` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListStreamsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListStreams"))
+        // `ctx` carries request metadata only; this listing needs none of it.
+        let _ = ctx;
+
+        // The continuation token is resolved BEFORE the store is reached: a request whose
+        // `nextToken` is not one THIS listing issued is refused whatever the store holds.
+        let scope = listing_scope(input.ascending_order);
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_next_token(token, &scope)?),
+            None => None,
+        };
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListStreamsErrorModeled::InternalFailureException(InternalFailureException {
+                message: Some("the IoT emulator has no state store attached".to_string()),
+            })
+        })?;
+
+        // `maxResults` is "The maximum number of results to return at a time", modelled
+        // `range 1..250` and refused outside that range before this handler runs, so a
+        // request that names it asks for at least one stream and one that names none asks
+        // for every stream the account holds — at most the largest page this service's
+        // listings admit ([`crate::state::MAX_LIST_PAGE_SIZE`]). The clamp is defensive
+        // rather than load-bearing.
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_LIST_PAGE_SIZE, |max_results| {
+                max_results.clamp(1, crate::state::MAX_LIST_PAGE_SIZE)
+            }) as usize;
+
+        // A pure read: the rows are built from a borrow of the store and nothing is
+        // written, so a later caller sees what this one saw.
+        let store = state.lock();
+
+        // "Lists all of the streams in your Amazon Web Services account", so every stream
+        // the account holds is a row of this listing. The ordering key is the stream's ID
+        // — the stream's identity, and what every single-stream operation addresses one by
+        // — and `ascendingOrder` ("Set to true to return the list of streams in ascending
+        // order") is the direction that order runs in; a page boundary is meaningful only
+        // over one total order, which is what the shared pager walks
+        // ([`crate::state::name_listing_rows`]).
+        let rows = crate::state::name_listing_rows(
+            store.streams.values().map(|stream| stream.stream_id.as_str()),
+            input.ascending_order,
+        );
+
+        // One page of that order, resumed after the position the caller's own token names
+        // ([`crate::state::page_of`]) — the same paging every `@paginated` listing of this
+        // service uses, so a token is issued and read one way.
+        let (page, next_token) =
+            crate::state::page_of(rows, &scope, resume_after.as_deref(), page_size);
+
+        Ok(ListStreamsOutput {
+            // `StreamsSummary` carries no length constraint, so an account holding no
+            // stream answers with an EMPTY list rather than an absent member: "the account
+            // holds none" is an answer, not a missing one. Every entry is projected from
+            // the stored record ([`crate::state::RegisteredStream::to_stream_summary`]),
+            // so what this listing reports and what `DescribeStream` reports about the
+            // same stream cannot drift.
+            streams: Some(
+                page.iter()
+                    .filter_map(|row| crate::state::name_listing_row_name(row))
+                    .filter_map(|stream_id| store.streams.get(stream_id))
+                    .map(crate::state::RegisteredStream::to_stream_summary)
+                    .collect(),
+            ),
+            next_token,
+        })
     }
+}
+
+/// The LISTING a continuation token belongs to: the direction it walks, so a token issued
+/// for one direction cannot resume the other from a position that means something else
+/// there.
+fn listing_scope(ascending_order: bool) -> String {
+    format!(
+        "streams/{direction}",
+        direction = if ascending_order { "a" } else { "d" }
+    )
+}
+
+/// What a `nextToken` this listing did not issue is refused with: the whole sentence, with
+/// no variable part at all — the refusal says the token is not one, and never echoes the
+/// value the caller sent or names where it came from.
+const UNISSUED_NEXT_TOKEN_MESSAGE: &str = "Invalid Token";
+
+/// The position a `nextToken` resumes after, or `InvalidRequestException` (HTTP 400, "The
+/// request is not valid") when the token is not one this listing issued, in the sentence
+/// [`UNISSUED_NEXT_TOKEN_MESSAGE`] states.
+///
+/// The decoding is the one every paginated listing of this service shares
+/// ([`crate::state::decode_page_marker`]) and every step of it is fallible on purpose: the
+/// token is caller-supplied, so nothing read out of it may panic the handler.
+fn decode_next_token(token: &str, scope: &str) -> Result<String, ListStreamsError> {
+    crate::state::decode_page_marker(token, scope).ok_or_else(|| {
+        ListStreamsErrorModeled::InvalidRequestException(InvalidRequestException {
+            message: Some(UNISSUED_NEXT_TOKEN_MESSAGE.to_string()),
+        })
+        .into()
+    })
 }

@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use super::ComAmazonawsIotAwsiotserviceState;
-use crate::ops::types::{StreamFile, StreamInfo};
+use crate::ops::types::{StreamFile, StreamInfo, StreamSummary};
 
 /// How many streams this emulator keeps for the account.
 ///
@@ -256,6 +256,26 @@ impl RegisteredStream {
             created_at: Some(super::to_date_time(self.created_at)),
             last_updated_at: Some(super::to_date_time(self.last_updated_at)),
             role_arn: Some(self.role_arn.clone()),
+        }
+    }
+
+    /// The record as `ListStreams` reports it: the stream's IDENTITY and the version it
+    /// stands at — `streamId`, `streamArn` and `streamVersion` — read off the stored
+    /// record, so a listing entry and what `DescribeStream` reports about the same stream
+    /// cannot drift.
+    ///
+    /// A stream SUMMARY is the entry of a listing rather than a second copy of the record:
+    /// the files, the role, the instants and the DESCRIPTION are what the single-stream
+    /// reader reports ([`RegisteredStream::to_stream_info`]), and AWS IoT answers a stream
+    /// summary without them — `StreamSummary$description` is modelled but is not a member
+    /// the listing fills, whatever description the stream carries — so a caller that wants
+    /// one reads the stream itself.
+    pub fn to_stream_summary(&self) -> StreamSummary {
+        StreamSummary {
+            stream_id: Some(self.stream_id.clone()),
+            stream_arn: Some(self.stream_arn.clone()),
+            stream_version: Some(self.stream_version),
+            description: None,
         }
     }
 
