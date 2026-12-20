@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetActivationCredentials
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetActivationCredentials`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetActivationCredentials::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the activation credentials the appliance the request names holds: the token the
+//! create that minted the appliance handed back, and the instant that token stops being
+//! usable. Both come out of the STORED record, so this operation, the create that minted
+//! them and a second read of them cannot disagree about either.
+//!
+//! A read, not a mint: the operation is `@readonly` ("Returns activation credentials and
+//! image information for the specified appliance"), so it reports the token the appliance
+//! already holds rather than rotating it, and nothing about that token falls due on the
+//! clock.
 //!
 //! ## Shape of an operation
 //!
@@ -83,9 +84,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupexternal-backupex
 // here — hence the `GetActivationCredentialsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.backupexternal#GetActivationCredentials")]
+// `ResourceNotFoundException` and `InternalServerException` are widened in through
+// `extra_errors`: this MODEL declares the service's common errors on the SERVICE shape
+// rather than on each operation, so an operation reaches the ones it answers that way (the
+// shapes live in `types/shared_types.rs`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.backupexternal#GetActivationCredentials",
+    extra_errors = ["ResourceNotFoundException", "InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum GetActivationCredentialsErrorModeled {
+    ResourceNotFoundException(ResourceNotFoundException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -139,18 +149,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetActivationCredentials` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetActivationCredentialsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetActivationCredentials"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetActivationCredentialsError::from(
+                GetActivationCredentialsErrorModeled::InternalServerException(store_unavailable()),
+            )
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+
+        let store = state.lock();
+        // An appliance belongs to the Region its ARN names, so an ARN minted in another
+        // Region names no appliance this emulator holds here.
+        let Some(appliance) = store.appliance(&region, &input.appliance_arn) else {
+            return Err(GetActivationCredentialsErrorModeled::ResourceNotFoundException(
+                appliance_not_found(&input.appliance_arn),
+            )
+            .into());
+        };
+        // Read-only: the stored record is reported as it stands. Nothing about an activation
+        // token falls due on the clock — a token past its expiry keeps the expiry the create
+        // stamped on it — so this read writes nothing a later caller could see.
+        Ok(activation_credentials_output(appliance))
     }
 }
+
+/// `GetActivationCredentials`' answer for `appliance`, read out of the stored record.
+///
+/// `Image` and `AwsOvaImageRootCertificateDownloadUrl` are left absent (both are modelled
+/// optional), exactly as the create that minted the appliance reports them: they address
+/// the appliance IMAGE — the machine image an `EC2` appliance boots or the Open Virtual
+/// Appliance a `VMWARE` appliance downloads, and that image's root certificate — and this
+/// emulator ships no such artifact, so there is no address a caller could fetch one from
+/// and no machine image to name.
+fn activation_credentials_output(
+    appliance: &crate::state::Appliance,
+) -> GetActivationCredentialsOutput {
+    GetActivationCredentialsOutput {
+        image: None,
+        aws_ova_image_root_certificate_download_url: None,
+        activation_token: appliance.activation.token.clone(),
+        activation_token_expires_at: crate::state::timestamp(appliance.activation.expires_at),
+    }
+}
+
