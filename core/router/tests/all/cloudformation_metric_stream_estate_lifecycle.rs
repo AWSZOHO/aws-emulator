@@ -11,8 +11,8 @@
 //! state", a stream declaring one filter half reports that half and NOT the other
 //! (`PutMetricStreamInput$IncludeFilters` / `$ExcludeFilters`, which are mutually exclusive), and
 //! `GetMetricStream` answers `ResourceNotFoundException` — "The named resource does not exist" —
-//! for a stream the destroy took away, while CloudFormation answers `ValidationError` for a stack
-//! name nothing resolves to.
+//! for a stream the destroy took away, by its CODE alone with no message text, while
+//! CloudFormation answers `ValidationError` for a stack name nothing resolves to.
 //!
 //! Only a cross-service suite can ask this: the estate spans five services over ONE engine exactly
 //! as `core/router/src/lib.rs` mounts them — CloudFormation to deploy and destroy, Amazon S3 for
@@ -400,6 +400,17 @@ fn cloudwatch_error_code(body: &Value) -> String {
         .to_string()
 }
 
+/// The text a client reads off a CloudWatch refusal body: the modelled error shapes spell the
+/// member `message` or `Message`, and a refusal this service answers with its code alone leaves
+/// the member out, which a client reads as no text at all.
+fn cloudwatch_error_message(body: &Value) -> String {
+    ["message", "Message"]
+        .iter()
+        .find_map(|member| body.get(*member).and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_string()
+}
+
 /// Deploy the row's estate with the ONE `CreateStack` call a client deploys with, and answer the
 /// `DescribeStacks` body of its first settled observation.
 async fn deploy(router: &MultiServiceRouter, row: &Row) -> String {
@@ -689,6 +700,15 @@ async fn lifecycle(row: &Row) {
             (status, cloudwatch_error_code(&gone).as_str()),
             (404, "ResourceNotFoundException"),
             "case {:?}: expected {name:?} to be gone with its stack, got {status} with {gone}",
+            row.case
+        );
+        // ...and that refusal is answered by its CODE alone: this service states no sentence
+        // about a stream it holds none of, so a client reads no text off the body at all.
+        let stated = cloudwatch_error_message(&gone);
+        assert!(
+            stated.is_empty(),
+            "case {:?}: expected the refusal for the destroyed {name:?} to carry no message, got \
+             {stated:?} in {gone}",
             row.case
         );
     }
