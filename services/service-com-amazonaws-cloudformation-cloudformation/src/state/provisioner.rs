@@ -2988,6 +2988,11 @@ pub(in crate::state) mod xray_resource_policies;
 pub(in crate::state) mod synthetics_resources;
 use synthetics_resources::*;
 mod route53_policies;
+/// Applying a CHANGED declaration to an Amazon Route 53 resource the stack already has — the
+/// call each of its types takes a new setting through — and the tag reconciliation a hosted
+/// zone and a health check share, beside the create, delete and read arms
+/// [`platform_services`] holds for the same service.
+mod route53_in_place;
 /// The FLEET types a stack launches instances with — the Amazon EC2 launch template and the
 /// Auto Scaling group that launches from one: visible to the rest of this service's state
 /// because the INSTANCES a group holds are read there too, where the signals a resource's

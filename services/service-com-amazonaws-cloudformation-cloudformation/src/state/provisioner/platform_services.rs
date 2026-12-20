@@ -768,15 +768,25 @@ pub(super) fn refuse_unmapped_properties(
     resource: &StoredResource,
     mapped: &[&str],
 ) -> Result<(), Refusal> {
-    let Value::Object(properties) = &resource.properties else {
+    refuse_unmapped_properties_of(&resource.resource_type, &resource.properties, mapped)
+}
+
+/// [`refuse_unmapped_properties`] over a DECLARED property document rather than the record of
+/// the resource in force: the same rule, asked by an arm that is applying a CHANGED
+/// declaration, where the document under judgement is the new one.
+pub(super) fn refuse_unmapped_properties_of(
+    resource_type: &str,
+    declared: &Value,
+    mapped: &[&str],
+) -> Result<(), Refusal> {
+    let Value::Object(properties) = declared else {
         return Ok(());
     };
     match unmapped_property(properties, mapped) {
         Some(property) => Err(Refusal {
             code: NOT_IMPLEMENTED.to_string(),
             message: format!(
-                "this emulator does not apply the {property} property of {}",
-                resource.resource_type
+                "this emulator does not apply the {property} property of {resource_type}"
             ),
         }),
         None => Ok(()),
@@ -833,7 +843,13 @@ pub(super) const HEALTH_CHECK_CALLER_REFERENCE_SALT: &str = "route53-health-chec
 /// are, so each entry is rendered member by member. A declaration whose `VPCs` is not a list
 /// of such structures describes no VPC association and is refused.
 pub(super) fn hosted_zone_vpcs(resource: &StoredResource) -> Result<Vec<String>, Refusal> {
-    let Some(declared) = resource.properties.get("VPCs") else {
+    hosted_zone_vpcs_of(&resource.properties)
+}
+
+/// [`hosted_zone_vpcs`] over a DECLARED property document: the same reading, asked by the arm
+/// that is applying a CHANGED declaration to the zone the stack already has.
+pub(super) fn hosted_zone_vpcs_of(declared: &Value) -> Result<Vec<String>, Refusal> {
+    let Some(declared) = declared.get("VPCs") else {
         return Ok(Vec::new());
     };
     let Value::Array(entries) = declared else {
@@ -950,7 +966,7 @@ pub(super) async fn create_hosted_zone(
         region,
         HOSTED_ZONE_TAG_RESOURCE_TYPE,
         &id,
-        &route53_tags(resource, "HostedZoneTags", propagated),
+        &route53_tags(&resource.properties, "HostedZoneTags", propagated),
     )
     .await?;
     Ok(Created {
@@ -984,15 +1000,11 @@ fn hosted_zone_name_servers(answered: &str) -> BTreeMap<String, String> {
 /// offered under the name [`tags_of`] looks for, that being the one place the declared and
 /// the propagated halves are merged.
 pub(super) fn route53_tags(
-    resource: &StoredResource,
+    declared: &Value,
     property: &str,
     propagated: &[(String, String)],
 ) -> Vec<(String, String)> {
-    let declared = resource
-        .properties
-        .get(property)
-        .cloned()
-        .unwrap_or(Value::Null);
+    let declared = declared.get(property).cloned().unwrap_or(Value::Null);
     let mut properties = Map::new();
     properties.insert("Tags".to_string(), declared);
     tags_of(&Value::Object(properties), propagated)
@@ -1101,6 +1113,12 @@ pub(super) async fn describe_hosted_zone(
 pub(super) enum Route53Member {
     /// A scalar member, written as its own element carrying the declared text.
     Scalar,
+    /// A scalar member the Route 53 model declares `@required` with a `@default`, while the
+    /// resource type publishes the property it maps onto as OPTIONAL: where the declaration
+    /// leaves it out, the handler writes that default, so the request carries the value the
+    /// API requires rather than the gap the declaration left
+    /// ([`route53_member_or_default`]).
+    DefaultedScalar(&'static str),
     /// A LIST member: a list of scalars in a template, and on the wire one `entry` element
     /// per value — carrying the value itself (`ChildHealthChecks` is a list of
     /// `ChildHealthCheck` elements), or its one named member where the modelled entry is a
@@ -1135,12 +1153,23 @@ pub(super) const GEO_PROXIMITY_MEMBERS: &[(&str, Route53Member)] = &[
     ("Bias", Route53Member::Scalar),
 ];
 
+/// The value `AliasTarget$EvaluateTargetHealth` carries where a declaration states none: the
+/// `@default` the model gives that member, which is `false`.
+pub(super) const EVALUATE_TARGET_HEALTH_DEFAULT: &str = "false";
+
 /// `AliasTarget`'s members — the zone and the DNS name an alias routes to, and whether it
 /// inherits that target's health.
+///
+/// `EvaluateTargetHealth` is the one member of these three the resource type publishes as
+/// OPTIONAL while the API member is `@required`, so the handler supplies its default where the
+/// declaration omits it ([`Route53Member::DefaultedScalar`]).
 pub(super) const ALIAS_TARGET_MEMBERS: &[(&str, Route53Member)] = &[
     ("HostedZoneId", Route53Member::Scalar),
     ("DNSName", Route53Member::Scalar),
-    ("EvaluateTargetHealth", Route53Member::Scalar),
+    (
+        "EvaluateTargetHealth",
+        Route53Member::DefaultedScalar(EVALUATE_TARGET_HEALTH_DEFAULT),
+    ),
 ];
 
 /// `CidrRoutingConfig`'s members.
@@ -1201,7 +1230,7 @@ pub(super) fn route53_member(
     declared: &Value,
 ) -> Result<Option<String>, Refusal> {
     match member {
-        Route53Member::Scalar => Ok(scalar_text(declared)
+        Route53Member::Scalar | Route53Member::DefaultedScalar(_) => Ok(scalar_text(declared)
             .filter(|text| !text.is_empty())
             .map(|text| xml_leaf(name, &text))),
         Route53Member::Entries { entry, member } => {
@@ -1225,10 +1254,10 @@ pub(super) fn route53_member(
             };
             let mut rendered = String::new();
             for (member_name, member) in members {
-                if let Some(value) = declared.get(*member_name) {
-                    if let Some(written) = route53_member(member_name, *member, value)? {
-                        rendered.push_str(&written);
-                    }
+                if let Some(written) =
+                    route53_member_or_default(member_name, *member, declared.get(*member_name))?
+                {
+                    rendered.push_str(&written);
                 }
             }
             // A member of the structure the catalogue does not name is no member of the
@@ -1241,6 +1270,28 @@ pub(super) fn route53_member(
             }
             Ok(Some(format!("<{name}>{rendered}</{name}>")))
         }
+    }
+}
+
+/// One member of a Route 53 shape as the request carries it, where the declaration may not
+/// state it at all.
+///
+/// The rule, written once here for every Route 53 shape these arms render: a property the
+/// declaration leaves out is left out of the request too — the owning service keeps whatever
+/// it holds for it — UNLESS the API member it maps onto is one the service requires, in which
+/// case the handler writes the default that member declares. The resource type publishes such
+/// a property as optional precisely because the handler fills it, so a template that writes
+/// the common short form reaches Route 53 as a request it accepts rather than as one it has
+/// to reject for a null member.
+pub(super) fn route53_member_or_default(
+    name: &str,
+    member: Route53Member,
+    declared: Option<&Value>,
+) -> Result<Option<String>, Refusal> {
+    match (declared, member) {
+        (Some(value), _) => route53_member(name, member, value),
+        (None, Route53Member::DefaultedScalar(default)) => Ok(Some(xml_leaf(name, default))),
+        (None, _) => Ok(None),
     }
 }
 
@@ -1283,10 +1334,7 @@ pub(super) fn record_set_element_of(
     }
     let mut rendered = String::new();
     for (name, member) in RECORD_SET_MEMBERS {
-        let Some(value) = declared.get(*name) else {
-            continue;
-        };
-        if let Some(written) = route53_member(name, *member, value)? {
+        if let Some(written) = route53_member_or_default(name, *member, declared.get(*name))? {
             rendered.push_str(&written);
         }
     }
@@ -1305,16 +1353,33 @@ pub(super) async fn record_set_zone_id(
     region: &str,
     resource: &StoredResource,
 ) -> Result<String, Refusal> {
-    if let Some(id) = property(resource, "HostedZoneId") {
+    record_set_zone_id_of(ctx, region, &resource.resource_type, &resource.properties).await
+}
+
+/// [`record_set_zone_id`] over a DECLARED property document: the same resolution, asked by the
+/// arm that is applying a CHANGED declaration — which names the zone the record set is to end
+/// up in, while the record of the resource still names the one it is in.
+pub(super) async fn record_set_zone_id_of(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource_type: &str,
+    declared: &Value,
+) -> Result<String, Refusal> {
+    if let Some(id) = declared
+        .get("HostedZoneId")
+        .and_then(scalar_text)
+        .filter(|id| !id.is_empty())
+    {
         return Ok(bare_hosted_zone_id(&id).to_string());
     }
-    let Some(name) = property(resource, "HostedZoneName") else {
+    let Some(name) = declared
+        .get("HostedZoneName")
+        .and_then(scalar_text)
+        .filter(|name| !name.is_empty())
+    else {
         return Err(Refusal {
             code: MISSING_PROPERTY_CODE.to_string(),
-            message: format!(
-                "{} declares neither HostedZoneId nor HostedZoneName",
-                resource.resource_type
-            ),
+            message: format!("{resource_type} declares neither HostedZoneId nor HostedZoneName"),
         });
     };
     let wanted = fully_qualified(&name);
@@ -1442,29 +1507,7 @@ pub(super) fn record_set_group_changes(
     resource: &StoredResource,
     action: &str,
 ) -> Result<String, Refusal> {
-    refuse_unmapped_properties(resource, RECORD_SET_GROUP_PROPERTIES)?;
-    let declared = resource.properties.get("RecordSets");
-    let Some(Value::Array(record_sets)) = declared else {
-        return Err(match declared {
-            Some(_) => malformed_property("RecordSets"),
-            None => Refusal {
-                code: MISSING_PROPERTY_CODE.to_string(),
-                message: format!(
-                    "Property RecordSets cannot be empty for resource of type {}",
-                    resource.resource_type
-                ),
-            },
-        });
-    };
-    if record_sets.is_empty() {
-        return Err(Refusal {
-            code: MISSING_PROPERTY_CODE.to_string(),
-            message: format!(
-                "Property RecordSets cannot be empty for resource of type {}",
-                resource.resource_type
-            ),
-        });
-    }
+    let record_sets = declared_group_record_sets(&resource.resource_type, &resource.properties)?;
     let mut changes = String::new();
     for declared in record_sets {
         let record = record_set_element_of(&resource.resource_type, declared)?;
@@ -1474,6 +1517,42 @@ pub(super) fn record_set_group_changes(
         ));
     }
     Ok(changes)
+}
+
+/// The record sets one `AWS::Route53::RecordSetGroup` declaration states, as the property
+/// documents they are.
+///
+/// "A complex type that contains one `RecordSet` element for each record set that you want to
+/// create": the group IS those record sets, so a declaration stating none describes no change
+/// to apply and is refused rather than reported as a group created with nothing in it. A
+/// property no arm maps onto the owning API's request is refused here as it is for every other
+/// type ([`refuse_unmapped_properties_of`]).
+pub(super) fn declared_group_record_sets<'a>(
+    resource_type: &str,
+    declared: &'a Value,
+) -> Result<&'a Vec<Value>, Refusal> {
+    refuse_unmapped_properties_of(resource_type, declared, RECORD_SET_GROUP_PROPERTIES)?;
+    let stated = declared.get("RecordSets");
+    let Some(Value::Array(record_sets)) = stated else {
+        return Err(match stated {
+            Some(_) => malformed_property("RecordSets"),
+            None => Refusal {
+                code: MISSING_PROPERTY_CODE.to_string(),
+                message: format!(
+                    "Property RecordSets cannot be empty for resource of type {resource_type}"
+                ),
+            },
+        });
+    };
+    if record_sets.is_empty() {
+        return Err(Refusal {
+            code: MISSING_PROPERTY_CODE.to_string(),
+            message: format!(
+                "Property RecordSets cannot be empty for resource of type {resource_type}"
+            ),
+        });
+    }
+    Ok(record_sets)
 }
 
 /// Apply one change batch over every record set an `AWS::Route53::RecordSetGroup` declares,
@@ -1841,10 +1920,8 @@ pub(super) fn health_check_config_element(
     let config = health_check_config(resource_type, declared)?;
     let mut rendered = String::new();
     for (name, member) in HEALTH_CHECK_CONFIG_MEMBERS {
-        if let Some(value) = config.get(*name) {
-            if let Some(written) = route53_member(name, *member, value)? {
-                rendered.push_str(&written);
-            }
+        if let Some(written) = route53_member_or_default(name, *member, config.get(*name))? {
+            rendered.push_str(&written);
         }
     }
     Ok(format!("<HealthCheckConfig>{rendered}</HealthCheckConfig>"))
@@ -1901,7 +1978,7 @@ pub(super) async fn create_health_check(
         region,
         HEALTH_CHECK_TAG_RESOURCE_TYPE,
         &id,
-        &route53_tags(resource, "HealthCheckTags", propagated),
+        &route53_tags(&resource.properties, "HealthCheckTags", propagated),
     )
     .await?;
     Ok(Created {
@@ -1922,20 +1999,21 @@ pub(super) async fn create_health_check(
 ///   ([`UNCHANGEABLE_HEALTH_CHECK_MEMBERS`]);
 /// * a declaration that no longer states a member that call cannot unset — only the four
 ///   elements `ResetElements` names go back to their default, and a member the call simply
-///   leaves out keeps its stored value;
-/// * a declaration that changes the health check's TAGS, which reach Route 53 through
-///   `ChangeTagsForResource` rather than through this call.
+///   leaves out keeps its stored value.
+///
+/// The health check's TAGS are no part of this call: they reach Route 53 through
+/// `ChangeTagsForResource`, which is where the set the check is to end up carrying is
+/// reconciled on every deployment ([`Provisioner::retag`]), so a declaration that changes only
+/// them asks nothing of this call and the check is left exactly as it is.
 pub(super) async fn update_health_check(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     resource: &StoredResource,
     declared: &Value,
 ) -> Result<Option<Created>, Refusal> {
+    refuse_unmapped_properties_of(&resource.resource_type, declared, HEALTH_CHECK_PROPERTIES)?;
     let held = health_check_config(&resource.resource_type, &resource.properties)?;
     let wanted = health_check_config(&resource.resource_type, declared)?;
-    if resource.properties.get("HealthCheckTags") != declared.get("HealthCheckTags") {
-        return Ok(None);
-    }
     for member in UNCHANGEABLE_HEALTH_CHECK_MEMBERS {
         if held.get(*member) != wanted.get(*member) {
             return Ok(None);
@@ -1968,17 +2046,22 @@ pub(super) async fn update_health_check(
     if !reset.is_empty() {
         members.push_str(&format!("<ResetElements>{reset}</ResetElements>"));
     }
-    call_route53(
-        ctx,
-        region,
-        "POST",
-        &format!(
-            "/healthcheck/{}",
-            percent_encoded(&resource.physical_resource_id)
-        ),
-        Some(&route53_request("UpdateHealthCheckRequest", &members)),
-    )
-    .await?;
+    // A declaration whose `HealthCheckConfig` is untouched asks this call for nothing at all —
+    // what changed is the tag set, which travels separately — and a request with no member is
+    // not a change: nothing is asked of Route 53 for it.
+    if !members.is_empty() {
+        call_route53(
+            ctx,
+            region,
+            "POST",
+            &format!(
+                "/healthcheck/{}",
+                percent_encoded(&resource.physical_resource_id)
+            ),
+            Some(&route53_request("UpdateHealthCheckRequest", &members)),
+        )
+        .await?;
+    }
     // The type publishes `HealthCheckId` alone, which is the identity the stack already
     // records, so the update reports no attribute of its own.
     Ok(Some(Created::attributes(BTreeMap::new())))

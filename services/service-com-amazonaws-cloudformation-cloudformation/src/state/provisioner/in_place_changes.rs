@@ -439,6 +439,26 @@ impl Provisioner {
             // health check the stack created — under the id its `Ref` resolves to — rather
             // than replacing it ([`update_health_check`]).
             Self::Route53HealthCheck => update_health_check(ctx, region, resource, declared).await,
+            // A record set is changed where it stands by the `UPSERT` of a change batch — "if a
+            // resource set exists, Route 53 updates it with the values in the request" — and so
+            // is every record set a GROUP holds, in one batch over the zone they are in; an
+            // entry the group no longer declares is deleted from that zone in the same batch
+            // ([`route53_in_place::update_record_set`],
+            // [`route53_in_place::update_record_set_group`]).
+            Self::Route53RecordSet => {
+                route53_in_place::update_record_set(ctx, region, resource, declared).await
+            }
+            Self::Route53RecordSetGroup => {
+                route53_in_place::update_record_set_group(ctx, region, resource, declared).await
+            }
+            // A hosted zone's comment is `UpdateHostedZoneComment` and the Amazon VPCs a
+            // private zone answers for are that service's associate/disassociate pair, so a
+            // changed declaration is applied to the zone the stack created — under the id its
+            // `Ref` resolves to, with the delegation it was given — rather than replacing it
+            // ([`route53_in_place::update_hosted_zone`]).
+            Self::Route53HostedZone => {
+                route53_in_place::update_hosted_zone(ctx, region, resource, declared).await
+            }
             // `UpdateJob` takes the `JobUpdate` that "completely overwrites" the previous
             // job definition, and every property of `AWS::Glue::Job` but its name is a
             // member of that shape — so a changed declaration is applied to the job the
@@ -1776,6 +1796,22 @@ impl Provisioner {
             }
             Self::CloudWatchMetricStream => {
                 retag_metric_stream(ctx, region, resource, declared, propagated).await
+            }
+            // A hosted zone's and a health check's tags are Route 53's own
+            // `ChangeTagsForResource`: neither `CreateHostedZone` nor `CreateHealthCheck` takes
+            // a tag at all, so that call is how the resources were tagged when they were made
+            // and how the set either is to end up carrying is reconciled now
+            // ([`route53_in_place::reconcile_route53_tags`], the one reconciliation both types
+            // share, since that service tags each by its own id). Each type spells its tag
+            // property its own way — a zone's are `HostedZoneTags` and a check's
+            // `HealthCheckTags` — which is what the two arms supply.
+            Self::Route53HostedZone => {
+                route53_in_place::retag_hosted_zone(ctx, region, resource, declared, propagated)
+                    .await
+            }
+            Self::Route53HealthCheck => {
+                route53_in_place::retag_health_check(ctx, region, resource, declared, propagated)
+                    .await
             }
             // A repository's tags are Amazon ECR's own `TagResource`/`UntagResource`:
             // `CreateRepository`'s `tags` list applies to the repository that call creates and

@@ -256,6 +256,83 @@ fn a_record_set_renders_the_members_its_declaration_states() {
     }
 }
 
+/// A property the resource type publishes as OPTIONAL whose API member the owning service
+/// declares `@required` is sent with that member's own default where the declaration states
+/// none, so the request carries what the API requires rather than the gap the template left.
+///
+/// `AliasTarget$EvaluateTargetHealth` is that member: the resource type publishes it as
+/// optional while the model declares it `@required` with `@default: false`. The rows span the
+/// forms a declaration can take it in — left out, stated as either boolean, stated as the text
+/// a template may write a boolean as — and the place the same property document is declared in,
+/// since an entry of an `AWS::Route53::RecordSetGroup`'s `RecordSets` is that very document.
+#[test]
+fn an_optional_property_whose_api_member_is_required_carries_its_default() {
+    // (case, what the declaration states for the member, the element the target renders as)
+    let rows: &[(&str, Option<Value>, &str)] = &[
+        (
+            "the short form, with no EvaluateTargetHealth at all",
+            None,
+            "<EvaluateTargetHealth>false</EvaluateTargetHealth>",
+        ),
+        (
+            "stated true",
+            Some(serde_json::json!(true)),
+            "<EvaluateTargetHealth>true</EvaluateTargetHealth>",
+        ),
+        (
+            "stated false",
+            Some(serde_json::json!(false)),
+            "<EvaluateTargetHealth>false</EvaluateTargetHealth>",
+        ),
+        (
+            "stated as the text a template may write a boolean as",
+            Some(serde_json::json!("true")),
+            "<EvaluateTargetHealth>true</EvaluateTargetHealth>",
+        ),
+    ];
+
+    for (case, declared, expected) in rows {
+        let mut target = serde_json::json!({
+            "HostedZoneId": "Z2FDTNDATAQYW2",
+            "DNSName": "d111111abcdef8.cloudfront.net."
+        });
+        if let Some(stated) = declared.clone() {
+            target
+                .as_object_mut()
+                .expect("an object")
+                .insert("EvaluateTargetHealth".to_string(), stated);
+        }
+        let properties = serde_json::json!({
+            "Name": "alias.example.com",
+            "Type": "A",
+            "AliasTarget": target
+        });
+        // The same document, declared as a record set of its own and as an entry of a group:
+        // both go through the one renderer, so both carry the default.
+        for (what, resource_type) in [
+            ("a record set of its own", ROUTE53_RECORD_SET),
+            ("an entry of a group", ROUTE53_RECORD_SET_GROUP),
+        ] {
+            let rendered = record_set_element_of(resource_type, &properties)
+                .unwrap_or_else(|refusal| {
+                    panic!("case {case:?} as {what}: expected an element, got {refusal:?}")
+                });
+            assert!(
+                rendered.contains(expected),
+                "case {case:?} as {what}: expected the alias target to carry {expected:?}, got \
+                 {rendered:?}"
+            );
+            // Exactly one, so the default never stands beside a stated value.
+            assert_eq!(
+                rendered.matches("<EvaluateTargetHealth>").count(),
+                1,
+                "case {case:?} as {what}: expected one EvaluateTargetHealth element, got \
+                 {rendered:?}"
+            );
+        }
+    }
+}
+
 /// Every property name becomes the API member it is, and only the first letter moves.
 #[test]
 fn property_names_become_their_api_members() {
