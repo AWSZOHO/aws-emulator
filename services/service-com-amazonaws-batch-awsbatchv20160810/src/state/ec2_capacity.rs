@@ -73,6 +73,20 @@ pub const CAPACITY_IDLE_MILLIS: i64 = CAPACITY_STEPS * CAPACITY_STEP_MILLIS;
 /// requirement at all still demands capacity rather than none.
 const MIN_JOB_VCPUS: i32 = 1;
 
+/// How many thousandths of a vCPU one vCPU is — the unit a job's own reservation is held in
+/// ([`job_reserved_millivcpus`]).
+///
+/// `ResourceRequirement$value` for `VCPU` admits a FRACTION of a vCPU on Fargate ("the
+/// supported values are 0.25, 0.5, 1, 2, 4, 8, 16, and 32"), so a reservation is not a whole
+/// number of vCPUs. Thousandths hold every one of those values exactly, which is what lets the
+/// capacity a compute environment publishes be apportioned by integer arithmetic rather than by
+/// comparing floating point sums.
+pub const MILLIVCPUS_PER_VCPU: i64 = 1_000;
+
+/// The reservation a job whose container states no vCPU this service can read is taken to make:
+/// [`MIN_JOB_VCPUS`] in the unit above.
+const MIN_JOB_MILLIVCPUS: i64 = MIN_JOB_VCPUS as i64 * MILLIVCPUS_PER_VCPU;
+
 impl ComputeEnvironment {
     /// Whether the capacity behind this environment is Amazon EC2 instances AWS Batch
     /// launches for it.
@@ -318,20 +332,21 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     }
 }
 
-/// The vCPUs `job`'s container reserves: the `VCPU` entries of its `resourceRequirements`
-/// ("the number of vCPUs reserved for the container"), else the `vcpus` member its container
-/// carries, and at least [`MIN_JOB_VCPUS`].
+/// The vCPUs `job`'s container RESERVES, in thousandths of a vCPU
+/// ([`MILLIVCPUS_PER_VCPU`]): the `VCPU` entries of its `resourceRequirements` ("the number of
+/// vCPUs reserved for the container") as they are written, else the `vcpus` member its
+/// container carries, and [`MIN_JOB_MILLIVCPUS`] for a container that states neither.
 ///
-/// The ONE reading of a job's reservation: the demand a compute environment scales out to
-/// here, and the capacity a placed job holds against that environment's maximum
-/// ([`super::compute_capacity`]), are the same figure.
-///
-/// A Fargate job may reserve a FRACTION of a vCPU ("0.25") while the capacity an environment
-/// scales out to is whole vCPUs, so a fraction is rounded up: capacity holding a quarter of a
-/// vCPU is one vCPU of an instance.
-pub(super) fn job_vcpus(job: &Job) -> i32 {
+/// Read EXACTLY as written, fraction and all, because `ResourceRequirement$value` for `VCPU`
+/// admits a fraction of a vCPU on Fargate ("the supported values are 0.25, 0.5, 1, 2, 4, 8, 16,
+/// and 32") and `ComputeResource$maxvCpus` — "the maximum number of vCPUs that a compute
+/// environment can support" — bounds the SUM of what the jobs placed on that environment
+/// reserve. So this is the reading the CONCURRENCY bound is decided by
+/// ([`super::compute_capacity`]), and [`job_vcpus`] — the whole vCPUs of instance capacity the
+/// same reservation occupies — answers a different question.
+pub(super) fn job_reserved_millivcpus(job: &Job) -> i64 {
     let Some(container) = job.container.as_ref() else {
-        return MIN_JOB_VCPUS;
+        return MIN_JOB_MILLIVCPUS;
     };
     let requested: f64 = container
         .resource_requirements
@@ -340,11 +355,35 @@ pub(super) fn job_vcpus(job: &Job) -> i32 {
         .filter(|requirement| requirement.r#type == RESOURCE_TYPE_VCPU)
         .filter_map(|requirement| requirement.value.parse::<f64>().ok())
         .sum();
-    let whole = requested.ceil().clamp(0.0, f64::from(i32::MAX));
-    let stated = if whole > 0.0 {
-        i32::try_from(whole as i64).unwrap_or(i32::MAX)
+    let scaled = (requested * MILLIVCPUS_PER_VCPU as f64)
+        .round()
+        .clamp(0.0, i64::MAX as f64);
+    let stated = if scaled > 0.0 {
+        scaled as i64
     } else {
-        container.vcpus.unwrap_or_default()
+        i64::from(container.vcpus.unwrap_or_default()).saturating_mul(MILLIVCPUS_PER_VCPU)
     };
-    stated.max(MIN_JOB_VCPUS)
+    if stated > 0 {
+        stated
+    } else {
+        MIN_JOB_MILLIVCPUS
+    }
+}
+
+/// The whole vCPUs of Amazon EC2 instance capacity `job`'s container occupies: its own
+/// reservation ([`job_reserved_millivcpus`]) rounded UP, and at least [`MIN_JOB_VCPUS`].
+///
+/// Rounded up because the capacity an environment PROVISIONS is whole vCPUs of an instance
+/// ([`Self::vcpu_demand_on`], the one caller): a job holding a quarter of a vCPU holds one vCPU
+/// of the instance it runs on, and nothing smaller can be launched for it. What the published
+/// maximum bounds is the reservation itself, which is why the concurrency bound reads that
+/// instead ([`super::compute_capacity`]).
+pub(super) fn job_vcpus(job: &Job) -> i32 {
+    let reserved = job_reserved_millivcpus(job);
+    // Rounded up with the positive-only arithmetic the reservation is: it is never below
+    // [`MIN_JOB_MILLIVCPUS`], so there is no negative case to carry.
+    let whole = reserved
+        .saturating_add(MILLIVCPUS_PER_VCPU - 1)
+        .saturating_div(MILLIVCPUS_PER_VCPU);
+    i32::try_from(whole).unwrap_or(i32::MAX).max(MIN_JOB_VCPUS)
 }

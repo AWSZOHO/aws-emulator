@@ -76,6 +76,11 @@ const MIRRORED_CLI_IMAGE: &str = "amazon/aws-cli:2";
 /// invented.
 const UNKNOWN_IMAGE: &str = "registry.example.com/simparity/batch-worker:1";
 
+/// An image of the public gallery whose container runs the words its command carries, which is
+/// how a program that needs the SHELL — for the expansion of the reserved array-index variable —
+/// is declared. The same reference the batch crate's own Fargate suites place a job on.
+const GALLERY_SHELL_IMAGE: &str = "public.ecr.aws/docker/library/busybox:1.36";
+
 /// The `CEStatus`/`JQStatus` a compute environment and a job queue come to rest in. Source:
 /// `smithy_query(query="shape", shape="CEStatus,JQStatus")`.
 const VALID: &str = "VALID";
@@ -872,5 +877,149 @@ async fn a_batch_jobs_container_runs_the_entry_point_its_image_declares() {
             );
         }
     }
+}
+
+/// How many children the array below carries: more than the capacity holds at once, so the
+/// children are drained in waves and the per-child effect is asserted across them.
+const SHARDS: i64 = 6;
+
+/// The vCPUs the environment the array runs on publishes, which is below what its children
+/// reserve together ([`SHARDS`] of `0.25`) — so the maximum really divides them into waves.
+const ARRAY_MAX_VCPUS: i64 = 1;
+
+/// The bytes shard `index`'s source object holds: distinct per shard, so an object written by
+/// the wrong child is not the object this suite expects.
+fn shard_payload(index: i64) -> String {
+    format!("{PAYLOAD} for shard {index}")
+}
+
+/// RULE: every CHILD of an array job is an independent run of the one program the job definition
+/// declares, performed with the reserved array-index variable set to its own index and as the JOB
+/// ROLE — so each child makes its own transfer, under its own Amazon ECS task, and the array
+/// leaves exactly one object per child and nothing outside that set, however many waves the
+/// compute environment's maximum divides the children into.
+///
+/// The per-child half of the rule the suite above pins for one job: `ArrayProperties$size` is
+/// "the size of the array job", `ArrayPropertiesDetail$index` is "the job index within the array
+/// that's associated with this job", and `AttemptContainerDetail$taskArn` is "the Amazon Resource
+/// Name (ARN) of the Amazon ECS task that's associated with the job attempt", one per child.
+#[tokio::test]
+async fn every_child_of_an_array_job_makes_its_own_transfer_as_the_job_role() {
+    let case = "an array job's per-child transfers";
+    let (router, engine) = emulator();
+    let account = given_the_account(&router, &engine, case).await;
+    // One source object per shard, under the prefix the job role is granted the read on, each
+    // holding bytes of its own.
+    for index in 0..SHARDS {
+        let (status, body) = s3(
+            &router,
+            "PUT",
+            &format!("/{BUCKET}/src/shard-{index}"),
+            shard_payload(index).as_bytes(),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: shard {index}'s source object must be written, got {status} with \
+             {body}"
+        );
+    }
+    let queue = given_the_queue(&router, case, &account, "batch-cli-array", ARRAY_MAX_VCPUS).await;
+    // The program each child runs: a shell line, so the reserved index variable is expanded by
+    // the container's own shell and each child addresses the shard it owns.
+    let definition = register(
+        &router,
+        case,
+        &account,
+        "batch-cli-array-definition",
+        GALLERY_SHELL_IMAGE,
+        &[
+            "sh".to_string(),
+            "-c".to_string(),
+            format!(
+                "aws s3 cp s3://{BUCKET}/src/shard-$AWS_BATCH_JOB_ARRAY_INDEX \
+                 s3://{BUCKET}/{DESTINATION_PREFIX}/shard-$AWS_BATCH_JOB_ARRAY_INDEX \
+                 --region {REGION}"
+            ),
+        ],
+        "0.25",
+    )
+    .await;
+    let parent_id = submit(
+        &router,
+        case,
+        &queue,
+        &definition,
+        "batch-cli-array-job",
+        Some(SHARDS),
+    )
+    .await;
+
+    // The parent settles on what its children add up to.
+    let parent = until_terminal(&router, case, &parent_id).await;
+    assert_eq!(
+        parent["status"].as_str(),
+        Some(SUCCEEDED),
+        "case {case:?}: every child's transfer is within the role's scope, so the parent settles \
+         {SUCCEEDED}, got {parent}"
+    );
+    assert_eq!(
+        parent["arrayProperties"]["statusSummary"][SUCCEEDED].as_i64(),
+        Some(SHARDS),
+        "case {case:?}: expected all {SHARDS} children counted as {SUCCEEDED}, got {parent}"
+    );
+
+    // Each CHILD ran its own program, under a task of its own, and left its own object.
+    let mut tasks: Vec<String> = Vec::with_capacity(SHARDS as usize);
+    for index in 0..SHARDS {
+        let child_case = format!("{case}: child {index}");
+        let child_id = format!("{parent_id}:{index}");
+        let detail = until_terminal(&router, &child_case, &child_id).await;
+        assert_eq!(
+            detail["status"].as_str(),
+            Some(SUCCEEDED),
+            "case {child_case}: expected the child to settle {SUCCEEDED}, got {detail}"
+        );
+        assert_eq!(
+            detail["arrayProperties"]["index"].as_i64(),
+            Some(index),
+            "case {child_case}: expected the child to report its own index, got {detail}"
+        );
+        assert_eq!(
+            detail["container"]["exitCode"].as_i64(),
+            Some(0),
+            "case {child_case}: expected the status its transfer exited with, got {detail}"
+        );
+        tasks.push(
+            detail["attempts"][0]["container"]["taskArn"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("case {child_case}: expected the task it ran as, got {detail}")
+                })
+                .to_string(),
+        );
+        let held = held_object(&router, &format!("{DESTINATION_PREFIX}/shard-{index}")).await;
+        assert_eq!(
+            held.as_deref(),
+            Some(shard_payload(index).as_str()),
+            "case {child_case}: expected the child to have written its OWN shard's bytes, got \
+             {held:?}"
+        );
+    }
+    let mut distinct = tasks.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        tasks.len(),
+        "case {case:?}: each child runs as a task of its own, got {tasks:?}"
+    );
+    // Nothing outside the set: the key one index past the array was addressed by no child, so no
+    // object stands at it.
+    let beyond = held_object(&router, &format!("{DESTINATION_PREFIX}/shard-{SHARDS}")).await;
+    assert!(
+        beyond.is_none(),
+        "case {case:?}: the array writes one object per child and nothing else, got {beyond:?}"
+    );
 }
 

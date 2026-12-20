@@ -9,10 +9,12 @@
 //!
 //! * `ComputeResource$maxvCpus` is "the maximum number of vCPUs that a compute environment
 //!   can support" and `ResourceRequirement$value` for `VCPU` is "the number of vCPUs reserved
-//!   for the container", so the maximum is a CONCURRENCY bound: the vCPUs reserved by the jobs
-//!   placed on one environment never exceed it at any observed instant, a job that does not
-//!   fit waits where a job waits to be placed (`JobStatus$RUNNABLE`), and it runs once a job
-//!   holding capacity reaches a terminal status;
+//!   for the container" — a value that may be a FRACTION of a vCPU ("the supported values are
+//!   0.25, 0.5, 1, 2, 4, 8, 16, and 32") — so the maximum is a CONCURRENCY bound on the sum of
+//!   those reservations as written: the vCPUs reserved by the jobs placed on one environment
+//!   never exceed it at any observed instant, a job that does not fit waits where a job waits to
+//!   be placed (`JobStatus$RUNNABLE`), and it runs once a job holding capacity reaches a terminal
+//!   status;
 //! * `CreateJobQueue$priority`: "job queues with a higher priority (or a higher integer value
 //!   for the priority parameter) are evaluated first when associated with the same compute
 //!   environment. Priority is determined in descending order" — so when capacity frees up on
@@ -255,50 +257,59 @@ struct CapacityRow {
     max_vcpus: i64,
     /// The `VCPU` value each job's container reserves, as the member carries it.
     reservation: &'static str,
-    /// The whole vCPUs that reservation costs the environment: a fraction of a vCPU is held as
-    /// one, because the capacity a compute environment publishes is whole vCPUs.
+    /// What that reservation costs the environment, in thousandths of a vCPU: exactly what the
+    /// member says, because the published maximum bounds the SUM of the reservations and the
+    /// member admits a fraction of a vCPU.
     reserved: i64,
     /// How many jobs are submitted at once.
     jobs: usize,
 }
 
 /// The rows: a maximum that admits one job, one that admits two, jobs reserving more than one
-/// vCPU each, a reservation smaller than a whole vCPU, and a maximum no job count here can
-/// reach.
+/// vCPU each, a reservation smaller than a whole vCPU that the maximum still leaves room for,
+/// one whose fractions are what the maximum CAPS (four quarters fit one vCPU and the fifth job
+/// waits), and a maximum no job count here can reach.
 const CAPACITY_ROWS: &[CapacityRow] = &[
     CapacityRow {
         case: "one vCPU published, three jobs reserving one each",
         max_vcpus: 1,
         reservation: "1",
-        reserved: 1,
+        reserved: 1_000,
         jobs: 3,
     },
     CapacityRow {
         case: "two vCPUs published, four jobs reserving one each",
         max_vcpus: 2,
         reservation: "1",
-        reserved: 1,
+        reserved: 1_000,
         jobs: 4,
     },
     CapacityRow {
         case: "two vCPUs published, three jobs reserving two each",
         max_vcpus: 2,
         reservation: "2",
-        reserved: 2,
+        reserved: 2_000,
         jobs: 3,
     },
     CapacityRow {
         case: "two vCPUs published, three jobs reserving a quarter of one each",
         max_vcpus: 2,
         reservation: "0.25",
-        reserved: 1,
+        reserved: 250,
         jobs: 3,
+    },
+    CapacityRow {
+        case: "one vCPU published, five jobs reserving a quarter of one each",
+        max_vcpus: 1,
+        reservation: "0.25",
+        reserved: 250,
+        jobs: 5,
     },
     CapacityRow {
         case: "four vCPUs published, three jobs reserving one each",
         max_vcpus: 4,
         reservation: "1",
-        reserved: 1,
+        reserved: 1_000,
         jobs: 3,
     },
 ];
@@ -364,6 +375,9 @@ async fn assert_the_maximum_caps_what_is_held(rows: &[CapacityRow], group: &str)
         // never on a deadline of its own.
         let mut witnessed = 0_i64;
         let mut statuses: Vec<String> = Vec::new();
+        let published = row
+            .max_vcpus
+            .saturating_mul(state::MILLIVCPUS_PER_VCPU);
         for _ in 0..POLLS {
             statuses.clear();
             for job in &submitted {
@@ -376,20 +390,20 @@ async fn assert_the_maximum_caps_what_is_held(rows: &[CapacityRow], group: &str)
                 .count();
             let held = i64::try_from(live).unwrap_or_default() * row.reserved;
             assert!(
-                held <= row.max_vcpus,
-                "case {case}: expected at most {} vCPUs held at once, got {held} with \
-                 {statuses:?}",
+                held <= published,
+                "case {case}: expected at most {} vCPUs held at once, got {held} thousandths of \
+                 one with {statuses:?}",
                 row.max_vcpus
             );
             let accounted = {
                 let store = batch.store();
                 let store = store.lock();
-                i64::from(store.vcpus_held_on(&environment))
+                store.millivcpus_held_on(&environment)
             };
             assert!(
-                accounted <= row.max_vcpus,
+                accounted <= published,
                 "case {case}: expected the environment to hold at most {} vCPUs, it accounts \
-                 for {accounted} with {statuses:?}",
+                 for {accounted} thousandths of one with {statuses:?}",
                 row.max_vcpus
             );
             witnessed = witnessed.max(held.max(accounted));

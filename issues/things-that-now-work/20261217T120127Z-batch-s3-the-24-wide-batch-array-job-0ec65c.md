@@ -46,3 +46,28 @@ The check sets its own waits far above the runner cap (the array drain and per-c
 6. Observe that the parent never leaves its non-terminal state and no object appears under 'out/'; the run is killed at the 60 s process cap.
 7. Submit a second job under the same jobRole that PUTs to 'other/<key>' and then to 'out/<key>': the first must be AccessDenied, the second must succeed.
 8. Re-replay batch__s3.batch-array-24-shards-write-own-object-and-out-of-scope-put-denied.
+
+## Resolution note (added by the fix that closed this report)
+
+The mechanism this report names is NOT what the emulator does: an array `SubmitJob` is expanded,
+its children are placed, each runs its own container as its own Amazon ECS task, each writes its
+own object as the job role, and the parent settles on what they add up to. What was wrong was HOW
+MANY of them the compute environment admitted at once.
+
+`ComputeResource$maxvCpus` bounds the SUM of the `VCPU` reservations of the jobs placed on an
+environment, and that member admits a FRACTION of a vCPU on Fargate ("the supported values are
+0.25, 0.5, 1, 2, 4, 8, 16, and 32"). This checkout counted each reservation ROUNDED UP to a whole
+vCPU before apportioning the maximum, so a four-vCPU environment held four quarter-vCPU children
+instead of sixteen, and a 24-wide array drained in six waves instead of two. Measured end to end on
+this checkout (24 children of 0.25 vCPU on a four-vCPU Fargate environment, `DescribeJobs` polled
+to the parent's terminal status): **33.6 s before the fix, 11.6 s after it**, identical whether the
+client polls every 50 ms or every 2 s.
+
+Why the replay verdict stays `failed`: the check is still killed at the harness's 60 s process cap,
+so no assertion of it runs and the replay places no cause. What the scenario needs of this service
+is served — `core/router/tests/all/batch_job_container_runs_its_images_entry_point.rs` now drives an
+array whose children each copy their own shard as the job role and asserts one object per child,
+one task per child and nothing outside that set — and the wall clock that is left is spent in spans
+this crate does not own (the Amazon ECS task's own launch, work and stop spans), coupled there to
+that crate's wait-ceiling arithmetic by a compile-time assertion.
+

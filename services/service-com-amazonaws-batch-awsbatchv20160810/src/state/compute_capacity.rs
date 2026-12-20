@@ -13,6 +13,15 @@
 //! placed ("the job is ready to be scheduled to a host", `JobStatus$RUNNABLE`) until a job
 //! holding capacity reaches a terminal status and gives it back.
 //!
+//! What is apportioned is the reservation AS WRITTEN. The member admits a fraction of a vCPU
+//! wherever Fargate does ("the supported values are 0.25, 0.5, 1, 2, 4, 8, 16, and 32"), so the
+//! sum the maximum bounds is a sum of fractions: an environment publishing four vCPUs holds
+//! sixteen quarter-vCPU jobs at once, and rounding each of them up to a whole vCPU would hold
+//! twelve of them back for nothing. Every quantity here is therefore counted in thousandths of a
+//! vCPU ([`job_reserved_millivcpus`]), which holds each published value exactly; rounding up
+//! belongs only to the Amazon EC2 instances a non-Fargate environment PROVISIONS, where a
+//! quarter of a vCPU occupies a whole one of an instance ([`job_vcpus`]).
+//!
 //! That bound is what makes the SCHEDULING ORDER observable, and two documented rules decide
 //! it:
 //!
@@ -32,7 +41,8 @@
 //!   on their submission time".
 //!
 //! Nothing here is invented. Every quantity is read off records a request wrote: the
-//! environment's own maximum, the vCPUs each job's container reserves ([`job_vcpus`]), the
+//! environment's own maximum, the vCPUs each job's container reserves
+//! ([`job_reserved_millivcpus`]), the
 //! `shareIdentifier` each job named and the weight its queue's policy gives that share. The
 //! usage a share carries is what the jobs of that share have been GIVEN — what they hold now,
 //! plus what the ones that have finished held, over the window the policy measures usage over
@@ -139,15 +149,17 @@ impl Job {
 
 impl ComAmazonawsBatchAwsbatchv20160810State {
     /// The vCPUs the jobs placed on the compute environment `environment_arn` are holding,
-    /// summed.
+    /// summed, in thousandths of a vCPU ([`MILLIVCPUS_PER_VCPU`]).
     ///
     /// A placed job holds capacity on the environment the scheduler would place it on — the
     /// same environment its queue's `computeEnvironmentOrder` picks for it
     /// ([`Self::placement_environment`]), which is the one it was placed on — so a job of
-    /// another environment's queues is not counted against this one.
+    /// another environment's queues is not counted against this one. Each job is counted for
+    /// what it RESERVES ([`job_reserved_millivcpus`]), fraction and all, because that is what
+    /// the environment's published maximum bounds.
     ///
     /// Costs one walk of the jobs map, which [`limits::MAX_JOBS`] bounds.
-    pub fn vcpus_held_on(&self, environment_arn: &str) -> i32 {
+    pub fn millivcpus_held_on(&self, environment_arn: &str) -> i64 {
         self.jobs
             .values()
             .filter(|job| job.holds_compute_capacity())
@@ -155,7 +167,9 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                 self.placement_environment(&job.job_id)
                     .is_some_and(|environment| environment.arn == environment_arn)
             })
-            .fold(0_i32, |held, job| held.saturating_add(job_vcpus(job)))
+            .fold(0_i64, |held, job| {
+                held.saturating_add(job_reserved_millivcpus(job))
+            })
     }
 
     /// The fair-share policy attached to the queue `arn`, or `None` for a queue with no
@@ -224,9 +238,9 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         i64::from(seconds).saturating_mul(1_000)
     }
 
-    /// The vCPUs `share` has USED of the queue `arn` as at `now`: what its jobs are holding
-    /// right now, plus what the ones that have already finished held, over the window the
-    /// queue's policy measures usage over ([`Self::share_usage_window_millis`]).
+    /// The vCPUs `share` has USED of the queue `arn` as at `now`, in thousandths of a vCPU: what
+    /// its jobs are holding right now, plus what the ones that have already finished held, over
+    /// the window the queue's policy measures usage over ([`Self::share_usage_window_millis`]).
     ///
     /// A share's usage is what the scheduler has already given it, so it does not vanish the
     /// instant a job of that share ends: a share that has just had the queue's capacity is
@@ -236,7 +250,7 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     ///
     /// A job that named no `shareIdentifier` is in no share, so it is counted in the usage of
     /// the unnamed group and in none of the named ones.
-    fn share_vcpus_used(&self, arn: &str, share: Option<&str>, now: i64) -> i32 {
+    fn share_vcpus_used(&self, arn: &str, share: Option<&str>, now: i64) -> i64 {
         let window = self.share_usage_window_millis(arn);
         self.jobs_by_queue
             .get(arn)
@@ -254,7 +268,9 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                         .ended_at
                         .is_some_and(|ended| now.saturating_sub(ended) < window)
             })
-            .fold(0_i32, |used, job| used.saturating_add(job_vcpus(job)))
+            .fold(0_i64, |used, job| {
+                used.saturating_add(job_reserved_millivcpus(job))
+            })
     }
 
     /// What `job`'s SHARE costs it in its queue's ordering, given the vCPUs `used` that share
@@ -269,13 +285,13 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     ///
     /// The usage is passed in rather than read here, so a sort that ranks many jobs of one
     /// share reads that share's usage once ([`Self::dispatch_candidates`]).
-    fn share_cost_of_usage(&self, job: &Job, used: i32) -> f64 {
+    fn share_cost_of_usage(&self, job: &Job, used: i64) -> f64 {
         let arn = job.job_queue_arn.as_str();
         if self.queue_fairshare_policy(arn).is_none() {
             return 0.0;
         }
         let share = job.share_identifier.as_deref();
-        f64::from(used) * self.share_weight_factor(arn, share)
+        used as f64 * self.share_weight_factor(arn, share)
     }
 
     /// The vCPUs the share `job` named has used of its queue as at `now`, read through
@@ -284,8 +300,8 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         &self,
         job: &'job Job,
         now: i64,
-        cache: &mut HashMap<(&'job str, Option<&'job str>), i32>,
-    ) -> i32 {
+        cache: &mut HashMap<(&'job str, Option<&'job str>), i64>,
+    ) -> i64 {
         let share = (
             job.job_queue_arn.as_str(),
             job.share_identifier.as_deref(),
@@ -332,7 +348,7 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         queued: Vec<&'job Job>,
         now: i64,
     ) -> Vec<&'job Job> {
-        let mut used_by_share: HashMap<(&'job str, Option<&'job str>), i32> = HashMap::new();
+        let mut used_by_share: HashMap<(&'job str, Option<&'job str>), i64> = HashMap::new();
         let mut ranked: Vec<((f64, i32), &'job Job)> = Vec::with_capacity(queued.len());
         for job in queued {
             let used = self.share_usage_cached(job, now, &mut used_by_share);
@@ -366,7 +382,7 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     fn dispatch_key<'job>(
         &self,
         job: &'job Job,
-        used: i32,
+        used: i64,
         position_of: &HashMap<&str, usize>,
     ) -> DispatchKey<'job> {
         DispatchKey {
@@ -421,7 +437,7 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             .collect();
         // What each SHARE of each queue has used, read once however many of its jobs are
         // waiting: the usage is a property of the share, not of the candidate.
-        let mut used_by_share: HashMap<(&str, Option<&str>), i32> = HashMap::new();
+        let mut used_by_share: HashMap<(&str, Option<&str>), i64> = HashMap::new();
         let mut candidates: Vec<(DispatchKey<'_>, &Job)> = Vec::with_capacity(waiting.len());
         for job in waiting {
             let used = self.share_usage_cached(job, now, &mut used_by_share);
@@ -434,12 +450,13 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     /// Whether the capacity behind `id`'s queue can hold the job at `now` — and whether it is
     /// `id`'s turn to be given it.
     ///
-    /// The free capacity is the environment's maximum less what the jobs placed on it hold,
-    /// and it is offered to the candidates in the order the scheduler evaluates them
-    /// ([`Self::dispatch_candidates`]): each one that fits takes what it reserves, and a
-    /// candidate that does not fit what is left is passed over — so `id` is admitted only
-    /// when the jobs ahead of it have left room for what it reserves. An environment that
-    /// publishes no maximum ([`ComputeEnvironment::vcpu_ceiling`]) holds nobody back.
+    /// The free capacity is the environment's maximum less what the jobs placed on it hold, and
+    /// it is offered to the candidates in the order the scheduler evaluates them
+    /// ([`Self::dispatch_candidates`]): each one that fits takes what it RESERVES
+    /// ([`job_reserved_millivcpus`], the fraction of a vCPU included), and a candidate that does
+    /// not fit what is left is passed over — so `id` is admitted only when the jobs ahead of it
+    /// have left room for what it reserves. An environment that publishes no maximum
+    /// ([`ComputeEnvironment::vcpu_ceiling`]) holds nobody back.
     ///
     /// A pure read: it decides from the stored records alone, so two callers at one instant
     /// get one answer and a job passed over keeps waiting where a job waits to be placed.
@@ -451,9 +468,10 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             return true;
         };
         let environment_arn = environment.arn.clone();
-        let mut room = ceiling.saturating_sub(self.vcpus_held_on(&environment_arn));
+        let published = i64::from(ceiling).saturating_mul(MILLIVCPUS_PER_VCPU);
+        let mut room = published.saturating_sub(self.millivcpus_held_on(&environment_arn));
         for candidate in self.dispatch_candidates(&environment_arn, now) {
-            let reserved = job_vcpus(candidate);
+            let reserved = job_reserved_millivcpus(candidate);
             let fits = reserved <= room;
             if candidate.job_id == id {
                 return fits;
