@@ -104,7 +104,11 @@ def handler(event, context):
 /// The upper half of a PINNED copy of the SDK, as a caller ships one in a layer or in its own
 /// deployment package: the facade a handler calls (`boto3.client`) over the session below, under
 /// the version the caller pinned.
-fn pinned_init(version: &str) -> String {
+///
+/// `pub(crate)` so the sibling suite that ships this same copy inside a WHOLE vendored
+/// installation ([`crate::python_layer_vendored_distribution`]) drives one copy of it rather
+/// than a second.
+pub(crate) fn pinned_init(version: &str) -> String {
     format!(
         r#"
 """The SDK's upper half, as a caller ships a pinned copy of it."""
@@ -135,7 +139,7 @@ def client(*args, **kwargs):
 
 /// That copy's session, which builds its clients through the SDK's own lower half — the half the
 /// caller did not pin, and so the runtime's.
-const PINNED_SESSION: &str = r#"
+pub(crate) const PINNED_SESSION: &str = r#"
 """The session a pinned client is built from, over the lower half the runtime supplies."""
 
 from botocore.session import get_session
@@ -154,7 +158,7 @@ class Session:
 
 /// The entries one pinned copy ships, under the mount directory `root` (`""` for a mount's own
 /// directory, which is where the deployment package's own modules sit).
-fn pinned_entries(root: &str, version: &str) -> Vec<(String, String)> {
+pub(crate) fn pinned_entries(root: &str, version: &str) -> Vec<(String, String)> {
     let prefix = if root.is_empty() {
         String::new()
     } else {
