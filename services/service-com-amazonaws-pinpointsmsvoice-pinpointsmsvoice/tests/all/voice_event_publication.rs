@@ -20,7 +20,9 @@
 //! number, one of another country, one in either E.164 form, and none at all), and — for the
 //! stream a destination's records are kept apart in — the REGION its configuration set lives
 //! in, written as a label, as the service's own default, outside the Region grammar and past
-//! its length bound.
+//! its length bound, and the NAME the destination itself was created under, carrying the
+//! characters CloudWatch Logs keeps out of a stream name, the character those are written with,
+//! and lengths either side of the one a stream name has room for.
 //!
 //! WHERE a record lands — the Amazon SNS topic, the Amazon Data Firehose delivery stream or
 //! the CloudWatch Logs log group a destination names — is a cross-service question and is
@@ -547,6 +549,179 @@ fn a_streams_region_is_the_one_the_publication_is_addressed_in() {
             row.case
         );
     }
+}
+
+/// The set every destination-name row below belongs to, so a row differs from the others in the
+/// DESTINATION name alone.
+const NAMED_DESTINATIONS_SET: &str = "voice-events";
+
+/// One destination-name case: the `EventDestinationName` a create stored — any `NonEmptyString`,
+/// kept exactly as sent — and the last part of the stream name its records are written into.
+struct DestinationNameRow {
+    case: &'static str,
+    destination: &'static str,
+    /// What the destination's name is written as inside a `LogStreamName`: the two characters
+    /// CloudWatch Logs excludes (`^[^:*]*$`), the character they are written with and a byte
+    /// outside ASCII, each as `%` and the hexadecimal digits of that byte; everything else
+    /// exactly as the name has it.
+    expected_part: &'static str,
+}
+
+/// The destination-name rows: names spanning the character classes a `NonEmptyString` admits —
+/// none of the excluded characters, each of them, both together, several times, at either end,
+/// the escape character itself, and characters the shape admits that a stream name keeps as they
+/// are.
+const DESTINATION_NAME_ROWS: &[DestinationNameRow] = &[
+    DestinationNameRow {
+        case: "a name of word characters with delimiters",
+        destination: "to-logs",
+        expected_part: "to-logs",
+    },
+    DestinationNameRow {
+        case: "a name carrying the colon CloudWatch Logs addresses with",
+        destination: "voice:events",
+        expected_part: "voice%3Aevents",
+    },
+    DestinationNameRow {
+        case: "a name carrying the wildcard CloudWatch Logs matches with",
+        destination: "to-*",
+        expected_part: "to-%2A",
+    },
+    DestinationNameRow {
+        case: "a name carrying both, at either end and inside",
+        destination: "*:voice:*",
+        expected_part: "%2A%3Avoice%3A%2A",
+    },
+    DestinationNameRow {
+        case: "a name that is one excluded character alone",
+        destination: ":",
+        expected_part: "%3A",
+    },
+    DestinationNameRow {
+        case: "a name carrying the escape character itself",
+        destination: "to%3Aevents",
+        expected_part: "to%253Aevents",
+    },
+    DestinationNameRow {
+        case: "a name of characters the stream name keeps as they are",
+        destination: "a destination named with a space/a.dot_2026",
+        expected_part: "a destination named with a space/a.dot_2026",
+    },
+    DestinationNameRow {
+        case: "a name outside ASCII",
+        destination: "vöice-events",
+        expected_part: "v%C3%B6ice-events",
+    },
+];
+
+/// RULE: the stream a destination's records are written into is named with values CloudWatch
+/// Logs can hold a stream under — a `LogStreamName` is `^[^:*]*$` and at most
+/// `service_common::cloudwatch_logs::MAX_LOG_GROUP_NAME_CHARS` characters — for EVERY name the
+/// create admits, and two destinations of different names still name two streams.
+#[test]
+fn a_destinations_stream_is_named_with_a_value_cloudwatch_logs_can_hold() {
+    let mut streams: Vec<String> = Vec::new();
+    for row in DESTINATION_NAME_ROWS {
+        let stream = voice_events::log_stream(REGION, NAMED_DESTINATIONS_SET, row.destination);
+        assert_eq!(
+            stream,
+            format!("{REGION}/{NAMED_DESTINATIONS_SET}/{}", row.expected_part),
+            "case {:?}: expected the stream to name the region, the set and the destination \
+             written as a stream name admits it, got {stream:?}",
+            row.case
+        );
+        assert_stream_name_admitted(row.case, &stream);
+        streams.push(stream);
+    }
+
+    // Different destinations keep their records apart, which a name a destination's own cannot
+    // be read into would not.
+    for (index, row) in DESTINATION_NAME_ROWS.iter().enumerate() {
+        for (other_index, other) in DESTINATION_NAME_ROWS.iter().enumerate() {
+            if index == other_index {
+                continue;
+            }
+            assert_ne!(
+                streams[index], streams[other_index],
+                "case {:?} against {:?}: two destinations of different names are different \
+                 destinations, so their records go in different streams",
+                row.case, other.case
+            );
+        }
+    }
+}
+
+/// RULE: the same bound holds however LONG the names are — neither name shape carries a
+/// `@length` — so a composed name past the stream-name bound is still a name CloudWatch Logs
+/// holds a stream under, and two such destinations still name two streams.
+#[test]
+fn a_stream_name_is_held_to_the_length_cloudwatch_logs_has_room_for() {
+    let case = "names past the stream-name length bound";
+    let bound = service_common::cloudwatch_logs::MAX_LOG_GROUP_NAME_CHARS;
+    // What the region and the set already spend of the bound, read off the composition itself.
+    let joined = voice_events::log_stream(REGION, NAMED_DESTINATIONS_SET, "")
+        .chars()
+        .count();
+
+    // The bound itself: a name composing exactly the longest admitted stream name is kept whole,
+    // one character more is shortened to the bound.
+    let longest = "d".repeat(bound - joined);
+    let stream = voice_events::log_stream(REGION, NAMED_DESTINATIONS_SET, &longest);
+    assert_eq!(
+        stream,
+        format!("{REGION}/{NAMED_DESTINATIONS_SET}/{longest}"),
+        "case {case:?}: a name composing exactly the longest admitted stream name is the stream \
+         name, got {} characters",
+        stream.chars().count()
+    );
+    assert_stream_name_admitted(case, &stream);
+
+    for past in [1_usize, 2, 64, 4_096] {
+        let name = "d".repeat(bound - joined + past);
+        let stream = voice_events::log_stream(REGION, NAMED_DESTINATIONS_SET, &name);
+        assert_eq!(
+            stream.chars().count(),
+            bound,
+            "case {case:?} ({past} past the bound): a stream name is held to the bound, got \
+             {stream:?}"
+        );
+        assert_stream_name_admitted(case, &stream);
+    }
+
+    // Two long names that agree up to the cut are still two destinations: the shortened name
+    // identifies the whole name it was composed from.
+    let head = "d".repeat(bound);
+    let first = voice_events::log_stream(REGION, NAMED_DESTINATIONS_SET, &format!("{head}-first"));
+    let second = voice_events::log_stream(REGION, NAMED_DESTINATIONS_SET, &format!("{head}-second"));
+    assert_ne!(
+        first, second,
+        "case {case:?}: two destinations whose long names agree up to the cut still name two \
+         streams"
+    );
+    // An excluded character past the cut is still no part of the name CloudWatch Logs is asked
+    // for.
+    let excluded =
+        voice_events::log_stream(REGION, NAMED_DESTINATIONS_SET, &format!("{head}:voice*"));
+    assert_stream_name_admitted(case, &excluded);
+}
+
+/// Assert `stream` is a value CloudWatch Logs holds a stream under: `LogStreamName` is
+/// `@length` 1..512 and `@pattern ^[^:*]*$`
+/// (`smithy_query(query="shape",shape="LogStreamName",model_path="services/service-com-amazonaws-cloudwatchlogs-logs-20140328/smithy-model/com-amazonaws-cloudwatchlogs-logs-20140328.json")`),
+/// which this service's own CloudWatch Logs applies to the stream a publication creates — so a
+/// composed name outside it loses every record of that destination.
+fn assert_stream_name_admitted(case: &str, stream: &str) {
+    let characters = stream.chars().count();
+    assert!(
+        (service_common::cloudwatch_logs::MIN_LOG_GROUP_NAME_CHARS
+            ..=service_common::cloudwatch_logs::MAX_LOG_GROUP_NAME_CHARS)
+            .contains(&characters),
+        "case {case:?}: a stream name is 1..=512 characters, got {characters} in {stream:?}"
+    );
+    assert!(
+        !stream.contains(':') && !stream.contains('*'),
+        "case {case:?}: a stream name carries neither ':' nor '*', got {stream:?}"
+    );
 }
 
 /// The emulator for the wire half of this suite: only this service, over the one shared engine

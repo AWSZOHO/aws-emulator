@@ -622,6 +622,114 @@ async fn a_cloudwatch_logs_event_destination_takes_the_events_it_watches() {
     );
 }
 
+/// The event destination names the row below creates: an `EventDestinationName` is any
+/// `NonEmptyString`, so a destination may legitimately be named with the colon CloudWatch Logs
+/// addresses a stream with, the wildcard it matches one with, the character those are written
+/// with — or at a length past the one a stream name has room for.
+fn names_a_destination_may_carry() -> Vec<(&'static str, String)> {
+    vec![
+        ("a name of word characters", "to-logs".to_string()),
+        ("a name carrying a colon", "voice:events".to_string()),
+        ("a name carrying a wildcard", "to-*".to_string()),
+        ("a name carrying both", "*:voice:*".to_string()),
+        ("a name carrying the escape character", "to%3Aevents".to_string()),
+        ("a name past the stream-name length bound", "d".repeat(600)),
+    ]
+}
+
+/// RULE over the destination's NAME: every name a create admits writes its records into the
+/// group, each destination in its own stream, because the stream the publication creates is
+/// named with a value CloudWatch Logs can hold a stream under — which a name carrying the
+/// characters it keeps out of one, or longer than one, would not be.
+#[tokio::test]
+async fn a_cloudwatch_logs_destination_delivers_whatever_its_name_carries() {
+    let router = emulator();
+    let case = "destinations whose names carry what a stream name cannot";
+    let set = "voice-events-named";
+    let account = engine::emulator_account_id();
+    let group = "/aws/sms-voice/voice-events-named";
+    logs(&router, case, "CreateLogGroup", json!({ "logGroupName": group })).await;
+    given_configuration_set(&router, case, set).await;
+
+    let named = names_a_destination_may_carry();
+    for (_, name) in &named {
+        given_destination(
+            &router,
+            case,
+            set,
+            name,
+            json!({
+                "Enabled": true,
+                "MatchingEventTypes": ["ANSWERED"],
+                "CloudWatchLogsDestination": {
+                    "IamRoleArn": format!("arn:aws:iam::{account}:role/voice-events"),
+                    "LogGroupArn": format!("arn:aws:logs:{REGION}:{account}:log-group:{group}"),
+                },
+            }),
+        )
+        .await;
+    }
+
+    // Each destination is stored under the name as sent, whatever that name carries — which is
+    // what makes this a question about the stream the publication names.
+    let read = sms_voice(
+        &router,
+        case,
+        "GET",
+        &format!("/v1/sms-voice/configuration-sets/{set}/event-destinations"),
+        &json!({}),
+    )
+    .await;
+    let stored: Vec<String> = read["EventDestinations"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|destination| Some(destination["Name"].as_str()?.to_string()))
+        .collect();
+    for (row, name) in &named {
+        assert!(
+            stored.contains(name),
+            "case {case:?} ({row}): the destination is stored under the name as sent, got \
+             {stored:?}"
+        );
+    }
+
+    let message_id = send_voice_message(&router, case, set).await;
+    let deadline = Instant::now() + DELIVERY_DEADLINE;
+    let delivered = loop {
+        let found = log_records_for(&router, case, group, &message_id).await;
+        if found.len() >= named.len() {
+            break found;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected one record per destination ({}) in {group}, got {found:?}",
+            named.len()
+        );
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    };
+
+    let mut streams: Vec<String> = Vec::new();
+    for (stream, record) in &delivered {
+        assert_voice_event(case, record, "ANSWERED", &message_id);
+        let characters = stream.chars().count();
+        assert!(
+            !stream.contains(':') && !stream.contains('*') && (1..=512).contains(&characters),
+            "case {case:?}: a stream CloudWatch Logs holds is 1..=512 characters carrying \
+             neither ':' nor '*', got {stream:?}"
+        );
+        streams.push(stream.clone());
+    }
+    streams.sort();
+    streams.dedup();
+    assert_eq!(
+        streams.len(),
+        named.len(),
+        "case {case:?}: each destination keeps its records in its own stream, got {streams:?}"
+    );
+}
+
 /// The bucket the delivery stream of the Firehose row writes into.
 const DELIVERED_BUCKET: &str = "pinpoint-sms-voice-events";
 

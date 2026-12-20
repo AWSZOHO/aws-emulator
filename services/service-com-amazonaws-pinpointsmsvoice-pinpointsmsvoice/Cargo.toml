@@ -33,6 +33,9 @@ service-common = { path = "../common" }
 # published voice event as (`state::voice_events`); the client itself is
 # `service_common::firehose_client`.
 aws-sdk-firehose = { version = "1", default-features = false }
+# RFC 3986 percent-encoding: the one encoder this crate writes a name the CloudWatch Logs
+# `LogStreamName` shape has no room for with (`state::voice_events::log_stream`).
+percent-encoding = "2"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

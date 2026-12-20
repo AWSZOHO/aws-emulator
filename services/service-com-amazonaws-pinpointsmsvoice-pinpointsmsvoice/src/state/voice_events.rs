@@ -283,16 +283,84 @@ pub fn reports(destination: &EventDestinationRecord, event_type: &str) -> bool {
 /// with delimiters (`ops::types::member_form::is_word_characters_with_delimiters`), so the
 /// parts cannot run together and two destinations pointed at ONE log group keep their records
 /// apart.
+///
+/// EVERY part is written as a value CloudWatch Logs can hold a stream under, because none of
+/// the names this store keeps is bounded to one: the name travels as a `LogStreamName`, which
+/// that service bounds at `^[^:*]*$` and at [`MAX_STREAM_NAME_CHARS`] characters, while an
+/// `EventDestinationName` is any `NonEmptyString` (`ops::types::member_form`), stored exactly
+/// as sent, and neither name shape carries a `@length`. A destination named with the colon
+/// CloudWatch Logs addresses with or the wildcard it matches with — or named at length — would
+/// otherwise compose a name no stream can have, and since the stream is created on the way in
+/// ([`::service_common::cloudwatch_logs::delivered_into_held_group`]), EVERY record of that one
+/// destination would be lost while the send is answered and the destination still reads back as
+/// enabled. So each part is written through [`stream_name_text`], which keeps the excluded
+/// characters out without running two destinations together, and the composed name is held to
+/// the length bound ([`held_to_stream_name_length`]).
 #[must_use]
 pub fn log_stream(
     region: &str,
     configuration_set_name: &str,
     event_destination_name: &str,
 ) -> String {
-    format!(
-        "{}/{configuration_set_name}/{event_destination_name}",
-        stream_region(region)
-    )
+    held_to_stream_name_length(format!(
+        "{}/{}/{}",
+        stream_region(region),
+        stream_name_text(configuration_set_name),
+        stream_name_text(event_destination_name)
+    ))
+}
+
+/// The characters a part of a stream name is percent-encoded over: the colon CloudWatch Logs
+/// addresses a stream with and the wildcard it matches one with, which its `LogStreamName`
+/// pattern (`^[^:*]*$`) excludes, together with the `%` the encoding writes them WITH — that one
+/// has to be encoded too, or the writing would not be one-to-one. The ASCII control characters
+/// are encoded with them, since a name carrying one spells no name either.
+const EXCLUDED_FROM_A_STREAM_NAME: &::percent_encoding::AsciiSet =
+    &::percent_encoding::CONTROLS.add(b':').add(b'*').add(b'%');
+
+/// The most characters a stream name may carry: the `@length` CloudWatch Logs declares on the
+/// shape, which is the bound this workspace states once for both of that service's log-name
+/// shapes (`::service_common::cloudwatch_logs`).
+const MAX_STREAM_NAME_CHARS: usize = ::service_common::cloudwatch_logs::MAX_LOG_GROUP_NAME_CHARS;
+
+/// The marker a shortened stream name carries before the digest that identifies it; see
+/// [`held_to_stream_name_length`]. A reading aid only — what keeps two shortened names apart is
+/// the digest, not this character.
+const SHORTENED_STREAM_NAME_MARKER: char = '~';
+
+/// `value` written as the part of a stream name it is: RFC 3986 percent-encoding over
+/// [`EXCLUDED_FROM_A_STREAM_NAME`], the characters a `LogStreamName` has no room for, computed
+/// by the one encoder this workspace writes such a form with.
+///
+/// Encoding the `%` too is what keeps this ONE-TO-ONE, which is what a stream name is for here:
+/// a destination named `to%3Aevents` and one named `to:events` are two destinations, so their
+/// records stay in two streams. A name written with spaces, dots, underscores or slashes reaches
+/// the stream name with every one of them; a character outside ASCII reaches it as the bytes it
+/// encodes to, which this encoder writes in the same form.
+fn stream_name_text(value: &str) -> String {
+    ::percent_encoding::utf8_percent_encode(value, EXCLUDED_FROM_A_STREAM_NAME).to_string()
+}
+
+/// `name` held to the number of characters CloudWatch Logs has room for in a stream name: the
+/// name itself where it fits, and otherwise its leading characters followed by the digest of
+/// the WHOLE name.
+///
+/// Neither name a stream is composed from is length-bounded by its own shape, so the composed
+/// name can pass [`MAX_STREAM_NAME_CHARS`] — a name CloudWatch Logs holds no stream under,
+/// which loses that destination's records exactly as an excluded character does. Ending the
+/// shortened name with the digest is what still tells two long names apart (two of them name one
+/// stream only on a SHA-256 collision), and the digest is the one hexadecimal rendering of that
+/// hash this workspace computes (`::service_common::page_tokens::scope_digest`).
+fn held_to_stream_name_length(name: String) -> String {
+    if name.chars().count() <= MAX_STREAM_NAME_CHARS {
+        return name;
+    }
+    let digest = ::service_common::page_tokens::scope_digest(&name);
+    let head: String = name
+        .chars()
+        .take(MAX_STREAM_NAME_CHARS.saturating_sub(digest.chars().count() + 1))
+        .collect();
+    format!("{head}{SHORTENED_STREAM_NAME_MARKER}{digest}")
 }
 
 /// The Region a stream name reports a publication was made in: the Region the send was signed
