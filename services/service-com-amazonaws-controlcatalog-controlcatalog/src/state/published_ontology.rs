@@ -745,29 +745,38 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // appears on the wire, and it is the hash input for the entries this table
             // records no published identifier for.
             //
-            // The library's own wording for the records published under this objective this
-            // crate does not hold, so each carries its subject written in the library's
-            // voice; none of them is recorded in PUBLISHED_CATALOG_IDENTIFIERS below, so the
-            // set is this table's own rather than the one the library publishes.
+            // Its published common-control set is the five identifiers a recorded
+            // `ListCommonControls` page narrowed to this objective carries (recorded in
+            // PUBLISHED_CATALOG_IDENTIFIERS below), so every record below is served under one
+            // of them and none under an identifier this project derived: a minted identifier
+            // both takes the place of a published record on the page and hands a client a
+            // reference no other call of this catalog resolves. That page names the records
+            // served under the first two identifiers "User and system access reviews, audits,
+            // and inactive accounts" and "Role mining and entitlement analysis", so those two
+            // carry the library's own name for THAT identifier. The library's wording for the
+            // remaining three records this crate does not hold, so each carries its subject —
+            // the three within this objective's published scope that this table already held —
+            // written in the library's voice, and which of the remaining identifiers each
+            // takes is this table's arrangement rather than a recorded fact.
             (
                 "manage-access",
                 "Identity governance and administration (IGA)",
                 "This control objective focuses on the policies, procedures, and technologies used to manage user identities and access entitlements throughout their lifecycle.",
                 &[
                     (
-                        "require-multi-factor-authentication",
-                        "Require multi-factor authentication",
-                        "Require a second authentication factor for human access.",
+                        "user-and-system-access-reviews",
+                        "User and system access reviews, audits, and inactive accounts",
+                        "Review and audit the access held by user and system accounts on a periodic basis, and identify and remove the accounts that have become inactive.",
+                    ),
+                    (
+                        "role-mining-and-entitlement-analysis",
+                        "Role mining and entitlement analysis",
+                        "Analyze the entitlements identities hold and the access they exercise, and derive roles from the patterns that analysis finds.",
                     ),
                     (
                         "least-privilege-permission-assignment",
                         "Least privilege permission assignment",
                         "Grant an identity only the permissions its task requires.",
-                    ),
-                    (
-                        "periodic-access-review",
-                        "Periodic access review",
-                        "Review the access each identity holds on a defined schedule and remove what is no longer needed.",
                     ),
                     (
                         "privileged-access-approval",
@@ -867,20 +876,21 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // domain and the paragraph below in full.
             //
             // Its published common-control set is the eleven identifiers a recorded
-            // `ListCommonControls` page narrowed to this objective carries; the six records
-            // below are the ones this table can name, each served under one of those
-            // identifiers (recorded in PUBLISHED_CATALOG_IDENTIFIERS below), so nothing here
-            // is served under an identifier of this project's own making. That page names
-            // the records served under the first three identifiers "Secrets complexity
-            // requirements policies", "Risk-based authentication" and "Non-privileged access
-            // and permission management", so those three carry the library's own wording for
-            // THAT identifier — the third only as far as this crate holds it, its closing
-            // clause written in the library's voice. The library's wording for the remaining
-            // records this crate does not hold, so they carry their subject written in the
-            // library's voice — the authentication of a workforce user, the restriction of an
-            // idle session and the response to repeated authentication failures, all three
-            // within the objective's own published scope — and which of the remaining
-            // identifiers each takes is this table's arrangement rather than a recorded fact.
+            // `ListCommonControls` page narrowed to this objective carries (recorded in
+            // PUBLISHED_CATALOG_IDENTIFIERS below), so every record below is served under one
+            // of them and none under an identifier this project derived. That page names the
+            // records served under five of those identifiers — "Secrets complexity
+            // requirements policies", "Risk-based authentication", "Non-privileged account
+            // permissions and management", "Segregation of duties (SoD)" and "Administrative
+            // account password management" — and quotes the paragraph of the first four, so
+            // each of those five carries the library's own name, and its paragraph as far as
+            // this crate holds it, keyed to THAT identifier and never to a neighbour's. The
+            // library's wording for the remaining six records this crate does not hold, so
+            // each carries its subject — all six within this objective's own published scope:
+            // user and system authentication, password management policies, privileged
+            // account management and access control restrictions — written in the library's
+            // voice, and which of the remaining identifiers each takes is this table's
+            // arrangement rather than a recorded fact.
             (
                 "authentication-and-access-control",
                 "Authentication and access control",
@@ -897,9 +907,34 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                         "Dynamically adjust the level of authentication required based on data sensitivity and the risk associated with a particular access request or user activity.",
                     ),
                     (
-                        "non-privileged-access-and-permission-management",
-                        "Non-privileged access and permission management",
-                        "Manage and control non-privileged access and permissions to systems, applications, and data to authorized personnel, based on their job responsibilities.",
+                        "non-privileged-account-permissions-and-management",
+                        "Non-privileged account permissions and management",
+                        "Manage and control non-privileged access and permissions to systems, applications, and data to authorized personnel, based on their job functions and responsibilities. Maintain an updated list of all users and accounts.",
+                    ),
+                    (
+                        "segregation-of-duties",
+                        "Segregation of duties (SoD)",
+                        "Enforce segregation of duties to prevent a single user from performing conflicting or incompatible duties.",
+                    ),
+                    (
+                        "administrative-account-password-management",
+                        "Administrative account password management",
+                        "Manage the passwords administrative accounts authenticate with, including their strength, how they are stored and how often they are rotated.",
+                    ),
+                    (
+                        "privileged-account-permissions-and-management",
+                        "Privileged account permissions and management",
+                        "Manage and control the permissions privileged accounts hold, and keep the set of accounts that hold them to the personnel whose duties require them.",
+                    ),
+                    (
+                        "require-multi-factor-authentication",
+                        "Require multi-factor authentication",
+                        "Require a second authentication factor for human access.",
+                    ),
+                    (
+                        "system-account-authentication",
+                        "System and service account authentication",
+                        "Authenticate system and service accounts with credentials that are issued, stored and rotated under the organization's control rather than shared between systems.",
                     ),
                     (
                         "federated-single-sign-on",
@@ -1366,15 +1401,28 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // domain and the paragraph below in full. The plan a response is run from is
             // published under THIS objective rather than under the containment objective
             // below, which the library publishes for the handling of an incident in flight.
+            // Its published common-control set is the two identifiers a recorded
+            // `ListCommonControls` page narrowed to this objective carries (recorded in
+            // PUBLISHED_CATALOG_IDENTIFIERS below), and that page names the record served
+            // under each of them — the plans themselves and the team that carries them out —
+            // so both carry the library's own name keyed to THAT identifier. Its paragraph
+            // for them this crate does not hold, so each record's description is its subject
+            // written in the library's voice, as the objective's own published paragraph
+            // above states it.
             (
                 "incident-response-planning",
                 "Incident response planning",
                 "This control objective focuses on developing and maintaining incident response plans, assimilating an incident response team, defining roles and responsibilities, and conducting incident response training and exercises. This enables the organization to act quickly and respond efficiently in the event of a threat.",
                 &[
                     (
-                        "incident-response-plan",
-                        "Incident response plan",
-                        "Maintain a plan naming the roles, steps and decisions for handling an incident.",
+                        "incident-response-plans",
+                        "Incident response plans",
+                        "Develop and maintain documented incident response plans, including the support an incident's forensic investigation needs. Define the roles and responsibilities the plans assign, and test the plans periodically.",
+                    ),
+                    (
+                        "incident-response-team",
+                        "Incident response team",
+                        "Assemble an incident response team, and define the roles and responsibilities its members hold once an incident is declared.",
                     ),
                 ],
             ),
@@ -1385,20 +1433,28 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // paragraph below in full. The slug stays as it is — it never appears on the
             // wire, and it is the hash input for the entries this table records no published
             // identifier for.
+            //
+            // Its published common-control set is the two identifiers a recorded
+            // `ListCommonControls` page narrowed to this objective carries (recorded in
+            // PUBLISHED_CATALOG_IDENTIFIERS below), one per half of what the objective's own
+            // paragraph above states, and that page names the record served under each: both
+            // therefore carry the library's own name keyed to THAT identifier, with their
+            // subject written in the library's voice where this crate does not hold the
+            // library's paragraph for them.
             (
                 "incident-handling",
                 "Incident containment and mitigation",
                 "This control objective focuses on containing and limiting the impact of security incidents, and mitigating the root cause of an incident to prevent further damage to the organization and assets.",
                 &[
                     (
-                        "incident-containment-procedure",
-                        "Incident containment procedure",
-                        "Define how an affected system or identity is isolated during an incident.",
+                        "incident-containment-and-response",
+                        "Incident containment and response",
+                        "Contain a security incident to limit the impact it has, and respond to it following the organization's incident response procedures.",
                     ),
                     (
-                        "breach-notification",
-                        "Breach notification",
-                        "Notify the affected parties and authorities within the period the law requires.",
+                        "root-cause-mitigation",
+                        "Root cause mitigation",
+                        "Mitigate the root cause an incident is traced to, so that the same cause cannot produce another.",
                     ),
                 ],
             ),
@@ -2224,18 +2280,16 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         "identity-federation-and-single-sign-on",
         "70b0wfs9xvqey2um7ev7ipm5i",
     ),
-    // The six records this table can name of the eleven the library publishes under the
+    // The eleven common controls the library publishes under the
     // `authentication-and-access-control` objective: a recorded `ListCommonControls` page
-    // narrowed to that objective carries those eleven identifiers, and names the records
-    // served under the first three below "Secrets complexity requirements policies",
-    // "Risk-based authentication" and "Non-privileged access and permission management",
-    // each recorded against the identifier that page keys THAT record to. The library's own
-    // name for the remaining three records this crate does not hold (see the objective's
-    // entry above), and which of the identifiers those three leave each takes is this
-    // table's arrangement rather than a recorded fact. The five identifiers no record of
-    // this table can be named for are not served at all: `Name` and `Description` are both
-    // required of a common-control summary, so an identifier whose published record this
-    // crate cannot name has nothing to be served with.
+    // narrowed to that objective carries these eleven identifiers, and names the records
+    // served under five of them "Secrets complexity requirements policies", "Risk-based
+    // authentication", "Non-privileged account permissions and management", "Segregation of
+    // duties (SoD)" and "Administrative account password management", each recorded below
+    // against the identifier that page keys THAT record to. The library's own name for the
+    // remaining six records this crate does not hold (see the objective's entry above), and
+    // which of the identifiers those six leave each takes is this table's arrangement rather
+    // than a recorded fact.
     (
         COMMON_CONTROL,
         "password-strength-enforcement",
@@ -2248,8 +2302,33 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
     ),
     (
         COMMON_CONTROL,
-        "non-privileged-access-and-permission-management",
+        "non-privileged-account-permissions-and-management",
         "1rkm6gzvv1izjv6bl49xfezey",
+    ),
+    (
+        COMMON_CONTROL,
+        "segregation-of-duties",
+        "7cabi7byfosy229jxo2v6k7ig",
+    ),
+    (
+        COMMON_CONTROL,
+        "administrative-account-password-management",
+        "8yxptsa95v8m5ix1zmnadd4q2",
+    ),
+    (
+        COMMON_CONTROL,
+        "privileged-account-permissions-and-management",
+        "9ch3lky4z93wpq0nr30mlp0do",
+    ),
+    (
+        COMMON_CONTROL,
+        "require-multi-factor-authentication",
+        "7rwdt7vcuamw163zh2nawowhx",
+    ),
+    (
+        COMMON_CONTROL,
+        "system-account-authentication",
+        "ae752lw2nxmap2m7cr6j3pygu",
     ),
     (
         COMMON_CONTROL,
@@ -2264,7 +2343,64 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
     (
         COMMON_CONTROL,
         "failed-authentication-lockout",
-        "7cabi7byfosy229jxo2v6k7ig",
+        "7qgw19gs6o1qgzro6vxbz6x47",
+    ),
+    // The five common controls the library publishes under the `manage-access` objective,
+    // which it publishes as "Identity governance and administration (IGA)": a recorded
+    // `ListCommonControls` page narrowed to that objective carries these five identifiers,
+    // and names the records served under the first two "User and system access reviews,
+    // audits, and inactive accounts" and "Role mining and entitlement analysis", each
+    // recorded against the identifier that page keys THAT record to. The library's own name
+    // for the remaining three this crate does not hold (see the objective's entry above).
+    (
+        COMMON_CONTROL,
+        "user-and-system-access-reviews",
+        "7cxtmfjcqbt9mnab6rtvbk6cw",
+    ),
+    (
+        COMMON_CONTROL,
+        "role-mining-and-entitlement-analysis",
+        "eu2s4xn412uoa702trgzc1r4w",
+    ),
+    (
+        COMMON_CONTROL,
+        "least-privilege-permission-assignment",
+        "3ewm1v3v8alvsjq59enbaubpd",
+    ),
+    (
+        COMMON_CONTROL,
+        "privileged-access-approval",
+        "3qh8ua1f3crgbqq5o5oacp183",
+    ),
+    (
+        COMMON_CONTROL,
+        "emergency-access-procedure",
+        "4szpn1bel7rlb23itzc3twr04",
+    ),
+    // The two common controls the library publishes under the `incident-response-planning`
+    // objective, and the two it publishes under `incident-handling` ("Incident containment
+    // and mitigation"): a recorded `ListCommonControls` page narrowed to each objective
+    // carries exactly these identifiers, and names the record served under every one of
+    // them.
+    (
+        COMMON_CONTROL,
+        "incident-response-plans",
+        "e2xifa36cto8h9fqplre8f531",
+    ),
+    (
+        COMMON_CONTROL,
+        "incident-response-team",
+        "e5fr27p85axx3uaywzsi3bpcx",
+    ),
+    (
+        COMMON_CONTROL,
+        "incident-containment-and-response",
+        "511q9ualrmwboau2nkgfa6i84",
+    ),
+    (
+        COMMON_CONTROL,
+        "root-cause-mitigation",
+        "ep7zosvj6gg2vuascya563pts",
     ),
     // The three common controls published under the `disaster-recovery` objective.
     (

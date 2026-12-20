@@ -24,10 +24,10 @@
 //! set a recorded `ListCommonControls` page fixes. Source: those recorded pages, as this
 //! crate records them in `src/state/published_ontology.rs`
 //! (`PUBLISHED_CATALOG_IDENTIFIERS`, whose comments carry each set's provenance). The rows
-//! span what the rule generalises over: published sets of three, four, five and eleven
-//! records, three published domains, an objective whose whole published set this crate can
-//! name and one whose set is larger than the records it can name, and records whose
-//! published paragraph is one sentence and several.
+//! span what the rule generalises over: published sets of two, three, four, five and
+//! eleven records, four published domains, an objective whose whole published set this
+//! crate can name and one whose set is larger than the records it can name, and records
+//! whose published paragraph is one sentence, several, or not held here at all.
 
 use std::collections::BTreeSet;
 
@@ -68,8 +68,8 @@ struct PublishedSet {
 /// The published common-control sets this suite drives the rule over.
 const PUBLISHED_SETS: &[PublishedSet] = &[
     // The authentication objective: eleven published identifiers, of which this crate can
-    // name six — so the set is the bound on what the page may carry rather than the list of
-    // what it does.
+    // name five — the published set is the whole membership the page may carry, and the
+    // named records are the ones whose published text is known.
     PublishedSet {
         objective_identifier: "ed77in07qyp1nr2ccgkcrz7km",
         objective_name: "Authentication and access control",
@@ -109,7 +109,88 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
             },
             PublishedRecord {
                 identifier: "1rkm6gzvv1izjv6bl49xfezey",
-                name: "Non-privileged access and permission management",
+                name: "Non-privileged account permissions and management",
+                description: Some(
+                    "Manage and control non-privileged access and permissions to systems, \
+                     applications, and data to authorized personnel, based on their job \
+                     functions and responsibilities. Maintain an updated list of all users \
+                     and accounts.",
+                ),
+            },
+            PublishedRecord {
+                identifier: "7cabi7byfosy229jxo2v6k7ig",
+                name: "Segregation of duties (SoD)",
+                description: Some(
+                    "Enforce segregation of duties to prevent a single user from performing \
+                     conflicting or incompatible duties.",
+                ),
+            },
+            PublishedRecord {
+                identifier: "8yxptsa95v8m5ix1zmnadd4q2",
+                name: "Administrative account password management",
+                description: None,
+            },
+        ],
+    },
+    // The identity-governance objective of the same domain: five published identifiers, of
+    // which this crate can name two.
+    PublishedSet {
+        objective_identifier: "9ucn0zcov6v75qgybs43bqlb8",
+        objective_name: "Identity governance and administration (IGA)",
+        published_identifiers: &[
+            "7cxtmfjcqbt9mnab6rtvbk6cw",
+            "eu2s4xn412uoa702trgzc1r4w",
+            "3ewm1v3v8alvsjq59enbaubpd",
+            "3qh8ua1f3crgbqq5o5oacp183",
+            "4szpn1bel7rlb23itzc3twr04",
+        ],
+        named_records: &[
+            PublishedRecord {
+                identifier: "7cxtmfjcqbt9mnab6rtvbk6cw",
+                name: "User and system access reviews, audits, and inactive accounts",
+                description: None,
+            },
+            PublishedRecord {
+                identifier: "eu2s4xn412uoa702trgzc1r4w",
+                name: "Role mining and entitlement analysis",
+                description: None,
+            },
+        ],
+    },
+    // The incident-response-planning objective of the incident management domain: two
+    // published identifiers, the record under each of them named by the recorded page.
+    PublishedSet {
+        objective_identifier: "asbzma1bnognuxjbc67dbbbxb",
+        objective_name: "Incident response planning",
+        published_identifiers: &["e2xifa36cto8h9fqplre8f531", "e5fr27p85axx3uaywzsi3bpcx"],
+        named_records: &[
+            PublishedRecord {
+                identifier: "e2xifa36cto8h9fqplre8f531",
+                name: "Incident response plans",
+                description: None,
+            },
+            PublishedRecord {
+                identifier: "e5fr27p85axx3uaywzsi3bpcx",
+                name: "Incident response team",
+                description: None,
+            },
+        ],
+    },
+    // The containment objective of the incident management domain: two published
+    // identifiers, the record under each of them named by the recorded page.
+    PublishedSet {
+        objective_identifier: "q5m8ag0ewo2q1gj2egt0oiw6",
+        objective_name: "Incident containment and mitigation",
+        published_identifiers: &["511q9ualrmwboau2nkgfa6i84", "ep7zosvj6gg2vuascya563pts"],
+        named_records: &[
+            PublishedRecord {
+                identifier: "511q9ualrmwboau2nkgfa6i84",
+                name: "Incident containment and response",
+                description: None,
+            },
+            PublishedRecord {
+                identifier: "ep7zosvj6gg2vuascya563pts",
+                name: "Root cause mitigation",
                 description: None,
             },
         ],
@@ -315,6 +396,43 @@ async fn an_objectives_page_carries_only_its_published_identifiers() {
                 unpublished.is_empty(),
                 "case {case}: every record served must carry one of the {} identifiers the \
                  library publishes under this objective, got {unpublished:?} outside them",
+                published.len()
+            );
+        }
+    }
+}
+
+/// A page narrowed to an objective carries EVERY common control the library publishes under
+/// it: the published set is the membership, so a published record left out of the page is a
+/// control a client enumerating the objective never sees and a catalog diff reports as
+/// removed on every poll.
+#[tokio::test]
+async fn an_objectives_page_carries_every_published_identifier() {
+    let emulator = Emulator::new();
+
+    for row in PUBLISHED_SETS {
+        let objective_arn = catalog_kind_arn(OBJECTIVE, row.objective_identifier);
+        let published: BTreeSet<String> = row
+            .published_identifiers
+            .iter()
+            .map(|identifier| catalog_kind_arn(COMMON_CONTROL, identifier))
+            .collect();
+
+        for page_size in PAGE_SIZES {
+            let case = format!(
+                "objective {} ({}) maxResults={page_size:?}",
+                row.objective_identifier, row.objective_name
+            );
+            let served: BTreeSet<String> = served_for(&emulator, &objective_arn, page_size)
+                .await
+                .iter()
+                .filter_map(|record| at_path(record, &["Arn"]).map(str::to_string))
+                .collect();
+            let missing: Vec<&String> = published.difference(&served).collect();
+            assert!(
+                missing.is_empty(),
+                "case {case}: expected every one of the {} published identifiers on the \
+                 page, got {missing:?} missing from {served:?}",
                 published.len()
             );
         }
