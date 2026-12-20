@@ -342,7 +342,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 pending: None,
                 job_runs: ::std::collections::BTreeMap::new(),
                 job_run_tokens: ::std::collections::HashMap::new(),
-                next_job_run_seq: 0,
                 sessions: ::std::collections::BTreeMap::new(),
                 session_tokens: ::std::collections::HashMap::new(),
                 // The idle span `autoStopConfiguration` bounds is measured from the

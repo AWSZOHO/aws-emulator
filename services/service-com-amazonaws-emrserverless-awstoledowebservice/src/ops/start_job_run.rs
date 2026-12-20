@@ -253,12 +253,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartJobRun<Eng> 
         // on job submission" — so an application configured that way is started by this
         // submit instead of refusing it. A TERMINATED application is past its lifecycle
         // and starts for nothing, so a submit to one is refused.
-        if record.application.state == "TERMINATED" {
+        if record.application.state == crate::state::TERMINATED_APPLICATION_STATE {
             return Err(StartJobRunErrorModeled::ValidationException(
                 ValidationException {
-                    message: format!(
-                        "Application {} is in TERMINATED state and cannot run jobs",
-                        input.application_id
+                    message: crate::state::application_state_blocks_start_message(
+                        "Job run",
+                        &record.application.state,
                     ),
                 },
             )
@@ -297,7 +297,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartJobRun<Eng> 
             .into());
         }
 
-        let job_run_id = record.mint_job_run_id();
+        // A job run id names ONE job run in the store, so it is minted from the store's
+        // own counter for that resource kind rather than from the application's — which is
+        // why the record is re-reached here: it cannot stay borrowed while the store mints.
+        // Everything the checks above wrote to it is already applied, and settling again at
+        // the same instant changes nothing.
+        let job_run_id = store.mint_job_run_id();
+        let record = store
+            .settled_mut(&input.application_id, now)
+            .ok_or_else(|| {
+                StartJobRunErrorModeled::ResourceNotFoundException(
+                    crate::state::application_not_found(),
+                )
+            })?;
         let arn = crate::state::job_run_arn(&record.application.arn, &job_run_id);
         let created_at = crate::state::now_timestamp(now);
         // The configuration this run is in force under: the overrides this submit carried,

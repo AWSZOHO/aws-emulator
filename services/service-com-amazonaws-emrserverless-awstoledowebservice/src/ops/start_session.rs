@@ -264,12 +264,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // against the state the application has SETTLED on, so a transition the clock
         // still owes never refuses a call the settled application admits.
         let settled_state = record.settled_state().to_string();
-        if settled_state == "TERMINATED" {
+        if settled_state == crate::state::TERMINATED_APPLICATION_STATE {
             return Err(StartSessionErrorModeled::ValidationException(
                 ValidationException {
-                    message: format!(
-                        "Application {} is in TERMINATED state and cannot run sessions",
-                        input.application_id
+                    message: crate::state::application_state_blocks_start_message(
+                        "Session",
+                        &settled_state,
                     ),
                 },
             )

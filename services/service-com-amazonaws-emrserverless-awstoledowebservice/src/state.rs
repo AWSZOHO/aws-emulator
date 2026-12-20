@@ -691,6 +691,35 @@ pub fn auto_start_disabled_message(work_item: &str) -> String {
     )
 }
 
+/// The `ValidationException` message a submit is refused with when the application it
+/// names is in a state that runs nothing at all — the terminal state a delete leaves
+/// behind, which no auto-start brings back.
+///
+/// Recorded behaviour: the sentence states the work item that could not be started and the
+/// state the application is in, and NOTHING else — the application's id is not part of it,
+/// so the whole sentence is fixed text but for the state name, which is read off the
+/// application's own state. `work_item` is what could not be started ("Job run",
+/// "Session"), as it is in [`auto_start_disabled_message`]: the two refusals of one gate
+/// name the work the same way.
+pub fn application_state_blocks_start_message(work_item: &str, application_state: &str) -> String {
+    format!("{work_item} cannot be started as Application is in {application_state} state")
+}
+
+/// What a `ValidationException` says when `UpdateApplication` is asked for on an
+/// application whose status does not admit an update.
+///
+/// Recorded behaviour: the sentence names the application the request asked for, the
+/// statuses that WOULD admit the update — the bracketed list of
+/// [`UPDATABLE_APPLICATION_STATES`], the one place this API tells a client which statuses
+/// accept an update — and the status the application is currently in, read off the record.
+pub fn application_not_updatable_message(application_id: &str, current_status: &str) -> String {
+    format!(
+        "Application {application_id} must be in one of the statuses to be updated: {}. \
+         Current status: {current_status}",
+        allowed_status_list(UPDATABLE_APPLICATION_STATES)
+    )
+}
+
 /// The prefix a pagination cursor carries, so a token this service did not mint is
 /// refused rather than read as a resume point.
 const PAGE_TOKEN_PREFIX: &str = "v1_";
@@ -1194,8 +1223,6 @@ pub struct ApplicationRecord {
     /// retried submit answers with the first job run and a DIFFERENT submit under the
     /// same token is refused ([`IdempotentReplay`]).
     pub job_run_tokens: HashMap<String, IdempotentReplay>,
-    /// The counter job run ids are minted from.
-    pub next_job_run_seq: u64,
     /// This application's interactive sessions, keyed by id, in the stable total order
     /// ids were minted in — the order a session listing walks them in.
     pub sessions: BTreeMap<String, SessionRecord>,
@@ -1344,26 +1371,6 @@ impl ApplicationRecord {
         self.application.updated_at = now_timestamp(now);
     }
 
-    /// Mint an unused job run id matching `JobRunId`'s `^[0-9a-z]+$`.
-    ///
-    /// Lowercase hex digits padded to [`RESOURCE_ID_CHARS`], like the fixed-width ids EMR
-    /// Serverless issues — the same constant [`is_resource_id_form`] measures an id
-    /// against, so a minted id can never be one the service refuses; the loop skips an id
-    /// already taken, which is what makes the counter's wrap safe.
-    pub fn mint_job_run_id(&mut self) -> String {
-        loop {
-            self.next_job_run_seq = self.next_job_run_seq.wrapping_add(1);
-            let id = format!(
-                "{:0width$x}",
-                self.next_job_run_seq,
-                width = RESOURCE_ID_CHARS
-            );
-            if !self.job_runs.contains_key(&id) {
-                return id;
-            }
-        }
-    }
-
     /// Whether interactive sessions are enabled on this application.
     ///
     /// `InteractiveConfiguration$sessionEnabled` documents it: "Enables interactive
@@ -1457,6 +1464,12 @@ pub struct ComAmazonawsEmrserverlessAwstoledowebserviceState {
     pub create_application_tokens: HashMap<String, IdempotentReplay>,
     /// The counter application ids are minted from.
     pub next_application_seq: u64,
+    /// The counter job run ids are minted from.
+    ///
+    /// Store-wide rather than per application, for the reason the session counter below is:
+    /// a job run id names ONE job run of this service, so two runs of two applications are
+    /// never handed the same id.
+    pub next_job_run_seq: u64,
     /// The counter session ids are minted from.
     ///
     /// Store-wide rather than per application, because a session id names ONE session:
@@ -1491,18 +1504,26 @@ impl ComAmazonawsEmrserverlessAwstoledowebserviceState {
         }
     }
 
+    /// Mint a job run id matching `JobRunId`'s `^[0-9a-z]+$` that NO application holds a
+    /// run under: [`JOB_RUN_ID_LEAD`]'s id space ([`kinded_resource_id`]), with the loop
+    /// skipping an id already taken, which is what makes the counter's wrap safe.
+    pub fn mint_job_run_id(&mut self) -> String {
+        loop {
+            self.next_job_run_seq = self.next_job_run_seq.wrapping_add(1);
+            let id = kinded_resource_id(JOB_RUN_ID_LEAD, self.next_job_run_seq);
+            if !self.holds_job_run(&id) {
+                return id;
+            }
+        }
+    }
+
     /// Mint a session id matching `SessionId`'s `^[0-9a-z]+$` that NO application holds
-    /// a session under, the same way [`Self::mint_application_id`] mints an application
-    /// id: lowercase hex digits padded to [`RESOURCE_ID_CHARS`], with the loop skipping an
-    /// id already taken, which is what makes the counter's wrap safe.
+    /// a session under: [`SESSION_ID_LEAD`]'s id space ([`kinded_resource_id`]), with the
+    /// loop skipping an id already taken, which is what makes the counter's wrap safe.
     pub fn mint_session_id(&mut self) -> String {
         loop {
             self.next_session_seq = self.next_session_seq.wrapping_add(1);
-            let id = format!(
-                "{:0width$x}",
-                self.next_session_seq,
-                width = RESOURCE_ID_CHARS
-            );
+            let id = kinded_resource_id(SESSION_ID_LEAD, self.next_session_seq);
             if !self.holds_session(&id) {
                 return id;
             }
@@ -1514,6 +1535,13 @@ impl ComAmazonawsEmrserverlessAwstoledowebserviceState {
         self.applications
             .values()
             .any(|record| record.sessions.contains_key(session_id))
+    }
+
+    /// Whether any application in the store holds a job run under `job_run_id`.
+    fn holds_job_run(&self, job_run_id: &str) -> bool {
+        self.applications
+            .values()
+            .any(|record| record.job_runs.contains_key(job_run_id))
     }
 
     /// The application `id` names, with every state change the clock owes it (and its
@@ -2407,11 +2435,39 @@ pub fn is_resource_id(value: &str) -> bool {
 ///
 /// Every id it issues is formatted to this ONE width, an application, a job run and a
 /// session alike ([`ComAmazonawsEmrserverlessAwstoledowebserviceState::mint_application_id`],
-/// [`ApplicationRecord::mint_job_run_id`],
+/// [`ComAmazonawsEmrserverlessAwstoledowebserviceState::mint_job_run_id`],
 /// [`ComAmazonawsEmrserverlessAwstoledowebserviceState::mint_session_id`], which all take
 /// their padding from this constant), as the fixed-width ids EMR Serverless itself issues
 /// are.
 pub const RESOURCE_ID_CHARS: usize = 16;
+
+/// The character every JOB RUN id this service mints leads with, and the one every
+/// SESSION id leads with.
+///
+/// Each resource kind of this API is identified from its OWN id space: an id the service
+/// issues for one kind is never an id it issues for another, so a job run and an
+/// application are never named by the same string and a bare id a client keys a map, a log
+/// index or a request by names one resource kind only. An application id is written in
+/// lowercase HEX digits ([`ComAmazonawsEmrserverlessAwstoledowebserviceState::mint_application_id`]),
+/// so a lead character outside that alphabet is what keeps each child kind's space
+/// disjoint from it and from the other child's, however far the counters run. Both are
+/// lowercase letters, which `JobRunId` / `SessionId`'s `^[0-9a-z]+$` admits.
+pub const JOB_RUN_ID_LEAD: char = 'j';
+
+/// The same, for an interactive session.
+pub const SESSION_ID_LEAD: char = 's';
+
+/// Format `sequence` as an id of the kind whose ids lead with `lead`: that character
+/// followed by lowercase hex digits, [`RESOURCE_ID_CHARS`] characters in all — this
+/// service's one id width ([`is_resource_id_form`]), so a minted id can never be one it
+/// refuses, and ids of one kind still sort in the order they were minted.
+fn kinded_resource_id(lead: char, sequence: u64) -> String {
+    format!(
+        "{lead}{:0width$x}",
+        sequence,
+        width = RESOURCE_ID_CHARS - 1
+    )
+}
 
 /// True when `value` has the FORM an id of this service takes: that one width, over the
 /// characters [`is_resource_id`] admits.
@@ -2797,7 +2853,6 @@ mod tests {
             pending: None,
             job_runs: BTreeMap::new(),
             job_run_tokens: HashMap::new(),
-            next_job_run_seq: 0,
             sessions: BTreeMap::new(),
             session_tokens: HashMap::new(),
             last_activity_at: now,

@@ -493,6 +493,27 @@ async fn a_range_violation_names_the_member_and_the_bound_but_not_the_submitted_
         );
     }
 
+    // A job run the attempts listing has something to report: its id is the one the START
+    // answered, because an id this service mints is drawn from that resource kind's own id
+    // space and is no value a row can write out.
+    let started = call(
+        &router,
+        "POST",
+        &format!("/applications/{application_id}/jobruns"),
+        Some(job_run_body("tok-range-listing", json!({}))),
+    )
+    .await;
+    assert_eq!(
+        started.status, 200,
+        "case StartJobRun(for the attempts listing): expected 200, got {} with {:?}",
+        started.status, started.body
+    );
+    let listable_job_run_id = started
+        .at("/jobRunId")
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
     // Each published bound is admissible: a refusal that quoted no value would be just as
     // wrong if it refused a value the model admits.
     let admitted: Vec<(String, &str, String, Option<Value>, u16)> = vec![
@@ -543,7 +564,7 @@ async fn a_range_violation_names_the_member_and_the_bound_but_not_the_submitted_
             "ListJobRunAttempts(maxResults=50)".to_string(),
             "GET",
             format!(
-                "/applications/{application_id}/jobruns/0000000000000001/attempts?maxResults=50"
+                "/applications/{application_id}/jobruns/{listable_job_run_id}/attempts?maxResults=50"
             ),
             None,
             200,

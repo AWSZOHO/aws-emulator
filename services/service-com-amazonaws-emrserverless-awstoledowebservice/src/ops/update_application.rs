@@ -235,9 +235,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(UpdateApplicationErrorModeled::ValidationException(
                 ValidationException {
-                    message: format!(
-                        "Application is in {application_state} state; an application has to \
-                         be in CREATED or STOPPED state in order to be updated"
+                    message: crate::state::application_not_updatable_message(
+                        &input.application_id,
+                        &application_state,
                     ),
                 },
             )
