@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PublishFramework
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PublishFramework`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PublishFramework::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: advances the stored framework the request names from `PENDING` to the
+//! `ACTIVE` status a published framework settles in, so every later read of that record —
+//! `GetFramework` above all — reports it as released. The transition is the publish's own
+//! work, so the record this call answers with is the one it just wrote, and repeating the
+//! publish reports that same record rather than changing it again. An environment no create
+//! minted and a name-and-version pair that environment does not hold are each the modelled
+//! `ResourceNotFoundException`. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -152,20 +150,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PublishFramework` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PublishFrameworkErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PublishFramework"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            PublishFrameworkErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        // The instant this publish changed the framework, read before the store is locked so
+        // the lock is held for no longer than the write needs.
+        let published_at = crate::state::now();
+        let mut store = state.lock();
+
+        // A custom framework exists only under an environment, so the environment the request
+        // names is resolved first: there is no framework to publish otherwise.
+        let environment = store
+            .environment_mut(&input.environment_arn)
+            .ok_or_else(|| {
+                PublishFrameworkErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::environment_not_found_message(&input.environment_arn),
+                })
+            })?;
+
+        // The pair (name, version) is a framework's identity, so one version of a name is
+        // published and another is left as it was.
+        let framework = environment
+            .framework_mut(&input.framework, &input.framework_version)
+            .ok_or_else(|| {
+                PublishFrameworkErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::framework_not_found_message(&input.framework),
+                })
+            })?;
+
+        // What this call states is that the framework is released, so it writes that status
+        // and the instant it wrote it. A framework ALREADY carrying that status is left
+        // exactly as the call that published it left it, timestamp included: repeating a
+        // publish states the same thing about the same record rather than changing it.
+        if framework.status.as_deref() != Some(crate::state::STATUS_ACTIVE) {
+            framework.status = Some(crate::state::STATUS_ACTIVE.to_string());
+            // `Framework$updatedAt` is "The timestamp when the framework was last updated",
+            // and this call is what last updated it.
+            framework.updated_at = Some(published_at);
+        }
+
+        // Reported from the record that was just written, which is the same record
+        // `GetFramework` reads.
+        Ok(PublishFrameworkOutput {
+            framework: framework.clone(),
+        })
     }
 }

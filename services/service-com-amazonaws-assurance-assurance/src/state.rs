@@ -50,6 +50,12 @@ pub const FRAMEWORK_TYPE_CUSTOM: &str = "CUSTOM";
 /// to make them ACTIVE."
 pub const STATUS_PENDING: &str = "PENDING";
 
+/// The release status a framework settles in once it has been published.
+///
+/// `PublishFramework`: "Publishes a custom framework, transitioning its status from PENDING
+/// to ACTIVE. You can enable only ACTIVE frameworks on an environment."
+pub const STATUS_ACTIVE: &str = "ACTIVE";
+
 /// The framework-name prefix AWS keeps for its own managed frameworks.
 ///
 /// `CreateFramework`: "The framework name must not start with AWS:", and
@@ -142,6 +148,13 @@ impl StoredEnvironment {
     pub fn framework(&self, name: &str, version: &str) -> Option<&Framework> {
         self.frameworks
             .get(&(name.to_string(), version.to_string()))
+    }
+
+    /// The same record, for an operation that writes to it — a publish that advances its
+    /// release status, or an update that rewords it.
+    pub fn framework_mut(&mut self, name: &str, version: &str) -> Option<&mut Framework> {
+        self.frameworks
+            .get_mut(&(name.to_string(), version.to_string()))
     }
 
     /// Whether this environment already holds as many frameworks as it may

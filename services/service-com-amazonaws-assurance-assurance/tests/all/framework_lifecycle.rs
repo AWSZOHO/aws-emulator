@@ -31,7 +31,7 @@ use service_com_amazonaws_assurance_assurance::state;
 use crate::environment_and_project_lifecycle::{assert_envelope, assert_failure, Answer, Assurance};
 
 /// Ask this service to create one framework.
-async fn create_framework(emulator: &Assurance, input: &CreateFrameworkInput) -> Answer {
+pub(crate) async fn create_framework(emulator: &Assurance, input: &CreateFrameworkInput) -> Answer {
     emulator
         .call("CreateFramework", CREATE_FRAMEWORK_INPUT_SCHEMA, input)
         .await
@@ -39,7 +39,7 @@ async fn create_framework(emulator: &Assurance, input: &CreateFrameworkInput) ->
 
 /// Read one framework back, by the environment reference, the name and the version that
 /// together name it.
-async fn get_framework(
+pub(crate) async fn get_framework(
     emulator: &Assurance,
     environment: &str,
     framework: &str,
@@ -59,7 +59,11 @@ async fn get_framework(
 }
 
 /// A create that was served, with the framework it reports.
-async fn create_ok(emulator: &Assurance, case: &str, input: &CreateFrameworkInput) -> Framework {
+pub(crate) async fn create_ok(
+    emulator: &Assurance,
+    case: &str,
+    input: &CreateFrameworkInput,
+) -> Framework {
     let created = create_framework(emulator, input).await;
     assert_eq!(
         created.status,
@@ -73,7 +77,7 @@ async fn create_ok(emulator: &Assurance, case: &str, input: &CreateFrameworkInpu
 }
 
 /// A read that was served, with the framework it reports.
-async fn get_ok(
+pub(crate) async fn get_ok(
     emulator: &Assurance,
     case: &str,
     environment: &str,
@@ -155,7 +159,7 @@ fn assert_matches_create(
 }
 
 /// Assert two reports of one framework carry the same members, timestamps included.
-fn assert_same_framework(case: &str, read: &Framework, created: &Framework) {
+pub(crate) fn assert_same_framework(case: &str, read: &Framework, created: &Framework) {
     let members = |framework: &Framework| {
         (
             framework.r#type.clone(),
@@ -177,9 +181,9 @@ fn assert_same_framework(case: &str, read: &Framework, created: &Framework) {
 }
 
 /// One create to drive through the whole round trip.
-struct FrameworkCase {
-    case: &'static str,
-    input: CreateFrameworkInput,
+pub(crate) struct FrameworkCase {
+    pub(crate) case: &'static str,
+    pub(crate) input: CreateFrameworkInput,
 }
 
 /// The creates the round trip spans, differing along which optional members the request
@@ -191,7 +195,7 @@ struct FrameworkCase {
 /// `^[a-zA-Z0-9][a-zA-Z0-9._:-]*$` at length 1..256, `FrameworkVersion`
 /// `^[a-zA-Z0-9][a-zA-Z0-9._-]*$` at length 1..64), including a row at each of the
 /// published maximum lengths.
-fn framework_cases(environment_arn: &str) -> Vec<FrameworkCase> {
+pub(crate) fn framework_cases(environment_arn: &str) -> Vec<FrameworkCase> {
     let environment_arn = environment_arn.to_string();
     vec![
         FrameworkCase {

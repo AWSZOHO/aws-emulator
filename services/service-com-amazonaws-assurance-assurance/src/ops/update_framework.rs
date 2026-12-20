@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateFramework
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateFramework`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateFramework::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: rewords the stored framework the request names — its title, its
+//! description, or both — leaving every member the request omits as it was, and records the
+//! instant of the change, so every later read of that record reports the wording this call
+//! stored. A framework's name and version are its identity and no update changes them. An
+//! environment no create minted and a name-and-version pair that environment does not hold
+//! are each the modelled `ResourceNotFoundException`. This is the ONLY file to touch for
+//! this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -154,20 +152,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateFramework` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateFrameworkErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateFramework"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateFrameworkErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        // The instant this update changed the framework, read before the store is locked so
+        // the lock is held for no longer than the write needs.
+        let updated_at = crate::state::now();
+        let mut store = state.lock();
+
+        // A custom framework exists only under an environment, so the environment the request
+        // names is resolved first: there is no framework to update otherwise.
+        let environment = store
+            .environment_mut(&input.environment_arn)
+            .ok_or_else(|| {
+                UpdateFrameworkErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::environment_not_found_message(&input.environment_arn),
+                })
+            })?;
+
+        // The pair (name, version) is a framework's identity — "You cannot change its name or
+        // version" — so it selects the record to reword rather than being rewritten by this
+        // call, and one version of a name is updated while another is left as it was.
+        let framework = environment
+            .framework_mut(&input.framework, &input.framework_version)
+            .ok_or_else(|| {
+                UpdateFrameworkErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::framework_not_found_message(&input.framework),
+                })
+            })?;
+
+        // "Updates the title or description": each is updated on its own, so a member the
+        // request omits keeps the value the framework already carries rather than being
+        // cleared by an update that said nothing about it.
+        if let Some(title) = input.title {
+            framework.title = Some(title);
+        }
+        if let Some(description) = input.description {
+            framework.description = Some(description);
+        }
+        // `Framework$updatedAt` is "The timestamp when the framework was last updated", so
+        // this call is what it now reports. The release status is untouched: only
+        // `PublishFramework` moves a framework along its lifecycle.
+        framework.updated_at = Some(updated_at);
+
+        // Reported from the record that was just written, which is the same record
+        // `GetFramework` reads.
+        Ok(UpdateFrameworkOutput {
+            framework: framework.clone(),
+        })
     }
 }
