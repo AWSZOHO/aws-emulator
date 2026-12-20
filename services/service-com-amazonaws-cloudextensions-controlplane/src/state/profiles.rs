@@ -116,6 +116,19 @@ impl Profile {
         })
     }
 
+    /// The entries of this profile in entry-id order, starting at `start` (inclusive) when
+    /// a page resumes there — the order every `ListProfileEntries` page of this profile
+    /// walks.
+    pub fn entries_from<'profile>(
+        &'profile self,
+        start: Option<&str>,
+    ) -> impl Iterator<Item = &'profile ProfileEntry> + 'profile {
+        // Owned before the iterator is built, so what it yields borrows the PROFILE and
+        // nothing of this call's arguments.
+        let start = start.unwrap_or_default().to_string();
+        self.entries.range(start..).map(|(_, entry)| entry)
+    }
+
     /// The entry `name` names in this profile, resolved through the NAME index only: what
     /// the uniqueness check of a create asks, since the `Name` and `Id` patterns overlap
     /// and a name must not be reported as taken because some other entry's id reads like

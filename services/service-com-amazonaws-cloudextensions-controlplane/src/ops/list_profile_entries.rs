@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListProfileEntries
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListProfileEntries`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListProfileEntries::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Pages over the entries the addressed profile PERSISTED, in entry-id order. Every item is
+//! the same view of a stored entry that `GetProfileEntry` answers from, so a listing and a
+//! read of one entry cannot disagree; an identifier naming no profile of the region the
+//! request was signed for holds no entries, and is reported as not found.
 //!
 //! ## Shape of an operation
 //!
@@ -89,11 +85,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-control
 // here — hence the `ListProfileEntriesError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.cloudextensions#ListProfileEntries")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.cloudextensions#ListProfileEntries",
+    // `InternalServerException` is widened in through `extra_errors`: this SERVICE models
+    // it on its own shape rather than on each operation, and it is the one failure this
+    // handler can meet that is not about the request (see `handle`).
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum ListProfileEntriesErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -147,18 +150,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListProfileEntries` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListProfileEntriesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListProfileEntries"))
+        // The label's length and pattern, `maxResults`'s range and `nextToken`'s length
+        // and pattern are already refused with a 400 `ValidationException` before this
+        // handler runs.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListProfileEntriesErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+
+        // A profile is reachable only through the region its ARN names, so the entries this
+        // reports are those of the profile that region holds.
+        let region = crate::state::request_region(ctx.parts());
+        let page_size = crate::state::page_size(input.max_results);
+        let store = state.lock();
+        let key = store.page_token_key();
+        // The profile first: an identifier naming no profile of this region holds no
+        // entries to list.
+        let Some(profile) = store.profile(&region, &input.profile_identifier) else {
+            return Err(ListProfileEntriesErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::PROFILE_RESOURCE_TYPE,
+                    &input.profile_identifier,
+                ),
+            )
+            .into());
+        };
+        // A page token names a position in ONE sequence, and the entries of one profile are
+        // that sequence.
+        let scope = crate::state::profile_entries_scope(&region, &profile.id);
+
+        // Where a page resumes is server state, so a `nextToken` is resolved against the
+        // key this store issued it under and the sequence it was issued over: a token this
+        // store did not issue for THIS listing names no position in it and is refused
+        // rather than walked from. A position whose entry has since been deleted still
+        // resumes the walk at the next one, since the entries are walked in id order.
+        let start = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match crate::state::token_position(&key, &scope, token) {
+                Some(position) => Some(position),
+                None => {
+                    return Err(ListProfileEntriesErrorModeled::ValidationException(
+                        crate::state::invalid_next_token(),
+                    )
+                    .into())
+                }
+            },
+        };
+
+        // Reserve no more than the profile can actually yield: the page size is already
+        // clamped by the server, and the capacity is taken from a bounded length, so
+        // nothing here is sized by a number the request carried.
+        let mut items = Vec::with_capacity(page_size.min(profile.entries.len()));
+        let mut next_token = None;
+        for entry in profile.entries_from(start.as_deref()) {
+            // The first entry that does not fit becomes the next page's start, and only
+            // then is a `nextToken` emitted — the last page carries none.
+            if items.len() == page_size {
+                next_token = Some(crate::state::next_token(&key, &scope, &entry.id));
+                break;
+            }
+            // The same view `GetProfileEntry` answers from, reduced to the members the
+            // summary shape declares, so a listing cannot disagree with a read.
+            items.push(
+                crate::state::entry_view(profile, entry, store.extension(&entry.extension_id))
+                    .summary(),
+            );
+        }
+
+        Ok(ListProfileEntriesOutput { items, next_token })
     }
 }

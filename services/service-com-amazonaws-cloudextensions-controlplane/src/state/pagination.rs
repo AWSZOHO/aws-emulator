@@ -41,6 +41,16 @@ pub fn profiles_scope(region: &str, name_filter: Option<&str>) -> String {
     )
 }
 
+/// The sequence a `ListProfileEntries` page walks: the entries of ONE profile, named by
+/// the region that profile lives in and by the profile's own id.
+///
+/// The ID rather than the identifier the request carried, because a profile is ONE
+/// collection however it is addressed: a token issued for a listing that named the profile
+/// by name resumes the same walk when the next page names it by id.
+pub fn profile_entries_scope(region: &str, profile_id: &str) -> String {
+    format!("profile-entries{CURSOR_SEPARATOR}{region}{CURSOR_SEPARATOR}{profile_id}")
+}
+
 /// How many items a listing puts in one page, for a request that asked for
 /// `max_results` of them.
 ///
