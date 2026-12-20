@@ -33,7 +33,8 @@
 //! * the COMMANDS performed inside the container: the ones of its own declared program,
 //!   run when the node started it ([`super::kubernetes_container_run`]), and the ones of
 //!   every command a client runs inside it through the pod's `exec` subresource
-//!   ([`super::kubernetes_pod_exec`]) — which is how a client drives load into a workload;
+//!   ([`super::kubernetes_pod_exec`]) — which is how a client drives load into a workload —
+//!   except the ones that only WAITED, because a program that is waiting consumes no CPU;
 //! * the REQUESTS its server answered at the pod's address, for a container whose program
 //!   started one ([`super::kubernetes_pod_servers`]).
 //!
@@ -47,6 +48,24 @@
 //! A reading covers the window the add-on serving the metrics API takes one over
 //! ([`USAGE_WINDOW`]): work older than that window is past, so a load that STOPS falls
 //! out of the reading, and a load that runs keeps it up.
+//!
+//! # The work a reading counts is the work performed INSIDE its window
+//!
+//! A reading of a container's CPU is "the CPU TIME it spent over the window the reading
+//! covers, divided by that window", so what a window counts is the work that was performed
+//! in it — never work performed outside it. Work the cluster observed over a SPAN (a
+//! program that ran for a while, because it waited between its commands) is therefore
+//! counted in proportion to the part of that span the window covers, and work observed at
+//! one instant (a command a client ran inside the container) is counted by the window that
+//! instant falls in.
+//!
+//! That is what tells an IDLE container from a BUSY one when both perform the same
+//! commands: a program that performs its commands back to back spends its CPU time inside
+//! one window and measures high, while one that spreads the same commands over minutes of
+//! waiting spends a proportional slice of it in each window and measures low — which is
+//! exactly the container a real cluster reports as using almost none of its request. A run
+//! that is still going is reported at the rate it is running at, and one that is OVER
+//! falls out of the reading as the window moves past its span.
 
 use ::std::collections::BTreeMap;
 use ::std::time::{Duration, SystemTime};
@@ -85,12 +104,59 @@ pub const CPU_PER_REQUEST: Duration = Duration::from_millis(10);
 /// enough to reach it keeps the most recent work rather than the first.
 const MAX_BURSTS_PER_CONTAINER: usize = 256;
 
-/// ONE burst of work the cluster observed a container do: the instant it was performed at,
-/// and the CPU time it cost.
+/// ONE burst of work the cluster observed a container do: the instant it STARTED being
+/// performed at, the span it was performed over, and the CPU time it cost.
+///
+/// A span of none is work observed at one instant — a command a client ran inside the
+/// container, which the cluster observed performed and done. A span of some is work the
+/// container was observed performing for that long: its cost belongs to that span rather
+/// than to its first instant, so a reading counts one window of the rate that span was
+/// performed at ([`WorkBurst::cpu_within`]).
 #[derive(Debug, Clone, Copy)]
 struct WorkBurst {
     at: SystemTime,
+    over: Duration,
     cpu: Duration,
+}
+
+impl WorkBurst {
+    /// The CPU time of this burst that one reading over the window `from`..=`now` counts.
+    ///
+    /// Work performed at ONE instant counts for the window that instant falls in. Work
+    /// performed over a SPAN is counted at the rate that span was performed at: a run the
+    /// container is STILL performing at `now` counts what one window of it comes to —
+    /// which is the whole of it for a run shorter than a window — and one that has ENDED
+    /// counts the part of its span the window still covers, so the work of a run that is
+    /// over falls out of the reading as the window moves past it.
+    #[must_use]
+    fn cpu_within(&self, from: SystemTime, now: SystemTime) -> Duration {
+        if self.over.is_zero() {
+            return match self.at >= from && self.at <= now {
+                true => self.cpu,
+                false => Duration::ZERO,
+            };
+        }
+        if self.at > now {
+            return Duration::ZERO;
+        }
+        let ends = self.at.checked_add(self.over).unwrap_or(self.at);
+        let counted = match ends > now {
+            // Still being performed: one window of the rate it is running at.
+            true => self.over.min(USAGE_WINDOW),
+            // Over: the part of its span this window still covers.
+            false => match ends.duration_since(self.at.max(from)) {
+                Ok(covered) => covered,
+                Err(_past) => return Duration::ZERO,
+            },
+        };
+        let span = self.over.as_nanos().max(1);
+        let spent = self
+            .cpu
+            .as_nanos()
+            .saturating_mul(counted.as_nanos())
+            / span;
+        Duration::from_nanos(u64::try_from(spent).unwrap_or(u64::MAX))
+    }
 }
 
 /// The work the node observed each container of ONE pod do.
@@ -107,21 +173,38 @@ pub struct PodWork {
 impl PodWork {
     /// Record that `commands` commands were performed inside `container` at `at`.
     ///
-    /// Called where the work was really performed: the node starting the container's own
-    /// program, and a command a client ran inside it. A count of none records nothing,
-    /// because nothing was performed.
+    /// Called where the work was really performed and observed DONE at one instant: a
+    /// command a client ran inside the container. A count of none records nothing, because
+    /// nothing was performed.
     pub fn performed_commands(&mut self, container: &str, at: SystemTime, commands: usize) {
+        self.performed_work(container, at, Duration::ZERO, commands);
+    }
+
+    /// Record that `commands` commands were performed inside `container` over the span
+    /// `over` beginning at `at`.
+    ///
+    /// Called where the work was performed over a span the cluster observed: the node
+    /// starting the container's own program, which runs for as long as that program takes.
+    /// The cost belongs to the span rather than to its first instant, so a reading counts
+    /// the part of it its own window covers.
+    pub fn performed_work(
+        &mut self,
+        container: &str,
+        at: SystemTime,
+        over: Duration,
+        commands: usize,
+    ) {
         if commands == 0 {
             return;
         }
         let cpu = CPU_PER_COMMAND.saturating_mul(u32::try_from(commands).unwrap_or(u32::MAX));
         let bursts = self.containers.entry(container.to_string()).or_default();
-        bursts.push(WorkBurst { at, cpu });
+        bursts.push(WorkBurst { at, over, cpu });
         // The record holds the most RECENT work: a reading only ever covers the window,
         // so the bursts that fall out of it first are the ones to give up.
         if bursts.len() > MAX_BURSTS_PER_CONTAINER {
-            let over = bursts.len() - MAX_BURSTS_PER_CONTAINER;
-            bursts.drain(..over);
+            let past = bursts.len() - MAX_BURSTS_PER_CONTAINER;
+            bursts.drain(..past);
         }
     }
 
@@ -132,12 +215,9 @@ impl PodWork {
             return Duration::ZERO;
         };
         let from = now.checked_sub(USAGE_WINDOW).unwrap_or(SystemTime::UNIX_EPOCH);
-        bursts
-            .iter()
-            .filter(|burst| burst.at >= from && burst.at <= now)
-            .fold(Duration::ZERO, |total, burst| {
-                total.saturating_add(burst.cpu)
-            })
+        bursts.iter().fold(Duration::ZERO, |total, burst| {
+            total.saturating_add(burst.cpu_within(from, now))
+        })
     }
 }
 
@@ -250,6 +330,88 @@ mod tests {
         for (case, commands, ago, expected) in rows {
             let mut work = PodWork::default();
             work.performed_commands("app", now - *ago, *commands);
+            let spent = work.cpu_within_window("app", now);
+            let reported = as_cpu_share(spent).rendered();
+            assert_eq!(
+                reported, *expected,
+                "case {case:?}: expected {expected:?} of CPU, got {reported:?}"
+            );
+        }
+    }
+
+    /// RULE: a window counts the work performed INSIDE it — so the cost of work performed
+    /// over a span is counted in proportion to the part of that span the window covers, and
+    /// the same commands spread over a longer run report a lower figure.
+    #[test]
+    fn a_window_counts_the_share_of_a_span_it_covers() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(3_600);
+        // (the case, the commands performed, when the run began, how long it ran for, the
+        // figure) — a thousand commands cost ten CPU-seconds whatever they are spread
+        // over, so what differs between the rows is which part of that cost the window
+        // ending now covers.
+        let rows: &[(&str, usize, Duration, Duration, &str)] = &[
+            (
+                "a run performed back to back, inside the window",
+                1_000,
+                Duration::from_secs(1),
+                Duration::from_millis(500),
+                "666m",
+            ),
+            (
+                // Ten CPU-seconds over ten windows of running: one window covers a tenth
+                // of the span, so it counts a tenth of the cost.
+                "the same commands spread over ten windows of running",
+                1_000,
+                USAGE_WINDOW,
+                USAGE_WINDOW * 10,
+                "66m",
+            ),
+            (
+                // The same commands over twenty windows: half as much again.
+                "the same commands spread over twenty windows of running",
+                1_000,
+                USAGE_WINDOW,
+                USAGE_WINDOW * 20,
+                "33m",
+            ),
+            (
+                // The run began one window ago and is half over, so the window covers
+                // half of its span.
+                "a run that is half over",
+                1_000,
+                USAGE_WINDOW,
+                USAGE_WINDOW * 2,
+                "333m",
+            ),
+            (
+                // Still going, and longer than a window: the reading is one window of the
+                // rate that span is being performed at.
+                "a run reaching past both ends of the window",
+                1_000,
+                USAGE_WINDOW * 2,
+                USAGE_WINDOW * 3,
+                "222m",
+            ),
+            (
+                "a run whose whole span is past the window",
+                1_000,
+                USAGE_WINDOW * 4,
+                USAGE_WINDOW,
+                "0",
+            ),
+            (
+                // A run shorter than a window counts whole, whether it is still going or
+                // has just ended: what one window of it comes to is all of it.
+                "a run that has only just begun",
+                1_000,
+                Duration::ZERO,
+                Duration::from_millis(500),
+                "666m",
+            ),
+        ];
+        for (case, commands, began, over, expected) in rows {
+            let mut work = PodWork::default();
+            work.performed_work("app", now - *began, *over, *commands);
             let spent = work.cpu_within_window("app", now);
             let reported = as_cpu_share(spent).rendered();
             assert_eq!(

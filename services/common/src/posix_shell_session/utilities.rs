@@ -678,6 +678,9 @@ impl ShellSession {
         let asked = ::std::time::Duration::try_from_secs_f64(seconds)
             .unwrap_or(::std::time::Duration::ZERO);
         let ceiling = ::std::time::Duration::from_secs(self.config.bounds.sleep_seconds);
+        // This command only WAITED: it is one of the program's commands, and one that did
+        // no work at all ([`ShellSession::waited_commands`]).
+        self.waited_commands = self.waited_commands.saturating_add(1);
         self.slept = self.slept.saturating_add(asked).min(ceiling);
         if let Some(allowed) = self
             .allowed_time()

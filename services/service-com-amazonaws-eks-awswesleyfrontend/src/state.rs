@@ -4847,6 +4847,7 @@ mod fargate_networking;
 // `publish`, which say what they are only under the module that owns them.
 pub mod kubernetes_api;
 pub mod kubernetes_api_services;
+pub mod kubernetes_aggregated_discovery;
 pub mod kubernetes_audit;
 pub mod kubernetes_authentication;
 pub mod kubernetes_autoscaling;

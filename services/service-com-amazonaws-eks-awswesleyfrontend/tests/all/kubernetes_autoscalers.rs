@@ -73,9 +73,20 @@ const IDLE_PROGRAM: [&str; 3] = ["sh", "-c", "echo served"];
 /// request covers.
 const LOADED_PROGRAM: [&str; 3] = ["sh", "-c", "while true; do : ; done"];
 
+/// The program the target's container runs while it WAITS between its commands: the same
+/// loop with no end of its own, performing the same commands until the same budget ends
+/// it, except that each turn of it waits a second before the next — the shape of a
+/// container that polls for something to do. The work is the same work; what differs is
+/// the SPAN the cluster observed it performed over, which is the whole of the container's
+/// run rather than one moment of it.
+const WAITING_PROGRAM: [&str; 3] = ["sh", "-c", "while true; do sleep 1; done"];
+
 /// The CPU and the memory one container of the target asks for.
 const CPU_REQUEST: &str = "100m";
 const MEMORY_REQUEST: &str = "64Mi";
+
+/// The share of its request the autoscaler of the span case targets.
+const TARGETED_SHARE: i64 = 60;
 
 /// The path of the autoscaler collection, and of the workload collection its
 /// targets live in.
@@ -1059,6 +1070,92 @@ async fn the_cpu_an_autoscaler_acts_on_is_the_work_its_target_was_observed_to_do
             json!("ValidMetricFound"),
             "case {case:?}: the CPU of an idle container is a metric that WAS found, got \
              {active:?}"
+        );
+    }
+}
+
+/// RULE: a reading of a container's CPU counts the work performed INSIDE the reading's
+/// own window, so the same work spread over a long run measures far lower than the same
+/// work performed back to back — a target whose program waits between its commands is an
+/// IDLE target, measured under the share its autoscaler targets and held at its lower
+/// bound, while one that performs the same commands without waiting measures above that
+/// share and is scaled out.
+#[tokio::test]
+async fn the_work_a_target_is_measured_by_is_the_work_inside_the_reading_window() {
+    let (_router, _engine, config) = cluster_with_nodes("hpa-work-window").await;
+    // (the case, the program its containers run, the count it settles at, whether the
+    // measurement is expected above the share targeted) — both programs perform the same
+    // commands, under the same budget, against the same request: what differs is the span
+    // the cluster observed them performed over.
+    let rows: [(&str, [&str; 3], u64, bool); 2] = [
+        ("a target that waits between its commands", WAITING_PROGRAM, 1, false),
+        ("a target that performs them back to back", LOADED_PROGRAM, 4, true),
+    ];
+    for (index, (case, program, settles, under_load)) in rows.into_iter().enumerate() {
+        let target = format!("spread-{index}");
+        let name = format!("{target}-hpa");
+        let created = create_deployment(&config, case, &target, true, program).await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: the target Deployment must be created, got {created:?}"
+        );
+        let created = dial(
+            &config,
+            case,
+            "POST",
+            &autoscalers_path(),
+            Some(&autoscaler(
+                &name,
+                &target,
+                Some(1),
+                Some(4),
+                vec![resource_metric("cpu", "Utilization", json!(TARGETED_SHARE))],
+            )),
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: expected 201 Created, got {created:?}"
+        );
+        // The condition, re-read until it holds: the cluster has MEASURED work of this
+        // container — a share of its request above none — and the autoscaler has settled
+        // the target at the count that share computes.
+        let settled = autoscaler_until(
+            &config,
+            case,
+            &name,
+            &format!(
+                "the cluster to measure work {} the share targeted and the autoscaler to \
+                 settle at {settles} replicas",
+                if under_load { "above" } else { "under" }
+            ),
+            |read| {
+                let measured = read.body["status"]["currentMetrics"][0]["resource"]["current"]
+                    ["averageUtilization"]
+                    .as_i64();
+                read.body["status"]["currentReplicas"] == json!(settles)
+                    && read.body["status"]["desiredReplicas"] == json!(settles)
+                    && measured.is_some_and(|measured| {
+                        measured > 0 && (measured > TARGETED_SHARE) == under_load
+                    })
+            },
+        )
+        .await;
+        let measured = settled.body["status"]["currentMetrics"][0]["resource"]["current"]
+            ["averageUtilization"]
+            .as_i64()
+            .unwrap_or_default();
+        assert!(
+            measured > 0 && (measured > TARGETED_SHARE) == under_load,
+            "case {case:?}: expected a measured share above none and {} {TARGETED_SHARE}, \
+             got {measured}",
+            if under_load { "above" } else { "at or under" }
+        );
+        assert_eq!(
+            deployment_replicas(&config, case, &target).await,
+            json!(settles),
+            "case {case:?}: the count the measurement computes is written to the target, \
+             got {settled:?}"
         );
     }
 }

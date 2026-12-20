@@ -335,11 +335,13 @@ pub struct PodRunRecord {
     /// container is given is what was bound HERE, rather than what the same declarations
     /// would resolve to now.
     pub environments: Vec<(String, BTreeMap<String, String>)>,
-    /// How many COMMANDS each container's own program performed, by container name.
+    /// How many commands of WORK each container's own program performed, by container
+    /// name.
     ///
     /// The work the node observed that container do when it started it, which is what a
     /// reading of its CPU usage counts ([`super::kubernetes_container_usage`]); a
-    /// container nothing was performed for has no entry.
+    /// container nothing was performed for has no entry, and a command that only WAITED is
+    /// not counted, because waiting consumes no CPU.
     pub commands: Vec<(String, usize)>,
 }
 
@@ -856,9 +858,16 @@ fn record_run(
     // The WORK the node observed those containers do, recorded against the instant their
     // programs were performed at — the instant the clock owed their start, so every caller
     // reads the same work ([`super::kubernetes_container_usage`]).
+    //
+    // Over the span each program RAN for ([`ContainerRun::ran_for`]), because that is how
+    // long the container was observed performing that work: a program that waits between
+    // its commands spends its CPU time across the whole of that span, so a reading counts
+    // the part of it its own window covers rather than the whole of it.
     let performed_at = pod.concludes_at.unwrap_or_else(SystemTime::now);
     for (container, commands) in &record.commands {
-        pod.work.performed_commands(container, performed_at, *commands);
+        let over = record.of(container).map_or(Duration::ZERO, ContainerRun::ran_for);
+        pod.work
+            .performed_work(container, performed_at, over, *commands);
     }
     pod.run = Some(record);
     // The servers this pod's containers started are LISTENING at the pod's own address, now
@@ -1324,7 +1333,12 @@ pub fn run_declared_program(
         left,
         // The WORK the program did, which is what a reading of this container's CPU usage
         // counts ([`super::kubernetes_container_usage`]).
-        session.performed_commands(),
+        // The WORK the program did, which is what a reading of this container's CPU usage
+        // counts ([`super::kubernetes_container_usage`]): the commands it performed MINUS
+        // the ones that only WAITED, because a program that waits consumes no CPU at all.
+        session
+            .performed_commands()
+            .saturating_sub(session.waited_commands()),
     )
 }
 
@@ -1446,10 +1460,11 @@ pub struct ContainerCommand {
     /// The status the command exited with, and `None` for a command the container's
     /// session provides no program for — nothing ran, so no status is claimed.
     pub status: Option<i32>,
-    /// How many COMMANDS it performed inside the container, which is work the container
-    /// really did ([`super::kubernetes_container_usage`]): a client drives load into a
-    /// workload by running commands inside its containers, and this is what the cluster
-    /// observes of that load.
+    /// How many commands of WORK it performed inside the container, which is work the
+    /// container really did ([`super::kubernetes_container_usage`]): a client drives load
+    /// into a workload by running commands inside its containers, and this is what the
+    /// cluster observes of that load. A command that only WAITED is not one of them,
+    /// because waiting consumes no CPU.
     pub performed_commands: usize,
 }
 
@@ -1497,7 +1512,9 @@ pub fn run_command(
         standard_output: written_bytes(session.output(), session.output_ends_with_newline()),
         standard_error: written_bytes(session.errors(), session.errors_end_with_newline()),
         status: Some(status),
-        performed_commands: session.performed_commands(),
+        performed_commands: session
+            .performed_commands()
+            .saturating_sub(session.waited_commands()),
     };
     (command, volume_writes(&session, mounts))
 }

@@ -92,6 +92,7 @@ use ::tokio::io::AsyncReadExt as _;
 use ::tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::kubernetes_api_services as api_services;
+use super::kubernetes_aggregated_discovery as aggregated_discovery;
 use super::kubernetes_audit::{AuditDelivery, AuditedRequest, ClusterAuditLog};
 use super::kubernetes_authentication::{self as authentication, ApiServerPrincipals, TokenVerdict};
 use super::kubernetes_autoscaling::{self as autoscaling, HORIZONTAL_POD_AUTOSCALERS_RESOURCE};
@@ -1621,6 +1622,18 @@ fn route(
             return Ok((200, version_document(state, key)));
         }
         ["api"] => {
+            // The aggregated surface, for a client that asked for it: the core group with
+            // every resource of it, in ONE answer
+            // ([`super::kubernetes_aggregated_discovery`]).
+            if let Some(version) = aggregated_discovery::asked(request.accept) {
+                let document =
+                    aggregated_discovery::document(version, &[core_api_resource_list()]);
+                *carried = Some(NegotiatedBody {
+                    content_type: aggregated_discovery::media_type(version),
+                    bytes: document.to_string().into_bytes(),
+                });
+                return Ok((200, document));
+            }
             return Ok((
                 200,
                 ::serde_json::json!({
@@ -1636,6 +1649,33 @@ fn route(
             // installed would be one such a client never finds — while the FIGURES under
             // it are served only by a cluster that runs the add-on which takes them
             // ([`super::kubernetes_metrics`]).
+            //
+            // A client that asked for the AGGREGATED document reads the same groups with
+            // every resource of every one of their versions in this one answer, rather
+            // than reading a document per group version after it
+            // ([`super::kubernetes_aggregated_discovery`]).
+            if let Some(version) = aggregated_discovery::asked(request.accept) {
+                let document = aggregated_discovery::document(
+                    version,
+                    &[
+                        workloads::api_resource_list_document(),
+                        autoscaling::api_resource_list_document(),
+                        endpoint_slices::api_resource_list_document(),
+                        events::api_resource_list_document(),
+                        storage_classes::api_resource_list_document(),
+                        rbac::api_resource_list_document(),
+                        self_review::api_resource_list_document(),
+                        access_review::api_resource_list_document(),
+                        metrics::api_resource_list_document(),
+                        api_services::api_resource_list_document(),
+                    ],
+                );
+                *carried = Some(NegotiatedBody {
+                    content_type: aggregated_discovery::media_type(version),
+                    bytes: document.to_string().into_bytes(),
+                });
+                return Ok((200, document));
+            }
             return Ok((
                 200,
                 ::serde_json::json!({

@@ -423,6 +423,9 @@ pub struct ShellSession {
     piped_input: Option<String>,
     /// How long this session's `sleep` commands have stated the program took.
     slept: ::std::time::Duration,
+    /// How many commands of this session's program only WAITED ([`Self::run_sleep`]), which
+    /// is what tells the commands that did work from the ones that did none.
+    waited_commands: usize,
     /// The directory the paths a program names WITHOUT one are resolved against, which `cd`
     /// is what changes ([`Self::run_change_directory`]). The root of the tree for a session
     /// nothing has changed it in, and never read for a session whose tree is its own: such a
@@ -769,6 +772,7 @@ impl ShellSession {
             ran_a_program: false,
             piped_input: None,
             slept: ::std::time::Duration::ZERO,
+            waited_commands: 0,
             working_directory: super::posix_shell_volume::ROOT.to_string(),
             options: ShellOptions::default(),
             tested_status: 0,
@@ -1253,6 +1257,17 @@ impl ShellSession {
             .bounds
             .commands
             .saturating_sub(self.commands_left)
+    }
+
+    /// How many of those commands only WAITED, and so did no work at all: the `sleep`
+    /// commands the program performed ([`Self::run_sleep`]).
+    ///
+    /// For the same caller [`Self::performed_commands`] is for: a program that waits is not
+    /// one that works, so a caller reporting the CPU a program cost counts the commands
+    /// performed MINUS these.
+    #[must_use]
+    pub fn waited_commands(&self) -> usize {
+        self.waited_commands
     }
 
     /// REPORT every wait of this session's program to `waits`, with the tree the program has
