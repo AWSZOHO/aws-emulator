@@ -8,7 +8,9 @@
 //! Kinesis Video Streams source stream that service holds nothing under
 //! ([`crate::state::source_stream`]). A configuration running voice analytics with neither a
 //! transcription processor nor a recording sink is the modelled 400 `BadRequestException`
-//! ([`crate::state::voice_analytics_is_unpaired`]).
+//! ([`crate::state::voice_analytics_is_unpaired`]), and so is a source whose channel layout the
+//! configuration's processors cannot be run over
+//! ([`crate::state::insights_elements::source_is_not_two_channel`]).
 //!
 //! ## Shape of an operation
 //!
@@ -235,14 +237,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ARN rather than whichever of its two identifying forms the request carried — and
         // the ELEMENT SET the pipeline would run is read from that same record, because what
         // a start is refused for is the composition the configuration holds now.
-        let Some((configuration_arn, voice_analytics_is_unpaired)) = store
-            .insights_configuration(&input.media_insights_pipeline_configuration_arn)
-            .map(|configuration| {
-                (
-                    configuration.arn.clone(),
-                    crate::state::voice_analytics_is_unpaired(&configuration.elements),
-                )
-            })
+        let Some((configuration_arn, voice_analytics_is_unpaired, requires_two_channel_audio)) =
+            store
+                .insights_configuration(&input.media_insights_pipeline_configuration_arn)
+                .map(|configuration| {
+                    (
+                        configuration.arn.clone(),
+                        crate::state::voice_analytics_is_unpaired(&configuration.elements),
+                        crate::state::insights_elements::requires_two_channel_audio(
+                            &configuration.elements,
+                        ),
+                    )
+                })
         else {
             return Err(CreateMediaInsightsPipelineErrorModeled::NotFoundException(
                 crate::state::not_found(),
@@ -258,6 +264,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if voice_analytics_is_unpaired {
             return Err(CreateMediaInsightsPipelineErrorModeled::BadRequestException(
                 crate::state::bad_request(crate::state::VOICE_ANALYTICS_UNPAIRED_MESSAGE),
+            )
+            .into());
+        }
+
+        // Call analytics is computed per SPEAKER, so the configuration that runs it can only
+        // be run over audio carrying one channel per speaker: a source stream declaring any
+        // other channel count is in range for the modelled
+        // `StreamChannelDefinition$NumberOfChannels` (1..2) and out of bounds for this
+        // processor, which makes it an operation-level input restriction rather than a shape
+        // constraint. Asked of the composition the configuration holds now, against the layout
+        // this start declared, and before anything is minted.
+        if requires_two_channel_audio
+            && crate::state::insights_elements::source_is_not_two_channel(
+                input.kinesis_video_stream_source_runtime_configuration.as_ref(),
+            )
+        {
+            return Err(CreateMediaInsightsPipelineErrorModeled::BadRequestException(
+                crate::state::bad_request(
+                    crate::state::insights_elements::TWO_CHANNEL_AUDIO_MESSAGE,
+                ),
             )
             .into());
         }

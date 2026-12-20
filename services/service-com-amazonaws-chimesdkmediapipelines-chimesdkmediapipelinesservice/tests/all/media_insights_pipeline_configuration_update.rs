@@ -112,12 +112,14 @@ async fn delete(emulator: &Emulator, identifier: &str) -> Response {
 }
 
 /// One sink element, the smallest shape the model allows beyond a bare `Type`: a type
-/// plus the one ARN its configuration carries. `index` only keeps the ARNs distinct.
+/// plus the one ARN its configuration carries. The DATA STREAM sink is the one every
+/// processor set permits, so a list of them is routable whatever its length. `index` only
+/// keeps the ARNs distinct.
 fn sink_element(index: usize) -> Value {
     json!({
-        "Type": "SqsQueueSink",
-        "SqsQueueSinkConfiguration": {
-            "InsightsTarget": format!("arn:aws:sqs:{REGION}:{ACCOUNT}:insights-{index}"),
+        "Type": "KinesisDataStreamSink",
+        "KinesisDataStreamSinkConfiguration": {
+            "InsightsTarget": format!("arn:aws:kinesis:{REGION}:{ACCOUNT}:stream/insights-{index}"),
         },
     })
 }
@@ -179,6 +181,8 @@ fn update_rows() -> Vec<(&'static str, Value)> {
                             "LanguageCode": "en-GB",
                         },
                     },
+                    // The sink that processor delivers to, which it cannot be run without.
+                    sink_element(2),
                     {
                         "Type": "S3RecordingSink",
                         "S3RecordingSinkConfiguration": {

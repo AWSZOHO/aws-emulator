@@ -72,7 +72,14 @@ fn create_rows() -> Vec<(String, Value)> {
         (
             "20261029".to_string(),
             json!({
+                // The voice-analytics processor is what delivers to a topic sink.
                 "Elements": [
+                    {
+                        "Type": "VoiceAnalyticsProcessor",
+                        "VoiceAnalyticsProcessorConfiguration": {
+                            "SpeakerSearchStatus": "Enabled",
+                        },
+                    },
                     {
                         "Type": "SnsTopicSink",
                         "SnsTopicSinkConfiguration": {
@@ -85,11 +92,26 @@ fn create_rows() -> Vec<(String, Value)> {
         (
             "l".repeat(64),
             json!({
+                // The call-analytics processor with the data-stream sink it delivers to,
+                // beside the voice-analytics processor the function and queue sinks are
+                // delivered by.
                 "Elements": [
                     {
                         "Type": "AmazonTranscribeCallAnalyticsProcessor",
                         "AmazonTranscribeCallAnalyticsProcessorConfiguration": {
                             "LanguageCode": "en-US",
+                        },
+                    },
+                    {
+                        "Type": "KinesisDataStreamSink",
+                        "KinesisDataStreamSinkConfiguration": {
+                            "InsightsTarget": "arn:aws:kinesis:us-west-2:000000000000:stream/analytics",
+                        },
+                    },
+                    {
+                        "Type": "VoiceAnalyticsProcessor",
+                        "VoiceAnalyticsProcessorConfiguration": {
+                            "VoiceToneAnalysisStatus": "Enabled",
                         },
                     },
                     {

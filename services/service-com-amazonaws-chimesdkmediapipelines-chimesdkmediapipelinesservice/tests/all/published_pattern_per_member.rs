@@ -121,10 +121,20 @@ fn create_body(row: &Named, name: &str) -> Value {
     json!({
         "MediaInsightsPipelineConfigurationName": name,
         "ResourceAccessRoleArn": ROLE_ARN,
-        "Elements": [{
-            "Type": "AmazonTranscribeProcessor",
-            "AmazonTranscribeProcessorConfiguration": { "LanguageCode": "en-US" },
-        }],
+        // A transcription processor with the data-stream sink it delivers to: the smallest
+        // routable element set.
+        "Elements": [
+            {
+                "Type": "AmazonTranscribeProcessor",
+                "AmazonTranscribeProcessorConfiguration": { "LanguageCode": "en-US" },
+            },
+            {
+                "Type": "KinesisDataStreamSink",
+                "KinesisDataStreamSinkConfiguration": {
+                    "InsightsTarget": "arn:aws:kinesis:us-west-2:000000000000:stream/insights",
+                },
+            },
+        ],
     })
 }
 

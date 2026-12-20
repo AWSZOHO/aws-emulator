@@ -132,12 +132,24 @@ impl Kind {
             Kind::InsightsConfiguration => json!({
                 "MediaInsightsPipelineConfigurationName": name,
                 "ResourceAccessRoleArn": ROLE_ARN,
-                "Elements": [{
-                    "Type": "AmazonTranscribeProcessor",
-                    "AmazonTranscribeProcessorConfiguration": {
-                        "LanguageCode": if variant.is_multiple_of(2) { "en-US" } else { "fr-FR" },
+                // A transcription processor with the data-stream sink it delivers to: the
+                // smallest routable element set.
+                "Elements": [
+                    {
+                        "Type": "AmazonTranscribeProcessor",
+                        "AmazonTranscribeProcessorConfiguration": {
+                            "LanguageCode": if variant.is_multiple_of(2) { "en-US" } else { "fr-FR" },
+                        },
                     },
-                }],
+                    {
+                        "Type": "KinesisDataStreamSink",
+                        "KinesisDataStreamSinkConfiguration": {
+                            "InsightsTarget": format!(
+                                "arn:aws:kinesis:{REGION}:000000000000:stream/insights"
+                            ),
+                        },
+                    },
+                ],
             }),
         }
     }

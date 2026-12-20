@@ -294,11 +294,29 @@ fn create_rows() -> Vec<(&'static str, Value)> {
             json!({
                 "MediaInsightsPipelineConfigurationName": longest_name(),
                 "ResourceAccessRoleArn": ROLE_ARN,
+                // The call-analytics processor with the data-stream sink it delivers to,
+                // beside the voice-analytics processor the queue and function sinks are
+                // delivered by.
                 "Elements": [
                     {
                         "Type": "AmazonTranscribeCallAnalyticsProcessor",
                         "AmazonTranscribeCallAnalyticsProcessorConfiguration": {
                             "LanguageCode": "en-US",
+                        },
+                    },
+                    {
+                        "Type": "KinesisDataStreamSink",
+                        "KinesisDataStreamSinkConfiguration": {
+                            "InsightsTarget": format!(
+                                "arn:aws:kinesis:{REGION}:{ACCOUNT}:stream/insights"
+                            ),
+                        },
+                    },
+                    {
+                        "Type": "VoiceAnalyticsProcessor",
+                        "VoiceAnalyticsProcessorConfiguration": {
+                            "SpeakerSearchStatus": "Enabled",
+                            "VoiceToneAnalysisStatus": "Enabled",
                         },
                     },
                     {
@@ -334,7 +352,14 @@ fn create_rows() -> Vec<(&'static str, Value)> {
             json!({
                 "MediaInsightsPipelineConfigurationName": "20261023",
                 "ResourceAccessRoleArn": ROLE_ARN,
+                // The voice-analytics processor is what delivers to a topic sink.
                 "Elements": [
+                    {
+                        "Type": "VoiceAnalyticsProcessor",
+                        "VoiceAnalyticsProcessorConfiguration": {
+                            "SpeakerSearchStatus": "Enabled",
+                        },
+                    },
                     {
                         "Type": "SnsTopicSink",
                         "SnsTopicSinkConfiguration": {
@@ -600,6 +625,7 @@ async fn an_unknown_identifier_is_the_modelled_not_found_for_every_identifier_fo
                     "Type": "AmazonTranscribeProcessor",
                     "AmazonTranscribeProcessorConfiguration": { "LanguageCode": "en-US" },
                 },
+                sink_element(0),
             ],
         }))
         .await;
@@ -656,6 +682,7 @@ async fn a_name_identifies_one_configuration_and_a_repeated_token_mints_nothing(
                     "Type": "AmazonTranscribeProcessor",
                     "AmazonTranscribeProcessorConfiguration": { "LanguageCode": "en-US" },
                 },
+                sink_element(0),
             ],
             "ClientRequestToken": token,
         });
@@ -720,12 +747,13 @@ async fn a_name_identifies_one_configuration_and_a_repeated_token_mints_nothing(
 }
 
 /// One sink element, the smallest the model allows: a `Type` plus the one ARN its
-/// configuration carries. `index` only keeps the ARNs distinct.
+/// configuration carries. The DATA STREAM sink is the one every processor set permits, so a
+/// list of them is routable whatever its length. `index` only keeps the ARNs distinct.
 fn sink_element(index: usize) -> Value {
     json!({
-        "Type": "SqsQueueSink",
-        "SqsQueueSinkConfiguration": {
-            "InsightsTarget": format!("arn:aws:sqs:{REGION}:{ACCOUNT}:insights-{index}"),
+        "Type": "KinesisDataStreamSink",
+        "KinesisDataStreamSinkConfiguration": {
+            "InsightsTarget": format!("arn:aws:kinesis:{REGION}:{ACCOUNT}:stream/insights-{index}"),
         },
     })
 }

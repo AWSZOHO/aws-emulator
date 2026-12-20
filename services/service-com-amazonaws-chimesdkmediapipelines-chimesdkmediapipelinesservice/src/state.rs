@@ -56,6 +56,16 @@ pub mod sink_bucket;
 /// it.
 pub mod source_stream;
 
+/// The ELEMENT-SET rules a media insights pipeline configuration's `Elements` are admitted by,
+/// and the audio layout the processors it carries can be run over: rules over the list itself,
+/// which neither reach another service nor touch the store.
+pub mod insights_elements;
+
+/// The SINK TARGET resolution the media-insights create paths make before they store a
+/// configuration: whether the service owning a sink's `InsightsTarget` holds it. It reaches
+/// another service, so it lives beside the store rather than in it.
+pub mod sink_target;
+
 /// The `MediaPipelineStatus` value a freshly created pipeline carries.
 /// From `smithy_query(query="shape", shape="MediaPipelineStatus")`:
 /// `Initializing | InProgress | Failed | Stopping | Stopped | Paused | NotStarted`.
@@ -641,8 +651,8 @@ pub fn too_many_elements_message(count: usize) -> String {
 /// AmazonTranscribeProcessor | KinesisDataStreamSink | LambdaFunctionSink | SqsQueueSink |
 /// SnsTopicSink | S3RecordingSink | VoiceEnhancementSink`.
 pub const TRANSCRIBE_PROCESSOR_TYPES: [&str; 2] = [
-    "AmazonTranscribeProcessor",
-    "AmazonTranscribeCallAnalyticsProcessor",
+    insights_elements::TRANSCRIBE_PROCESSOR_TYPE,
+    insights_elements::CALL_ANALYTICS_PROCESSOR_TYPE,
 ];
 
 /// How many TRANSCRIBE processors one configuration's `Elements` may carry: one audio

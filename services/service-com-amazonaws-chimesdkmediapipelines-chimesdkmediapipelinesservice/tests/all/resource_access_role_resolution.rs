@@ -42,15 +42,24 @@ fn role_refusal(role_arn: &str) -> String {
     format!("Service does not have permission to invoke role: {role_arn}")
 }
 
-/// A create body naming `role_arn` under `name`, otherwise valid.
+/// A create body naming `role_arn` under `name`, otherwise valid: a transcription processor
+/// with the data-stream sink it delivers to, which is the smallest routable element set.
 fn configuration(name: &str, role_arn: &str) -> Value {
     json!({
         "MediaInsightsPipelineConfigurationName": name,
         "ResourceAccessRoleArn": role_arn,
-        "Elements": [{
-            "Type": "AmazonTranscribeProcessor",
-            "AmazonTranscribeProcessorConfiguration": { "LanguageCode": "en-US" },
-        }],
+        "Elements": [
+            {
+                "Type": "AmazonTranscribeProcessor",
+                "AmazonTranscribeProcessorConfiguration": { "LanguageCode": "en-US" },
+            },
+            {
+                "Type": "KinesisDataStreamSink",
+                "KinesisDataStreamSinkConfiguration": {
+                    "InsightsTarget": "arn:aws:kinesis:us-west-2:000000000000:stream/insights",
+                },
+            },
+        ],
     })
 }
 

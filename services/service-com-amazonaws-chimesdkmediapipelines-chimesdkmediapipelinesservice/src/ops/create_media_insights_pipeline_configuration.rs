@@ -10,7 +10,10 @@
 //! nothing here is owed to the clock. A name another live configuration already
 //! carries is refused with the modelled 400 `BadRequestException` (the model declares
 //! no `ConflictException` for this operation): the name is one of the two forms of the
-//! `Identifier` every later call resolves.
+//! `Identifier` every later call resolves. So is an `Elements` list that is not a routable
+//! topology ([`crate::state::insights_elements`]), while a sink naming a target its owning
+//! service holds nothing under is the modelled 404 `NotFoundException`
+//! ([`crate::state::sink_target`]).
 //!
 //! ## Shape of an operation
 //!
@@ -192,18 +195,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The ELEMENT-SET rule the list shape cannot express either: one media insights
-        // pipeline transcribes one audio stream, so it runs at most ONE transcription
-        // processor — a second `AmazonTranscribeProcessor` or
-        // `AmazonTranscribeCallAnalyticsProcessor` element duplicates it, whichever of the
-        // two types repeats. Refused before the record is built, so nothing is stored and
-        // the name stays free.
+        // The ELEMENT-SET rules the list shape cannot express either. `Elements` is read as
+        // ONE topology rather than element by element: one media insights pipeline transcribes
+        // one audio stream, so it runs at most ONE transcription processor; a processor needs
+        // the sink it delivers to; and a sink needs a processor that delivers to it
+        // (`crate::state::insights_elements`). Each is refused before the record is built, so
+        // nothing is stored and the name stays free.
         if crate::state::duplicate_transcribe_processors(&input.elements) {
             return Err(
                 CreateMediaInsightsPipelineConfigurationErrorModeled::BadRequestException(
                     crate::state::bad_request(
                         crate::state::DUPLICATE_TRANSCRIBE_PROCESSORS_MESSAGE,
                     ),
+                )
+                .into(),
+            );
+        }
+        if let Some(refused) = crate::state::insights_elements::element_set_refused(&input.elements)
+        {
+            return Err(
+                CreateMediaInsightsPipelineConfigurationErrorModeled::BadRequestException(
+                    crate::state::bad_request(refused.message()),
                 )
                 .into(),
             );
@@ -225,6 +237,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::forbidden(crate::state::role_not_invocable_message(
                         &input.resource_access_role_arn,
                     )),
+                )
+                .into(),
+            );
+        }
+
+        // Each sink names the resource this configuration's insights are written into, and
+        // the member's modelled `@pattern` only says the value is ARN-shaped: a target the
+        // owning service holds nothing under is one of the "resources in the request" this
+        // operation's 404 is about, so every named target is resolved where that service holds
+        // it, before the store is locked, and only that service's own answer refuses a create
+        // (`crate::state::sink_target`).
+        if crate::state::sink_target::absent_sink_target(ctx, &input.elements)
+            .await
+            .is_some()
+        {
+            // The target itself is NOT logged: `InsightsTarget` is a member the model marks
+            // sensitive, so what is recorded is that a target did not resolve.
+            ::tracing::debug!(
+                "a media insights pipeline configuration named a sink target its owning \
+                 service holds nothing under"
+            );
+            return Err(
+                CreateMediaInsightsPipelineConfigurationErrorModeled::NotFoundException(
+                    crate::state::not_found(),
                 )
                 .into(),
             );

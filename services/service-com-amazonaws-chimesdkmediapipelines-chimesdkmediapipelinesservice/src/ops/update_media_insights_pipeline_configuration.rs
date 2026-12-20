@@ -173,17 +173,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ARN's pattern and 1..1024, and the alert configuration's `Rules` 1..3 — are
         // refused BEFORE this handler runs, at the request boundary.
         //
-        // The two rules the model cannot express hold for an update exactly as they do for
+        // The rules the model cannot express hold for an update exactly as they do for
         // a create, and are stated by the same helpers: a configuration runs at most ONE
-        // transcription processor, and the role it will be run under has to be a role this
-        // account's IAM holds. Both are asked before the stored record is touched, so a
-        // refused update leaves the configuration as it was.
+        // transcription processor, its `Elements` have to be a routable topology (a processor
+        // with the sink it delivers to, a sink with a processor that delivers to it), each
+        // sink's target has to be one its owning service holds, and the role the configuration
+        // will be run under has to be a role this account's IAM holds. All are asked before
+        // the stored record is touched, so a refused update leaves the configuration as it
+        // was.
         if crate::state::duplicate_transcribe_processors(&input.elements) {
             return Err(
                 UpdateMediaInsightsPipelineConfigurationErrorModeled::BadRequestException(
                     crate::state::bad_request(
                         crate::state::DUPLICATE_TRANSCRIBE_PROCESSORS_MESSAGE,
                     ),
+                )
+                .into(),
+            );
+        }
+        if let Some(refused) = crate::state::insights_elements::element_set_refused(&input.elements)
+        {
+            return Err(
+                UpdateMediaInsightsPipelineConfigurationErrorModeled::BadRequestException(
+                    crate::state::bad_request(refused.message()),
+                )
+                .into(),
+            );
+        }
+        if crate::state::sink_target::absent_sink_target(ctx, &input.elements)
+            .await
+            .is_some()
+        {
+            // The target itself is NOT logged: `InsightsTarget` is a member the model marks
+            // sensitive, so what is recorded is that a target did not resolve.
+            ::tracing::debug!(
+                "an update of a media insights pipeline configuration named a sink target its \
+                 owning service holds nothing under"
+            );
+            return Err(
+                UpdateMediaInsightsPipelineConfigurationErrorModeled::NotFoundException(
+                    crate::state::not_found(),
                 )
                 .into(),
             );

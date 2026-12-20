@@ -74,15 +74,24 @@ fn pattern_clause(value: &str, member_path: &str, pattern: &str) -> String {
     )
 }
 
-/// A create body for a configuration named `name`, otherwise valid.
+/// A create body for a configuration named `name`, otherwise valid: a transcription processor
+/// with the data-stream sink it delivers to, which is the smallest routable element set.
 fn configuration(name: &str) -> Value {
     json!({
         "MediaInsightsPipelineConfigurationName": name,
         "ResourceAccessRoleArn": ROLE_ARN,
-        "Elements": [{
-            "Type": "AmazonTranscribeProcessor",
-            "AmazonTranscribeProcessorConfiguration": { "LanguageCode": "en-US" },
-        }],
+        "Elements": [
+            {
+                "Type": "AmazonTranscribeProcessor",
+                "AmazonTranscribeProcessorConfiguration": { "LanguageCode": "en-US" },
+            },
+            {
+                "Type": "KinesisDataStreamSink",
+                "KinesisDataStreamSinkConfiguration": {
+                    "InsightsTarget": "arn:aws:kinesis:us-west-2:000000000000:stream/insights",
+                },
+            },
+        ],
     })
 }
 

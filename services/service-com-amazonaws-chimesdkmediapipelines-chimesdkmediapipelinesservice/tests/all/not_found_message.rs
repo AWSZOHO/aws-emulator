@@ -93,10 +93,14 @@ fn label_refusals(identifier: &str) -> Vec<Refusal> {
             path: format!("{CONFIGURATIONS}/{label}"),
             body: Some(json!({
                 "ResourceAccessRoleArn": ROLE_ARN,
+                // A sink the voice-analytics processor is not needed for, so the identifier
+                // is what this refusal is about.
                 "Elements": [{
-                    "Type": "SqsQueueSink",
-                    "SqsQueueSinkConfiguration": {
-                        "InsightsTarget": format!("arn:aws:sqs:{REGION}:{ACCOUNT}:insights"),
+                    "Type": "KinesisDataStreamSink",
+                    "KinesisDataStreamSinkConfiguration": {
+                        "InsightsTarget": format!(
+                            "arn:aws:kinesis:{REGION}:{ACCOUNT}:stream/insights"
+                        ),
                     },
                 }],
             })),

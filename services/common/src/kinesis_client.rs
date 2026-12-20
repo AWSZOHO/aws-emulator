@@ -48,3 +48,56 @@ pub fn kinesis_client(
         .build();
     ::aws_sdk_kinesis::Client::from_conf(config)
 }
+
+/// Whether Amazon Kinesis ANSWERED that `region` holds no data stream under the ARN
+/// `stream_arn`.
+///
+/// A service POINTED at a data stream — one it will deliver records to, or one a caller named
+/// as a destination — has to resolve that stream where Kinesis holds it before it stores
+/// anything that depends on it, or it reports a destination no record can ever reach. The
+/// question is put with `DescribeStreamSummary`, whose own `ResourceNotFoundException` is that
+/// service saying the stream is not there.
+///
+/// `false` — establish nothing — for every answer that is NOT that one: an emulator assembled
+/// with no Kinesis to ask, and an answer that could not be read. A refusal has to be grounded
+/// in what the owning service said, which is the rule every cross-service pre-condition in this
+/// tree follows (`services/common/src/network.rs` states which resolution is which).
+///
+/// The hop is the in-process callback into this same emulator ([`kinesis_client`]), so nothing
+/// here opens a socket or leaves the process. Call it with NO state guard held — it awaits.
+pub async fn stream_is_absent(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    stream_arn: &str,
+) -> bool {
+    match kinesis_client(ctx, region)
+        .describe_stream_summary()
+        .stream_arn(stream_arn)
+        .send()
+        .await
+    {
+        Ok(_) => false,
+        Err(error)
+            if error.as_service_error().is_some_and(
+                ::aws_sdk_kinesis::operation::describe_stream_summary::DescribeStreamSummaryError
+                    ::is_resource_not_found_exception,
+            ) =>
+        {
+            true
+        }
+        Err(error) => {
+            // Not Kinesis reporting what it holds, so this establishes nothing about the
+            // stream — and it is worth a warning, because an emulator with no Kinesis mounted
+            // to ask is one where the pre-condition cannot be decided. The ARN itself is NOT
+            // written: a service reaches this with a member of its own model, which that model
+            // may mark sensitive, so the Region is what locates the question instead.
+            ::tracing::warn!(
+                region = %region,
+                detail = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "a data stream a request names could not be resolved in this emulator's \
+                 Amazon Kinesis"
+            );
+            false
+        }
+    }
+}
