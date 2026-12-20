@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateRootDomainUnitOwner
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateRootDomainUnitOwner`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateRootDomainUnitOwner::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Hands the ownership of one domain's ROOT domain unit from the principal the request
+//! names as the current owner to the one it names as the new owner, writing
+//! `crate::state`: both principals are resolved to the DataZone user profiles behind them
+//! the way `AddEntityOwner` and `RemoveEntityOwner` resolve an owner — registering one for
+//! a principal the domain holds no profile for — and the outgoing owner's place in the
+//! unit's owner list is taken by the incoming one, so `ListEntityOwners` and
+//! `GetDomainUnit` report the new owner from then on and no longer the old.
+//!
+//! `clientToken` is therefore remembered nowhere: the operation is `@idempotent`, and the
+//! end state it asks for is decided by the owner list itself — a repeat that finds the
+//! handover already applied answers success and changes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -149,20 +152,213 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateRootDomainUnitOwner` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateRootDomainUnitOwnerErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateRootDomainUnitOwner"))
+        use crate::state::{
+            caller_user_id, now_ms, owner_key, required_member_message, DomainUnitOwner,
+            OwnerProfileRefusal, ResourceKind, DOMAIN_STATUS_AVAILABLE,
+            MAX_USER_PROFILES_PER_DOMAIN, OWNER_DOES_NOT_EXIST_MESSAGE,
+        };
+
+        // `newOwner` targets a plain `String` (smithy_query operation=
+        // "UpdateRootDomainUnitOwner"), so the request walk checks nothing about it: text
+        // with no principal in it names no value for the member, which is the refusal this
+        // service words for a member it requires a value for.
+        if input.new_owner.trim().is_empty() {
+            return Err(UpdateRootDomainUnitOwnerErrorModeled::ValidationException(
+                ValidationException {
+                    message: required_member_message("newOwner"),
+                },
+            )
+            .into());
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateRootDomainUnitOwnerErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // request is denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(UpdateRootDomainUnitOwnerErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // The check above read this same store under this same lock, so the domain is
+        // there; the status it carries is what decides whether its hierarchy can be
+        // written, and `rootDomainUnitId` names the one unit this operation changes.
+        let (domain_status, root_unit_id) = store
+            .domains
+            .get(&input.domain_identifier)
+            .map(|domain| (domain.status.clone(), domain.root_domain_unit_id.clone()))
+            .ok_or_else(|| {
+                UpdateRootDomainUnitOwnerErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the DataZone store lost the domain mid-request".to_string(),
+                    },
+                )
+            })?;
+        // A domain still being created, or already being deleted, cannot have its
+        // ownership handed over: the request conflicts with the domain's current state
+        // (the rule `AddEntityOwner` and `CreateDomainUnit` apply to a write in that
+        // domain).
+        if domain_status != DOMAIN_STATUS_AVAILABLE {
+            return Err(UpdateRootDomainUnitOwnerErrorModeled::ConflictException(
+                ConflictException {
+                    message: format!(
+                        "Domain {} is {domain_status}, so its root domain unit owner cannot be \
+                         updated",
+                        input.domain_identifier
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // Both ends of the handover are DataZone USERS, recorded by the id of their
+        // profiles, so each principal the request names is resolved to that profile the
+        // way an entity-owner call resolves one, however the request spelled it — the
+        // profile's own id, an IAM ARN or a principal name (smithy_query
+        // shape="UserIdentifier"). Nothing is written here: a principal the domain holds no
+        // profile for is no user of the domain, so it is no owner of its root unit either.
+        let outgoing = DomainUnitOwner::User(input.current_owner.clone());
+        let incoming = DomainUnitOwner::User(input.new_owner.clone());
+        let outgoing_key = store
+            .stored_owner_of(&input.domain_identifier, &outgoing)
+            .as_ref()
+            .map(owner_key);
+        let incoming_key = store
+            .stored_owner_of(&input.domain_identifier, &incoming)
+            .as_ref()
+            .map(owner_key);
+
+        // The unit whose owners decide the request: the domain's root unit, which exists
+        // for as long as the domain does.
+        let owners: Vec<String> = store
+            .domain_unit(&input.domain_identifier, &root_unit_id)
+            .map(|unit| unit.owners.iter().map(owner_key).collect())
+            .ok_or_else(|| {
+                UpdateRootDomainUnitOwnerErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::DomainUnit.not_found_message(),
+                    },
+                )
+            })?;
+        let holds = |key: &Option<String>| {
+            key.as_ref()
+                .is_some_and(|resolved| owners.contains(resolved))
+        };
+        let outgoing_owns = holds(&outgoing_key);
+        let incoming_owns = holds(&incoming_key);
+
+        // A handover names the ownership it hands OVER, so one naming a principal the unit's
+        // owner list does not carry — a principal that never owned it, or one an earlier
+        // handover already moved it away from — is refused as bad input rather than reported
+        // as a handover that happened: a client that heard success would believe ownership
+        // had moved when it had not. Asked FIRST, so a repeat of an applied handover is
+        // refused for exactly this reason and not read as the request already being done.
+        if !outgoing_owns {
+            return Err(UpdateRootDomainUnitOwnerErrorModeled::ValidationException(
+                ValidationException {
+                    message: OWNER_DOES_NOT_EXIST_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+        // The outgoing and incoming principals are the same DataZone user, which already
+        // owns the unit: the end state the request asks for is the one in place, so the
+        // operation — `@idempotent` — changes nothing rather than dropping the owner it was
+        // asked to keep.
+        if outgoing_key == incoming_key {
+            return Ok(UpdateRootDomainUnitOwnerOutput {});
+        }
+
+        // Taking ownership makes the incoming principal a user of the domain, so the domain
+        // holds a profile for it from then on and `GetUserProfile` answers for it — the same
+        // record an ownership grant registers. A principal the domain already holds a
+        // profile for is resolved to that profile and nothing is written.
+        let recorded = if incoming_owns {
+            // Both ends already own the unit, so the handover only drops the outgoing one.
+            None
+        } else {
+            Some(
+                match store.owner_with_registered_profile(
+                    &input.domain_identifier,
+                    &incoming,
+                    now,
+                ) {
+                    Ok(owner) => owner,
+                    Err(OwnerProfileRefusal::UserProfileLimitReached) => {
+                        return Err(UpdateRootDomainUnitOwnerErrorModeled::ConflictException(
+                            ConflictException {
+                                message: format!(
+                                    "this emulator stores at most \
+                                     {MAX_USER_PROFILES_PER_DOMAIN} user profiles in one domain"
+                                ),
+                            },
+                        )
+                        .into())
+                    }
+                    Err(OwnerProfileRefusal::DomainGone) => {
+                        return Err(
+                            UpdateRootDomainUnitOwnerErrorModeled::InternalServerException(
+                                InternalServerException {
+                                    message: "the DataZone store lost the domain mid-request"
+                                        .to_string(),
+                                },
+                            )
+                            .into(),
+                        )
+                    }
+                },
+            )
+        };
+
+        let unit = store
+            .owned_entity_mut(
+                &input.domain_identifier,
+                crate::state::DATA_ZONE_ENTITY_TYPE_DOMAIN_UNIT,
+                &root_unit_id,
+            )
+            .ok_or_else(|| {
+                UpdateRootDomainUnitOwnerErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::DomainUnit.not_found_message(),
+                    },
+                )
+            })?;
+        // The incoming owner takes the outgoing one's PLACE in the list, so the owners a
+        // reader reports keep the order they were recorded in and the list neither grows
+        // past the ceiling `DomainUnit::owners` declares nor loses another owner.
+        let handed_over = outgoing_key
+            .as_ref()
+            .and_then(|key| unit.owners.iter().position(|owner| &owner_key(owner) == key));
+        if let Some(position) = handed_over {
+            match recorded {
+                Some(owner) => unit.owners[position] = owner,
+                None => {
+                    unit.owners.remove(position);
+                }
+            }
+        }
+        // Handing ownership over changes the unit, which is what `lastUpdatedAt` reports:
+        // "The timestamp at which the domain unit was last updated" (smithy_query
+        // query="doc", shape="GetDomainUnitOutput", member="lastUpdatedAt").
+        unit.last_updated_by = Some(caller_user_id());
+        unit.last_updated_at_ms = Some(now);
+
+        Ok(UpdateRootDomainUnitOwnerOutput {})
     }
 }

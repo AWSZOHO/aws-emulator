@@ -73,6 +73,16 @@ pub const OWNER_ALREADY_EXISTS_MESSAGE: &str = "Owner already exists";
 pub const OWNER_NOT_PRESENT_MESSAGE: &str =
     "The owner is not present in the list of owners associated with the domain unit.";
 
+/// The `ValidationException` message a ROOT domain unit owner handover naming a principal
+/// that does not own that unit is refused with (`UpdateRootDomainUnitOwner$currentOwner`,
+/// "The current owner of the root domain unit").
+///
+/// Recorded behaviour, and fixed text: the handover names the ownership it hands over, and
+/// the refusal says only that there is no such owner — nothing about which principal, which
+/// domain or which caller. A different refusal from [`OWNER_NOT_PRESENT_MESSAGE`] because
+/// the recorded service words these two differently.
+pub const OWNER_DOES_NOT_EXIST_MESSAGE: &str = "Owner does not exist";
+
 /// Why an ownership change could not be resolved to the DataZone user it names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OwnerProfileRefusal {
