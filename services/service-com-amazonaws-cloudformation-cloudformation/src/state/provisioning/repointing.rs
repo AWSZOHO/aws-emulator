@@ -286,11 +286,12 @@ pub(super) struct Minted {
     pub(super) stand_in: String,
     /// What that reference has to carry now.
     pub(super) assigned: String,
-    /// Whether the stand-in may also be matched INSIDE a longer value, as one whole token
-    /// of it ([`retokenised`]).
+    /// Whether the stand-in is an identifier CloudFormation COMPUTED rather than the name the
+    /// declaration asked for, which is what says HOW FAR along the reference relation the pair
+    /// reaches ([`pairs_for`]) and that it may be matched inside a longer value
+    /// ([`Self::tokenised`], [`retokenised`]).
     ///
-    /// True only where the stand-in is an identifier CloudFormation COMPUTED rather than
-    /// the name the declaration asked for: such a value is not one a template composed out
+    /// Such a value is not one a template composed out
     /// of its own strings, so a longer value carrying it carries it because a reference to
     /// this resource put it there. That is how an API Gateway v2 route names the
     /// integration it is wired to — `Target: !Join ['/', ['integrations', !Ref
@@ -307,6 +308,31 @@ pub(super) struct Minted {
     /// because an `Fn::GetAtt` of this resource put it there — the api id a log-group name is
     /// built around.
     pub(super) composed: bool,
+    /// Whether the stand-in may be matched INSIDE a longer value, as one whole token of it
+    /// ([`retokenised`]), rather than only as the whole value.
+    ///
+    /// Every stand-in CloudFormation itself computed is ([`Self::composed`]). So is the NAME of
+    /// a resource whose identifier its owning service assigns
+    /// ([`crate::state::template::identity_is_service_assigned`]) where that service REPLACED
+    /// the name outright — nothing it assigned carries the name ([`carries_token`]): the name
+    /// is then only what the create was made under and is no identifier any call of that
+    /// service answers to, so a longer value an intrinsic composed around it carries the name
+    /// because a reference to the resource put it there, and the owning service is handed a
+    /// name where it takes the identifier it minted. That is the form an AWS AppConfig
+    /// extension association's `ResourceIdentifier` takes, the ARN of an environment built
+    /// around a reference to it (`!Sub '${App.Arn}/environment/${Environment}'`).
+    ///
+    /// A name that service KEPT is not matched that way: a value it assigned that carries the
+    /// name is the resource's real address — an Amazon Personalize dataset group's ARN is
+    /// `dataset-group/<the declared name>` — so a longer value another declaration carries it
+    /// in is the address rather than a stale stand-in, and rewriting the name inside it would
+    /// break the very ARN that service answered with.
+    ///
+    /// WHICH declarations the pair reaches is the separate question [`Self::composed`]
+    /// answers: a stand-in that is the name the declaration asked for reaches only the
+    /// declarations that name the resource themselves, whether or not it is matched inside a
+    /// longer value of theirs.
+    pub(super) tokenised: bool,
 }
 
 /// [`repoint_references`] over one value, `depth` levels into the document.
@@ -323,7 +349,7 @@ pub(super) fn repoint(properties: &mut Value, minted: &[Minted], depth: usize) {
                 *text = minted.assigned.clone();
                 return;
             }
-            for minted in minted.iter().filter(|minted| minted.composed) {
+            for minted in minted.iter().filter(|minted| minted.tokenised) {
                 if let Some(repointed) = retokenised(text, &minted.stand_in, &minted.assigned) {
                     *text = repointed;
                 }
@@ -353,6 +379,18 @@ pub(super) fn is_identifier_character(character: char) -> bool {
     character.is_ascii_alphanumeric() || character == '-' || character == '_'
 }
 
+/// Whether `text` carries `token` as one WHOLE TOKEN of it, the way a stand-in is matched
+/// inside a longer value ([`retokenised`]).
+///
+/// What it decides is whether the identifier an owning service assigned KEPT the name the
+/// declaration asked for ([`Minted::tokenised`]): a name the service carried into the
+/// identifier or an attribute it answered with is the resource's real address wherever a
+/// declaration carries it, while one nothing it assigned carries is a stand-in that is now
+/// stale.
+pub(super) fn carries_token(text: &str, token: &str) -> bool {
+    retokenised(text, token, token).is_some()
+}
+
 /// `text` with every WHOLE-TOKEN occurrence of `stand_in` replaced by `assigned`, or `None`
 /// for a text that carries none.
 ///
@@ -365,9 +403,9 @@ pub(super) fn is_identifier_character(character: char) -> bool {
 ///
 /// A token is bounded by any character an identifier cannot carry
 /// ([`is_identifier_character`]), so a stand-in that merely begins or ends a longer
-/// identifier is left alone. Only a stand-in CloudFormation itself computed is matched this
-/// way ([`Minted::composed`]): a value a declaration asked for is a value of its own
-/// wherever it appears.
+/// identifier is left alone. Only a stand-in a pair may be matched inside a longer value with
+/// is matched this way ([`Minted::tokenised`]): a value a declaration asked for and the owning
+/// service kept is a value of its own wherever it appears.
 pub(super) fn retokenised(text: &str, stand_in: &str, assigned: &str) -> Option<String> {
     if stand_in.is_empty() {
         return None;
@@ -432,6 +470,7 @@ mod tests {
             stand_in: stand_in.to_string(),
             assigned: assigned.to_string(),
             composed: false,
+            tokenised: false,
         }
     }
 

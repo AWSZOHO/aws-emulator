@@ -3551,6 +3551,7 @@ pub async fn reconcile(
                     // declares no name of its own — so a longer value carrying it carries it
                     // because a reference to this handle put it there ([`Minted::composed`]).
                     composed: true,
+                    tokenised: true,
                     stand_in: computed,
                     assigned: published,
                 });
@@ -3634,13 +3635,33 @@ pub async fn reconcile(
                 // segment of a longer one — so there is nothing to re-point for it, exactly
                 // as for an attribute the naming rules left empty below.
                 if !computed.is_empty() && resource.physical_resource_id != computed {
+                    // Whether the stand-in is the NAME this declaration itself asked for, which
+                    // is the one case a longer value may carry it for a reason of its own.
+                    let asked_for = super::declared_name(&resource).as_deref() == Some(&*computed);
+                    // ...and whether the owning service KEPT that name: a value it assigned
+                    // that carries the name as one whole token is the resource's real address
+                    // (an Amazon Personalize dataset group's ARN is `dataset-group/<name>`), so
+                    // a longer value another declaration carries it in is that address rather
+                    // than a stale stand-in ([`Minted::tokenised`]).
+                    let kept = ::std::iter::once(&resource.physical_resource_id)
+                        .chain(created.attributes.values())
+                        .any(|value| carries_token(value, &computed));
                     minted.push(Minted {
                         of: resource.logical_id.clone(),
                         // The stand-in is an identifier CloudFormation COMPUTED whenever it
                         // is not the name the declaration itself asked for, so a longer
                         // value carrying it carries it because a reference to this resource
                         // put it there — see [`Minted::composed`].
-                        composed: super::declared_name(&resource).as_deref() != Some(&*computed),
+                        composed: !asked_for,
+                        // A name the owning service replaced outright is in a longer value
+                        // only because a reference to this resource put it there, that
+                        // service's own identifier being the one every call on the resource
+                        // takes — so such a pair is matched inside one too.
+                        tokenised: !asked_for
+                            || (!kept
+                                && crate::state::template::identity_is_service_assigned(
+                                    &resource.resource_type,
+                                )),
                         stand_in: computed.clone(),
                         assigned: resource.physical_resource_id.clone(),
                     });
@@ -3668,6 +3689,7 @@ pub async fn reconcile(
                         continue;
                     }
                     if !stand_in.is_empty() && assigned != stand_in {
+                        let derived = !states_value(&resource.properties, stand_in, 0);
                         minted.push(Minted {
                             of: resource.logical_id.clone(),
                             stand_in: stand_in.clone(),
@@ -3681,7 +3703,8 @@ pub async fn reconcile(
                             // longer string. A value the declaration itself states (a port it
                             // asked for) is a value of its own wherever it appears, so that
                             // one is matched whole only, exactly as a declared NAME is.
-                            composed: !states_value(&resource.properties, stand_in, 0),
+                            composed: derived,
+                            tokenised: derived,
                         });
                     }
                 }

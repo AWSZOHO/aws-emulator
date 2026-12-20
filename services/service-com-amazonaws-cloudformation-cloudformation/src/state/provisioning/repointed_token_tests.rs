@@ -3,7 +3,7 @@
 //! The unit tests of [`super`]'s stand-in re-pointing, in a file of their own: this module's
 //! own file is at the length a change to this repository may touch.
 
-use super::retokenised;
+use super::{carries_token, retokenised};
 
 /// A stand-in CloudFormation computed is re-pointed wherever a template composed it into
 /// one of its own strings — and left exactly as written where it is only part of a longer
@@ -87,4 +87,55 @@ fn nothing_is_re_pointed_for_an_empty_stand_in() {
         answered, None,
         "expected an empty stand-in to re-point nothing, got {answered:?}"
     );
+}
+
+/// Whether the owning service KEPT the name a declaration asked for is read as whether one of
+/// the values that service assigned carries the name as one whole token — the question that
+/// decides whether a NAME stand-in may be re-pointed inside a longer value at all
+/// ([`super::Minted::tokenised`]).
+///
+/// The rows span the forms an assigned value carries a name in — the segment of an ARN a
+/// service builds around it, an identifier that IS the name, a name one level up a path —
+/// against the ones that only look like it: a longer identifier running into the name, and an
+/// identifier of the service's own that the name is no part of.
+#[test]
+fn a_name_the_owning_service_kept_is_the_one_carried_as_a_whole_token() {
+    const NAME: &str = "estate-group-a";
+    let cases: &[(&str, &str, bool)] = &[
+        (
+            "the ARN segment a service builds around the name",
+            "arn:aws:personalize:us-east-1:000000000000:dataset-group/estate-group-a",
+            true,
+        ),
+        (
+            "a name one level up the resource path of an ARN",
+            "arn:aws:personalize:us-east-1:000000000000:dataset/estate-group-a/INTERACTIONS",
+            true,
+        ),
+        ("an identifier that is the name itself", "estate-group-a", true),
+        // ...and the values that only look like it.
+        (
+            "an identifier the name only runs into",
+            "arn:aws:personalize:us-east-1:000000000000:dataset-group/estate-group-automated",
+            false,
+        ),
+        ("an identifier of the service's own", "abc1234", false),
+        (
+            "an ARN built around an identifier of the service's own",
+            "arn:aws:appconfig:us-east-1:000000000000:application/ho65pb1/environment/abc1234",
+            false,
+        ),
+    ];
+    for (case, assigned, expected) in cases {
+        let answered = carries_token(assigned, NAME);
+        assert_eq!(
+            answered, *expected,
+            "case {case:?}: expected {assigned:?} to {} the name as a whole token, got \
+             {answered}",
+            match expected {
+                true => "carry",
+                false => "carry nothing of",
+            }
+        );
+    }
 }
