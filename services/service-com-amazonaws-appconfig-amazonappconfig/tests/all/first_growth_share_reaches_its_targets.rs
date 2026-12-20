@@ -84,6 +84,10 @@ struct Paced {
 /// The rows: both growth types, growth factors at both published bounds of `Percentage`
 /// plus a fractional one, and windows at both published bounds of the declared duration and
 /// between them.
+///
+/// The largest factor a row declares is the largest that still GROWS across its window: a
+/// factor of 100 reaches every target in the step AppConfig begins with, so no interval of a
+/// declared window paces it at all (`crate::rollout_with_no_growth_to_pace`).
 const PACED: &[Paced] = &[
     Paced {
         case: "a fifth of the fleet per interval over five minutes",
@@ -119,12 +123,12 @@ const PACED: &[Paced] = &[
         first_share: 33.3,
     },
     Paced {
-        case: "the largest growth factor the model allows, over a declared window",
+        case: "the largest growth factor that still grows across its window",
         growth_type: state::GROWTH_LINEAR,
-        growth_factor: 100.0,
+        growth_factor: 99.0,
         window_in_minutes: 5,
         bake_in_minutes: 0,
-        first_share: 100.0,
+        first_share: 99.0,
     },
     Paced {
         case: "an exponential canary over twenty minutes",

@@ -285,16 +285,18 @@ async fn a_deployment_reaches_a_terminal_state_whatever_pacing_its_strategy_decl
                 )
             }) as i32;
 
-        // The rollout is paced over the window the row's strategy declares, so the clock
-        // that window is measured on is driven rather than waited out: what this row asserts
-        // is that the deployment settles, not how long its stages took.
+        // Every row's strategy reaches every target in ONE growth step, so its declared
+        // window paces no growth at all and the rollout is the single transition AppConfig
+        // owes it (`state::STAGE_DURATION`). That span is what is driven here rather than
+        // waited out: what this row asserts is that the deployment settles, not how long
+        // its stages took.
         bring_the_schedule_forward(
             &shared,
             row.case,
             &application,
             &environment,
             i64::from(number),
-            state::rollout_window(row.duration_in_minutes),
+            state::STAGE_DURATION,
         );
 
         // A row whose strategy declares a final bake time: the bake BEGINS on its own, once

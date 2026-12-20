@@ -15,7 +15,10 @@
 //! lifecycle event at each action point it binds, carrying the action point in PascalCase
 //! (`Type`), the `DeploymentNumber`, the `ConfigurationVersion`, the `Application`,
 //! `Environment` and `ConfigurationProfile` the deployment runs on and the association's own
-//! `Parameters`. The association IS the binding: once it is deleted the next deployment
+//! `Parameters`. An entry put on an event bus carries that notification as its `detail`,
+//! under a `detail-type` naming the same action point in AppConfig's own words (the label a
+//! rule on the bus matches) and naming the association it was delivered for as the resource
+//! the event is about. The association IS the binding: once it is deleted the next deployment
 //! delivers nothing (while still deploying), and re-creating it restores delivery for the
 //! deployments that follow.**
 //!
@@ -752,7 +755,10 @@ fn bring_the_schedule_forward(
 
 /// The notification one message carries, read out of the envelope its destination kind
 /// delivers it in.
-fn notification(case: &str, destination: Destination, body: &str) -> Value {
+///
+/// `about` is the ARN of the extension association the delivery was made for, which an event
+/// bus envelope names as the resource its event is about.
+fn notification(case: &str, destination: Destination, about: &str, body: &str) -> Value {
     let document: Value = serde_json::from_str(body).unwrap_or_else(|error| {
         panic!("case {case:?}: a delivery must be a JSON document ({error}): {body:?}")
     });
@@ -773,15 +779,40 @@ fn notification(case: &str, destination: Destination, body: &str) -> Value {
                 "case {case:?}: expected AppConfig's own source, got {document}"
             );
             let detail = document["detail"].clone();
-            // The envelope's `detail-type` is the action point the event belongs to, exactly
-            // as the notification's own `Type` spells it.
+            // The envelope's `detail-type` names the action point the event belongs to in
+            // AppConfig's own words, which is what a rule on the bus matches — the
+            // notification's own `Type` names the same point to the target that was handed
+            // it, in PascalCase.
+            let expected = in_words(detail["Type"].as_str().unwrap_or_default());
             assert_eq!(
-                document["detail-type"], detail["Type"],
-                "case {case:?}: expected the detail type to be the action point, got {document}"
+                document["detail-type"],
+                json!(expected),
+                "case {case:?}: expected the detail type {expected:?}, got {document}"
+            );
+            // And the resource the event is ABOUT is the association that subscribed the bus
+            // to this deployment's lifecycle.
+            assert_eq!(
+                document["resources"],
+                json!([about]),
+                "case {case:?}: expected the event to name the association {about:?}, got \
+                 {document}"
             );
             detail
         }
     }
+}
+
+/// A PascalCase action point in words: every capital but the first opens a new word, so
+/// `OnDeploymentComplete` reads `On Deployment Complete`.
+fn in_words(pascal_case: &str) -> String {
+    let mut words = String::new();
+    for letter in pascal_case.chars() {
+        if letter.is_ascii_uppercase() && !words.is_empty() {
+            words.push(' ');
+        }
+        words.push(letter);
+    }
+    words
 }
 
 /// Every notification waiting on `url` right now, each DELETED as it is read, so a later look
@@ -790,6 +821,7 @@ async fn take(
     router: &MultiServiceRouter,
     case: &str,
     destination: Destination,
+    about: &str,
     url: &str,
 ) -> Vec<Value> {
     let received = sqs(
@@ -814,6 +846,7 @@ async fn take(
         collected.push(notification(
             case,
             destination,
+            about,
             message["Body"].as_str().unwrap_or_default(),
         ));
     }
@@ -841,13 +874,14 @@ async fn delivered(
     application: &str,
     environment: &str,
     number: i64,
+    about: &str,
     url: &str,
 ) -> Vec<Value> {
     let case = row.case;
     let deadline = Instant::now() + OBSERVED_BY;
     let mut collected: Vec<Value> = Vec::new();
     loop {
-        collected.extend(take(router, case, row.destination, url).await);
+        collected.extend(take(router, case, row.destination, about, url).await);
         if collected.len() >= DELIVERED_TYPES.len() {
             return collected;
         }
@@ -1002,6 +1036,17 @@ async fn assert_in_service(
     }
 }
 
+/// The ARN of one extension association, as an account addresses it: an association belongs
+/// to the account rather than to the resource it binds, so its resource portion is rooted at
+/// the type.
+fn association_arn(association: &str) -> String {
+    ::engine::emulator_arn(
+        "appconfig",
+        REGION,
+        &format!("extensionassociation/{association}"),
+    )
+}
+
 /// Run one row: the published extension's delivery, its absence once the association is
 /// deleted, and its restoration once the association is re-created.
 async fn run(row: &Row) {
@@ -1034,12 +1079,22 @@ async fn run(row: &Row) {
     // Bound: both stages of the deployment are delivered to the destination the extension
     // publishes.
     let association = associate(&router, case, &identifier, &environment_arn, &parameters).await;
+    let bound_arn = association_arn(&association);
     let first = start(
         &router, case, &application, &environment, &profile, &strategy, 1,
     )
     .await;
     completed(&router, &engine, case, (&application, &environment), first).await;
-    let events = delivered(&router, row, &application, &environment, first, &url).await;
+    let events = delivered(
+        &router,
+        row,
+        &application,
+        &environment,
+        first,
+        &bound_arn,
+        &url,
+    )
+    .await;
     assert_notifications(
         row,
         first,
@@ -1060,7 +1115,7 @@ async fn run(row: &Row) {
     assert_in_service(&router, case, &application, &environment, &profile, 2).await;
     for round in 1..=SILENT_ROUNDS {
         read_deployment(&router, case, &application, &environment, second).await;
-        let extra = take(&router, case, row.destination, &url).await;
+        let extra = take(&router, case, row.destination, &bound_arn, &url).await;
         assert!(
             extra.is_empty(),
             "case {case:?}: round {round}: an association that no longer exists delivers \
@@ -1075,6 +1130,7 @@ async fn run(row: &Row) {
 
     // Re-created: delivery comes back, for the NEXT deployment, naming its own number.
     let restored = associate(&router, case, &identifier, &environment_arn, &parameters).await;
+    let restored_arn = association_arn(&restored);
     assert_ne!(
         restored, association,
         "case {case:?}: a re-created association is a new resource, got {restored}"
@@ -1084,7 +1140,16 @@ async fn run(row: &Row) {
     )
     .await;
     completed(&router, &engine, case, (&application, &environment), third).await;
-    let events = delivered(&router, row, &application, &environment, third, &url).await;
+    let events = delivered(
+        &router,
+        row,
+        &application,
+        &environment,
+        third,
+        &restored_arn,
+        &url,
+    )
+    .await;
     assert!(
         third > second && second > first,
         "case {case:?}: expected three deployments in sequence, got {first}, {second}, {third}"

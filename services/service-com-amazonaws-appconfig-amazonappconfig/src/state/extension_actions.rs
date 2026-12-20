@@ -18,7 +18,9 @@
 //! * the target is handed a JSON event naming the action point in PascalCase (`Type`),
 //!   the resources it is running on, the configuration content base64-encoded, the
 //!   `ContentVersion` as a STRING, the association's parameter values and a
-//!   system-generated `InvocationId` ([`ActionEvent`]);
+//!   system-generated `InvocationId` ([`ActionEvent`]) — and an entry put on an event bus
+//!   carries that same document as its detail, under a `DetailType` naming the action point
+//!   in AppConfig's own words ([`event_detail_type`]), which is what a rule matches;
 //! * an action point the service consults SYNCHRONOUSLY before performing the call
 //!   ([`consulted_before_the_call`]) gates it: a failed invocation refuses the calling
 //!   operation ([`Failure::refuses_the_call`]) and persists nothing, and an answer
@@ -126,10 +128,9 @@ pub fn consulted_before_the_call(action_point: &str) -> bool {
     action_point == PRE_CREATE_HOSTED_CONFIGURATION_VERSION || action_point == PRE_START_DEPLOYMENT
 }
 
-/// The `Type` the event carries: the action point in PascalCase rather than the
-/// SCREAMING_SNAKE enum value — `PRE_START_DEPLOYMENT` is handed over as
-/// `PreStartDeployment`.
-pub fn event_type(action_point: &str) -> String {
+/// The words of an action point, each capitalised: `ON_DEPLOYMENT_COMPLETE` is `On`,
+/// `Deployment`, `Complete`.
+fn action_point_words(action_point: &str) -> impl Iterator<Item = String> + '_ {
     action_point
         .split('_')
         .filter(|word| !word.is_empty())
@@ -142,7 +143,27 @@ pub fn event_type(action_point: &str) -> String {
                 None => String::new(),
             }
         })
-        .collect()
+}
+
+/// The `Type` the event carries: the action point in PascalCase rather than the
+/// SCREAMING_SNAKE enum value — `PRE_START_DEPLOYMENT` is handed over as
+/// `PreStartDeployment`.
+pub fn event_type(action_point: &str) -> String {
+    action_point_words(action_point).collect()
+}
+
+/// The `DetailType` of the Amazon EventBridge entry an action on an event bus puts: the
+/// action point's words, as AppConfig words the point itself — `ON_DEPLOYMENT_COMPLETE` is
+/// put as `On Deployment Complete`.
+///
+/// An EventBridge consumer matches a rule on this, so it is the name of the point rather
+/// than the `Type` the event document carries: the document's member identifies the point to
+/// the target that was handed it ([`event_type`]), and every target kind carries the same
+/// document, while the detail type is the bus's own label for what happened.
+pub fn event_detail_type(action_point: &str) -> String {
+    action_point_words(action_point)
+        .collect::<Vec<String>>()
+        .join(" ")
 }
 
 /// The resource an action point's workflow is running on, as an association's
@@ -203,6 +224,11 @@ pub struct ActionTarget {
     pub action_name: Option<String>,
     pub uri: String,
     pub role_arn: Option<String>,
+    /// The ARN of the extension association that bound this action
+    /// ([`super::extension_association_arn`]): the resource an event AppConfig publishes
+    /// about this invocation is ABOUT, because the association is what subscribed to the
+    /// workflow the action point belongs to.
+    pub association_arn: String,
     /// The parameter values the association supplies, plus the dynamic values the call
     /// supplied for it.
     pub parameters: BTreeMap<String, String>,
@@ -378,6 +404,7 @@ pub fn targets_at(
                 action_name: action.name.clone(),
                 uri,
                 role_arn: action.role_arn.clone(),
+                association_arn: super::extension_association_arn(region, &association_id),
                 parameters: merged,
                 invocation_id: String::new(),
             });
@@ -668,10 +695,16 @@ pub async fn invoke(
                     ::aws_sdk_eventbridge::types::PutEventsRequestEntry::builder()
                         .event_bus_name(&target.uri)
                         // Every AWS service publishes its own events under
-                        // `aws.<service>`, and the detail type is the action point the
-                        // event belongs to, exactly as its `Type` member spells it.
+                        // `aws.<service>`, and the detail type names the action point the
+                        // event belongs to in AppConfig's own words
+                        // ([`event_detail_type`]), which is what a rule on this bus matches.
                         .source(format!("aws.{}", super::SERVICE_NAMESPACE))
-                        .detail_type(event_type(&target.action_point))
+                        .detail_type(event_detail_type(&target.action_point))
+                        // The resource the event is about: the extension association that
+                        // bound this action, which is what subscribed the bus to this
+                        // workflow — the event's detail names the application, environment
+                        // and deployment it happened on.
+                        .resources(&target.association_arn)
                         .detail(body)
                         .build(),
                 )
@@ -1403,6 +1436,48 @@ mod tests {
         );
     }
 
+    /// A bus entry's `DetailType` names the same action point in AppConfig's own words —
+    /// the words of the point, separated by spaces — over EVERY value of the model's
+    /// `ActionPoint` enum, and it is NOT the `Type` the event document carries.
+    #[test]
+    fn the_bus_detail_type_names_the_action_point_in_words() {
+        let rows = [
+            (
+                "PRE_CREATE_HOSTED_CONFIGURATION_VERSION",
+                "Pre Create Hosted Configuration Version",
+            ),
+            ("PRE_START_DEPLOYMENT", "Pre Start Deployment"),
+            ("AT_DEPLOYMENT_TICK", "At Deployment Tick"),
+            ("ON_DEPLOYMENT_START", "On Deployment Start"),
+            ("ON_DEPLOYMENT_STEP", "On Deployment Step"),
+            ("ON_DEPLOYMENT_BAKING", "On Deployment Baking"),
+            ("ON_DEPLOYMENT_COMPLETE", "On Deployment Complete"),
+            ("ON_DEPLOYMENT_ROLLED_BACK", "On Deployment Rolled Back"),
+        ];
+        for (action_point, expected) in rows {
+            let actual = event_detail_type(action_point);
+            assert_eq!(
+                actual, expected,
+                "case {action_point:?}: expected DetailType {expected:?}, got {actual:?}"
+            );
+            let document_member = event_type(action_point);
+            assert_ne!(
+                actual, document_member,
+                "case {action_point:?}: the bus label and the event document's Type are \
+                 different renderings of the point, got {actual:?} for both"
+            );
+        }
+        let mut points: Vec<&str> = rows.iter().map(|(point, _)| *point).collect();
+        points.sort_unstable();
+        let mut modelled = crate::ops::types::ACTION_POINT_VALUES.to_vec();
+        modelled.sort_unstable();
+        assert_eq!(
+            points, modelled,
+            "case \"every modelled action point\": expected the rows to span \
+             ACTION_POINT_VALUES, got {points:?} against {modelled:?}"
+        );
+    }
+
     /// A replacement `Content` is read back out of the answer, whatever bytes it carries,
     /// and an answer that carries none asks for no replacement.
     #[test]
@@ -1630,6 +1705,8 @@ mod tests {
             action_name: Some("gate".to_string()),
             uri: "arn:aws:lambda:us-east-1:000000000000:function:gate".to_string(),
             role_arn: None,
+            association_arn: "arn:aws:appconfig:us-east-1:000000000000:extensionassociation/klm2345"
+                .to_string(),
             parameters: BTreeMap::new(),
             invocation_id: "defg567".to_string(),
         };
@@ -1681,6 +1758,8 @@ mod tests {
             action_name: Some("stamp".to_string()),
             uri: "arn:aws:sqs:us-east-1:000000000000:observations".to_string(),
             role_arn: None,
+            association_arn: "arn:aws:appconfig:us-east-1:000000000000:extensionassociation/klm2345"
+                .to_string(),
             parameters: BTreeMap::from([("team".to_string(), "platform".to_string())]),
             invocation_id: "hij8901".to_string(),
         };

@@ -15,10 +15,13 @@
 //! window. Nothing of the rollout is reached before its first interval has run out.
 //!
 //! The rows span what the rule generalises over: both `GrowthType` values, growth factors
-//! from the smallest the model's `Percentage` (`@range 1..100`) admits to the largest,
-//! declared windows across `MinutesBetween0And24Hours` (`@range 0..1440`) from one minute to
-//! the published maximum, and grids from a single step to a hundred of them — so an interval
-//! here is anything from under a second to a quarter of an hour.
+//! from the smallest the model's `Percentage` (`@range 1..100`) admits to the largest that
+//! still GROWS across its window, declared windows across `MinutesBetween0And24Hours`
+//! (`@range 0..1440`) from one minute to the published maximum, and grids from two steps to a
+//! hundred of them — so an interval here is anything from under a second to a quarter of an
+//! hour. A growth factor of 100 reaches every target in the step AppConfig begins with, so no
+//! interval of a declared window paces it at all; that end of the range is pinned by
+//! `crate::rollout_with_no_growth_to_pace`.
 //!
 //! Nothing waits: each row reads the deployment record at the instants its own schedule
 //! names, so what this asserts is the strategy's schedule and no part of it is the host's
@@ -104,12 +107,12 @@ const PACED: &[Paced] = &[
         ],
     },
     Paced {
-        case: "the largest growth factor the model allows, over a declared window",
+        case: "the largest growth factor that still grows across its window",
         growth_type: state::GROWTH_LINEAR,
-        growth_factor: 100.0,
+        growth_factor: 99.0,
         window_in_minutes: 10,
-        interval_in_seconds: 10 * 60,
-        grid: &[100.0],
+        interval_in_seconds: 5 * 60,
+        grid: &[99.0, 100.0],
     },
     Paced {
         case: "an exponential quarter over the longest window the model allows",

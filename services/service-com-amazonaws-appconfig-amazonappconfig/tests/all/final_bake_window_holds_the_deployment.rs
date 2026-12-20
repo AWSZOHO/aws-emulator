@@ -59,6 +59,11 @@ use crate::stop_deployment::{get_deployment, start, stop};
 /// The strategies whose declared bake time this suite holds a deployment in: the published
 /// bounds of `MinutesBetween0And24Hours` above 0 and a value between them, each after a
 /// different rollout.
+///
+/// Every row that declares a rollout window declares a growth factor that GROWS across it,
+/// so the window the rows bring forward below is the rollout it paces: a factor of 100
+/// reaches every target in the step AppConfig begins with, which no interval of a declared
+/// window paces (`crate::rollout_with_no_growth_to_pace`).
 const BAKE_ROWS: [Row; 4] = [
     (
         "the shortest declared bake, with no rollout window",
@@ -84,7 +89,7 @@ const BAKE_ROWS: [Row; 4] = [
     (
         "the longest declared bake the model allows",
         1440,
-        100.0,
+        50.0,
         "LINEAR",
         1440,
     ),
@@ -97,13 +102,15 @@ const NO_BAKE_ROW: Row = ("no declared bake at all", 1, 100.0, "LINEAR", 0);
 /// The strategies whose declared window this suite MEASURES, each after a one-minute rollout
 /// so the window is what the reads below are about: the shortest bake above zero, a value
 /// between the bounds, and the published maximum of `MinutesBetween0And24Hours`.
+///
+/// Each grows across that minute, for the reason [`BAKE_ROWS`] states.
 const DECLARED_WINDOW_ROWS: [Row; 3] = [
-    ("the shortest declared bake above zero", 1, 100.0, "LINEAR", 1),
+    ("the shortest declared bake above zero", 1, 50.0, "LINEAR", 1),
     ("a declared bake of several minutes", 1, 50.0, "LINEAR", 7),
     (
         "the longest declared bake the model allows",
         1,
-        100.0,
+        50.0,
         "LINEAR",
         1440,
     ),

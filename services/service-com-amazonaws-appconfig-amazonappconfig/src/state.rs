@@ -2927,9 +2927,9 @@ impl Deployment {
     }
 
     /// How long the rollout itself lasts: one growth interval ([`Self::growth_interval`])
-    /// for each interval the strategy performs, which for a strategy that declares a
-    /// rollout window is that whole window ([`rollout_window`]) — the "total amount of time
-    /// for a deployment to last" the record reports.
+    /// for each interval the strategy performs, which for a strategy whose growth grows
+    /// through a declared rollout window is that whole window ([`rollout_window`]) — the
+    /// "total amount of time for a deployment to last" the record reports.
     ///
     /// A growth interval is a transition the clock owes — it makes the configuration
     /// available to a further share of the targets, which is a share consumers are then
@@ -2939,8 +2939,10 @@ impl Deployment {
     /// of the declared window, and a consumer polling while it does observes each of those
     /// shares for that long.
     ///
-    /// Nothing at all for a strategy that paces NO stage ([`Self::paces_a_stage`]), whose
-    /// deployment the recorded service performs inside the `StartDeployment` call.
+    /// One stage span for a rollout that reaches every target in its first step, which has
+    /// no growth for a declared window to pace ([`Self::growth_interval`]), and nothing at
+    /// all for a strategy that paces NO stage ([`Self::paces_a_stage`]), whose deployment
+    /// the recorded service performs inside the `StartDeployment` call.
     ///
     /// `pub` because it is the span a test walks a deployment's schedule over.
     pub fn rollout_duration(&self) -> Duration {
@@ -2961,9 +2963,9 @@ impl Deployment {
 
     /// How long ONE growth interval of this rollout takes: the rollout window the strategy
     /// declares ([`rollout_window`]) divided across the growth steps that window is paced
-    /// over ([`Self::growth_grid`]), so the whole rollout lasts exactly the window the
-    /// deployment's own record reports and each share it passes through is observable for
-    /// one interval of it.
+    /// over ([`Self::growth_grid`]), so a rollout the window has growth to pace lasts
+    /// exactly the window the deployment's own record reports and each share it passes
+    /// through is observable for one interval of it.
     ///
     /// A strategy that declares NO window has no window to divide: its rollout is a single
     /// owed transition AppConfig performs after the call that started the deployment, so it
@@ -2972,21 +2974,36 @@ impl Deployment {
     /// one that paces none, whose deployment the recorded service performs inside the
     /// `StartDeployment` call.
     ///
+    /// Neither has a rollout that reaches every target in its FIRST step, whatever window
+    /// the strategy declares. The declared window paces the growth a rollout GROWS THROUGH:
+    /// AppConfig "deploys the configuration to [the growth factor's] percent of the hosts.
+    /// After those deployments are complete, the system deploys the configuration to the
+    /// next [share]. This continues until 100% of the targets have successfully received
+    /// the configuration"
+    /// (`smithy_query(query="doc",shape="CreateDeploymentStrategyRequest",member="GrowthType")`),
+    /// so the rollout is over once the configuration has reached every target — and a grid
+    /// of one step ([`Self::growth_grid`]) reaches them all in the step AppConfig begins
+    /// with, which is what the growth factor of AppConfig's own `AppConfig.AllAtOnce`
+    /// ([`PREDEFINED_DEPLOYMENT_STRATEGIES`]) asks for: every target at once, with no
+    /// further share for the declared window to grow to. Such a rollout therefore takes
+    /// that one owed transition's stage span, exactly as a strategy that declares no window
+    /// at all does.
+    ///
     /// `pub` because it is the span a test walks a deployment's schedule over.
     pub fn growth_interval(&self) -> Duration {
         let window = rollout_window(self.deployment_duration_in_minutes);
-        if window.is_zero() {
+        // At least one, so the division is defined: a grid always holds the step that
+        // reaches every target.
+        let steps = u32::try_from(self.growth_grid().len())
+            .unwrap_or(u32::MAX)
+            .max(1);
+        if window.is_zero() || steps == 1 {
             return if self.paces_a_stage() {
                 STAGE_DURATION
             } else {
                 Duration::ZERO
             };
         }
-        // At least one, so the division is defined: a grid always holds the step that
-        // reaches every target.
-        let steps = u32::try_from(self.growth_grid().len())
-            .unwrap_or(u32::MAX)
-            .max(1);
         window / steps
     }
 
