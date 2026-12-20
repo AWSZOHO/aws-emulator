@@ -25,8 +25,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sqs_amazonsqs::state::{
-    source_queue_arns_limit_reason, MAX_SOURCE_QUEUE_ARNS, REDRIVE_ALLOW_POLICY_FORM_REASON,
-    REDRIVE_PERMISSION_REASON, SOURCE_QUEUE_ARNS_PERMISSION_REASON,
+    source_queue_arns_limit_reason, MAX_SOURCE_QUEUE_ARNS, REDRIVE_ALLOW_POLICY_FORMAT_REASON,
+    REDRIVE_ALLOW_POLICY_FORM_REASON, SOURCE_QUEUE_ARNS_PERMISSION_REASON,
     SOURCE_QUEUE_ARNS_REQUIRED_REASON,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -147,7 +147,7 @@ async fn a_redrive_allow_policy_is_judged_against_the_shape_its_documentation_gi
             document: json!({"redrivePermission": "allowSome"}).to_string(),
             refusal: Some((
                 INVALID_ATTRIBUTE_VALUE,
-                attribute_refusal(REDRIVE_PERMISSION_REASON),
+                attribute_refusal(REDRIVE_ALLOW_POLICY_FORMAT_REASON),
             )),
         },
         DocumentRow {
@@ -155,7 +155,7 @@ async fn a_redrive_allow_policy_is_judged_against_the_shape_its_documentation_gi
             document: json!({"redrivePermission": "ALLOWALL"}).to_string(),
             refusal: Some((
                 INVALID_ATTRIBUTE_VALUE,
-                attribute_refusal(REDRIVE_PERMISSION_REASON),
+                attribute_refusal(REDRIVE_ALLOW_POLICY_FORMAT_REASON),
             )),
         },
         DocumentRow {
@@ -163,7 +163,7 @@ async fn a_redrive_allow_policy_is_judged_against_the_shape_its_documentation_gi
             document: json!({"redrivePermission": true}).to_string(),
             refusal: Some((
                 INVALID_ATTRIBUTE_VALUE,
-                attribute_refusal(REDRIVE_PERMISSION_REASON),
+                attribute_refusal(REDRIVE_ALLOW_POLICY_FORMAT_REASON),
             )),
         },
         // The coupling of the two members: the list belongs to `byQueue` alone.

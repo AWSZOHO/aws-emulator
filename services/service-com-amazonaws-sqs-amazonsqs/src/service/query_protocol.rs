@@ -317,6 +317,15 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for QueryServedApi<Eng> {
             if let Some(refused) = super::credential_admission::refusal(&*self.engine, req, ctx) {
                 return refused;
             }
+            // And the QUEUE it addresses, on the same footing and for the same reason: a
+            // `QueueUrl` is the queue's whole address, so a request naming no queue of this
+            // endpoint is refused for the queue ahead of every operation, whichever form the
+            // request arrived in ([`super::queue_address_admission`]).
+            if let Some(refused) =
+                super::queue_address_admission::refusal(&*self.engine, req, ctx)
+            {
+                return refused;
+            }
             let served = named_action(req).and_then(|action| self.served.get(action));
             let answered = match served {
                 Some(operation) => operation.run(svc, req, ctx).await,

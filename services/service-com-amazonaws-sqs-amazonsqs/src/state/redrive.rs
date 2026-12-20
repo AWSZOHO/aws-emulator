@@ -323,15 +323,22 @@ pub const REDRIVE_PERMISSIONS: &[&str] = &[
 /// emulator ceiling — the same documentation says what to do instead of listing more.
 pub const MAX_SOURCE_QUEUE_ARNS: usize = 10;
 
-/// The reason a refusal gives for a `redrivePermission` that is not one of the permission
-/// types the member publishes ([`REDRIVE_PERMISSIONS`]).
+/// The reason a refusal gives for a `RedriveAllowPolicy` value this attribute cannot be READ
+/// in at all: text that is no JSON document, and a document naming a `redrivePermission`
+/// outside the permission types the member publishes ([`REDRIVE_PERMISSIONS`]).
 ///
-/// A value outside that set names no permission type the attribute has, so the document as a
-/// whole is not one this attribute can be read in: Amazon SQS answers that with its own
-/// sentence about the document's FORM, and that sentence — not a paraphrase of the member's
-/// value set — is what a caller branching on the `Reason` clause matches. The comma and the
-/// contraction belong to the sentence as the service words it.
-pub const REDRIVE_PERMISSION_REASON: &str =
+/// Both are the same fault to Amazon SQS — the value is not a document of this attribute, so
+/// there is nothing in it to point the caller at — and it answers them in ONE sentence about
+/// the format, which is what a caller branching on the `Reason` clause matches rather than a
+/// paraphrase of the member's value set. RECORDED: a write supplying a `RedriveAllowPolicy`
+/// that is not a document carries exactly this clause. The comma and the contraction belong to
+/// the sentence as the service words it.
+///
+/// A document the service CAN read, whose members then break one of the attribute's published
+/// rules, is refused for that rule instead ([`SOURCE_QUEUE_ARNS_PERMISSION_REASON`],
+/// [`SOURCE_QUEUE_ARNS_REQUIRED_REASON`], [`source_queue_arns_limit_reason`],
+/// [`REDRIVE_ALLOW_POLICY_FORM_REASON`], [`REDRIVE_ALLOW_POLICY_REGION_REASON`]).
+pub const REDRIVE_ALLOW_POLICY_FORMAT_REASON: &str =
     "Amazon SQS can't create the redrive allow policy, as it\u{2019}s in an unsupported format.";
 
 /// The reason a refusal gives for a `sourceQueueArns` supplied beside a permission that takes
@@ -399,13 +406,16 @@ pub const REDRIVE_POLICY_FORM_REASON: &str = "Redrive policy is not a valid JSON
 /// attribute whose members this service does not define at all.
 ///
 /// The two redrive attributes each document the members their value carries, so a value that
-/// is no such map is refused with the sentence THAT attribute states its document's form in;
-/// `Policy` is "a valid Amazon Web Services policy", a document this service does not define
-/// member by member, and its refusal names the attribute alone.
+/// is no such map is refused with the sentence THAT attribute states its document's form in —
+/// the redrive policy's own ([`REDRIVE_POLICY_FORM_REASON`]), and for the permission document
+/// the one sentence that attribute answers every value it cannot be read in with
+/// ([`REDRIVE_ALLOW_POLICY_FORMAT_REASON`]). `Policy` is "a valid Amazon Web Services policy", a
+/// document this service does not define member by member, and its refusal names the attribute
+/// alone.
 pub(super) fn document_form_reason(attribute: &str) -> Option<&'static str> {
     match attribute {
         REDRIVE_POLICY => Some(REDRIVE_POLICY_FORM_REASON),
-        REDRIVE_ALLOW_POLICY => Some(REDRIVE_ALLOW_POLICY_FORM_REASON),
+        REDRIVE_ALLOW_POLICY => Some(REDRIVE_ALLOW_POLICY_FORMAT_REASON),
         _ => None,
     }
 }
@@ -466,7 +476,7 @@ pub fn redrive_allow_policy_document_refusal(
         return Some(RedriveAllowPolicyRefusal::Permission(InvalidAttributeValue {
             message: Some(invalid_value_message_with_reason(
                 REDRIVE_ALLOW_POLICY,
-                REDRIVE_PERMISSION_REASON,
+                REDRIVE_ALLOW_POLICY_FORMAT_REASON,
             )),
         }));
     }

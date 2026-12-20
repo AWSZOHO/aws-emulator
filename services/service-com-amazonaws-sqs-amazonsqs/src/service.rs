@@ -73,6 +73,10 @@ pub mod region_admission;
 /// decided ahead of every operation this service serves.
 pub mod credential_admission;
 
+/// Whether the queue a request addresses by its url is one this endpoint holds at all, decided
+/// ahead of every operation this service serves.
+pub mod queue_address_admission;
+
 /// The AWS Query request form this endpoint serves the same API over, beside `awsJson1_0`.
 pub mod query_protocol;
 
@@ -599,6 +603,14 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for QueryCompatibleErrors<Eng> 
             // documents for and the request is refused ahead of every operation rather than
             // answered with an authorization denial ([`credential_admission`]).
             if let Some(refused) = credential_admission::refusal(&*self.engine, req, ctx) {
+                return refused;
+            }
+            // And the QUEUE the request addresses: a `QueueUrl` is the queue's whole address,
+            // so a request naming no queue of this endpoint is refused for the queue it named
+            // before anything it carries is judged — which is why a receive with an
+            // out-of-range batch size and a read naming an attribute that does not exist are
+            // both answered for the absent queue ([`queue_address_admission`]).
+            if let Some(refused) = queue_address_admission::refusal(&*self.engine, req, ctx) {
                 return refused;
             }
             // The definition is read and dropped inside this one statement: the operation

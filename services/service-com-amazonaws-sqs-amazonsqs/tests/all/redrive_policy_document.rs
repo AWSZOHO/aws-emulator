@@ -588,11 +588,14 @@ fn attribute_refusal(attribute: &str, reason: &str) -> String {
 /// member="Attributes")`).
 const REDRIVE_POLICY_NOT_A_MAP: &str = "Redrive policy is not a valid JSON map.";
 
-/// The sentence it answers a `RedriveAllowPolicy` whose document is not the shape that
-/// attribute documents with, which is the same rule for the other redrive attribute.
-const REDRIVE_ALLOW_POLICY_NOT_A_MAP: &str =
-    "Amazon SQS can't create the redrive allow policy. The redrive allow policy must be a JSON \
-     object whose sourceQueueArns parameter lists Amazon SQS queue ARNs.";
+/// The sentence it answers a `RedriveAllowPolicy` value it cannot READ as that attribute's
+/// document at all. RECORDED: a write supplying a permission document that is not a document
+/// is refused 400 `InvalidAttributeValue` with exactly this clause — the same sentence that
+/// attribute answers a `redrivePermission` outside its published set with
+/// ([`super::redrive_allow_policy_document_rules`]), because either way the value is not a
+/// document of this attribute.
+const REDRIVE_ALLOW_POLICY_UNREADABLE: &str =
+    "Amazon SQS can't create the redrive allow policy, as it\u{2019}s in an unsupported format.";
 
 /// A value of a document attribute that this service cannot read as the JSON MAP the
 /// attribute's own documentation defines is refused with that attribute's own `Reason`
@@ -634,13 +637,13 @@ async fn a_document_attribute_that_is_no_json_map_is_refused_with_its_own_reason
             "a permission document that is plain text",
             "RedriveAllowPolicy",
             "allowAll".to_string(),
-            Some(REDRIVE_ALLOW_POLICY_NOT_A_MAP),
+            Some(REDRIVE_ALLOW_POLICY_UNREADABLE),
         ),
         (
             "a permission document that is truncated",
             "RedriveAllowPolicy",
             r#"{"redrivePermission":"#.to_string(),
-            Some(REDRIVE_ALLOW_POLICY_NOT_A_MAP),
+            Some(REDRIVE_ALLOW_POLICY_UNREADABLE),
         ),
         (
             "a redrive policy the attribute admits",

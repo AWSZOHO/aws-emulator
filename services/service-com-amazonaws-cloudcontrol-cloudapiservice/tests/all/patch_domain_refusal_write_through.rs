@@ -60,8 +60,26 @@ const MODEL_FAULT: &str = "InvalidRequest";
 /// The sentence the owning service words a refused parameter value in: its fixed text around the
 /// one parameter at fault, naming nothing else, because what a parameter accepts is published
 /// with the parameter rather than restated per call.
+///
+/// A value outside the SET a property publishes carries one clause more
+/// ([`invalid_set_value`]): the owning service states that such a value is not a supported one,
+/// which is what tells that fault from a value whose form it could not read at all.
 fn invalid_value(property: &str) -> String {
     format!("Invalid value for the parameter {property}.")
+}
+
+fn invalid_set_value(property: &str) -> String {
+    format!("{} Reason: not a supported value.", invalid_value(property))
+}
+
+/// The sentence the refusal of this row's property carries: a property whose schema publishes a
+/// documented value SET — a CHOICE among named values — draws the unsupported-value clause, while
+/// a count outside its range and a flag carrying neither of its two words draw the sentence alone.
+fn refusal_message(property: &str) -> String {
+    match property {
+        "DeduplicationScope" | "FifoThroughputLimit" => invalid_set_value(property),
+        _ => invalid_value(property),
+    }
 }
 
 /// One case: a queue to create, a patch to refuse on it, and what the owning service must report
@@ -246,7 +264,7 @@ async fn a_patch_whose_model_leaves_a_published_domain_fails_as_invalid_input() 
             (
                 STATUS_FAILED.to_string(),
                 MODEL_FAULT.to_string(),
-                invalid_value(row.property),
+                refusal_message(row.property),
             ),
             "case {:?}: expected the request to fail with the {MODEL_FAULT} handler code naming \
              {:?}, got {settled:?}",

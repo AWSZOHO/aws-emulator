@@ -101,6 +101,19 @@ fn invalid_value(property: &str) -> String {
     format!("Invalid value for the parameter {property}.")
 }
 
+/// The same sentence with the clause a value outside the SET its property publishes carries: the
+/// owning service states that such a value is not a supported one, which is what tells that fault
+/// from a count outside its range and from a flag carrying neither of its two words — all three
+/// share the handler code and this leading sentence.
+fn refusal_message(property: &str) -> String {
+    match property {
+        "DeduplicationScope" | "FifoThroughputLimit" => {
+            format!("{} Reason: not a supported value.", invalid_value(property))
+        }
+        _ => invalid_value(property),
+    }
+}
+
 /// A desired state for a queue called `name` carrying `property` set to `value`, of the kind of
 /// queue that HAS that property.
 fn desired(name: &str, property: &str, value: Value, fifo: bool) -> Value {
@@ -294,7 +307,7 @@ async fn a_value_outside_a_published_set_or_a_flags_two_values_fails_as_invalid_
             (
                 STATUS_FAILED.to_string(),
                 MODEL_FAULT.to_string(),
-                invalid_value(property),
+                refusal_message(property),
             ),
             "case {case:?}: expected the {MODEL_FAULT} handler code naming {property:?}, got \
              {settled:?}"
