@@ -237,6 +237,14 @@ pub struct Connection {
     /// it was rather than carrying it along to the deleted status
     /// ([`Connection::begin_delete`]).
     pub inbound_rest: Option<String>,
+    /// Whether the connection itself has been PUT IN PLACE — whether it ever reached
+    /// [`CONNECTION_STATUS_ACTIVE`], the status at which the cross-cluster link exists.
+    ///
+    /// It stays set once the connection has been in place, because having been in place
+    /// is not something taking the connection down undoes: it is what the destination
+    /// owner's view reports information about the connection from
+    /// ([`Connection::to_inbound`]).
+    pub in_place: bool,
 }
 
 impl Connection {
@@ -262,6 +270,9 @@ impl Connection {
             };
             self.status = owed.status;
             self.status_message = owed.message;
+            // A connection that reaches the active status is one the service has put in
+            // place, which the record keeps ([`Connection::in_place`]).
+            self.in_place |= self.status == CONNECTION_STATUS_ACTIVE;
             self.owed = connection_successor(&self.status).map(|status| OwedStatus {
                 status: status.to_string(),
                 message: None,
@@ -377,13 +388,17 @@ impl Connection {
             connection_id: Some(self.connection_id.clone()),
             connection_status: Some(InboundConnectionStatus {
                 status_code: Some(self.inbound_status().to_string()),
-                // "Information about the connection": the detail where the status has
-                // something to say the code does not, exactly as the source owner's view
-                // carries it ([`Connection::to_outbound`]). The member is REPORTED whatever
-                // the status holds — as an explicit null where there is nothing to say —
-                // which the answers carrying this record are what write
-                // ([`crate::service::types_local::connection_records_wire`]).
-                message: self.status_message.clone(),
+                // "Information about the connection": what this service has to say about a
+                // connection it has PUT IN PLACE ([`inbound_status_information`]) — the
+                // detail the record holds, exactly as the source owner's view carries it
+                // ([`Connection::to_outbound`]), and otherwise the text that stands for
+                // having no detail to add. A connection never put in place carries no
+                // information to report, and the member is reported as the null the record
+                // holds ([`crate::service::types_local::connection_records_wire`]).
+                message: inbound_status_information(
+                    self.in_place,
+                    self.status_message.as_deref(),
+                ),
             }),
             connection_mode: Some(self.connection_mode.clone()),
         }
@@ -405,6 +420,35 @@ pub fn connection_successor(status: &str) -> Option<&'static str> {
         CONNECTION_STATUS_REJECTING => Some(CONNECTION_STATUS_REJECTED),
         CONNECTION_STATUS_DELETING => Some(CONNECTION_STATUS_DELETED),
         _ => None,
+    }
+}
+
+/// What a connection the service has nothing further to say about reports as its
+/// information once it has been put in place: the fixed text the service serializes there.
+///
+/// It is a PLACEHOLDER rather than a sentence about the connection — recorded behaviour,
+/// the model states no value for the member (`ConnectionStatusMessage` carries no
+/// `@pattern`, no `@enum` and no default) — and it is what distinguishes "the service has
+/// information about this connection and there is nothing particular in it" from "the
+/// service has no information about this connection at all", which is the member's absence.
+pub const INBOUND_STATUS_NO_INFORMATION: &str = "None";
+
+/// The information the DESTINATION owner's view reports about a connection that is
+/// `in_place` and whose record holds `detail`, and `None` where that view reports none.
+///
+/// `InboundConnectionStatus$Message` is "information about the connection", and a
+/// connection the service has not PUT IN PLACE is one it has nothing to report about: a
+/// request still waiting for this owner's decision, and a request this owner refused, are
+/// decisions about a connection rather than connections, so neither carries the member.
+/// Once the connection exists the member is reported — the detail the record holds where
+/// there is one, and [`INBOUND_STATUS_NO_INFORMATION`] where there is none — and it goes on
+/// being reported while that connection is taken down, because what was put in place stays
+/// put in place ([`Connection::in_place`]).
+pub fn inbound_status_information(in_place: bool, detail: Option<&str>) -> Option<String> {
+    match (in_place, detail) {
+        (false, _) => None,
+        (true, Some(detail)) => Some(detail.to_string()),
+        (true, None) => Some(INBOUND_STATUS_NO_INFORMATION.to_string()),
     }
 }
 

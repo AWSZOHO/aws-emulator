@@ -34,7 +34,7 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     CONNECTION_MODE_DIRECT, CONNECTION_MODE_VPC_ENDPOINT, CONNECTION_STATUS_ACTIVE,
     CONNECTION_STATUS_APPROVED, CONNECTION_STATUS_PENDING_ACCEPTANCE,
     CONNECTION_STATUS_PROVISIONING, CONNECTION_STATUS_VALIDATING,
-    CONNECTION_STATUS_VALIDATION_FAILED,
+    CONNECTION_STATUS_VALIDATION_FAILED, INBOUND_STATUS_NO_INFORMATION,
 };
 
 use super::cross_cluster_connections::{
@@ -274,8 +274,16 @@ async fn accepting_a_pending_request_moves_the_one_record_both_views_report() {
             .push(created_connection(&emulator, row.case, create_body(row, "acc-destination")).await);
     }
 
-    // Nothing but the clock brings a validated request to the point of being decided.
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // Nothing but the clock brings a validated request to the point of being decided, so
+    // each case waits for that status rather than for a stretch of time.
+    for (row, id) in table.iter().zip(created.iter()) {
+        let case = row.case;
+        poll_until(case, || async {
+            inbound_status(&emulator, case, id).await.as_deref()
+                == Some(CONNECTION_STATUS_PENDING_ACCEPTANCE)
+        })
+        .await;
+    }
 
     for (row, id) in table.iter().zip(created.iter()) {
         let case = row.case;
@@ -310,7 +318,8 @@ async fn accepting_a_pending_request_moves_the_one_record_both_views_report() {
         );
         assert!(
             accepted["ConnectionStatus"]["Message"].is_null(),
-            "case {case}: an accepted request has nothing to add to its status, got {:?}",
+            "case {case}: an accepted request is not a connection in place yet, so there is no \
+             information about one to report, got {:?}",
             accepted["ConnectionStatus"]["Message"]
         );
         assert_eq!(
@@ -552,11 +561,18 @@ async fn an_acceptance_already_in_force_is_reported_rather_than_decided_again() 
             ACCEPTED_CHAIN.contains(&reported_status.as_str()),
             "case {case}: expected one of {ACCEPTED_CHAIN:?}, got {reported_status:?}"
         );
-        assert!(
-            accepted["ConnectionStatus"]["Message"].is_null(),
-            "case {case}: the service has nothing to add to the status, so the answer carries no \
-             Message, got {:?}",
-            accepted["ConnectionStatus"]["Message"]
+        // What the answer reports ABOUT the connection follows from whether the service
+        // has put one in place: a request it has not yet turned into a connection has
+        // none to report information about.
+        let reported_information = &accepted["ConnectionStatus"]["Message"];
+        let expected_information = match reported_status.as_str() {
+            CONNECTION_STATUS_ACTIVE => json!(INBOUND_STATUS_NO_INFORMATION),
+            _ => Value::Null,
+        };
+        assert_eq!(
+            *reported_information, expected_information,
+            "case {case}: expected a connection at {reported_status} to report \
+             {expected_information:?} as its information, got {reported_information:?}"
         );
 
         // A decision already taken is not taken a second time: the record is where the

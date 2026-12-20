@@ -349,6 +349,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // Both views report the one lifecycle: nothing has taken a decision
                 // only one of the two owners keeps a record of.
                 inbound_rest: None,
+                // A request being validated is not a connection yet: nothing is in place
+                // until the destination owner's acceptance has been provisioned.
+                in_place: false,
             },
         );
 

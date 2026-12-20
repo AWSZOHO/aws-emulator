@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end tests for the `Message` member of a cross-cluster connection's status —
-//! what the service has to say about the status a connection is in, beyond its code.
+//! what the service reports about the connection, beyond the code its status carries.
 //!
 //! Every case drives the real wire path — a `restJson1` HTTP request through the
 //! multi-service router into the mounted service — so what is asserted is what a client
@@ -9,34 +9,35 @@
 //! from [`super::cross_cluster_connections`], [`super::inbound_connections`] and
 //! [`super::connection_decisions`]; this suite adds no second copy of any of them.
 //!
-//! RULE: a connection status's `Message` is the information the service HAS about that
-//! status beyond its code ("Information about the connection"); where the service has
-//! none it adds nothing, and never a rendering of its own absence. The destination owner's
-//! view — `InboundConnectionStatus` — REPORTS the member whatever the status holds, as an
-//! explicit null where there is nothing to add, so a client reading it to decide whether a
-//! status carries detail always finds it; the source owner's view omits it where it adds
-//! nothing. The member is optional in the model (`InboundConnectionStatus$Message` and
-//! `OutboundConnectionStatus$Message` target `ConnectionStatusMessage`, neither
-//! required nor defaulted), and both
-//! views of one connection report the one record's information.
+//! RULE: `InboundConnectionStatus$Message` is "information about the connection", and the
+//! destination owner's side reports information only about a connection the service has PUT
+//! IN PLACE. The member is written on every answer that carries an `InboundConnection`, and
+//! it carries
 //!
-//! The rule is asserted in both directions and over a SET of inputs:
+//! * the information the service holds about a connection that is in place — the
+//!   placeholder standing for "nothing in particular"
+//!   (`crate::state::INBOUND_STATUS_NO_INFORMATION`) where it holds nothing else — for as
+//!   long as that record lasts, including while the connection is being taken down and once
+//!   it is gone, because having been in place is not something a delete undoes;
+//! * and null for a record that is not a connection in place: a request waiting for this
+//!   owner's decision, one it has approved but the service has not provisioned yet, one it
+//!   refused, and one taken down before it was ever put in place.
 //!
-//! * over every status a connection's lifecycle visits once the owners decide about it
-//!   — waiting to be decided, the decision being carried out, the connection in place,
-//!   the refusal at rest, the connection taken down — and over every operation that
-//!   projects a status (the two reports, the accept, the reject and the delete), a
-//!   connection the service has nothing to say about carries no `Message` at all;
-//! * a connection the service DOES have something to say about — one whose validation
-//!   failed — reports that information verbatim;
-//! * and over every operation of the destination owner's side — the report, the accept, the
-//!   reject and the delete — the `Message` member is PRESENT in the answer whatever the
-//!   status holds, carrying null where there is nothing to add.
+//! The source owner's view — `OutboundConnectionStatus$Message`, "verbose information for
+//! the outbound connection" — carries the detail the record holds and is omitted where the
+//! record holds none. Both members are optional in the model (each targets
+//! `ConnectionStatusMessage`, neither required nor defaulted).
+//!
+//! The rule is asserted over a SET of inputs: every status the destination owner's view
+//! visits, reached through every operation that projects one (the two reports, the accept,
+//! the reject and the delete), both for a connection the service put in place and for one it
+//! never did.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    CONNECTION_STATUS_ACTIVE, CONNECTION_STATUS_DELETED, CONNECTION_STATUS_PENDING_ACCEPTANCE,
-    CONNECTION_STATUS_REJECTED, CONNECTION_STATUS_VALIDATION_FAILED,
+    CONNECTION_STATUS_ACTIVE, CONNECTION_STATUS_APPROVED, CONNECTION_STATUS_DELETED,
+    CONNECTION_STATUS_DELETING, CONNECTION_STATUS_PENDING_ACCEPTANCE, CONNECTION_STATUS_REJECTED,
+    CONNECTION_STATUS_REJECTING, CONNECTION_STATUS_VALIDATION_FAILED, INBOUND_STATUS_NO_INFORMATION,
 };
 
 use super::connection_decisions::{accept, by_id, delete_inbound, reject};
@@ -46,6 +47,12 @@ use super::cross_cluster_connections::{
 };
 use super::domain_lifecycle::{poll_until, Emulator};
 use super::inbound_connections::describe_inbound;
+
+/// What the destination owner's side reports as its information about a connection it has
+/// put in place and holds nothing else about, as a JSON value.
+fn in_place_information() -> Value {
+    json!(INBOUND_STATUS_NO_INFORMATION)
+}
 
 /// Create one connection from `source` to `destination` and answer its `ConnectionId`.
 async fn connect(emulator: &Emulator, alias: &str, source: &str, destination: &str) -> String {
@@ -63,9 +70,14 @@ async fn connect(emulator: &Emulator, alias: &str, source: &str, destination: &s
         "case CreateOutboundConnection({alias:?}): expected 200, got {} with {:?}",
         answer.status, answer.body
     );
-    // The create answers through the same projection the source owner's report uses,
-    // so the rule holds on it too: a request being validated has nothing said about it.
-    assert_no_message(&answer.body, &format!("CreateOutboundConnection({alias:?})"));
+    // The create answers through the source owner's projection, which omits the member
+    // where the record holds no detail: a request being validated has none.
+    assert!(
+        answer.body["ConnectionStatus"]["Message"].is_null(),
+        "case CreateOutboundConnection({alias:?}): a request being validated holds no detail, \
+         got {:?}",
+        answer.body["ConnectionStatus"]
+    );
     answer.body["ConnectionId"]
         .as_str()
         .unwrap_or_else(|| {
@@ -100,48 +112,85 @@ async fn outbound_view(emulator: &Emulator, id: &str) -> Value {
         .unwrap_or_else(|| panic!("case {case}: the connection must be reported, got {:?}", report.body))
 }
 
-/// Assert `connection`'s status carries no `Message` member, and answer the status code
-/// it reports.
-fn assert_no_message(connection: &Value, case: &str) -> String {
-    let status = connection["ConnectionStatus"]["StatusCode"]
-        .as_str()
-        .unwrap_or_else(|| panic!("case {case}: expected a StatusCode, got {connection:?}"))
-        .to_string();
-    let message = &connection["ConnectionStatus"]["Message"];
+/// Assert the destination owner's view of `connection` reports `expected` as its
+/// information about the connection — the member written whatever it holds — and answer
+/// the status code it reports.
+fn assert_reports(connection: &Value, case: &str, expected: &Value) -> String {
+    let status = connection["ConnectionStatus"]
+        .as_object()
+        .unwrap_or_else(|| panic!("case {case}: expected a ConnectionStatus, got {connection:?}"));
     assert!(
-        message.is_null(),
-        "case {case}: the service has nothing to add to the status {status}, so the answer \
-         carries no Message, got {message:?}"
+        status.contains_key("Message"),
+        "case {case}: the status reports its Message member whatever it holds, got {status:?}"
     );
-    status
+    let reported = &status["Message"];
+    assert_eq!(
+        reported, expected,
+        "case {case}: expected {expected:?} as the information about the connection, got \
+         {reported:?}"
+    );
+    status["StatusCode"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case}: expected a StatusCode, got {status:?}"))
+        .to_string()
 }
 
-/// Wait until the destination owner's view of `id` reports `status`, asserting on every
-/// look it takes on the way there that neither view carries a `Message`.
-async fn awaited_status(emulator: &Emulator, id: &str, status: &str, case: &str) {
+/// Assert the source owner's view of `connection` carries no detail: the member is omitted
+/// where the record holds none.
+fn assert_no_outbound_detail(connection: &Value, case: &str) {
+    assert!(
+        connection["ConnectionStatus"]["Message"].is_null(),
+        "case {case}: the source owner's view omits the member where the record holds no \
+         detail, got {:?}",
+        connection["ConnectionStatus"]["Message"]
+    );
+}
+
+/// One reported connection's `ConnectionStatus.StatusCode`.
+fn status_code(connection: &Value, case: &str) -> String {
+    connection["ConnectionStatus"]["StatusCode"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case}: expected a StatusCode, got {connection:?}"))
+        .to_string()
+}
+
+/// Wait until the destination owner's view of `id` reports `status`, then assert that the
+/// view reports `expected` as its information about the connection. Every look on the way
+/// there asserts the source owner's view carries no detail the record does not hold.
+///
+/// The statuses waited for are ones the clock owes nothing further from, so the read the
+/// assertion is made on reports the same status the wait ended at.
+async fn awaited_status(emulator: &Emulator, id: &str, status: &str, expected: &Value, case: &str) {
     poll_until(case, || async {
-        assert_no_message(&outbound_view(emulator, id).await, &format!("{case} (outbound)"));
-        match inbound_view(emulator, id).await {
-            None => false,
-            Some(connection) => assert_no_message(&connection, case) == status,
-        }
+        assert_no_outbound_detail(&outbound_view(emulator, id).await, &format!("{case} (outbound)"));
+        inbound_view(emulator, id)
+            .await
+            .is_some_and(|connection| status_code(&connection, case) == status)
     })
     .await;
+    let connection = inbound_view(emulator, id)
+        .await
+        .unwrap_or_else(|| panic!("case {case}: the connection must have an inbound view"));
+    assert_eq!(
+        assert_reports(&connection, case, expected),
+        status,
+        "case {case}: expected the connection to rest at {status}, got {connection:?}"
+    );
 }
 
 #[tokio::test]
-async fn a_status_the_service_has_nothing_to_say_about_carries_no_message() {
+async fn the_destination_owners_view_reports_information_about_a_connection_in_place() {
     let emulator = Emulator::new();
     for domain in ["msg-source", "msg-destination"] {
         created_domain(&emulator, domain).await;
     }
 
     // One connection the destination owner ACCEPTS, and one it REFUSES: the two halves
-    // of the lifecycle a decision opens.
+    // of the lifecycle a decision opens. Neither is a connection in place yet.
     let accepted = connect(&emulator, "msg-accepted", "msg-source", "msg-destination").await;
     let refused = connect(&emulator, "msg-refused", "msg-source", "msg-destination").await;
 
-    // Validated, and waiting for the owner's decision.
+    let nothing = Value::Null;
     for (id, case) in [
         (&accepted, "the connection to be accepted"),
         (&refused, "the connection to be refused"),
@@ -150,20 +199,26 @@ async fn a_status_the_service_has_nothing_to_say_about_carries_no_message() {
             &emulator,
             id,
             CONNECTION_STATUS_PENDING_ACCEPTANCE,
+            &nothing,
             &format!("DescribeInboundConnections({case}, waiting to be decided)"),
         )
         .await;
     }
 
-    // The calls that TAKE a decision answer with the connection as that decision left
-    // it, and so does the call that takes the connection down afterwards.
+    // The calls that TAKE a decision answer with the connection as that decision left it,
+    // and a decision is not yet a connection in place.
     let answer = accept(&emulator, &accepted).await;
     assert_eq!(
         answer.status, 200,
         "case AcceptInboundConnection: expected 200, got {} with {:?}",
         answer.status, answer.body
     );
-    assert_no_message(&answer.body["Connection"], "AcceptInboundConnection");
+    assert_eq!(
+        assert_reports(&answer.body["Connection"], "AcceptInboundConnection", &nothing),
+        CONNECTION_STATUS_APPROVED,
+        "case AcceptInboundConnection: expected the approved request, got {:?}",
+        answer.body["Connection"]
+    );
 
     let answer = reject(&emulator, &refused).await;
     assert_eq!(
@@ -171,119 +226,108 @@ async fn a_status_the_service_has_nothing_to_say_about_carries_no_message() {
         "case RejectInboundConnection: expected 200, got {} with {:?}",
         answer.status, answer.body
     );
-    assert_no_message(&answer.body["Connection"], "RejectInboundConnection");
+    assert_eq!(
+        assert_reports(&answer.body["Connection"], "RejectInboundConnection", &nothing),
+        CONNECTION_STATUS_REJECTING,
+        "case RejectInboundConnection: expected the refusal in process, got {:?}",
+        answer.body["Connection"]
+    );
 
-    // Carrying either decision out is work the service does, and the statuses it leaves
-    // the connection in say nothing beyond their codes either.
+    // A refused request never becomes a connection, so the refusal at rest reports nothing
+    // about one either.
     awaited_status(
         &emulator,
         &refused,
         CONNECTION_STATUS_REJECTED,
+        &nothing,
         "DescribeInboundConnections(the refused connection, at rest)",
     )
     .await;
+
+    // The accepted request becomes a connection the service has PUT IN PLACE, and from
+    // there on the view reports its information about it.
     awaited_status(
         &emulator,
         &accepted,
         CONNECTION_STATUS_ACTIVE,
+        &in_place_information(),
         "DescribeInboundConnections(the accepted connection, in place)",
     )
     .await;
 
+    // Taking a connection down does not unmake the connection that was in place: the
+    // delete's own answer and every later read go on reporting the information.
     let answer = delete_inbound(&emulator, &accepted).await;
     assert_eq!(
         answer.status, 200,
         "case DeleteInboundConnection: expected 200, got {} with {:?}",
         answer.status, answer.body
     );
-    assert_no_message(&answer.body["Connection"], "DeleteInboundConnection");
+    assert_eq!(
+        assert_reports(
+            &answer.body["Connection"],
+            "DeleteInboundConnection",
+            &in_place_information()
+        ),
+        CONNECTION_STATUS_DELETING,
+        "case DeleteInboundConnection: expected the connection being taken down, got {:?}",
+        answer.body["Connection"]
+    );
     awaited_status(
         &emulator,
         &accepted,
         CONNECTION_STATUS_DELETED,
+        &in_place_information(),
         "DescribeInboundConnections(the deleted connection, at rest)",
     )
     .await;
 }
 
 #[tokio::test]
-async fn an_inbound_status_reports_its_message_member_whatever_the_status_holds() {
+async fn a_connection_taken_down_before_it_was_in_place_reports_nothing_about_one() {
     let emulator = Emulator::new();
-    for domain in ["present-source", "present-destination"] {
+    for domain in ["gone-source", "gone-destination"] {
         created_domain(&emulator, domain).await;
     }
 
-    // Two connections, so every operation of the destination owner's side is driven: the
-    // report of a connection waiting to be decided, the accept and the delete of one, and the
-    // reject of the other.
-    let accepted = connect(
+    // The same statuses as the row above — the connection being taken down and the record
+    // at rest — reached WITHOUT the connection ever having been put in place, so what the
+    // view reports follows from the connection rather than from the status code.
+    let id = connect(&emulator, "msg-gone", "gone-source", "gone-destination").await;
+    let nothing = Value::Null;
+    awaited_status(
         &emulator,
-        "msg-present-accepted",
-        "present-source",
-        "present-destination",
+        &id,
+        CONNECTION_STATUS_PENDING_ACCEPTANCE,
+        &nothing,
+        "DescribeInboundConnections(the connection taken down undecided, waiting)",
     )
     .await;
-    let refused = connect(
+
+    let answer = delete_inbound(&emulator, &id).await;
+    assert_eq!(
+        answer.status, 200,
+        "case DeleteInboundConnection(undecided): expected 200, got {} with {:?}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        assert_reports(
+            &answer.body["Connection"],
+            "DeleteInboundConnection(undecided)",
+            &nothing
+        ),
+        CONNECTION_STATUS_DELETING,
+        "case DeleteInboundConnection(undecided): expected the record being taken down, got {:?}",
+        answer.body["Connection"]
+    );
+    awaited_status(
         &emulator,
-        "msg-present-refused",
-        "present-source",
-        "present-destination",
+        &id,
+        CONNECTION_STATUS_DELETED,
+        &nothing,
+        "DescribeInboundConnections(the connection taken down undecided, at rest)",
     )
     .await;
-    for (id, case) in [
-        (&accepted, "the connection to be accepted"),
-        (&refused, "the connection to be refused"),
-    ] {
-        awaited_status(
-            &emulator,
-            id,
-            CONNECTION_STATUS_PENDING_ACCEPTANCE,
-            &format!("DescribeInboundConnections({case}, waiting to be decided)"),
-        )
-        .await;
-        let connection = inbound_view(&emulator, id)
-            .await
-            .unwrap_or_else(|| panic!("case {case}: the connection must have an inbound view"));
-        assert_reports_the_member(&connection, case);
-    }
-
-    // The three calls that answer with ONE connection, each read the same way.
-    let decided: [(&str, Value); 3] = [
-        (
-            "AcceptInboundConnection",
-            accept(&emulator, &accepted).await.body,
-        ),
-        (
-            "RejectInboundConnection",
-            reject(&emulator, &refused).await.body,
-        ),
-        (
-            "DeleteInboundConnection",
-            delete_inbound(&emulator, &accepted).await.body,
-        ),
-    ];
-    for (case, body) in decided {
-        assert_reports_the_member(&body["Connection"], case);
-    }
-}
-
-/// Assert `connection`'s status carries the `Message` member at all — present in the answer,
-/// whatever it holds — and that a status the service has nothing to add to carries it as an
-/// explicit null rather than as a value.
-fn assert_reports_the_member(connection: &Value, case: &str) {
-    let status = connection["ConnectionStatus"]
-        .as_object()
-        .unwrap_or_else(|| panic!("case {case}: expected a ConnectionStatus, got {connection:?}"));
-    assert!(
-        status.contains_key("Message"),
-        "case {case}: the status must report its Message member whatever it holds, got {status:?}"
-    );
-    let message = &status["Message"];
-    assert!(
-        message.is_null(),
-        "case {case}: the service has nothing to add to this status, so the member carries \
-         null, got {message:?}"
-    );
 }
 
 #[tokio::test]

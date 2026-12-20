@@ -5,10 +5,11 @@
 //!
 //! WHY THIS MODULE EXISTS. `InboundConnectionStatus$Message` is "information about the
 //! connection" (`smithy_query(query="shape",shape="InboundConnectionStatus")`), and this
-//! service reports that member WHATEVER the connection holds: the detail where the status has
-//! something to say the code does not, and an explicit null where it has none. A client reads
-//! the member to decide whether a status carries detail, so a connection with nothing to say
-//! is reported with the member null rather than without it.
+//! service reports that member WHATEVER the connection holds: the information it has about
+//! a connection it put in place ([`crate::state::inbound_status_information`]), and an
+//! explicit null where it has none. A client reads the member to decide whether a status
+//! carries information, so a connection there is none about is reported with the member
+//! null rather than without it.
 //!
 //! `#[smithy_macros::smithy(shape = ...)]` writes an optional member only where it holds a
 //! value, so "present and null" cannot be expressed through the derive, and the records below
@@ -31,12 +32,11 @@ use super::member_schema::{member, write_record, write_text, write_text_or_null}
 use crate::ops::types::*;
 
 /// `InboundConnectionStatus$Message` — the one member of a connection's inbound status
-/// whose unset state this service reports as a null, and so the one written whatever the
-/// status holds.
+/// written whatever the status holds, as a null where a record has nothing to report.
 const MESSAGE: &str = "Message";
 
-/// One connection's inbound status as this service reports it: the code, and the message
-/// written whatever the status holds.
+/// One connection's inbound status as this service reports it: the code, and the
+/// information about the connection written whatever the status holds.
 pub struct InboundConnectionStatusRecord<'a>(pub &'a InboundConnectionStatus);
 
 impl SerializableStruct for InboundConnectionStatusRecord<'_> {

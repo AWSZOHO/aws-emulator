@@ -190,9 +190,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 {
     type Input = DescribeInboundConnectionsInput;
     // Answered as [`DescribeInboundConnectionsAnswer`], so every listed connection's
-    // `ConnectionStatus.Message` is written whatever the status holds — the detail where
-    // there is one, an explicit null where there is none
-    // ([`crate::service::types_local::connection_records_wire`]).
+    // `ConnectionStatus.Message` is written whatever the status holds — the information
+    // the service has about a connection it put in place, an explicit null where it has
+    // none ([`crate::service::types_local::connection_records_wire`]).
     type Output = crate::service::types_local::connection_records_wire::DescribeInboundConnectionsAnswer;
     type Error = DescribeInboundConnectionsError;
 
