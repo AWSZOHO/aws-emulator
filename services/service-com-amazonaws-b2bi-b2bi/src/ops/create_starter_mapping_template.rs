@@ -703,6 +703,46 @@ const fn body(id: &'static str, elements: usize) -> BodySegment {
 /// `CUR_09`, so nine is what a caller writing a mapping against this template addresses.
 const CUR_ELEMENTS: usize = 9;
 
+/// How many elements the N4 (Geographic Location) segment carries BEFORE the release that
+/// grows it ([`RELEASE_GROWN_SEGMENTS`]): the city, the state or province, the postal code,
+/// the country and the location qualifier and identifier.
+const N4_ELEMENTS: usize = 6;
+
+/// How many elements the POC (Line Item Change) segment carries: the assigned
+/// identification, the change or response type code, the quantities ordered and left to
+/// receive, the composite unit of measure, the unit price and its basis, then the ten
+/// product/service id qualifier-and-id pairs that end the segment.
+///
+/// Source: the ASC X12 segment directory entry for the line item change segment, the segment
+/// the purchase order change transaction sets repeat in their detail table
+/// (`super::test_parsing::detail_loop_segment`).
+const POC_ELEMENTS: usize = 27;
+
+/// The segments whose element list the ASC X12 segment directory GREW at a release, as
+/// `(segment id, the release the element joins at, the count from that release on)`.
+///
+/// A body element is keyed by its position, so a template generated for an EARLIER release
+/// that offered a later release's positions would ask a caller to map fields the interchange
+/// it describes cannot carry. The count a segment is given below its entry's release is the
+/// one [`BODY_SEGMENTS`] holds.
+///
+/// Source: the ASC X12 segment directory at each release — the geographic location segment
+/// takes its country subdivision code (N407) at release 5010, where it ended at the location
+/// identifier (N406) before.
+const RELEASE_GROWN_SEGMENTS: &[(&str, u32, usize)] = &[("N4", 5010, 7)];
+
+/// How many element positions `segment` carries at X12 release `release`: the count its
+/// entry in [`BODY_SEGMENTS`] holds, raised to the one the directory gives it from the
+/// release that grew it on ([`RELEASE_GROWN_SEGMENTS`]).
+fn release_elements(segment: &BodySegment, release: u32) -> usize {
+    RELEASE_GROWN_SEGMENTS
+        .iter()
+        .filter(|(id, grown_at, _)| *id == segment.id && release >= *grown_at)
+        .map(|(_, _, count)| *count)
+        .max()
+        .unwrap_or(segment.elements)
+}
+
 /// The segments of a transaction set's body that FOLLOW its beginning segment, in the order
 /// the ASC X12 standard's table for that transaction set places them: the reference,
 /// contact, date and name segments of its heading table, the segment its detail table
@@ -712,7 +752,13 @@ const CUR_ELEMENTS: usize = 9;
 /// X12 standard, and the element count the X12 segment directory gives each segment, except
 /// for the currency segment: the recorded template of a purchase order carries CUR with NINE
 /// elements (`CUR_01`..`CUR_09`) where the directory gives it twenty-one, so that count is
-/// taken from the recorded document ([`CUR_ELEMENTS`]). A transaction set this emulator
+/// taken from the recorded document ([`CUR_ELEMENTS`]). A count the directory GREW at a
+/// release is the one that release's entry gives rather than a later one's, which is applied
+/// per request ([`RELEASE_GROWN_SEGMENTS`]), so the entry here is the count below every such
+/// release. The segment a transaction set's detail table REPEATS belongs in its entry: the
+/// body groups that segment into the loop the canonical document keys it under
+/// (`super::test_parsing::detail_loop_segment`), and a table that named no occurrence of it
+/// would offer a caller no line item to map at all. A transaction set this emulator
 /// carries no table for is generated with its beginning segment alone; the template is a
 /// STARTER either way, so the segments it does not carry are the ones the caller adds.
 const BODY_SEGMENTS: &[(&str, &[BodySegment])] = &[
@@ -727,7 +773,7 @@ const BODY_SEGMENTS: &[(&str, &[BodySegment])] = &[
             body("N1", 6),
             body("N2", 2),
             body("N3", 2),
-            body("N4", 7),
+            body("N4", N4_ELEMENTS),
             body("PO1", 25),
             body("PID", 9),
             body("CTT", 7),
@@ -744,14 +790,15 @@ const BODY_SEGMENTS: &[(&str, &[BodySegment])] = &[
             body("N1", 6),
             body("N2", 2),
             body("N3", 2),
-            body("N4", 7),
+            body("N4", N4_ELEMENTS),
             body("PO1", 25),
             body("PID", 9),
             body("CTT", 7),
         ],
     ),
     (
-        // 860 Purchase Order Change Request.
+        // 860 Purchase Order Change Request: the line item change segment its detail table
+        // repeats.
         "860",
         &[
             body("CUR", CUR_ELEMENTS),
@@ -761,12 +808,14 @@ const BODY_SEGMENTS: &[(&str, &[BodySegment])] = &[
             body("N1", 6),
             body("N2", 2),
             body("N3", 2),
-            body("N4", 7),
+            body("N4", N4_ELEMENTS),
+            body("POC", POC_ELEMENTS),
             body("CTT", 7),
         ],
     ),
     (
-        // 865 Purchase Order Change Acknowledgment.
+        // 865 Purchase Order Change Acknowledgment: the same line item change segment,
+        // acknowledged.
         "865",
         &[
             body("CUR", CUR_ELEMENTS),
@@ -776,7 +825,8 @@ const BODY_SEGMENTS: &[(&str, &[BodySegment])] = &[
             body("N1", 6),
             body("N2", 2),
             body("N3", 2),
-            body("N4", 7),
+            body("N4", N4_ELEMENTS),
+            body("POC", POC_ELEMENTS),
             body("CTT", 7),
         ],
     ),
@@ -791,7 +841,7 @@ const BODY_SEGMENTS: &[(&str, &[BodySegment])] = &[
             body("N1", 6),
             body("N2", 2),
             body("N3", 2),
-            body("N4", 7),
+            body("N4", N4_ELEMENTS),
             body("IT1", 25),
             body("PID", 9),
             body("TDS", 4),
@@ -809,7 +859,7 @@ const BODY_SEGMENTS: &[(&str, &[BodySegment])] = &[
             body("N1", 6),
             body("N2", 2),
             body("N3", 2),
-            body("N4", 7),
+            body("N4", N4_ELEMENTS),
             body("CTT", 7),
         ],
     ),
@@ -822,7 +872,7 @@ const BODY_SEGMENTS: &[(&str, &[BodySegment])] = &[
             body("N1", 6),
             body("N2", 2),
             body("N3", 2),
-            body("N4", 7),
+            body("N4", N4_ELEMENTS),
             body("LIN", 31),
             body("CTT", 7),
         ],
@@ -842,7 +892,7 @@ const BODY_SEGMENTS: &[(&str, &[BodySegment])] = &[
 
 /// Every segment of the body of `transaction_set_code`, in the order its X12 table places
 /// them: the beginning segment, then the segments [`BODY_SEGMENTS`] holds for it.
-fn transaction_set_segments(transaction_set_code: &str) -> Vec<BodySegment> {
+fn transaction_set_segments(transaction_set_code: &str, release: u32) -> Vec<BodySegment> {
     let mut segments: Vec<BodySegment> = beginning_segment(transaction_set_code)
         .map(|segment| vec![body(segment.id, segment.elements.len())])
         .unwrap_or_default();
@@ -852,7 +902,12 @@ fn transaction_set_segments(transaction_set_code: &str) -> Vec<BodySegment> {
     {
         segments.extend(following.iter().map(|segment| body(segment.id, segment.elements)));
     }
+    // Each count raised to the one the REQUESTED release's segment directory gives, for the
+    // segments a later release grew ([`release_elements`]).
     segments
+        .iter()
+        .map(|segment| body(segment.id, release_elements(segment, release)))
+        .collect()
 }
 
 /// The value a starter template carries wherever the caller must supply the content.
@@ -900,8 +955,8 @@ fn body_segment_members(segment: &BodySegment) -> Vec<(String, Node)> {
 /// This is what makes the template describe the document it maps: a mapping written against
 /// it is evaluated into a document the reader's own output is compared with, so a path the
 /// template offers that the parsed document does not have would resolve to nothing.
-fn transaction_body(transaction_set_code: &str) -> Vec<Node> {
-    let segments = transaction_set_segments(transaction_set_code);
+fn transaction_body(transaction_set_code: &str, release: u32) -> Vec<Node> {
+    let segments = transaction_set_segments(transaction_set_code, release);
     let Some(opening) = detail_loop_segment(transaction_set_code) else {
         return segments.iter().map(body_segment).collect();
     };
@@ -1289,7 +1344,7 @@ fn starter_document(
     version_release_industry_code: &str,
 ) -> Node {
     let mut transaction = st_elements(transaction_set_code, implementation_convention);
-    let body = transaction_body(transaction_set_code);
+    let body = transaction_body(transaction_set_code, release);
     if !body.is_empty() {
         transaction.push((
             SEGMENTS_KEY.to_string(),

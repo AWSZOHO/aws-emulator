@@ -557,10 +557,12 @@ async fn a_generated_template_has_the_shape_of_the_parsed_document() {
             Some("AK2-8000_loop"),
         ),
         (
-            "860 purchase order change, whose table names no line-item change segment",
+            // The purchase order change transaction sets repeat the line item change
+            // segment in their detail table, so their template groups it like the others.
+            "860 purchase order change",
             "860",
             "X12_860",
-            None,
+            Some("POC-8000_loop"),
         ),
         (
             "100 insurance plan description, a transaction set with no segment table here",

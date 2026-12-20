@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 // asserts on; `MAPPING_TYPE_VALUES` is the model's own member list.
 use service_com_amazonaws_b2bi_b2bi::ops::create_starter_mapping_template::PLACEHOLDER;
 use service_com_amazonaws_b2bi_b2bi::ops::types::MAPPING_TYPE_VALUES;
+use service_com_amazonaws_b2bi_b2bi::ops::types::X12_VERSION_VALUES;
 use service_com_amazonaws_b2bi_b2bi::scaffolded::NOT_FOUND_STATUS;
 
 // The wire harness this test target shares: one b2bi service on one shared engine, a
@@ -1689,5 +1690,182 @@ async fn a_sample_edi_file_that_cannot_be_read_is_refused_as_not_found() {
             expected_code,
             "case {case:?}: expected a {expected_code}, got {response:?}"
         );
+    }
+}
+
+/// RULE: a transaction set whose X12 detail table REPEATS a segment has that segment offered
+/// in the generated template as one loop entry of the transaction's `segments`, keyed by the
+/// segment id, the position the canonical document gives the detail table and `_loop`, with
+/// that segment's own element positions inside it — so a caller's mapping has a line item,
+/// shipment or acknowledged transaction set to write an expression for at all.
+///
+/// Source of which segment each transaction set's detail table repeats, and of the loop's
+/// member name: the detail table of each transaction set in the ASC X12 standard, as this
+/// service's X12 reader records it (`ops::test_parsing`'s detail-loop table), which is the
+/// grouping the template has to share with the document it describes. The rows cover each
+/// transaction set this emulator carries a table for whose detail table repeats, including
+/// ones the issue did not cite, and two releases, since the grouping is the transaction set's
+/// and not one release's.
+#[tokio::test]
+async fn a_repeating_detail_segment_is_offered_as_the_loop_the_document_groups_it_under() {
+    let router = b2bi_router();
+
+    // Each row: the `X12TransactionSet`, the `X12Version`, the segment its detail table
+    // repeats and how many element positions that segment carries.
+    let cases: Vec<(&str, &str, &str, usize)> = vec![
+        ("X12_850", "VERSION_4010", "PO1", 25),
+        ("X12_855", "VERSION_4010", "PO1", 25),
+        ("X12_860", "VERSION_4010", "POC", 27),
+        ("X12_865", "VERSION_5010", "POC", 27),
+        ("X12_810", "VERSION_4010", "IT1", 25),
+        ("X12_856", "VERSION_4010", "HL", 4),
+        ("X12_846", "VERSION_5010", "LIN", 31),
+        ("X12_997", "VERSION_4010", "AK2", 3),
+    ];
+
+    for (transaction_set, version, segment, count) in cases {
+        let case = format!("{transaction_set} at {version}");
+        let case = case.as_str();
+        let (status, body) = call(
+            &router,
+            "CreateStarterMappingTemplate",
+            request("JSONATA", transaction_set, version),
+        )
+        .await;
+        let template = mapping_template(case, status, &body);
+        let (transaction, _, _) = segments(case, &template);
+
+        let member = format!("{segment}-8000_loop");
+        let occurrences = transaction["segments"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .iter()
+            .find_map(|entry| entry.get(&member).cloned())
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: the body must group the detail table under {member}, \
+                     got {transaction}"
+                )
+            });
+        let occurrence = occurrences
+            .as_array()
+            .and_then(|items| items.first().cloned())
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: {member} must hold one occurrence, got {occurrences}")
+            });
+        let positions: Vec<String> = occurrence
+            .as_object()
+            .map(|members| {
+                members
+                    .keys()
+                    .filter(|key| is_element_key(key))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let wanted: Vec<String> = (1..=count)
+            .map(|position| format!("{segment}_{position:02}"))
+            .collect();
+        assert_eq!(
+            positions, wanted,
+            "case {case:?}: the occurrence must offer every element position of {segment}, \
+             got {positions:?}"
+        );
+        for position in &positions {
+            let value = body_element(&transaction, position);
+            assert_eq!(
+                value.as_deref(),
+                Some(PLACEHOLDER),
+                "case {case:?}: {position} must be the bare placeholder, got {value:?}"
+            );
+        }
+    }
+}
+
+/// RULE: the element positions a body segment of a generated template offers are the ones
+/// the REQUESTED X12 release's segment directory defines for that segment — a position a
+/// LATER release added to the segment is not offered for an earlier release, because the
+/// interchange a template for that release describes cannot carry it.
+///
+/// The segment the rule is read on is the geographic location segment, whose directory entry
+/// ends at the location identifier below release 5010 and takes a seventh element, the
+/// country subdivision code, from that release on (source: the ASC X12 segment directory at
+/// each release, the same source
+/// `create_starter_mapping_template::BODY_SEGMENTS` names). The rows span every release the
+/// model declares (`X12_VERSION_VALUES`), so they cover each published bound — the last
+/// release below the change and the release at it — and the one past it, the HIPAA-constrained
+/// release of the same number; and they cover two transaction sets whose tables name the
+/// segment, since the rule is the directory's and not one transaction set's. A segment the
+/// directory did NOT change (the name segment, six elements at every release) is asserted
+/// beside it, so a template that simply moved every count would fail.
+#[tokio::test]
+async fn a_body_segment_offers_the_element_positions_of_the_requested_release() {
+    let router = b2bi_router();
+
+    // The release each modelled `X12Version` names, and how many element positions the
+    // geographic location segment carries at it.
+    let releases: Vec<(&str, usize)> = vec![
+        ("VERSION_4010", 6),
+        ("VERSION_4030", 6),
+        ("VERSION_4050", 6),
+        // The last release below the one that grows the segment…
+        ("VERSION_4060", 6),
+        // …the release at it…
+        ("VERSION_5010", 7),
+        // …and the one past it: the HIPAA-constrained release of the same number.
+        ("VERSION_5010_HIPAA", 7),
+    ];
+    assert_eq!(
+        releases.len(),
+        X12_VERSION_VALUES.len(),
+        "the rows must span every modelled X12Version, got {:?} against {X12_VERSION_VALUES:?}",
+        releases.iter().map(|(version, _)| *version).collect::<Vec<&str>>()
+    );
+
+    // Two transaction sets whose X12 table names both segments: the purchase order the
+    // issue cites and the ship notice, which carries them in another table order.
+    for transaction_set in ["X12_850", "X12_856"] {
+        for (version, expected) in &releases {
+            let case = format!("{transaction_set} at {version}");
+            let case = case.as_str();
+            assert!(
+                X12_VERSION_VALUES.contains(version),
+                "case {case:?}: {version} is not a modelled X12Version"
+            );
+            let (status, body) = call(
+                &router,
+                "CreateStarterMappingTemplate",
+                request("JSONATA", transaction_set, version),
+            )
+            .await;
+            let template = mapping_template(case, status, &body);
+            let (transaction, _, _) = segments(case, &template);
+
+            for (segment, count) in [("N4", *expected), ("N1", 6)] {
+                let positions = segment_positions(&transaction["segments"], segment)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case {case:?}: the body must carry the {segment} segment, \
+                             got {transaction}"
+                        )
+                    });
+                let wanted: Vec<String> = (1..=count)
+                    .map(|position| format!("{segment}_{position:02}"))
+                    .collect();
+                assert_eq!(
+                    positions, wanted,
+                    "case {case:?}: segment {segment} must offer the element positions its \
+                     directory entry has at that release, got {positions:?}"
+                );
+                for position in &positions {
+                    let value = body_element(&transaction, position);
+                    assert_eq!(
+                        value.as_deref(),
+                        Some(PLACEHOLDER),
+                        "case {case:?}: {position} must be the bare placeholder, got {value:?}"
+                    );
+                }
+            }
+        }
     }
 }
