@@ -151,7 +151,9 @@
 //! found them. [`in_length_floor_first_order`] is that order with the one exception another
 //! front door's recordings show: the `@length` FLOOR a value fell under is stated before the
 //! pattern, while every other requirement — a ceiling, a range, a value set — stays after
-//! it.
+//! it. [`in_length_bounds_first_order`] is the third order over the clauses of one member,
+//! for the members a front door's recordings state the `@length` BOUND a value broke — its
+//! floor or its ceiling — ahead of the expression that value also broke.
 //!
 //! The same seam carries one more rendering of the VALUE half: a floating-point value is
 //! quoted back the way a service formats one ([`float_value_text`], applied to a violation
@@ -1179,6 +1181,50 @@ pub fn in_length_floor_first_order(violations: &[Violation]) -> Vec<&Violation> 
             ViolationKind::MinLength(_) => 0,
             ViolationKind::Pattern(_) => 1,
             _ => 2,
+        }
+    }
+
+    let mut first_reported_at: HashMap<&str, usize> = HashMap::with_capacity(violations.len());
+    let mut keyed: Vec<((usize, u8), &Violation)> = violations
+        .iter()
+        .enumerate()
+        .map(|(position, violation)| {
+            let member = *first_reported_at
+                .entry(violation.path.as_str())
+                .or_insert(position);
+            ((member, rank(&violation.kind)), violation)
+        })
+        .collect();
+    keyed.sort_by_key(|(key, _)| *key);
+    keyed.into_iter().map(|(_, violation)| violation).collect()
+}
+
+/// The violations of ONE refusal in the order a front door states them that reports a
+/// member's `@length` BOUNDS before the `@pattern` the same value broke: within one member
+/// the clauses run floor, ceiling, expression, then any range or value set, with the
+/// members themselves left where the walk found them.
+///
+/// [`in_length_floor_first_order`] carried one step further, for the members a front door's
+/// recordings state a bound ahead of the expression WHICHEVER bound the value broke: a value
+/// past its ceiling is reported as too long and then as outside the expression, exactly as a
+/// value under its floor is reported as too short and then as outside it. The bound is a
+/// measure of the value the expression is read over, so both bounds precede it and every
+/// other requirement stays behind it.
+///
+/// Each violation's key is computed ONCE, in a single pass that remembers where each member
+/// was first reported, rather than inside the comparator, and the sort is STABLE, so two
+/// violations this key cannot separate keep the order the walk collected them in. Only the
+/// ORDER changes: each clause, its member path and its requirement stay the framework's.
+#[must_use]
+pub fn in_length_bounds_first_order(violations: &[Violation]) -> Vec<&Violation> {
+    /// Where one requirement of a member sits among that member's clauses: the length
+    /// bounds, then the expression, then everything else.
+    fn rank(kind: &ViolationKind) -> u8 {
+        match kind {
+            ViolationKind::MinLength(_) => 0,
+            ViolationKind::MaxLength(_) => 1,
+            ViolationKind::Pattern(_) => 2,
+            _ => 3,
         }
     }
 

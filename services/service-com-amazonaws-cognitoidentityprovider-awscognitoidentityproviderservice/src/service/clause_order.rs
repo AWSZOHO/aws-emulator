@@ -22,31 +22,38 @@
 //! cannot be the key.
 //!
 //! So the operation a request named and the member a clause names are the key, held here as
-//! data ([`EXPRESSION_STATED_BEFORE_THE_BOUNDS`]) with the floor-first order as what every
-//! pair not listed keeps — the same keying this endpoint's other per-operation rendering
+//! data ([`EXPRESSION_STATED_BEFORE_THE_BOUNDS`] for the pairs whose expression leads, and
+//! [`LENGTH_BOUNDS_STATED_BEFORE_THE_EXPRESSION`] for the pairs recorded stating the `@length`
+//! bound a value broke — its ceiling as much as its floor — ahead of it) with the floor-first
+//! order as what every
+//! pair in neither keeps — the same keying this endpoint's other per-operation rendering
 //! takes, the grammar one operation's validation publishes for a member
 //! ([`super::published_constraints`]), down to reading the member as a validation path's last
-//! segment. A pair is listed only where its OWN refusals are recorded expression-first;
+//! segment. A pair is listed only where its OWN refusals are recorded in that order;
 //! nothing is inferred from a neighbouring operation or a neighbouring member, and a key that
-//! explains both orders from the model would replace this table rather than extend it.
+//! explains every order from the model would replace these tables rather than extend them.
 //!
 //! What is NOT decided here: the clauses themselves, their member paths, the value each
 //! quotes and their requirements, which stay the ones the framework's walk and
-//! [`super::quoting_the_submitted_value`] wrote; the two orders a member's clauses are stated
-//! in, which are the fleet's own
-//! (`service_common::validation_message::in_pattern_first_order` and
-//! `in_length_floor_first_order`). WHICH operations state WHICH member's expression ahead of
+//! [`super::quoting_the_submitted_value`] wrote; the three orders a member's clauses are
+//! stated in, which are the fleet's own
+//! (`service_common::validation_message::in_pattern_first_order`,
+//! `in_length_floor_first_order` and `in_length_bounds_first_order`). WHICH operations state
+//! WHICH member's expression ahead of
 //! its bounds, and where each member sits among the other members reported
 //! ([`with_the_stated_values_first`]), are decided here, so a listed pair cannot word a clause
 //! differently from an unlisted one.
 
 use ::aws_smithy_schema_server::constraints::Violation;
-use ::service_common::validation_message::{in_length_floor_first_order, in_pattern_first_order};
+use ::service_common::validation_message::{
+    in_length_bounds_first_order, in_length_floor_first_order, in_pattern_first_order,
+};
 
-/// One member of one operation whose recorded refusals state that member's `@pattern` clause
-/// BEFORE the `@length` clause the same value broke.
+/// One member of one operation, the key each table below is listed by: a pair whose recorded
+/// refusals state that member's clauses in an order other than the one every unlisted pair
+/// takes.
 #[derive(Debug)]
-struct ExpressionFirst {
+struct OperationMember {
     /// The operation, as the model names it and the routing table keys it.
     operation: &'static str,
     /// The member, as a validation path's last segment spells it (lowerCamel) — so a member
@@ -80,36 +87,56 @@ struct ExpressionFirst {
 /// Every other member of every other operation states the floor first, which is what this
 /// endpoint's other recorded refusals carry — the update of a pool's own `PoolName` and the
 /// self-service registration's `Username` among them.
-const EXPRESSION_STATED_BEFORE_THE_BOUNDS: &[ExpressionFirst] = &[
-    ExpressionFirst {
+const EXPRESSION_STATED_BEFORE_THE_BOUNDS: &[OperationMember] = &[
+    OperationMember {
         operation: "AddUserPoolClientSecret",
         member: "clientId",
     },
-    ExpressionFirst {
+    OperationMember {
         operation: "AdminDeleteUser",
         member: "username",
     },
-    ExpressionFirst {
+    OperationMember {
         operation: "AdminListDevices",
         member: "paginationToken",
     },
-    ExpressionFirst {
+    OperationMember {
         operation: "CreateResourceServer",
         member: "scopeName",
     },
-    ExpressionFirst {
+    OperationMember {
         operation: "CreateUserPool",
         member: "poolName",
     },
-    ExpressionFirst {
+    OperationMember {
         operation: "ListResourceServers",
         member: "nextToken",
     },
-    ExpressionFirst {
+    OperationMember {
         operation: "SetLogDeliveryConfiguration",
         member: "bucketArn",
     },
 ];
+
+/// Every member of every operation whose recorded refusals state the `@length` BOUND a value
+/// broke — its ceiling as much as its floor — BEFORE the `@pattern` clause the same value
+/// broke.
+///
+/// The third order a member's clauses are stated in, keyed exactly as
+/// [`EXPRESSION_STATED_BEFORE_THE_BOUNDS`] is and for the same reason: the pair is what the
+/// recordings show, and nothing is inferred from a neighbouring operation or member.
+///
+/// Each row comes from a recorded refusal of that operation's member:
+///
+/// * the administrative revocation of a session, whose refusal of a `SessionId` one character
+///   past `SessionIdType`'s `@length` of 28 states that ceiling and then the expression — where
+///   an unlisted pair states the expression first and every bound but the floor behind it.
+///
+/// Every other member of every other operation takes one of the two orders above.
+const LENGTH_BOUNDS_STATED_BEFORE_THE_EXPRESSION: &[OperationMember] = &[OperationMember {
+    operation: "AdminRevokeUserSession",
+    member: "sessionId",
+}];
 
 /// The member a validation path names: its LAST segment, so a member at any depth is decided
 /// by the member it is rather than by the position it sat at — the reading
@@ -121,24 +148,37 @@ fn member_of(path: &str) -> &str {
 /// Whether a refusal of `operation` states the expression clause of the member at `path` ahead
 /// of the bounds the same value broke.
 fn states_the_expression_first(operation: &str, path: &str) -> bool {
+    lists(EXPRESSION_STATED_BEFORE_THE_BOUNDS, operation, path)
+}
+
+/// Whether a refusal of `operation` states the `@length` bound the member at `path` broke ahead
+/// of the expression the same value broke.
+fn states_the_length_bounds_first(operation: &str, path: &str) -> bool {
+    lists(LENGTH_BOUNDS_STATED_BEFORE_THE_EXPRESSION, operation, path)
+}
+
+/// Whether `listed` holds the pair `operation` and the member at `path` name.
+fn lists(listed: &[OperationMember], operation: &str, path: &str) -> bool {
     let member = member_of(path);
-    EXPRESSION_STATED_BEFORE_THE_BOUNDS
+    listed
         .iter()
-        .any(|listed| listed.operation == operation && listed.member == member)
+        .any(|row| row.operation == operation && row.member == member)
 }
 
 /// `violations` in the order one refusal of `operation` states them: within one member the
-/// expression ahead of every other requirement on the pairs recorded that way, and the
+/// expression ahead of every other requirement on the pairs recorded that way, the `@length`
+/// bound a value broke ahead of the expression on the pairs recorded THAT way, and the
 /// `@length` floor ahead of the expression with everything else behind it on every other pair.
 ///
 /// Across MEMBERS the clauses that state a value lead, with the members on each side of that
 /// split left where the walk found them ([`with_the_stated_values_first`]).
 ///
-/// Neither order is written here — both are the fleet's own
+/// No order is written here — each is the fleet's own
 /// (`service_common::validation_message::in_pattern_first_order`,
-/// `in_length_floor_first_order`), which is what makes this a GATE on those orders rather
-/// than a third copy of either. Both state the MEMBERS in the order the walk first reported
-/// each and keep one member's clauses together, so the two readings agree on which member each
+/// `in_length_floor_first_order`, `in_length_bounds_first_order`), which is what makes this a
+/// GATE on those orders rather than a further copy of any of them. All three state the MEMBERS
+/// in the order the walk first reported
+/// each and keep one member's clauses together, so the readings agree on which member each
 /// position belongs to, and a position is answered from the reading its own member takes. A
 /// refusal the framework made before any operation was resolved names none, and is stated in
 /// the floor-first order every unlisted pair takes.
@@ -149,16 +189,23 @@ pub(super) fn in_recorded_clause_order<'v>(
 ) -> Vec<&'v Violation> {
     let expression_first = in_pattern_first_order(violations);
     let floor_first = in_length_floor_first_order(violations);
+    let bounds_first = in_length_bounds_first_order(violations);
     let within_each_member: Vec<&Violation> = expression_first
         .iter()
         .zip(floor_first.iter())
-        .map(|(stated_expression_first, stated_floor_first)| {
-            if states_the_expression_first(operation, &stated_expression_first.path) {
-                *stated_expression_first
-            } else {
-                *stated_floor_first
-            }
-        })
+        .zip(bounds_first.iter())
+        .map(
+            |((stated_expression_first, stated_floor_first), stated_bounds_first)| {
+                let path = &stated_expression_first.path;
+                if states_the_expression_first(operation, path) {
+                    *stated_expression_first
+                } else if states_the_length_bounds_first(operation, path) {
+                    *stated_bounds_first
+                } else {
+                    *stated_floor_first
+                }
+            },
+        )
         .collect();
     with_the_stated_values_first(within_each_member)
 }
@@ -418,6 +465,27 @@ mod tests {
                 "ListDevices",
                 vec![floor("paginationToken"), expression("paginationToken")],
                 vec![("paginationToken", false), ("paginationToken", true)],
+            ),
+            (
+                "a session id past its ceiling on the administrative revocation: the ceiling \
+                 leads, the pair being recorded bounds-first",
+                "AdminRevokeUserSession",
+                vec![expression("sessionId"), ceiling("sessionId")],
+                vec![("sessionId", false), ("sessionId", true)],
+            ),
+            (
+                "the same member and value on the self-service revocation: the expression \
+                 leads, as every unlisted pair's does",
+                "RevokeUserSession",
+                vec![expression("sessionId"), ceiling("sessionId")],
+                vec![("sessionId", true), ("sessionId", false)],
+            ),
+            (
+                "another member of the bounds-first operation: the expression leads, the pair \
+                 being what is recorded and not the operation",
+                "AdminRevokeUserSession",
+                vec![ceiling("userPoolId"), expression("userPoolId")],
+                vec![("userPoolId", true), ("userPoolId", false)],
             ),
             (
                 "one clause on a recorded operation: nothing to order",

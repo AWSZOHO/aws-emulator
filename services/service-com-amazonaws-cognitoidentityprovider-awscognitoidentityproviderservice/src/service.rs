@@ -674,7 +674,7 @@ impl<O> WithSubmittedValues<O> {
 /// * a `@pattern` requirement is quoted as the expression Amazon Cognito publishes for the
 ///   violated member's target shape, which for most of this model's shapes is the modelled
 ///   text WITHOUT the `^`/`$` a whole-value pattern is written with ([`unanchored`]) and for
-///   a terms document's own members is that text as the model writes it
+///   the shapes it publishes anchored is that text as the model writes it
 ///   ([`pattern_as_stated`]). The CHECK is still the model's pattern as written: only this
 ///   rendering decides the pair.
 ///
@@ -747,8 +747,8 @@ fn states_a_blobs_byte_count(violation: &Violation) -> bool {
 ///
 /// * a `@pattern` expression is published as the expression the violated member's TARGET
 ///   SHAPE advertises, which is the modelled text with the whole-value `^`/`$` pair dropped
-///   for most of this model's shapes and the modelled text as written for a terms document's
-///   ([`pattern_as_stated`]);
+///   for most of this model's shapes and the modelled text as written for the shapes this API
+///   publishes anchored ([`pattern_as_stated`]);
 /// * an enumerated type's admissible set is the set this API PUBLISHES for that type — the
 ///   values it declares, plus the ones the live service enumerates beside them
 ///   ([`published_constraints::ENUM_VALUE_SETS_PUBLISHED`]) — enumerated in the order the
@@ -864,16 +864,28 @@ fn stated_clause(violation: &Violation) -> String {
 }
 
 /// The members of this model whose clause quotes the modelled `@pattern` CHARACTER FOR
-/// CHARACTER, the `^`/`$` pair included: the two that address a set of terms documents,
-/// named as a clause names a member (lowerCamel) — `TermsId`, targeting `TermsIdType`
-/// (`^[0-9a-fA-F]{8}-…-[0-9a-fA-F]{12}$`), and `TermsName`, targeting `TermsNameType`
-/// (`^(terms-of-use|privacy-policy)$`); `smithy_query(query="shape",shape="TermsIdType")`
-/// and `…shape="TermsNameType"`. Beside them `ManagedLoginBrandingId`, targeting
-/// `ManagedLoginBrandingIdType` (the same anchored UUID form,
-/// `smithy_query(query="shape",shape="ManagedLoginBrandingIdType")`), whose recorded refusal
-/// quotes the declared source with its anchors: the id has to match the expression WHOLE, and
-/// a clause quoting it unanchored would advertise that an id embedded in a longer string is
-/// admissible.
+/// CHARACTER, the `^`/`$` pair included, named as a clause names a member (lowerCamel).
+///
+/// Each row is a member whose TARGET SHAPE Amazon Cognito is recorded publishing as the model
+/// writes it — the expression describes the WHOLE value, and a clause quoting it unanchored
+/// would advertise that a value merely CONTAINING a conforming run is admissible, which is
+/// not what the member admits:
+///
+/// * the two that address a set of terms documents — `TermsId`, targeting `TermsIdType`
+///   (`^[0-9a-fA-F]{8}-…-[0-9a-fA-F]{12}$`), and `TermsName`, targeting `TermsNameType`
+///   (`^(terms-of-use|privacy-policy)$`); `smithy_query(query="shape",shape="TermsIdType")`
+///   and `…shape="TermsNameType"`;
+/// * `ManagedLoginBrandingId`, targeting `ManagedLoginBrandingIdType` (the same anchored UUID
+///   form, `smithy_query(query="shape",shape="ManagedLoginBrandingIdType")`);
+/// * `SessionId`, the session a revocation names, targeting `SessionIdType`
+///   (`^(tkn|sso)[a-z0-9]{25}$`, `smithy_query(query="shape",shape="SessionIdType")`);
+/// * `CIMDPolicyId`, the client-metadata policy an operation addresses, targeting
+///   `CIMDPolicyIdType` (`^[a-z0-9]+$`,
+///   `smithy_query(query="shape",shape="CIMDPolicyIdType")`);
+/// * `URLPatterns`, the list such a policy matches its client-metadata URLs with, whose
+///   ELEMENT targets `URLPatternType` (`^https://[!$-;=@-\[\]_a-z~]+$`,
+///   `smithy_query(query="shape",shape="URLPatternType")`) — a clause nested at a list member
+///   takes this rendering through the same reading ([`collection_constraints`]).
 ///
 /// The set is keyed by the MEMBER NAME because that is the only thing a violation carries
 /// about which shape declared the expression — the framework's member schema names the
@@ -881,10 +893,21 @@ fn stated_clause(violation: &Violation) -> String {
 /// position of this model, whichever operation carries it (`TermsId` on `DeleteTerms`,
 /// `DescribeTerms` and `UpdateTerms`; `TermsName` on `CreateTerms`, `DescribeTermsByClient`
 /// and `UpdateTerms`; `ManagedLoginBrandingId` on `DeleteManagedLoginBranding`,
-/// `DescribeManagedLoginBranding` and `UpdateManagedLoginBranding`). So the rendering follows
-/// the shape, not the operation or the request:
-/// every operation that addresses a terms document states its expression the same way.
-const PATTERN_QUOTED_AS_WRITTEN: &[&str] = &["termsId", "termsName", "managedLoginBrandingId"];
+/// `DescribeManagedLoginBranding` and `UpdateManagedLoginBranding`; `SessionId` on
+/// `AdminRevokeUserSession` and `RevokeUserSession`; `CIMDPolicyId` on `DescribeCIMDPolicy`,
+/// `UpdateCIMDPolicy`, `DeleteCIMDPolicy`, `ListClientMetadataURLs` and
+/// `UpdateClientMetadataURLState`; `URLPatterns` on `CreateCIMDPolicy` and
+/// `UpdateCIMDPolicy`). So the rendering follows the shape, not the operation or the request:
+/// every operation that addresses a terms document, a session or a client-metadata policy
+/// states its expression the same way.
+const PATTERN_QUOTED_AS_WRITTEN: &[&str] = &[
+    "termsId",
+    "termsName",
+    "managedLoginBrandingId",
+    "sessionId",
+    "cIMDPolicyId",
+    "uRLPatterns",
+];
 
 /// The expression Amazon Cognito publishes for a member carrying a user's PASSWORD, which is
 /// not the one this model declares for the shape those members target.
@@ -981,7 +1004,7 @@ fn published_expression(path: &str, pattern: &str) -> Option<&'static str> {
 /// * for a member this API publishes an expression of its own for
 ///   ([`published_expression`]) that expression, which the model does not declare — a user's
 ///   password, and the name of a user attribute;
-/// * for a terms document's members and a managed login branding's id
+/// * for the members whose target shape this API publishes anchored
 ///   ([`PATTERN_QUOTED_AS_WRITTEN`]) the modelled text itself,
 ///   anchors and all;
 /// * for every other patterned member the modelled text without the whole-value `^`/`$` pair
@@ -3042,17 +3065,28 @@ mod tests {
             .as_object()
             .expect("a Smithy model declares shapes");
 
-        /// The `@pattern` the shape `target` declares, if any. A member whose target is a
-        /// prelude shape this model does not declare has none.
+        /// The `@pattern` the shape `target` declares, if any — and, for a COLLECTION, the one
+        /// its ELEMENT or VALUE shape declares, which is the expression a clause nested at
+        /// that collection member states ([`super::collection_constraints`]). A member whose
+        /// target is a prelude shape this model does not declare has none.
         fn declared_pattern<'m>(
             shapes: &'m serde_json::Map<String, serde_json::Value>,
             target: &str,
         ) -> Option<&'m str> {
-            shapes
-                .get(target)?
-                .get("traits")?
-                .get("smithy.api#pattern")?
-                .as_str()
+            let shape = shapes.get(target)?;
+            if let Some(pattern) = shape
+                .get("traits")
+                .and_then(|traits| traits.get("smithy.api#pattern"))
+                .and_then(serde_json::Value::as_str)
+            {
+                return Some(pattern);
+            }
+            let entry = shape
+                .get("member")
+                .or_else(|| shape.get("value"))?
+                .get("target")?
+                .as_str()?;
+            declared_pattern(shapes, entry)
         }
 
         for member in super::PATTERN_QUOTED_AS_WRITTEN {
