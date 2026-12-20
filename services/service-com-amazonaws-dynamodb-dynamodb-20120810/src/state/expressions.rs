@@ -2651,12 +2651,14 @@ pub fn check_attribute_value(name: &str, value: &AttributeValue) -> Result<(), R
 /// The same limits for a value one LEGACY CONDITION compares a stored one against, under the
 /// attribute name that condition is keyed by.
 ///
-/// Every rule is [`check_attribute_value`]'s. What differs is the rule the NAMES are held to:
-/// a condition states what must already be true of the stored item, so neither the name the
-/// entry is keyed by nor a key of a map inside the value it compares is a name this request
-/// writes an attribute at — they are held to the bound the model declares and not to the
-/// non-emptiness a STORED name keeps ([`compared_attribute_name_refusal`] states why). The
-/// item ceiling still binds: no one value can be larger than the item it is compared against.
+/// Every rule is [`check_attribute_value`]'s. What differs is the rule the NAME the condition
+/// is KEYED BY is held to: a condition states what must already be true of the stored item, so
+/// that name is one this request compares against rather than writes an attribute at, and it is
+/// held to the bound the model declares and not to the non-emptiness a STORED name keeps
+/// ([`compared_attribute_name_refusal`] says why). A key of a map INSIDE the compared value is
+/// not such a name — it names a member of the value, an attribute held at that name — so it
+/// keeps both rules ([`carried_attribute_name_refusal`]). The item ceiling still binds: no one
+/// value can be larger than the item it is compared against.
 pub fn check_compared_attribute_value(
     name: &str,
     value: &AttributeValue,
@@ -2764,18 +2766,24 @@ fn check_value_within_the_limits_named(
 /// The sentence a name THIS REQUEST carried earns — in `name` itself or in any MAP KEY the
 /// value nests — or `None` when every one of them is a name an attribute can be held at.
 ///
-/// The rules are `name_rule`'s — both of them for a name an attribute is STORED under
-/// ([`attribute_name_refusal`]), the bound alone for one the request only compares against
-/// ([`compared_attribute_name_refusal`]) — and this is
-/// where every name a VALUE carries reaches them: the model declares the bound on the shape
-/// every member carrying an attribute name targets (`smithy_query(query="shape",
-/// shape="com.amazonaws.dynamodb#AttributeName")`), and the framework's validating walk
-/// reports a violation of it on a map's VALUES only — it treats a map's KEY as a segment of
-/// the path it reports a violation under, so no walk ahead of a handler can report the key at
-/// all. The keys of every map a request carries are therefore held to the rules HERE, where
-/// every value a request carries is admitted — an item's attributes, a nested map inside one,
-/// a value an expression binds, a parameter a statement carries — so one rule answers for all
-/// of them rather than one check per member.
+/// `name_rule` is the rule the name the value is CARRIED UNDER is held to — both rules for a
+/// name an attribute is stored under ([`attribute_name_refusal`]), the bound alone for one the
+/// request only names to compare against ([`compared_attribute_name_refusal`]). A map KEY
+/// inside the value is not such a name: it names a member OF the value, which is an attribute
+/// held at that name whatever the value stands in, so every key the value nests is held to
+/// both rules ([`attribute_name_refusal`]) — a key of no bytes names no member anything can be
+/// held at, whether the value is stored, bound by an expression or compared against a stored
+/// one.
+///
+/// This is where every name a VALUE carries reaches those rules: the model declares the bound
+/// on the shape every member carrying an attribute name targets
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeName")`), and the
+/// framework's validating walk reports a violation of it on a map's VALUES only — it treats a
+/// map's KEY as a segment of the path it reports a violation under, so no walk ahead of a
+/// handler can report the key at all. The keys of every map a request carries are therefore
+/// held to the rules HERE, where every value a request carries is admitted — an item's
+/// attributes, a nested map inside one, a value an expression binds, a parameter a statement
+/// carries — so one rule answers for all of them rather than one check per member.
 ///
 /// The walk is ITERATIVE, over an explicit stack, for the reason [`value_members`] gives.
 fn carried_attribute_name_refusal(
@@ -2792,7 +2800,7 @@ fn carried_attribute_name_refusal(
             AttributeValue::L(values) => pending.extend(values.iter()),
             AttributeValue::M(entries) => {
                 for (key, held) in entries {
-                    if let Some(message) = name_rule(key) {
+                    if let Some(message) = attribute_name_refusal(key) {
                         return Some(message);
                     }
                     pending.push(held);
@@ -2834,11 +2842,12 @@ pub fn check_substituted_value(name: &str, value: &AttributeValue) -> Result<(),
 /// The same limits for a value an expression of a READ binds, stated as its own sentence
 /// ([`check_bare_attribute_value`] is where that split is explained).
 ///
-/// A value a read BINDS is a value its filter compares a stored one against, so the attribute
-/// names the value carries inside it — the keys of a map it holds — are names nothing is
-/// written at: they are held to the bound alone
-/// ([`compared_attribute_name_refusal`] states why), while the same value bound by a WRITE's
-/// expression, which an update can store whole, keeps the rule a stored name is held to.
+/// A value a read BINDS is a value its filter compares a stored one against, so the TOKEN the
+/// value is bound to is no attribute name at all and the name it is reported under is held to
+/// the bound alone ([`compared_attribute_name_refusal`] states why). The attribute names the
+/// value carries INSIDE it — the keys of a map it holds — name members of the value itself,
+/// which are attributes held at those names wherever the value stands, so they keep the rule a
+/// stored name is held to ([`carried_attribute_name_refusal`]).
 pub fn check_bare_substituted_value(
     name: &str,
     value: &AttributeValue,

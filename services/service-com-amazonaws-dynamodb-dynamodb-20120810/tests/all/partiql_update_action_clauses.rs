@@ -2,14 +2,14 @@
 
 //! End-to-end tests for the ACTION CLAUSES of a PartiQL `UPDATE`.
 //!
-//! One rule, over every surface that runs a statement: an action clause states ONE action — a
-//! `SET` one assignment, a `REMOVE` one path — and a statement states a FURTHER action by
-//! writing the clause keyword again (`SET x = 1 SET y = 2`, `REMOVE a REMOVE b`). A statement
-//! applies as many actions as it writes, in the order it writes them.
+//! One rule, over every surface that runs a statement: a `SET` clause states a comma-separated
+//! LIST of assignments and a `REMOVE` clause states ONE path, and a statement states a FURTHER
+//! action by writing the clause keyword again (`SET x = 1 SET y = 2`, `REMOVE a REMOVE b`). A
+//! statement applies as many actions as it writes, in the order it writes them.
 //!
-//! Text carrying on where one action is COMPLETE with anything but a clause keyword, the
-//! predicate or the `RETURNING` clause — a bare name, or the comma SQL would join a second
-//! assignment with — is a token past an expression the grammar reads no further, and the WHOLE
+//! Text carrying on where the action it states is COMPLETE with anything but a clause keyword,
+//! the predicate or the `RETURNING` clause — a bare name, or a comma that joins no further
+//! assignment — is a token past an expression the grammar reads no further, and the WHOLE
 //! statement is refused (400 `ValidationException` carrying the parse-defect sentence) before
 //! any of its actions touches the item.
 //!
@@ -25,9 +25,9 @@
 //! document an action names, and which surface runs it (`ExecuteStatement`,
 //! `BatchExecuteStatement`, `ExecuteTransaction`).
 //!
-//! The comma rule itself is driven over its own table in
-//! `tests/all/partiql_update_comma_action_lists.rs`, which pins what an item a statement like
-//! that names keeps.
+//! The comma LIST a `SET` clause states is driven over its own table in
+//! `tests/all/partiql_update_comma_action_lists.rs`, which pins both what such a list applies
+//! and what an item a comma joining no assignment names keeps.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -104,10 +104,10 @@ fn sorted_members(value: &Value) -> Value {
 /// The statements that carry a token where the action they state is already complete, each
 /// with the case it covers.
 ///
-/// The rows differ along what stands past the complete action (a comma, a comma followed by a
-/// keyword of the predicate, of the `RETURNING` clause or of either action clause, another
-/// comma, the end of the text, a bare name) — and the same positions in the order that states
-/// the source first.
+/// The rows differ along what stands past the complete action (a comma followed by a keyword
+/// of the predicate, of the `RETURNING` clause or of either action clause, another comma, the
+/// end of the text, a bare name) — and the same positions in the order that states the source
+/// first.
 fn text_that_stands_past_a_complete_action() -> Vec<(&'static str, String)> {
     vec![
         (

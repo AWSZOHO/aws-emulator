@@ -3,8 +3,8 @@
 //! WHICH attribute names a request may only COMPARE against, and what a filter naming one
 //! answers.
 //!
-//! RULE: an attribute name a request names for COMPARISON ALONE — nothing is stored under it —
-//! is admitted at every length the model declares for one (`smithy_query(query="shape",
+//! RULE: an attribute name a request only NAMES for comparison — nothing is held at it — is
+//! admitted at every length the model declares for one (`smithy_query(query="shape",
 //! shape="com.amazonaws.dynamodb#AttributeName")` gives `@length` 0..65535), the name of NO
 //! BYTES included, and a read whose filter names it is SERVED: no item carries an attribute of
 //! that name, so the filter matches nothing and the read answers the items it walked
@@ -12,18 +12,20 @@
 //! is refused, with the bound's own sentence — `Attribute name is too large, must be less than
 //! 65536 bytes` — which states the first size that is too large and nothing of the name.
 //!
-//! Where the same name would hold a STORED attribute, the name of no bytes names no attribute
-//! anything could be held at and the request is refused `Empty attribute name`
-//! (`tests/all/attribute_name_bounds_across_surfaces.rs` drives that half over every write
-//! surface); this suite drives the comparison half and the cross-check that a write under the
-//! same name is still refused.
+//! A map KEY inside a VALUE the request carries is not such a name: it names a member OF that
+//! value, an attribute held at that name whatever the value stands in — an item being stored,
+//! a value an expression binds, a value a filter compares a stored one against — so a key of no
+//! bytes names no member anything can be held at and the request is refused `Empty attribute
+//! name`, exactly as a write at that name is
+//! (`tests/all/attribute_name_bounds_across_surfaces.rs` drives the write surfaces).
 //!
-//! The rows are a TABLE over what the rule generalises over: the POSITION the compared name
-//! sits in (the key of a legacy filter map, a map key inside a value such a filter compares, a
-//! map key inside a value a filter EXPRESSION binds), the operation that carries it (a table
-//! walk, a keyed read's paged twin, a filtered export), and the LENGTH of the name — no bytes,
-//! one byte, the maximum in ASCII, the maximum in two-byte characters, and one byte past it, so
-//! the unit the bound is counted in is pinned as BYTES rather than characters.
+//! The rows are a TABLE over what the rule generalises over: the POSITION the name sits in (the
+//! key of a legacy filter map — a name only compared against — against a map key inside a value
+//! such a filter compares and a map key inside a value a filter EXPRESSION binds), the
+//! operation that carries it (a table walk, a keyed read's paged twin, a filtered export), and
+//! the LENGTH of the name — no bytes, one byte, the maximum in ASCII, the maximum in two-byte
+//! characters, and one byte past it, so the unit the bound is counted in is pinned as BYTES
+//! rather than characters.
 //!
 //! Every call is driven over the wire (`POST /` with
 //! `X-Amz-Target: DynamoDB_20120810.<OperationName>`) through the same `MultiServiceRouter` the
@@ -55,6 +57,10 @@ fn too_large() -> String {
         MAX_ATTRIBUTE_NAME_BYTES + 1
     )
 }
+
+/// AWS's sentence for a name no member can be held at: fixed text naming no attribute, path or
+/// value of the request.
+const EMPTY_NAME: &str = "Empty attribute name";
 
 /// The head of a message, so no assertion prints 64 KB of name.
 fn head_of(text: &str) -> String {
@@ -118,8 +124,10 @@ async fn seeded(router: &MultiServiceRouter) {
     }
 }
 
-/// Every READ position a compared name sits in, as the request that carries it there.
-fn reads(name: &str) -> Vec<(&'static str, &'static str, Value)> {
+/// Every READ position a name sits in, as the request that carries it there, with whether the
+/// position is a map KEY INSIDE a value (a member of the value, held at that name) rather than
+/// a name the request only compares against.
+fn reads(name: &str) -> Vec<(&'static str, &'static str, Value, bool)> {
     vec![
         (
             "the key of a legacy scan filter",
@@ -127,6 +135,7 @@ fn reads(name: &str) -> Vec<(&'static str, &'static str, Value)> {
             json!({"TableName": TABLE,
                    "ScanFilter": {name: {"ComparisonOperator": "EQ",
                                          "AttributeValueList": [{"S": "v"}]}}}),
+            false,
         ),
         (
             "a map key inside a value a legacy scan filter compares",
@@ -134,6 +143,7 @@ fn reads(name: &str) -> Vec<(&'static str, &'static str, Value)> {
             json!({"TableName": TABLE,
                    "ScanFilter": {"doc": {"ComparisonOperator": "EQ",
                                           "AttributeValueList": [{"M": {name: {"S": "v"}}}]}}}),
+            true,
         ),
         (
             "a map key inside a value a filter expression binds",
@@ -141,6 +151,7 @@ fn reads(name: &str) -> Vec<(&'static str, &'static str, Value)> {
             json!({"TableName": TABLE,
                    "FilterExpression": "doc = :compared",
                    "ExpressionAttributeValues": {":compared": {"M": {name: {"S": "v"}}}}}),
+            true,
         ),
         (
             "the key of a legacy query filter",
@@ -150,6 +161,7 @@ fn reads(name: &str) -> Vec<(&'static str, &'static str, Value)> {
                                             "AttributeValueList": [{"S": "item-0"}]}},
                    "QueryFilter": {name: {"ComparisonOperator": "EQ",
                                           "AttributeValueList": [{"S": "v"}]}}}),
+            false,
         ),
         (
             "a map key inside a value a query's filter expression binds",
@@ -159,6 +171,7 @@ fn reads(name: &str) -> Vec<(&'static str, &'static str, Value)> {
                    "FilterExpression": "doc = :compared",
                    "ExpressionAttributeValues": {":pk": {"S": "item-0"},
                                                  ":compared": {"M": {name: {"S": "v"}}}}}),
+            true,
         ),
     ]
 }
@@ -169,7 +182,7 @@ async fn a_filter_naming_an_admitted_attribute_name_is_served_and_matches_nothin
     seeded(&router).await;
 
     for (case, name) in lengths() {
-        for (position, operation, request) in reads(&name) {
+        for (position, operation, request, inside_a_value) in reads(&name) {
             let case = format!("{case}: {position} ({operation})");
             let (status, answered) = call(&router, operation, request).await;
             if past_the_bound(&name) {
@@ -178,6 +191,21 @@ async fn a_filter_naming_an_admitted_attribute_name_is_served_and_matches_nothin
                     (400, "ValidationException".to_string(), head_of(&too_large())),
                     "case {case:?}: expected the bound's own sentence, got {status} with \
                      {head:?}",
+                    head = head_of(&answered.to_string())
+                );
+                continue;
+            }
+            if name.is_empty() && inside_a_value {
+                // A map key of no bytes names a MEMBER of the value nothing can be held at,
+                // so the request is refused wherever that value stands.
+                assert_eq!(
+                    (status, error_code(&answered), message(&answered)),
+                    (
+                        400,
+                        "ValidationException".to_string(),
+                        EMPTY_NAME.to_string()
+                    ),
+                    "case {case:?}: expected {EMPTY_NAME:?}, got {status} with {head:?}",
                     head = head_of(&answered.to_string())
                 );
                 continue;
@@ -277,9 +305,10 @@ async fn the_export_surface_states_a_compared_name_refusal_under_its_own_opening
     let router = emulator();
     seeded(&router).await;
 
-    // The export reads the same criteria languages a read does, so the same rule holds for
-    // the names its filter compares — and the SENTENCE it states them under is the opening
-    // this surface states its own request refusals with.
+    // The export reads the same criteria languages a read does, so the same rules hold for the
+    // names its filter carries — the bound on a name it only compares against, and both rules
+    // on a map key inside a value it binds — and the SENTENCE it states them under is the
+    // opening this surface states its own request refusals with.
     let refused = format!("Invalid Request: {}", too_large());
     for (case, name, expected) in [
         (
@@ -287,7 +316,11 @@ async fn the_export_surface_states_a_compared_name_refusal_under_its_own_opening
             "m".repeat(MAX_ATTRIBUTE_NAME_BYTES + 1),
             Some(refused.clone()),
         ),
-        ("a map key of no bytes", String::new(), None),
+        (
+            "a map key of no bytes",
+            String::new(),
+            Some(format!("Invalid Request: {EMPTY_NAME}")),
+        ),
         (
             "a map key at the bound",
             "m".repeat(MAX_ATTRIBUTE_NAME_BYTES),
@@ -308,8 +341,9 @@ async fn the_export_surface_states_a_compared_name_refusal_under_its_own_opening
         .await;
         let (code, stated) = match expected {
             Some(stated) => ("ValidationException".to_string(), stated),
-            // A name the criteria only compare against is admitted, so what answers the
-            // request is the TABLE it addressed — which this account does not hold.
+            // A name inside the bound that names a member the value can hold is admitted, so
+            // what answers the request is the TABLE it addressed — which this account does not
+            // hold.
             None => (
                 "TableNotFoundException".to_string(),
                 format!(

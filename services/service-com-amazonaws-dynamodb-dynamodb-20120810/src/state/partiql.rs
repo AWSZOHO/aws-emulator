@@ -2539,14 +2539,15 @@ impl StatementParser<'_> {
     /// and the same statement with its source stated first (`FROM source …`, read by
     /// [`Self::statement`]).
     ///
-    /// An action clause states ONE action, and a statement states a further action by
-    /// writing the clause keyword again ("SET AwardsWon=1 SET AwardDetail={…}"). The
-    /// statement states as many actions as it writes, in the order it writes them. Text
-    /// carrying on where one action is COMPLETE with anything but a clause keyword, the
-    /// predicate or the `RETURNING` clause — a comma where SQL would join a second
-    /// assignment above all — is a token past an expression the grammar reads no further
-    /// ([`ParseDefect::TrailingToken`]). That is a defect of the whole statement: it is
-    /// refused before any of its actions is applied, so an item a statement like it names
+    /// A `SET` clause states a COMMA-SEPARATED LIST of assignments, as the SQL the dialect
+    /// takes its update grammar from does (`SET a = 1, b = 2`), and a statement states a
+    /// further action by writing a clause keyword again as well ("SET AwardsWon=1 SET
+    /// AwardDetail={…}"). The statement applies as many actions as it writes, in the order it
+    /// writes them. Text carrying on where the action list is COMPLETE with anything but a
+    /// clause keyword, the predicate or the `RETURNING` clause — a comma that joins no
+    /// further assignment above all — is a token past an expression the grammar reads no
+    /// further ([`ParseDefect::TrailingToken`]). That is a defect of the whole statement: it
+    /// is refused before any of its actions is applied, so an item a statement like it names
     /// keeps every attribute it had.
     ///
     /// WHERE the predicate may stand follows how the source was stated
@@ -2569,6 +2570,10 @@ impl StatementParser<'_> {
         loop {
             if self.accept_word("set") {
                 clauses.push(self.assignment()?);
+                while self.comma_joins_an_assignment() {
+                    self.at += 1;
+                    clauses.push(self.assignment()?);
+                }
             } else if self.accept_word("remove") {
                 clauses.push(UpdateClause::Remove(self.path()?));
             } else {
@@ -2983,6 +2988,26 @@ impl StatementParser<'_> {
             ));
         }
         Ok(UpdateClause::Set(path, SetExpression::Single(left)))
+    }
+
+    /// Whether the parser stands at a `,` that joins a FURTHER assignment to the one just
+    /// read, which is what a `SET` clause's list is separated by.
+    ///
+    /// A further assignment opens with the document path it assigns, so the comma joins one
+    /// when the token past it opens a path ([`Self::starts_path`]) that is no keyword of the
+    /// dialect ([`is_statement_keyword`]): a keyword there opens the next clause or the
+    /// predicate instead, which is text standing past the complete action list and is read as
+    /// the token past an expression it is. The comma is left UNCONSUMED when it joins no
+    /// assignment, so that reading is reported at the comma itself.
+    fn comma_joins_an_assignment(&self) -> bool {
+        if self.peek() != Some(&Token::Comma) {
+            return false;
+        }
+        match self.tokens.get(self.at + 1) {
+            Some(Token::Quoted(_)) => true,
+            Some(Token::Word(word)) => !is_statement_keyword(word),
+            _ => false,
+        }
     }
 
     /// Where the value a `SET` clause assigns stands, where `assigned` is the attribute the
@@ -3960,12 +3985,24 @@ pub fn pinned_equalities(predicate: &Predicate) -> HashMap<String, AttributeValu
 /// an `OR`, a negation, a comparison of two paths or one against a document path — states a
 /// condition that addresses no single item. A clause carrying one asks for a read no
 /// single-item plan can serve.
+///
+/// The walk is ITERATIVE, over an explicit stack, for the reason [`pinned_equalities`] gives:
+/// how deeply a predicate nests is the client's choice, so the branches still to visit live on
+/// the heap rather than on the call stack.
 pub fn states_equalities_only(predicate: &Predicate) -> bool {
-    match predicate {
-        Predicate::All(branches) => branches.iter().all(states_equalities_only),
-        Predicate::Compare(left, CompareOp::Equal, right) => equality(left, right).is_some(),
-        _ => false,
+    let mut pending = vec![predicate];
+    while let Some(predicate) = pending.pop() {
+        match predicate {
+            Predicate::All(branches) => pending.extend(branches.iter()),
+            Predicate::Compare(left, CompareOp::Equal, right) => {
+                if equality(left, right).is_none() {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
     }
+    true
 }
 
 /// The attribute and value one `=` comparison pins, whichever side the path is on.

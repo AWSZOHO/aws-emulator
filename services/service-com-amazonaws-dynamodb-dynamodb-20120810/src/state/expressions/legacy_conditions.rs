@@ -89,8 +89,9 @@ pub(super) fn attribute_value_list_without_comparator(name: &str) -> RequestErro
 /// rules), so they hold wherever a request carries a value: an `Expected` entry's
 /// `Value` or `AttributeValueList`, and a `ScanFilter`/`QueryFilter` entry's
 /// `AttributeValueList`, are values a request carries like any other. A condition only
-/// COMPARES, so the attribute names it carries — the name its entry is keyed by, and the keys
-/// of any map inside the value — are held to the bound alone.
+/// COMPARES, so the name its entry is KEYED BY is held to the bound alone; a key of a map
+/// inside the value it compares names a member of that value and keeps both rules a stored
+/// name is held to.
 ///
 /// The clause is stated in the form the MEMBER the map arrived in states its refusals in: a
 /// READ's filter states it bare ([`legacy_parameter_refusal`]), which is this reader, and the

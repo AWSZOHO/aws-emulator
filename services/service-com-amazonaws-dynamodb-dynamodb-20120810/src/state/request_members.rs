@@ -191,7 +191,8 @@ pub const EMPTY_ATTRIBUTE_NAME_MESSAGE: &str = "Empty attribute name";
 /// stated in.
 ///
 /// A name the request only COMPARES against keeps the bound and not the non-emptiness
-/// ([`compared_attribute_name_refusal`] says why).
+/// ([`compared_attribute_name_refusal`] says why); a name a VALUE carries as a map key is held
+/// at by a member of that value, so it keeps both rules wherever the value stands.
 ///
 /// The ENVELOPE the sentence is stated in follows the member the request carried the name in
 /// rather than the name itself, so it is the caller's to add: a member a single-item write
@@ -216,10 +217,12 @@ pub fn attribute_name_refusal(name: &str) -> Option<String> {
 /// no item carries an attribute of that name, so the comparison simply does not match and the
 /// read answers the items it found.
 ///
-/// The positions held to this rule are the ones a READ's FILTER names an attribute in — the
-/// key of the legacy filter map, and the keys of a map a filter expression's bound value
-/// carries — where nothing is written at the name at all. Length is counted in BYTES, the unit
-/// the bound is stated in, exactly as for a stored name.
+/// The positions held to this rule are the ones a READ NAMES an attribute in — the key of the
+/// legacy filter map, and the token a filter expression binds a value to — where nothing is
+/// held at the name at all. A map KEY inside such a value is NOT one of them: that key names a
+/// member of the value, an attribute held at it, so it keeps the rule a stored name is held to
+/// ([`attribute_name_refusal`]). Length is counted in BYTES, the unit the bound is stated in,
+/// exactly as for a stored name.
 pub fn compared_attribute_name_refusal(name: &str) -> Option<String> {
     (name.len() > MAX_ATTRIBUTE_NAME_BYTES).then(|| attribute_name_too_large_message(None))
 }

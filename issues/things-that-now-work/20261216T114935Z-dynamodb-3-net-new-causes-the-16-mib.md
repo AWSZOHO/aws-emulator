@@ -9,8 +9,40 @@ Issue-Key: dynamodb.scan-filter-map-key-over-65535-characters-rejected|_refusal#
 Issue-Finder-Service: com.amazonaws.dynamodb#DynamoDB_20120810
 Issue-Trace-Services: com.amazonaws.dynamodb#DynamoDB_20120810
 Issue-Commit: 669cfd2c660a6198cc4f8a9f34b79112bb63f207
+Issue-Resolution: PARTIAL — causes 2 and 3 are fixed (both replay keys report `fixed`); cause 1, the pre-auth 413's reason phrase, stays still_failing and is blocked in the read-only core at `vendor/server/src/lib.rs:993-1018` (see "Resolution" below)
 
 # dynamodb: 3 net-new causes — the 16 MiB 413 uses the wrong reason phrase, a comma-joined PartiQL SET clause is refused as malformed, and a ScanFilter map with an empty attribute name is served instead of refused
+
+## Resolution — two causes fixed, one blocked in the core
+
+* **Cause 2 (a comma-joined PartiQL `SET` clause) — fixed.** A `SET` clause now reads a
+  comma-separated LIST of assignments and the handler applies every one of them, in the order the
+  statement writes them (`src/state/partiql.rs`: `StatementParser::update` and the new
+  `StatementParser::comma_joins_an_assignment`). A comma that joins no further assignment — one
+  followed by the predicate, by a clause keyword, by another comma or by the end of the text, and
+  the comma a one-path `REMOVE` clause carries — is still the token past an expression it was, so
+  the whole statement is refused and nothing of it is applied. Suite
+  `tests/all/partiql_update_comma_action_lists.rs`, which pinned the inverted rule, now pins this
+  one over both halves and every statement surface.
+* **Cause 3 (an empty attribute name inside a compared value) — fixed.** A map KEY inside an
+  `AttributeValue` names a MEMBER of that value — an attribute held at that name, wherever the
+  value stands — so it keeps both attribute-name rules, and a key of no bytes is refused
+  `ValidationException` `Empty attribute name` whether the value is stored, bound by an expression
+  or compared against a stored one (`src/state/expressions.rs::carried_attribute_name_refusal`).
+  The name a request only NAMES — the key of a read's legacy filter map — still keeps the model's
+  bound alone and the read is served. Suites `tests/all/compared_attribute_name_bounds.rs` and
+  `tests/all/attribute_name_bounds_across_surfaces.rs` carry the rows.
+* **Cause 1 (the pre-auth 413's reason phrase) — NOT fixed, blocked in `vendor/`.** The refusal is
+  produced by the core before any service sees the request: `read_production_body` /
+  `refused_unread` in `vendor/server/src/lib.rs:993-1018` answer
+  `http::StatusCode::PAYLOAD_TOO_LARGE` from an `axum` response builder, bounded by the private
+  `const MAX_PRODUCTION_BODY_BYTES` (`vendor/server/src/lib.rs:913`), which has no per-service
+  override; the phrase on the status line is then hyper's canonical phrase for 413. `vendor/` is
+  read-only, so no edit under `services/` can change the gate or the phrase, and the key stays
+  still_failing. **Required core change:** have that 413 carry the reason phrase AWS writes, and/or
+  expose the cap and its response writer per service. The same core cap is already on record as a
+  blocker in `issues/things-that-now-work/20261204T210834Z-dynamodb-4-net-new-causes-413-reason-phrase.md`
+  (cause 1) and `issues/things-that-now-work/20261211T202135Z-dynamodb-2-causes-a-second-importtable-naming-an.md`.
 
 > _Note: this issue was identified against the code base at commit `669cfd2c660a6198cc4f8a9f34b79112bb63f207`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 

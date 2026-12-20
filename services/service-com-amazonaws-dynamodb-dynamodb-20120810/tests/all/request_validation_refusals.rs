@@ -567,9 +567,10 @@ async fn a_statement_clause_states_one_action() {
     .await;
 
     // Each row: the case, the statement, and the sentence it earns — `None` for a spelling
-    // the dialect states, which is served. ONE clause states ONE action and the keyword is
-    // repeated to state a further one, so a comma where SQL would join a second action stands
-    // past an expression the grammar reads no further.
+    // the dialect states, which is served. A `SET` clause states a comma-separated LIST of
+    // assignments and a `REMOVE` clause states one path, and the keyword is repeated to state
+    // a further action, so a comma that joins no further assignment stands past an expression
+    // the grammar reads no further.
     let rows: Vec<(&str, &str, Option<&str>)> = vec![
         (
             "one assignment per SET clause",
@@ -589,7 +590,7 @@ async fn a_statement_clause_states_one_action() {
         (
             "two assignments separated by a comma",
             "UPDATE Clauses SET c = 7, d = 8 WHERE pk = 'one'",
-            Some(UNEXPECTED_TOKEN),
+            None,
         ),
         (
             "two removals separated by a comma",
@@ -643,8 +644,8 @@ async fn a_statement_clause_states_one_action() {
     for (attribute, expected) in [
         ("a", Value::Null),
         ("b", Value::Null),
-        ("c", Value::Null),
-        ("d", Value::Null),
+        ("c", json!({"N": "7"})),
+        ("d", json!({"N": "8"})),
         ("e", json!({"N": "9"})),
         ("f", json!({"N": "10"})),
     ] {

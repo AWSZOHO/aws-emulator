@@ -6,8 +6,9 @@
 //! RULE: an attribute name is at most [`MAX_ATTRIBUTE_NAME_BYTES`] bytes long — the bound the
 //! model declares on the shape every member carrying a name targets
 //! (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeName")` gives
-//! `@length` 0..65535) — and, where the request would STORE an attribute under the name, is
-//! never empty, because nothing can be held at a name of no bytes. A request breaking either
+//! `@length` 0..65535) — and, where an attribute is HELD at the name (an item's own attribute,
+//! a member of a map the request carries, wherever that value stands), is never empty, because
+//! nothing can be held at a name of no bytes. A request breaking either
 //! is refused `ValidationException` (HTTP 400) with the sentence for the rule it broke — the
 //! bound's own sentence, which states the first size that is too large, or `Empty attribute
 //! name` — and nothing is written. Where the member the name arrived in is one a single-item
@@ -15,11 +16,10 @@
 //! (`1 validation error detected: `); a member a READ narrows its result with, and a
 //! statement the PartiQL surface answers for, states the sentence bare.
 //!
-//! A name a request only COMPARES against — the key of a read's legacy filter map, and a map
-//! key inside a value such a filter compares — stores nothing at the name, so the empty name
-//! is inside the bound the model declares and the read is SERVED: no item carries an
-//! attribute of that name, so the filter matches nothing. Those rows are driven here beside
-//! the stored ones, so the difference is visible rather than silent.
+//! A name a request only NAMES — the key of a read's legacy filter map — holds nothing at the
+//! name, so the empty name is inside the bound the model declares and the read is SERVED: no
+//! item carries an attribute of that name, so the filter matches nothing. Those rows are
+//! driven here beside the held ones, so the difference is visible rather than silent.
 //!
 //! The rows are a TABLE spanning what the rule generalises over: the position the name sits
 //! in (an item's own attribute, the key of a map nested inside a value, the key of a legacy
@@ -136,8 +136,9 @@ async fn table(router: &MultiServiceRouter) {
 
 /// Every surface one name is driven through: the case, the operation, the envelope that
 /// surface states its sentence in, the request carrying `name`, and whether the request only
-/// COMPARES against the name instead of storing an attribute under it — which is what decides
-/// whether the EMPTY name is refused at all.
+/// NAMES the attribute instead of carrying a member held at the name — which is what decides
+/// whether the EMPTY name is refused at all. A map KEY inside a value names a member OF that
+/// value, so it is held at the name whichever member carried the value.
 fn surfaces(name: &str, key: &str) -> Vec<(String, &'static str, &'static str, Value, bool)> {
     vec![
         (
@@ -188,7 +189,7 @@ fn surfaces(name: &str, key: &str) -> Vec<(String, &'static str, &'static str, V
             json!({"TableName": TABLE,
                    "ScanFilter": {"doc": {"ComparisonOperator": "EQ",
                                           "AttributeValueList": [{"M": {name: {"S": "v"}}}]}}}),
-            true,
+            false,
         ),
         (
             "a legacy query filter's key".to_string(),
@@ -231,9 +232,9 @@ async fn a_name_outside_the_bound_is_refused_on_every_surface_that_carries_one()
             surfaces(&bad.name, &format!("k{at}"))
         {
             let case = format!("{}: {position} ({operation})", bad.case);
-            // A name the request only COMPARES against stores nothing, so the one length the
-            // model admits that no stored name may take — no bytes at all — is served there:
-            // no item carries an attribute of that name, so the read answers no match.
+            // A name the request only NAMES stores nothing and holds nothing, so the one
+            // length the model admits that no held name may take — no bytes at all — is served
+            // there: no item carries an attribute of that name, so the read answers no match.
             if compares_only && bad.name.is_empty() {
                 let (status, answered) = call(&router, operation, request).await;
                 assert_eq!(
