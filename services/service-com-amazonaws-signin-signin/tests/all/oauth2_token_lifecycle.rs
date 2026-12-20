@@ -27,7 +27,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_signin_signin::state::{
-    ComAmazonawsSigninSigninState, NewToken, TOKEN_TYPE_ACCESS, TOKEN_TYPE_REFRESH,
+    ComAmazonawsSigninSigninState, NewToken, TokenSubject, TOKEN_TYPE_ACCESS, TOKEN_TYPE_REFRESH,
 };
 use service_com_amazonaws_signin_signin::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -161,11 +161,14 @@ impl Emulator {
 }
 
 /// A token to seed of `token_type`, scoped to `resource`, living `expires_in` seconds. It
-/// opens its own sign-in session, as every token minted from no chain does.
+/// opens its own sign-in session, as every token minted from no chain does, and speaks for
+/// the ambient identity — the principal a request signed with a key no store holds a record
+/// for resolves to, which is the one [`SIGNED_FOR_SIGNIN`] presents.
 fn new_token(token_type: &'static str, resource: &str, expires_in: i64) -> NewToken {
     NewToken {
         token_type,
         resource: resource.to_string(),
+        subject: TokenSubject::ambient(),
         client_id: None,
         region: REGION.to_string(),
         expires_in,
@@ -2582,5 +2585,450 @@ async fn an_expired_session_is_over_and_reclaimed_by_the_next_grant() {
         em.stored_sessions(),
         1,
         "and the expired record was reclaimed rather than kept beside it"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// WHO may ask for a bearer token, and WHO the token speaks for.
+//
+// The bearer grant is authorized against the AUDIENCE the request names — the ARN of that
+// AWS service principal — and the token it mints speaks for the IAM principal whose key
+// signed the mint. Both are facts about identities this service does not hold, so the rows
+// below mount the IAM and token services beside it over the one shared engine and make the
+// principal with IAM's OWN operations.
+//
+// The exhaustive table over documents and audiences lives in the assembled emulator's own
+// suite (`core/router/tests/all/signin_bearer_token_iam_grant.rs`), where every service is
+// mounted; what these two cases pin is that THIS crate's handler takes the decision and
+// writes the claim at all.
+// ---------------------------------------------------------------------------------------
+
+/// The inline policy of the user below: `signin:CreateBearerToken` on the service principal
+/// of ONE audience, and nothing else.
+fn bearer_grant_on(audiences: &[&str]) -> String {
+    let resources: Vec<String> = audiences
+        .iter()
+        .map(|audience| {
+            format!("arn:aws:signin:{REGION}:{EMULATOR_ACCOUNT}:service-principal/{audience}")
+        })
+        .collect();
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Action": "signin:CreateBearerToken",
+            "Resource": resources,
+        }],
+    })
+    .to_string()
+}
+
+/// One emulator carrying this service beside the IAM and token services, over one shared
+/// engine — the three a decision about a signed call is taken from.
+fn emulator_with_identity() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
+    router.register_service(
+        service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(engine),
+    );
+    router
+}
+
+/// One `POST` to this service presenting `access_key_id`, which is what names the caller.
+async fn call_as(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
+    uri: &str,
+    body: Value,
+) -> Answer {
+    let request = ::http::Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("host", "signin.us-east-1.amazonaws.com")
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/signin/\
+                 aws4_request, SignedHeaders=host, Signature=abc"
+            ),
+        )
+        .header("content-type", "application/json")
+        .body(Bytes::from(body.to_string()))
+        .expect("the test request is well formed");
+
+    dispatched(router, uri, request).await
+}
+
+/// One awsQuery call to IAM, signed as the account's own credential, which must succeed.
+async fn iam_call(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)]) -> String {
+    let mut body = format!("Action={action}&Version=2010-05-08");
+    for (name, value) in params {
+        body.push('&');
+        body.push_str(name);
+        body.push('=');
+        body.push_str(
+            &::percent_encoding::utf8_percent_encode(value, ::percent_encoding::NON_ALPHANUMERIC)
+                .to_string(),
+        );
+    }
+    let request = ::http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("iam.{REGION}.amazonaws.com"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/iam/aws4_request, \
+                 SignedHeaders=host, Signature=abc"
+            ),
+        )
+        .body(Bytes::from(body))
+        .expect("the test request is well formed");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let text = String::from_utf8_lossy(&response.into_body()).to_string();
+    assert_eq!(
+        status, 200,
+        "setup {action}: the call must be served, got {status} with {text}"
+    );
+    text
+}
+
+/// The text of the first `<name>` element of an awsQuery answer.
+fn xml_element(body: &str, name: &str) -> String {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let (_, rest) = body.split_once(&open).unwrap_or_else(|| {
+        panic!("the answer must carry a {name} element, got {body}");
+    });
+    let (value, _) = rest.split_once(&close).unwrap_or_else(|| {
+        panic!("the {name} element must be closed, got {body}");
+    });
+    value.to_string()
+}
+
+/// An IAM user carrying `policy`, with a long-term access key of its own: the key id and the
+/// user's ARN, both as IAM minted them.
+async fn iam_user(router: &MultiServiceRouter, user_name: &str, policy: &str) -> (String, String) {
+    let created = iam_call(router, "CreateUser", &[("UserName", user_name)]).await;
+    let arn = xml_element(&created, "Arn");
+    iam_call(
+        router,
+        "PutUserPolicy",
+        &[
+            ("UserName", user_name),
+            ("PolicyName", "inline"),
+            ("PolicyDocument", policy),
+        ],
+    )
+    .await;
+    let minted = iam_call(router, "CreateAccessKey", &[("UserName", user_name)]).await;
+    (xml_element(&minted, "AccessKeyId"), arn)
+}
+
+/// RULE: the bearer grant is authorized against the service-principal ARN of the audience the
+/// request names, so a principal granted the action on ONE service's ARN is refused the
+/// modelled `AccessDeniedException` for every other audience — and widening the same policy
+/// to the requested audience makes the identical request succeed.
+#[tokio::test]
+async fn the_bearer_grant_is_authorized_against_the_audience_it_names() {
+    let router = emulator_with_identity();
+    let (narrow_key, _) = iam_user(
+        &router,
+        "u-one-audience",
+        &bearer_grant_on(&["bedrock.amazonaws.com"]),
+    )
+    .await;
+    let (wide_key, _) = iam_user(
+        &router,
+        "u-two-audiences",
+        &bearer_grant_on(&["bedrock.amazonaws.com", "ecr.amazonaws.com"]),
+    )
+    .await;
+    let request = json!({
+        "grant_type": CLIENT_CREDENTIALS,
+        "resource": "ecr.amazonaws.com",
+        "duration": 300,
+    });
+
+    let refused = call_as(&router, &narrow_key, BEARER_TOKEN_ROUTE, request.clone()).await;
+    assert_eq!(
+        (refused.status, refused.error_code(), refused.string("message")),
+        (
+            400,
+            "AccessDeniedException",
+            "Unauthorized, principal does not have permission for action: \
+             signin:CreateBearerToken"
+        ),
+        "case \"an audience outside the grant\": expected the modelled refusal, got {} with \
+         {:?}",
+        refused.status,
+        refused.body
+    );
+    assert!(
+        !refused.has("access_token"),
+        "case \"an audience outside the grant\": a refused grant mints nothing, got {:?}",
+        refused.body
+    );
+
+    let served = call_as(&router, &wide_key, BEARER_TOKEN_ROUTE, request).await;
+    assert_eq!(
+        (served.status, served.string("token_type")),
+        (200, BEARER_TOKEN_TYPE),
+        "case \"the same request under a policy naming that audience too\": expected a token, \
+         got {} with {:?}",
+        served.status,
+        served.body
+    );
+}
+
+/// RULE: a token minted by an IAM principal's own key speaks for THAT principal — its `sub`
+/// is the principal's ARN and its `user_id` the unique id the account holds for it, both as
+/// `sts:GetCallerIdentity` reports them for the same credential.
+#[tokio::test]
+async fn a_minted_token_names_the_principal_whose_key_minted_it() {
+    let router = emulator_with_identity();
+    let policy = json!({
+        "Version": "2012-10-17",
+        "Statement": [{"Effect": "Allow", "Action": "signin:*", "Resource": "*"}],
+    })
+    .to_string();
+    let (access_key_id, user_arn) = iam_user(&router, "u-subject", &policy).await;
+
+    // What the token service answers for that very credential: the pair the claims must
+    // match, read back rather than spelled here.
+    let identity = {
+        let request = ::http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", format!("sts.{REGION}.amazonaws.com"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/sts/\
+                     aws4_request, SignedHeaders=host, Signature=abc"
+                ),
+            )
+            .body(Bytes::from("Action=GetCallerIdentity&Version=2011-06-15"))
+            .expect("the test request is well formed");
+        let response = router.dispatch(request).await;
+        assert_eq!(
+            response.status().as_u16(),
+            200,
+            "setup: GetCallerIdentity must be served for the user's own key"
+        );
+        String::from_utf8_lossy(&response.into_body()).to_string()
+    };
+    assert_eq!(
+        xml_element(&identity, "Arn"),
+        user_arn,
+        "setup: the key must sign as the user it was minted for"
+    );
+    let user_id = xml_element(&identity, "UserId");
+
+    let minted = call_as(
+        &router,
+        &access_key_id,
+        BEARER_TOKEN_ROUTE,
+        json!({
+            "grant_type": CLIENT_CREDENTIALS,
+            "resource": "ecr.amazonaws.com",
+            "duration": 900,
+        }),
+    )
+    .await;
+    assert_eq!(
+        minted.status, 200,
+        "the grant must be served, got {} with {:?}",
+        minted.status, minted.body
+    );
+    let claims = call_as(
+        &router,
+        &access_key_id,
+        "/v1/introspect?x-amz-client-auth-method=iam",
+        json!({"token": minted.string("access_token"), "token_type_hint": "access_token"}),
+    )
+    .await;
+    assert_eq!(
+        (
+            claims.status,
+            claims.body["active"].as_bool(),
+            claims.string("sub"),
+            claims.string("user_id"),
+        ),
+        (200, Some(true), user_arn.as_str(), user_id.as_str()),
+        "the claims must name the IAM user whose key minted the token, got {} with {:?}",
+        claims.status,
+        claims.body
+    );
+    // And the session the grant opened is that principal's, which is what a listing naming
+    // no identity at all reports to the caller.
+    let listed = call_as(&router, &access_key_id, LIST_SESSIONS_ROUTE, json!({})).await;
+    let owners: Vec<&str> = listed.body["items"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| item["principalArn"].as_str().unwrap_or_default())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        (listed.status, owners.as_slice()),
+        (200, [user_arn.as_str()].as_slice()),
+        "the caller's own listing must hold the session its grant opened, got {} with {:?}",
+        listed.status,
+        listed.body
+    );
+}
+
+/// RULE: a `principalArn` filter NARROWS what the caller may see and never widens it — the
+/// caller is a mandatory part of the ownership question, not a default used only when the
+/// request omits the filter — so one principal naming ANOTHER identity's ARN reaches none of
+/// its sessions, to read, to list or to revoke, while the account-wide form the model
+/// documents ("for all identities in the account") is the caller's own account to ask about
+/// and no other's.
+#[tokio::test]
+async fn a_principal_filter_narrows_what_the_caller_may_see() {
+    let router = emulator_with_identity();
+    let policy = json!({
+        "Version": "2012-10-17",
+        "Statement": [{"Effect": "Allow", "Action": "signin:*", "Resource": "*"}],
+    })
+    .to_string();
+    let (owner_key, owner_arn) = iam_user(&router, "u-owner", &policy).await;
+    let (other_key, other_arn) = iam_user(&router, "u-other", &policy).await;
+
+    let minted = call_as(
+        &router,
+        &owner_key,
+        BEARER_TOKEN_ROUTE,
+        json!({"grant_type": CLIENT_CREDENTIALS, "resource": "ecr.amazonaws.com"}),
+    )
+    .await;
+    assert_eq!(
+        minted.status, 200,
+        "setup: the owner's grant must be served, got {} with {:?}",
+        minted.status, minted.body
+    );
+    let claims = call_as(
+        &router,
+        &owner_key,
+        "/v1/introspect?x-amz-client-auth-method=iam",
+        json!({"token": minted.string("access_token")}),
+    )
+    .await;
+    let session_arn = claims.string("signin_session").to_string();
+    assert!(
+        session_arn.starts_with("arn:aws:signin:"),
+        "setup: the grant must open a session, got {:?}",
+        claims.body
+    );
+
+    // Every row is asked by the OTHER principal: (case, the filter it names, whether the
+    // owner's session is its to see).
+    let rows: Vec<(&str, Option<String>, bool)> = vec![
+        ("no filter at all: its own sessions", None, false),
+        ("its own identity by ARN", Some(other_arn.clone()), false),
+        (
+            "the OWNER's identity by ARN",
+            Some(owner_arn.clone()),
+            false,
+        ),
+        (
+            "every identity of the account both belong to",
+            Some(format!("arn:aws:iam::{EMULATOR_ACCOUNT}:*")),
+            true,
+        ),
+        (
+            "every identity of another account",
+            Some("arn:aws:iam::123456789012:*".to_string()),
+            false,
+        ),
+    ];
+
+    for (case, filter, visible) in &rows {
+        let mut read = json!({"sessionArn": &session_arn});
+        let mut list = json!({});
+        if let Some(filter) = filter {
+            read["principalArn"] = json!(filter);
+            list["principalArn"] = json!(filter);
+        }
+        let got = call_as(&router, &other_key, GET_SESSION_ROUTE, read).await;
+        let listed = call_as(&router, &other_key, LIST_SESSIONS_ROUTE, list).await;
+        let listed_arns: Vec<&str> = listed.body["items"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| item["sessionArn"].as_str().unwrap_or_default())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if *visible {
+            assert_eq!(
+                (got.status, listed_arns.as_slice()),
+                (200, [session_arn.as_str()].as_slice()),
+                "case {case:?}: the account-wide form the model documents must serve it, got \
+                 {} and {:?}",
+                got.status,
+                listed.body
+            );
+            continue;
+        }
+        assert_eq!(
+            (got.status, got.error_code()),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: another principal's session must be invisible, got {} with {:?}",
+            got.status,
+            got.body
+        );
+        assert_eq!(
+            (listed.status, listed_arns.as_slice()),
+            (200, [].as_slice()),
+            "case {case:?}: nor listed, got {} with {:?}",
+            listed.status,
+            listed.body
+        );
+    }
+
+    // Nor may it be revoked by naming its owner: the batch reports it as not found and the
+    // session itself is left ACTIVE for the principal it belongs to.
+    let refused = call_as(
+        &router,
+        &other_key,
+        BATCH_REVOKE_SESSIONS_ROUTE,
+        json!({"sessionArns": [&session_arn], "principalArn": &owner_arn}),
+    )
+    .await;
+    assert_eq!(
+        (refused.status, &refused.body["revokedSessions"]),
+        (200, &json!([])),
+        "another principal must revoke none of the owner's sessions, got {} with {:?}",
+        refused.status,
+        refused.body
+    );
+    let still = call_as(
+        &router,
+        &owner_key,
+        GET_SESSION_ROUTE,
+        json!({"sessionArn": &session_arn}),
+    )
+    .await;
+    assert_eq!(
+        (still.status, still.string("status")),
+        (200, ACTIVE),
+        "and the owner's own session is untouched, got {} with {:?}",
+        still.status,
+        still.body
     );
 }

@@ -165,7 +165,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(BatchRevokeSessionsErrorModeled::InternalServerException(
                 InternalServerException {
@@ -179,11 +178,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `sessionArns` is modelled `@required` with `@length(min: 1, max: 5)`, so the
         // boundary validator already refused a request naming none or more than five.
         let now = ::std::time::SystemTime::now();
+        // A request that names no `principalArn` revokes sessions of the identity its own
+        // credential speaks for, so that identity is resolved before the store is written.
+        let caller = crate::state::caller_authorization::RequestPrincipal::of(&*self.engine, ctx)
+            .arn()
+            .to_string();
         let mut revoked_sessions = Vec::with_capacity(input.session_arns.len());
         let mut errors = Vec::new();
         let mut store = state.lock();
         for session_arn in input.session_arns {
-            if store.revoke_session(&session_arn, input.principal_arn.as_deref(), now) {
+            if store.revoke_session(&session_arn, input.principal_arn.as_deref(), &caller, now) {
                 revoked_sessions.push(RevokedSession { session_arn });
             } else {
                 let not_found = crate::state::resource_not_found();

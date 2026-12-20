@@ -193,6 +193,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the `client_credentials` grant and a `resource` inside its modelled length.
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
+        // WHO is asking, resolved from the request's SigV4 credential — this grant mints for
+        // the principal that signed it, so that principal is what the token speaks for.
+        // Resolved before this service's own store is locked, since it takes two others'.
+        let principal =
+            crate::state::caller_authorization::RequestPrincipal::of(&*self.engine, ctx);
         let mut store = state.lock();
 
         // Reclaim what the clock has already made due before testing the
@@ -210,6 +215,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::NewToken {
                 token_type: crate::state::TOKEN_TYPE_ACCESS,
                 resource: input.resource,
+                // The token speaks for the IAM principal whose signature authenticated this
+                // grant: its `sub`/`userId` claims and the owner of the session it opens.
+                subject: principal.subject(),
                 // The OAuth 2.0 client of this grant. No client secret takes part —
                 // the caller's SigV4 signature is what authenticates the client — so
                 // the grant has ONE client, identified by the fixed, account- and

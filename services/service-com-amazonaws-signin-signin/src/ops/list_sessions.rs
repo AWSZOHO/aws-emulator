@@ -164,7 +164,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListSessionsErrorModeled::InternalServerException(
                 InternalServerException {
@@ -210,8 +209,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             issued_after: input.issued_after,
             issued_before: input.issued_before,
         };
+        // A request that names no `principalArn` lists the sessions of the identity its own
+        // credential speaks for, so that identity is resolved before the store is read.
+        let caller = crate::state::caller_authorization::RequestPrincipal::of(&*self.engine, ctx)
+            .arn()
+            .to_string();
         let (items, next_token) = state.lock().sessions_page(
             input.principal_arn.as_deref(),
+            &caller,
             &query,
             input.next_token.as_deref(),
             page_size,

@@ -328,6 +328,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::NewToken {
                 token_type: crate::state::TOKEN_TYPE_ACCESS,
                 resource: granted.resource.clone(),
+                // The model serves this exchange UNSIGNED and the grant it acts on is an
+                // external issuer's token, not an IAM credential, so no IAM principal signed
+                // it: the token is attributed to the identity this emulator attributes a
+                // request carrying no credential to, where the two IAM grants carry the
+                // principal their signature named.
+                subject: crate::state::TokenSubject::ambient(),
                 // The OAuth 2.0 client of the grant, when it names one: `clientId` is the
                 // client identifier of the JWT-bearer grant, and no other client takes part
                 // — the exchange is authenticated by the token it presents.

@@ -21,8 +21,7 @@ use std::time::SystemTime;
 use crate::ops::types::{GetSessionOutput, Session};
 
 use super::{
-    ambient_subject, epoch_seconds, random_uuid, signin_session_arn, ComAmazonawsSigninSigninState,
-    NewToken,
+    epoch_seconds, random_uuid, signin_session_arn, ComAmazonawsSigninSigninState, NewToken,
 };
 
 /// `SessionStatus`' `ACTIVE` — "The session is active".
@@ -131,21 +130,35 @@ impl SigninSession {
         now >= self.expires_at
     }
 
-    /// Whether the session belongs to the identity a request names in `principalArn`, or to
-    /// the CALLER when the request names none.
+    /// Whether this session is one the CALLER may see under the `principalArn` a request
+    /// names, or under none.
+    ///
+    /// The caller is a mandatory conjunct, not a fallback: a `principalArn` NARROWS what the
+    /// principal the request's credential speaks for
+    /// ([`super::caller_authorization::RequestPrincipal`]) may already see, and never widens
+    /// it, so a filter naming another identity matches nothing rather than handing one
+    /// principal another's sessions to read and revoke.
     ///
     /// `PrincipalArnFilter` admits one identity's ARN or `arn:aws:iam::{account-id}:*`, "for
-    /// all identities in the account": the wildcard form matches every session of the account
-    /// it names, and any other value matches the sessions of exactly that identity. A session
-    /// of another identity or another account belongs to neither, which is what makes it
-    /// invisible to this caller rather than merely filtered out.
-    pub fn is_owned_by(&self, requested: Option<&str>) -> bool {
+    /// all identities in the account": the wildcard form asks for the sessions of the
+    /// account it names, which only that account's own callers may ask for, and any other
+    /// value asks for the sessions of exactly that identity, which only that identity may ask
+    /// for. A session of another identity or another account belongs to neither, which is
+    /// what makes it invisible to this caller rather than merely filtered out; a request that
+    /// names no identity addresses the caller's OWN sessions, two principals' sessions not
+    /// being interchangeable.
+    pub fn is_owned_by(&self, requested: Option<&str>, caller: &str) -> bool {
         let Some(requested) = requested else {
-            return self.principal_arn == ambient_subject();
+            return self.principal_arn == caller;
         };
         match wildcard_account(requested) {
-            Some(account) => self.account_id == account,
-            None => self.principal_arn == requested,
+            // The account-wide form, which is the caller's own account to ask about: the
+            // account a filter names has to be the one the caller itself belongs to.
+            Some(account) => {
+                self.account_id == account && identity_account(caller) == Some(account)
+            }
+            // One identity, which is the caller's own identity to ask about.
+            None => self.principal_arn == requested && requested == caller,
         }
     }
 
@@ -192,6 +205,25 @@ fn wildcard_account(requested: &str) -> Option<&str> {
         .strip_suffix(ANY_IDENTITY_SUFFIX)?
         .rsplit(':')
         .next()
+        .filter(|account| !account.is_empty())
+}
+
+/// The account an IAM identity's ARN belongs to: the account segment of
+/// `arn:aws:iam::{account-id}:{resource}`, which is what says whether a caller may ask for
+/// the sessions an account-wide filter names. `None` for a value that is no such ARN, which
+/// belongs to no account a filter can name.
+fn identity_account(identity_arn: &str) -> Option<&str> {
+    let mut segments = identity_arn.split(':');
+    let (Some("arn"), Some(_partition), Some(_service), Some(_region), Some(account)) = (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) else {
+        return None;
+    };
+    (!account.is_empty()).then_some(account)
 }
 
 /// Which sessions a `ListSessions` request asks for, beside the identity that owns them:
@@ -271,8 +303,9 @@ impl ComAmazonawsSigninSigninState {
         (session.session_arn == session_arn && !session.is_expired(now)).then_some(session)
     }
 
-    /// One page of the sessions owned by `requested` that `query` admits, in session-id
-    /// order, resuming at `next_token`: the summaries and the token of the page after it.
+    /// One page of the sessions owned by `requested` — or by `caller` when the request names
+    /// no identity — that `query` admits, in session-id order, resuming at `next_token`: the
+    /// summaries and the token of the page after it.
     ///
     /// The order is the store's own total order over session ids, which is what a pagination
     /// token indexes into: a page resumes at the first id AT OR AFTER the token, so a page is
@@ -280,6 +313,7 @@ impl ComAmazonawsSigninSigninState {
     pub fn sessions_page(
         &self,
         requested: Option<&str>,
+        caller: &str,
         query: &SessionQuery,
         next_token: Option<&str>,
         page_size: usize,
@@ -292,7 +326,9 @@ impl ComAmazonawsSigninSigninState {
                 continue;
             }
             // An expired session is over, so it is no more listed than it is readable.
-            if session.is_expired(now) || !session.is_owned_by(requested) || !query.admits(session)
+            if session.is_expired(now)
+                || !session.is_owned_by(requested, caller)
+                || !query.admits(session)
             {
                 continue;
             }
@@ -306,7 +342,8 @@ impl ComAmazonawsSigninSigninState {
     }
 
     /// Revoke the session `session_arn` names, for a request that names `requested` as the
-    /// identity that owns it, and answer whether it is a session this caller has.
+    /// identity that owns it — or `caller`, the principal the request speaks for, when it
+    /// names none — and answer whether it is a session this caller has.
     ///
     /// Revoking a session revokes the tokens bound to it: the session can no longer be
     /// refreshed, and a token minted in it is no longer one introspection reports as active.
@@ -316,6 +353,7 @@ impl ComAmazonawsSigninSigninState {
         &mut self,
         session_arn: &str,
         requested: Option<&str>,
+        caller: &str,
         now: SystemTime,
     ) -> bool {
         let found = session_id_in(session_arn)
@@ -323,7 +361,7 @@ impl ComAmazonawsSigninSigninState {
             .filter(|session| {
                 session.session_arn == session_arn
                     && !session.is_expired(now)
-                    && session.is_owned_by(requested)
+                    && session.is_owned_by(requested, caller)
             });
         let Some(session) = found else {
             return false;
@@ -350,8 +388,9 @@ impl ComAmazonawsSigninSigninState {
 
     /// Open a session for a token that heads its own chain, and answer its ARN.
     ///
-    /// The owner is the identity this emulator attributes the request to
-    /// ([`ambient_subject`]), and the session lasts as long as the token being minted in it.
+    /// The owner is the principal the token is minted for ([`NewToken::subject`]) — the
+    /// identity the request's own credential names — and the session lasts as long as the
+    /// token being minted in it.
     pub(crate) fn open_session(
         &mut self,
         new: &NewToken,
@@ -363,7 +402,7 @@ impl ComAmazonawsSigninSigninState {
         let session = SigninSession {
             session_id: session_id.clone(),
             session_arn: session_arn.clone(),
-            principal_arn: ambient_subject(),
+            principal_arn: new.subject.arn.clone(),
             account_id: ::engine::emulator_account_id().to_string(),
             client_id: new.client_id.clone(),
             resource: Some(new.resource.clone()),

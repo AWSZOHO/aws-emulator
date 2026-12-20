@@ -37,12 +37,25 @@ service-common = { path = "../common" }
 # that control plane's store through the one shared engine, rather than keeping a second
 # copy of a roster this service is never told about.
 service-com-amazonaws-organizations-awsorganizationsv20161128 = { workspace = true }
+# WHO a signed request speaks for and WHAT that principal may do are the account's own
+# facts, held by two other control planes of the same engine:
+# `state::caller_authorization` resolves the request's access key id through the token
+# service's own resolution (the one `sts:GetCallerIdentity` answers with) and reads the
+# identity-based policies, the permissions boundary and the session scope in force on the
+# resolved principal through IAM's own accessors, rather than keeping a second copy of
+# either.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
 hex = { workspace = true }
+# Percent-encodes the members of the `x-www-form-urlencoded` body the identity-authorization
+# cases of `tests/all/oauth2_token_lifecycle.rs` send to the IAM control plane beside this
+# service (an inline policy document among them), rather than spelling an encoder in a test.
+percent-encoding = "2"
 
 [lints]
 workspace = true

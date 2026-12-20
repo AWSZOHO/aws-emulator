@@ -170,7 +170,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetSessionErrorModeled::InternalServerException(
                 InternalServerException {
@@ -181,10 +180,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A request that names no `principalArn` addresses the sessions of the identity its
+        // own credential speaks for, so that identity is resolved before the store is read.
+        let caller = crate::state::caller_authorization::RequestPrincipal::of(&*self.engine, ctx)
+            .arn()
+            .to_string();
+
         let store = state.lock();
         let found = store
             .session(&input.session_arn, ::std::time::SystemTime::now())
-            .filter(|session| session.is_owned_by(input.principal_arn.as_deref()));
+            .filter(|session| session.is_owned_by(input.principal_arn.as_deref(), &caller));
         let Some(session) = found else {
             // Unknown, past its own expiry, or owned by another identity or another
             // account: all of them are reported as the resource not existing, which is

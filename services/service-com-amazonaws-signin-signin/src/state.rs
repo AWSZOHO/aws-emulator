@@ -24,7 +24,13 @@
 //! * the **sign-in session** — the record a grant OPENS and every token it mints
 //!   is bound to: `GetSession` reports one, `ListSessions` enumerates them and
 //!   `BatchRevokeSessions` revokes them. It lives in [`sessions`].
+//!
+//! WHO a signed request speaks for, and whether IAM lets that principal perform
+//! the action it asks for, is resolved in [`caller_authorization`] — the subject a
+//! minted token carries and the gate a grant is decided by come from one reading of
+//! the request's SigV4 credential.
 
+pub mod caller_authorization;
 pub mod sessions;
 
 pub use sessions::*;
@@ -689,6 +695,35 @@ impl ScopedCredentials {
     }
 }
 
+/// The IAM principal a token speaks for: the two claims
+/// `IntrospectOAuth2TokenWithIAM` reports about its subject.
+///
+/// `sub` is "the subject claim" and `userId` "the subject's AWS unique id", so both
+/// are facts about the identity whose credential MINTED the token — the identity
+/// `sts:GetCallerIdentity` answers with for that same credential, resolved by
+/// [`caller_authorization::RequestPrincipal`] — and neither is a value this service
+/// chooses. They travel together because they name one principal: reporting an ARN
+/// and an id of two different identities would be self-inconsistent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenSubject {
+    /// The principal's ARN, for the `sub` claim.
+    pub arn: String,
+    /// The principal's AWS unique id, for the `userId` claim.
+    pub user_id: String,
+}
+
+impl TokenSubject {
+    /// The subject of a token minted for the AMBIENT caller: the IAM user whose
+    /// long-term key this emulator publishes, which is what a credential no store
+    /// holds a record for speaks for ([`ambient_subject`]).
+    pub fn ambient() -> Self {
+        Self {
+            arn: ambient_subject(),
+            user_id: ambient_user_id(),
+        }
+    }
+}
+
 /// What a token is minted with — everything about a new token that is not
 /// drawn from the random source or read off the clock.
 #[derive(Debug, Clone)]
@@ -697,6 +732,10 @@ pub struct NewToken {
     pub token_type: &'static str,
     /// The OAuth resource the token is scoped to.
     pub resource: String,
+    /// The IAM principal the token speaks for, and whose sign-in session it is
+    /// minted in: the identity resolved from the request's SigV4 credential, never a
+    /// fixed one.
+    pub subject: TokenSubject,
     /// The OAuth 2.0 client that requested it, if any.
     pub client_id: Option<String>,
     /// The region whose sign-in session the token is bound to.
@@ -905,8 +944,9 @@ impl ComAmazonawsSigninSigninState {
     ///
     /// The token value and the identifiers are drawn from the system random
     /// source, never from the request, so a value is unguessable and no two
-    /// tokens collide; the subject principal is the identity this emulator
-    /// attributes the request to ([`ambient_subject`]).
+    /// tokens collide; the subject principal is the one the caller's own
+    /// credential names ([`NewToken::subject`]), so a token's `sub` claim is the
+    /// `Arn` `sts:GetCallerIdentity` answers with, as the model says it must be.
     ///
     /// The token is bound to a SIGN-IN SESSION, which is what
     /// `IntrospectOAuth2TokenWithIAM` reports as its `signinSession` claim and what
@@ -936,8 +976,8 @@ impl ComAmazonawsSigninSigninState {
             client_id: new.client_id,
             resource: new.resource,
             account_id: ::engine::emulator_account_id().to_string(),
-            user_id: ambient_user_id(),
-            subject: ambient_subject(),
+            user_id: new.subject.user_id,
+            subject: new.subject.arn,
             session_arn,
             chain: new.chain.unwrap_or_else(|| jti.clone()),
             jti,
@@ -1125,6 +1165,21 @@ pub fn no_access_to_api(api: &str) -> AccessDeniedException {
     }
 }
 
+/// The `AccessDeniedException` payload for a request the IAM policies in force on the
+/// calling principal do not allow.
+///
+/// Fixed text apart from `action`, which is the IAM action being evaluated
+/// (`signin:<OperationName>`, [`caller_authorization::iam_action`]): the sentence
+/// interpolates no other part of the request and no value of the emulator's state — not
+/// the principal and not the resource — so the same refusal is stated for every caller and
+/// every audience it was not granted.
+pub fn not_authorized_for_action(action: &str) -> AccessDeniedException {
+    AccessDeniedException {
+        error: INSUFFICIENT_PERMISSIONS_ERROR_CODE.to_string(),
+        message: format!("Unauthorized, principal does not have permission for action: {action}"),
+    }
+}
+
 /// Whether the caller may act on the console-authorization configuration of
 /// `target_id`.
 ///
@@ -1245,19 +1300,22 @@ pub fn signin_session_arn(region: &str, session_uuid: &str) -> String {
     ::engine::emulator_arn(ARN_SERVICE, region, &format!("session/{session_uuid}"))
 }
 
-/// The IAM principal ARN this emulator attributes a request to.
+/// The IAM principal ARN of the AMBIENT caller: the IAM user whose long-term key
+/// this emulator publishes.
 ///
-/// A request carries no identity beyond its SigV4 access key id, and this
-/// service holds no session registry to resolve one through, so the subject is
-/// the ambient identity the emulator's STS service reports for exactly that
-/// case: the IAM user of the emulator's own account. Both are built from
-/// `engine`'s account contract, so a token's `sub` claim is the `Arn`
+/// It is what a request whose access key id neither the session registry nor the
+/// account's access-key records hold speaks for — the identity the emulator's STS
+/// service reports for exactly that case — and so the resolution's fallback rather
+/// than the subject of every token: a request signed with an IAM user's own key
+/// speaks for THAT user ([`caller_authorization::RequestPrincipal`]). Both are built
+/// from `engine`'s account contract, so a token's `sub` claim is the `Arn`
 /// `sts:GetCallerIdentity` answers with, as the model says it must be.
 pub fn ambient_subject() -> String {
     ::engine::emulator_arn("iam", "", &format!("user/{AMBIENT_USER_NAME}"))
 }
 
-/// The subject principal's AWS unique id, for the `userId` claim.
+/// The ambient principal's AWS unique id, for the `userId` claim of a token minted
+/// for it.
 pub fn ambient_user_id() -> String {
     unique_id("AIDA", &ambient_subject())
 }

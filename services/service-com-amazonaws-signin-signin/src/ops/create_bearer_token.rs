@@ -17,6 +17,17 @@
 //! ([`crate::state::IAM_CLIENT_CREDENTIALS_CLIENT_ID`]): no client secret takes part, the
 //! caller's SigV4 signature is what authenticates it.
 //!
+//! ## Who may ask, and who the token speaks for
+//!
+//! `resource` names the AWS service the token is for, and that audience is the IAM resource
+//! this action is authorized against: the service principal's own ARN
+//! ([`crate::state::caller_authorization::service_principal_arn`]). So the principal the
+//! request's credential names has to be allowed `signin:CreateBearerToken` on THAT ARN, and a
+//! caller granted it on another service's gets the modelled `AccessDeniedException` instead of
+//! a token. The same resolution says who the minted token speaks for: its `sub` and `userId`
+//! claims are that principal's ARN and unique id, the pair `sts:GetCallerIdentity` answers
+//! with for the credential that signed.
+//!
 //! ## How long the token lasts
 //!
 //! `durationSeconds` is "from 300 (5 minutes) up to the maximum allowed for the service,
@@ -175,6 +186,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        let now = ::std::time::SystemTime::now();
+        let region = crate::state::request_region(ctx.parts());
+
+        // WHO is asking, resolved from the request's SigV4 credential before anything else:
+        // it is both what this grant is decided by and what the token it mints speaks for.
+        // Resolved with NO guard of this service's own store held, since it takes the token
+        // service's and IAM's.
+        let principal =
+            crate::state::caller_authorization::RequestPrincipal::of(&*self.engine, ctx);
+
+        // AWS decides a signed call at the IAM layer, AHEAD of the service: the audience the
+        // request names is the resource this action is authorized against — that service
+        // principal's own ARN — so a principal granted the action on one service's ARN gets
+        // no token for another's. Refused before anything is minted, so a denied call leaves
+        // neither a token nor a sign-in session behind.
+        let action = crate::state::caller_authorization::iam_action(Self::NAME);
+        let audience =
+            crate::state::caller_authorization::service_principal_arn(&region, &input.resource);
+        if !principal.may(&action, &audience) {
+            return Err(CreateBearerTokenErrorModeled::AccessDeniedException(
+                crate::state::not_authorized_for_action(&action),
+            )
+            .into());
+        }
+
         // The service's own ceiling on the requested lifetime, which the model does not
         // carry: `TokenDuration` is `@range(min: 300)` with no maximum, and the operation
         // documents one. A request above it asks for a token this service does not grant,
@@ -193,8 +229,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let now = ::std::time::SystemTime::now();
-        let region = crate::state::request_region(ctx.parts());
         let user_agent = crate::state::request_user_agent(ctx.parts());
         let mut store = state.lock();
 
@@ -212,6 +246,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::NewToken {
                 token_type: crate::state::TOKEN_TYPE_ACCESS,
                 resource: input.resource,
+                // The token speaks for the principal whose key signed this call, so that is
+                // the `sub`/`userId` introspection reports and the owner of the sign-in
+                // session it opens.
+                subject: principal.subject(),
                 client_id: Some(crate::state::IAM_CLIENT_CREDENTIALS_CLIENT_ID.to_string()),
                 region,
                 expires_in: duration,
