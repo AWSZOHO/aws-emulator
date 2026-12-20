@@ -312,6 +312,7 @@ fn refusal(refused: ::service_common::jsonata::Refused) -> String {
     match refused {
         ::service_common::jsonata::Refused::TooLarge(why)
         | ::service_common::jsonata::Refused::Threw(why)
+        | ::service_common::jsonata::Refused::NotRepresentable(why)
         | ::service_common::jsonata::Refused::NotEvaluated(why) => why,
     }
 }

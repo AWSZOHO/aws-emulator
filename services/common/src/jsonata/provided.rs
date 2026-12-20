@@ -64,6 +64,11 @@ const RANDOM_NAME: &str = "random";
 ///
 /// Both parameters are strings the call must write: a value of any other type is a call the
 /// signature does not admit, which is what the refusal naming the function says of it.
+///
+/// The algorithm is one of the documented names AS THE SERVICE SPELLS IT ([`ALGORITHMS`]):
+/// the name is matched exactly, so a documented name written in another case names no
+/// algorithm any more than a digest outside the set does, and either is refused rather than
+/// computed.
 fn hash<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<&'a Value<'a>> {
     let Some(handed) = validated(HASH_NAME, HASH_SIGNATURE, &context, args)? else {
         return Ok(Value::undefined());
@@ -77,8 +82,8 @@ fn hash<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<
     let bytes = value.as_str();
     let Some(digest) = digest(named.as_ref(), bytes.as_ref().as_bytes()) else {
         super::worded(format!(
-            "The algorithm {} given to $hash is not one of {}",
-            ::serde_json::Value::String(named.as_ref().to_string()),
+            "{DIAGNOSTIC_CODE} Hash algorithm '{}' must be one of {}",
+            named.as_ref(),
             ALGORITHMS
                 .iter()
                 .map(|(named, _)| *named)
@@ -102,7 +107,7 @@ fn hash<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<
 fn digest(named: &str, bytes: &[u8]) -> Option<String> {
     let algorithm = ALGORITHMS
         .iter()
-        .find(|(known, _)| known.eq_ignore_ascii_case(named))
+        .find(|(known, _)| *known == named)
         .map(|(_, algorithm)| *algorithm)?;
     Some(match algorithm {
         Algorithm::Md5 => ::hex::encode(::md5::Md5::digest(bytes)),
@@ -123,14 +128,19 @@ enum Algorithm {
     Sha512,
 }
 
-/// The algorithms the service documents, as it spells each.
+/// The algorithms the service documents, as it spells each — in the order the refusal of a
+/// name that is none of them states them.
 const ALGORITHMS: &[(&str, Algorithm)] = &[
-    ("MD5", Algorithm::Md5),
     ("SHA-1", Algorithm::Sha1),
-    ("SHA-256", Algorithm::Sha256),
     ("SHA-384", Algorithm::Sha384),
+    ("SHA-256", Algorithm::Sha256),
     ("SHA-512", Algorithm::Sha512),
+    ("MD5", Algorithm::Md5),
 ];
+
+/// The code the language's own diagnostics of a call these readings refuse carry, which the
+/// account of the failure opens with.
+const DIAGNOSTIC_CODE: &str = "D3137:";
 
 /// `$parse(text)`: the JSON document `text` spells.
 ///
@@ -206,10 +216,14 @@ fn document<'a>(
 /// The first parameter is an ARRAY and nothing else — a call handing a single value hands
 /// no batching at all. The size is a count of members, so a size written with a fraction is
 /// the whole number of members it names, rounded DOWN as every count this library is handed
-/// is; a size naming fewer than one member names no batch.
+/// is, and a count is zero or greater: a NEGATIVE size, and a figure that is no number at
+/// all, is the one call this reading refuses.
 ///
-/// A batching of NO members produces nothing, as the language's own empty sequence does: a
-/// call over an array of no members has no batch to answer with.
+/// A size that names no member — zero, and every fraction that truncates to it — is not a
+/// refusal: it produces NOTHING, as the language's own empty sequence does, so a predicate
+/// over such a batching answers for a value that is not there rather than failing. A
+/// batching of NO members produces nothing for the same reason: a call over an array of no
+/// members has no batch to answer with.
 fn partition<'a>(
     context: FunctionContext<'a, '_>,
     args: &[&'a Value<'a>],
@@ -223,16 +237,20 @@ fn partition<'a>(
         return Ok(Value::undefined());
     }
     let chunk = counted(size.as_f64());
-    if !chunk.is_finite() || chunk < 1.0 {
+    if !chunk.is_finite() || chunk < 0.0 {
         super::worded(format!(
-            "The chunk size given to $partition must name at least one member, got {}",
-            super::decimal_picture::plain(size.as_f64())
+            "{DIAGNOSTIC_CODE} Second argument must be zero or greater"
         ));
         return Err(Error::T0410ArgumentNotValid(
             context.char_index,
             SECOND_ARGUMENT,
             PARTITION_NAME.to_string(),
         ));
+    }
+    // A size naming no member at all: there is no batching of a count of none, which is the
+    // `undefined` the language answers for a value that is not there.
+    if chunk < 1.0 {
+        return Ok(Value::undefined());
     }
     let chunk = chunk as usize;
     let mut left = MAX_WALKED_VALUES;
@@ -404,6 +422,7 @@ mod tests {
 
     use super::super::harness::{over, provided};
     use super::super::Refused;
+    use super::ALGORITHMS;
 
     /// RULE: a function the calling service's own API documents computes that function's
     /// value, beside the library the language defines.
@@ -416,7 +435,7 @@ mod tests {
     #[test]
     fn a_provided_function_produces_its_value() {
         // (case, the expression, the value it produces)
-        let rows: [(&str, &str, Option<Value>); 24] = [
+        let rows: [(&str, &str, Option<Value>); 26] = [
             // $hash, one row per algorithm the service documents, over a text whose
             // digest each is published for.
             (
@@ -503,6 +522,19 @@ mod tests {
                 // nothing for.
                 "$partition of no members",
                 "$partition([], 2)",
+                None,
+            ),
+            (
+                // And so is a batching into batches of no members: a size naming none
+                // names no batching, which is a value that is not there rather than a
+                // refusal.
+                "$partition into batches of none",
+                "$partition([1,2], 0)",
+                None,
+            ),
+            (
+                "$partition into a fraction of a member, which names no member at all",
+                "$partition([1,2], 0.5)",
                 None,
             ),
             (
@@ -604,16 +636,15 @@ mod tests {
     #[test]
     fn a_call_a_provided_signature_does_not_admit_is_refused() {
         // (case, the expression)
-        let rows: [(&str, &str); 11] = [
+        let rows: [(&str, &str); 10] = [
             ("$hash over a numeric source", "$hash(42, 'MD5')"),
             ("$hash under an algorithm that is not one", "$hash('a', 'CRC32')"),
             ("$parse over a value that is no string", "$parse(42)"),
             ("$parse of text that is no JSON document", "$parse('{oops')"),
             ("$partition over a string", "$partition('abcde', 2)"),
-            ("$partition into batches of none", "$partition([1,2], 0)"),
             (
-                "$partition into a fraction of a member, which names no member at all",
-                "$partition([1,2], 0.5)",
+                "$partition into batches of fewer than none, which is no count of members",
+                "$partition([1,2], -1)",
             ),
             (
                 // A figure that is no number names no count either, and `$parse` is one
@@ -634,6 +665,126 @@ mod tests {
             assert!(
                 matches!(produced, Err(Refused::Threw(_))),
                 "case {case:?}: expected {text:?} to throw, got {produced:?}"
+            );
+        }
+    }
+
+    /// RULE: `$hash` computes a digest only under an algorithm the service documents,
+    /// spelled exactly as the service spells it; every other name — a documented name
+    /// written in another case among them — is refused, with the diagnostic naming the
+    /// name the call wrote and the set it is held to.
+    ///
+    /// The names come from the set the service documents ([`ALGORITHMS`]), which is also
+    /// the set the diagnostic states. The refused rows differ along HOW a name misses it:
+    /// each documented name case-shifted, a spelling without the separator, digest names
+    /// outside the set (one of the same family, one of another), a name that is no digest
+    /// at all, and no name at all.
+    #[test]
+    fn a_hash_algorithm_is_matched_as_the_service_spells_it() {
+        let input = json!({});
+        // Every documented name computes a digest — one of its own, so no two names
+        // answer the same digest for one text.
+        let mut digests: Vec<(&str, String)> = Vec::with_capacity(ALGORITHMS.len());
+        for (named, _) in ALGORITHMS {
+            let text = format!("$hash('abc', '{named}')");
+            let produced = provided(&text, &input);
+            let digest = produced
+                .as_ref()
+                .ok()
+                .and_then(|value| value.as_ref())
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| {
+                    panic!("case {named:?}: expected a digest from {text:?}, got {produced:?}")
+                })
+                .to_string();
+            assert!(
+                digests.iter().all(|(_, seen)| seen != &digest),
+                "case {named:?}: expected a digest of its own, got {digest:?} again"
+            );
+            digests.push((named, digest));
+        }
+
+        // (case, the name the call writes)
+        let outside: [(&str, &str); 9] = [
+            ("a documented name in lower case", "sha-256"),
+            ("a documented name in mixed case", "Sha-512"),
+            ("a documented name in lower case of another family", "md5"),
+            ("a documented name written without its separator", "SHA256"),
+            ("a digest of the same family outside the set", "SHA-224"),
+            ("a digest of another family outside the set", "SHA3-256"),
+            ("a name that is no digest at all", "CRC32"),
+            ("a name that is the set itself", "SHA-1, SHA-384"),
+            ("no name at all", ""),
+        ];
+        let stated = ALGORITHMS
+            .iter()
+            .map(|(named, _)| *named)
+            .collect::<Vec<_>>()
+            .join(", ");
+        for (case, named) in outside {
+            let text = format!("$hash('abc', '{named}')");
+            let produced = provided(&text, &input);
+            let Some(Refused::Threw(account)) = produced.as_ref().err() else {
+                panic!("case {case:?}: expected {text:?} to throw, got {produced:?}");
+            };
+            let expected = format!("D3137: Hash algorithm '{named}' must be one of {stated}");
+            assert_eq!(
+                account, &expected,
+                "case {case:?}: expected the account {expected:?}, got {account:?}"
+            );
+        }
+    }
+
+    /// RULE: `$partition`'s size is a count of ZERO OR MORE members: a size naming no
+    /// member at all produces NOTHING rather than refusing the call, and only a size that
+    /// is no such count — a negative figure, or a figure that is no number — is refused,
+    /// with the language's own diagnostic for that argument.
+    ///
+    /// The rows span the sizes either side of the edge: the counts that name batches, the
+    /// figures that truncate to none, and the negative figures and non-numbers that name
+    /// no count at all.
+    #[test]
+    fn a_partition_size_of_none_produces_nothing_and_a_count_of_none_is_refused() {
+        // (case, the size as the call writes it, the batching it produces)
+        let produced_rows: [(&str, &str, Option<Value>); 7] = [
+            ("a size of one member", "1", Some(json!([[1], [2], [3]]))),
+            ("a size of two members", "2", Some(json!([[1, 2], [3]]))),
+            (
+                "a size wider than the members",
+                "9",
+                Some(json!([[1, 2, 3]])),
+            ),
+            ("a size of no members at all", "0", None),
+            ("a size truncating to none", "0.5", None),
+            ("a size just under one member", "0.999", None),
+            ("a size written as a negative zero", "-0.0", None),
+        ];
+        let input = json!({});
+        for (case, size, expected) in produced_rows {
+            let text = format!("$partition([1,2,3], {size})");
+            let produced = provided(&text, &input);
+            assert_eq!(
+                produced.as_ref().ok(),
+                Some(&expected),
+                "case {case:?}: expected {expected:?} from {text:?}, got {produced:?}"
+            );
+        }
+
+        // (case, the size as the call writes it)
+        let refused_rows: [(&str, &str); 3] = [
+            ("a size of fewer than no members", "-1"),
+            ("a size of many fewer", "-4"),
+            ("a negative size truncating past none", "-0.5"),
+        ];
+        for (case, size) in refused_rows {
+            let text = format!("$partition([1,2,3], {size})");
+            let produced = provided(&text, &input);
+            let Some(Refused::Threw(account)) = produced.as_ref().err() else {
+                panic!("case {case:?}: expected {text:?} to throw, got {produced:?}");
+            };
+            assert_eq!(
+                account, "D3137: Second argument must be zero or greater",
+                "case {case:?}: expected the language's own diagnostic, got {account:?}"
             );
         }
     }

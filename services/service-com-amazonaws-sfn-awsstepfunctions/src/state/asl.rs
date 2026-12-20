@@ -2470,6 +2470,10 @@ fn jsonata_failure(refusal: super::jsonata::Refusal) -> Failure {
             named(DATA_LIMIT_ERROR, result_too_large(UNNAMED_PRODUCER))
         }
         super::jsonata::Refusal::NotEvaluated(why) => named(QUERY_EVALUATION_ERROR, why),
+        // An expression whose value is of a type no document carries, where it was not
+        // reported under the field it is written in: the engine's account alone, under
+        // the same error name every expression that was not evaluated fails with.
+        super::jsonata::Refusal::UnsupportedResult(why) => named(QUERY_EVALUATION_ERROR, why),
         // An expression that THREW and was not reported under the field it is written
         // in — a template whose own evaluation is not a field of the state — carries
         // the engine's account alone, under the same error name every expression that

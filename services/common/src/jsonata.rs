@@ -459,6 +459,14 @@ pub enum Refused {
     /// The expression was not evaluated: a text this module refuses, or a ceiling the
     /// evaluation reached.
     NotEvaluated(String),
+    /// The engine evaluated the expression and it produced a value the language's JSON
+    /// writes NOTHING for — a function, a regular expression, a figure no JSON number
+    /// spells — so there is no document for the calling service to carry.
+    ///
+    /// It is held apart from the classes above because the expression itself neither
+    /// failed nor outgrew anything: it produced a value of a type the field it is written
+    /// in cannot hold, which is what the calling service reports of it.
+    NotRepresentable(String),
 }
 
 /// One expression to evaluate.
@@ -837,7 +845,7 @@ fn contained(
                 one_zero(&mut value);
                 Ok(Some((value, built.max(written))))
             }
-            shadowed::Document::NotJson => Err(Refused::NotEvaluated(format!(
+            shadowed::Document::NotJson => Err(Refused::NotRepresentable(format!(
                 "'{text}' produces a value that is not a JSON document"
             ))),
             // The walk this seam follows a produced value with is bounded, so a value it
@@ -1534,6 +1542,7 @@ mod tests {
             Refused::TooLarge(_) => "TooLarge",
             Refused::Threw(_) => "Threw",
             Refused::NotEvaluated(_) => "NotEvaluated",
+            Refused::NotRepresentable(_) => "NotRepresentable",
         }
     }
 

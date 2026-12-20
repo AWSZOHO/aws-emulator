@@ -165,6 +165,11 @@ pub enum Refusal {
     /// The expression was evaluated and THREW, carrying the engine's own account of
     /// the failure: its code and its message.
     Threw(String),
+    /// The expression was evaluated and produced a value of a type the language has no
+    /// form for in a document — a function among them — so the field it is written in
+    /// cannot carry what it produced. Reported under the field around it ([`in_field`]),
+    /// exactly as an expression that threw is.
+    UnsupportedResult(String),
     /// The expressions were not evaluated.
     NotEvaluated(String),
 }
@@ -175,6 +180,7 @@ impl From<engine::Refused> for Refusal {
         match refused {
             engine::Refused::TooLarge(why) => Refusal::TooLarge(why),
             engine::Refused::Threw(account) => Refusal::Threw(account),
+            engine::Refused::NotRepresentable(why) => Refusal::UnsupportedResult(why),
             engine::Refused::NotEvaluated(why) => Refusal::NotEvaluated(why),
         }
     }
@@ -553,6 +559,11 @@ const RETURNED_NOTHING: &str = "returned nothing (undefined).";
 /// the failure follows it.
 const THREW_AN_ERROR: &str = "threw an error during evaluation.";
 
+/// What the diagnosis says of an expression whose value is of a type no document of the
+/// language carries — a function, a regular expression — so the field it is written in
+/// has no value of its own type to hold.
+const UNSUPPORTED_RESULT_TYPE: &str = "returned an unsupported result type.";
+
 /// The JSON type ONE field of a state requires the expression in it to produce.
 ///
 /// A field is not a TEMPLATE: a template builds a document of whatever its members
@@ -677,6 +688,11 @@ fn in_field<T>(
         Refusal::Threw(account) => {
             misevaluated(text, field, &format!("{THREW_AN_ERROR} {account}"))
         }
+        // A value of a type no document carries is the expression's own result being one
+        // the field cannot hold, so it is reported under the same diagnosis — with the
+        // service's own clause for it, and none of the engine's account, which says only
+        // that this emulator writes no JSON for such a value.
+        Refusal::UnsupportedResult(_) => misevaluated(text, field, UNSUPPORTED_RESULT_TYPE),
         // A template that outgrew what a state may carry is reported in the service's
         // own words about a state's result rather than about the expression, so the
         // refusal is carried as raised — but the FIELD it was building is remembered,
