@@ -1,0 +1,55 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: logs__opensearch.obs-opensearch-3-index-slow-and-application-logs-publish-to-their-own-log-groups logs__opensearch.opensearch-search-slow-logs-reach-the-log-group-only-for-an-index-over-threshold
+Issue-Key: logs__opensearch.obs-opensearch-3-index-slow-and-application-logs-publish-to-their-own-log-groups|run#52|Timeout|time.sleep(2)
+Issue-Key: logs__opensearch.opensearch-search-slow-logs-reach-the-log-group-only-for-an-index-over-threshold|run#43|Timeout|time.sleep(2)
+Issue-Finder-Service: com.amazonaws.opensearch#AmazonOpenSearchService
+Issue-Trace-Services: com.amazonaws.cloudwatchlogs#Logs_20140328 com.amazonaws.opensearch#AmazonOpenSearchService
+Issue-Commit: a9e14594c1af6fe140d7787f42d814aac73ddc35
+
+# logs__opensearch: a just-created domain is not reported settled on the reads a client gets, so neither OpenSearch log-publishing flow reaches CloudWatch Logs
+
+> _Note: this issue was identified against the code base at commit `a9e14594c1af6fe140d7787f42d814aac73ddc35`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+DescribeDomain
+
+## Description
+ONE net-new root cause on service `logs__opensearch`, grounded in the two failing behavioral checks the suite report marked neither ALREADY FILED nor OWNED. This bundle must close ONE cause before submitting; the cause below names its own failing check ids, and `trace_ids` lists both checks a fixer must re-replay.
+
+Open issues that do NOT cover this one (named only so it is not re-filed as a duplicate): 20261217T093707Z-opensearch-6-net-new-causes-the-domain-active.md (its Cause 1 is the same convergence surface, but it carries the replay keys of nine `opensearch`-service checks and neither check below; the report did not mark either check OWNED) and 20261216T230851Z-firehose-opensearch-the-opensearch-domain-a-firehose-destination.md (the same surface seen from Firehose, carrying that check's key, not these). Neither check fails on a refusal, so no fixed issue is being reopened.
+
+=== Cause 1 of 1: the domain-readiness wait both log-publishing flows are gated on is not satisfiable from the reads a client gets, so the slow-log and application-log delivery paths are never exercised ===
+Failing checks: logs__opensearch.obs-opensearch-3-index-slow-and-application-logs-publish-to-their-own-log-groups, logs__opensearch.opensearch-search-slow-logs-reach-the-log-group-only-for-an-index-over-threshold (both cut inside their domain-readiness wait, `_wait_settled` / `_wait_searchable`).
+AWS: Smithy: DescribeDomain (GET /2021-01-01/opensearch/domain/{DomainName}) answers the required DomainStatus, whose `Processing` is documented as "The status of the domain configuration. True if OpenSearch Service is processing configuration changes. False if the configuration is active", alongside `Created` and `Endpoint` ("Domain-specific endpoint used to submit index, search, and data upload requests"). UpdateDomainConfig carries LogPublishingOptions and models ValidationException (400). Recorded behavior: a single-node t3.small.search domain leaves its creating state and is reported Processing=false with an Endpoint published; a disabled->enabled UpdateDomainConfig naming a log group that does not exist is refused synchronously with ValidationException and leaves no enabled option behind; the same call naming granted groups is accepted, DescribeDomain echoes each group ARN under its own LogType, and INDEX_SLOW_LOGS / SEARCH_SLOW_LOGS / ES_APPLICATION_LOGS lines are then delivered into exactly their own CloudWatch Logs group.
+Emulator: neither check ever observes the domain settled on the reads it takes. In this checkout the settled descriptor is not what the create answers and is not resolvable from the client's first read: a created domain rests Processing with the Creating status, and the endpoint members are withheld until the cluster behind it is deemed up, with the settled record owed on a stored wall-clock span (`DOMAIN_PROVISIONING = DOMAIN_WORK`, and `CLUSTER_DEPLOYMENT` for the configuration change the log-publishing enable starts) that only a LATER call materialises. A polling client therefore has to spend a whole poll interval per transition before any read can report Processing=false with an Endpoint — twice in each of these flows (once after CreateDomain, once after the UpdateDomainConfig that enables publishing) — and both checks are consumed there, reaching no verdict at all.
+Why: a client follows AWS's own create -> wait-for-active -> enable-log-publishing -> wait -> write -> read-the-log-group sequence. On this emulator that sequence never gets past its readiness waits, so everything behind them is unverified: the ValidationException for a log group nobody created, the absence of any leaked publishing option after that refusal, DescribeDomain echoing exactly the two enabled LogTypes, and the delivery of index/search slow-log lines into their own log group and nowhere else.
+Fix: the CreateDomain handler's provisioning hand-off and the domain settle pass behind the DescribeDomain / DescribeDomainConfig projections, plus the same hand-off for the configuration change an UpdateDomainConfig of LogPublishingOptions starts — a read of a just-created (or just-reconfigured) domain must resolve the transition it already owes rather than leaving it on a wall-clock span a later call materialises, and the descriptors must not withhold the endpoint behind a separate cluster-exists gate.
+Honest scope note for the fixer: both checks died at the runner's 60 s budget inside the readiness wait, so no DescribeDomain body was ever compared against the recording. The only emulator-side fact is that the state being polled for is not reported on the reads the client gets inside its window; whether the log-delivery legs beyond it diverge as well is unknown and must be re-checked once the waits converge.
+Traces: logs__opensearch.obs-opensearch-3-index-slow-and-application-logs-publish-to-their-own-log-groups, logs__opensearch.opensearch-search-slow-logs-reach-the-log-group-only-for-an-index-over-threshold.
+
+## Evidence
+Both failing checks are reported as:
+  Error: Check timed out after 60.0s
+with no emulator response compared — each was cut inside its domain-readiness wait.
+
+logs__opensearch.obs-opensearch-3-index-slow-and-application-logs-publish-to-their-own-log-groups
+  Waits in `_wait_settled(osc, domain_name, timeout_s=1500.0)` — _poll_until(interval_s=20.0) on the predicate `DomainStatus.Processing is False and DomainStatus.Endpoint and DescribeDomainConfig.LogPublishingOptions.Status.State in (None, "Active")` — called once after CreateDomain and again (timeout_s=2400.0) after the accepted UpdateDomainConfig.
+  Expected (AWS, recorded): the domain reports Processing=false with an Endpoint published; UpdateDomainConfig naming a nonexistent log group ARN is refused with HTTP 400 ValidationException and leaves no option with Enabled=true and no trace of that ARN; the call naming the two granted groups is accepted; DescribeDomain then reports LogPublishingOptions with exactly INDEX_SLOW_LOGS -> the index group ARN and ES_APPLICATION_LOGS -> the app group ARN, both Enabled=true; an INDEX_SLOW_LOGS line naming the 0 ms-threshold index and carrying `took` plus the written document's marker is delivered to that group, the untouched twin index produces none, and nothing crosses into the ES_APPLICATION_LOGS group.
+  Actual (emulator): the readiness predicate is never satisfied inside the client's window, so none of the above is reached.
+
+logs__opensearch.opensearch-search-slow-logs-reach-the-log-group-only-for-an-index-over-threshold
+  Waits in `_wait_searchable(osc, domain_name, timeout_s=1200.0)` — _poll_until(interval_s=20.0) on `DomainStatus.Processing is False and DomainStatus.Endpoint` — called once after CreateDomain and again (timeout_s=2400.0) after `_enable_search_slow_logs`.
+  Expected (AWS, recorded): the same settle, then SEARCH_SLOW_LOGS delivery of a slow-log event for a query against the index whose `index.search.slowlog.threshold.query.warn` is 0ms, and nothing for the twin index left at the documented default -1.
+  Actual (emulator): the same wait is never satisfied; no search slow-log leg runs.
+
+Emulator-side cause visible in the checkout (services/service-com-amazonaws-opensearch-amazonopensearchservice/src/state.rs): `DOMAIN_PROVISIONING = DOMAIN_WORK` (lines ~902 and ~927) and `CLUSTER_DEPLOYMENT` (line ~944) are deliberately non-zero spans; the comment at lines ~904-927 states the domain "rests `Processing` with the `Creating` status for this long" and that "the descriptors withhold [the address] until the cluster behind it is up (`Domain::cluster_exists`)", with "the due instant ... stored on the record and materialised by whichever later call reads it". A client's FIRST read after the create therefore cannot report the settled descriptor, and each transition costs the client a full poll interval; with both transitions in each flow paid that way the flows do not complete inside a client's window.
+
+## Steps to Reproduce
+1. git clone the repo and run run_behavioral_suite so the emulator is built and serving.
+2. CreateLogGroup for two groups and PutResourcePolicy on each granting es.amazonaws.com logs:CreateLogStream + logs:PutLogEvents on `<group-arn>:*`, scoped with aws:SourceAccount and aws:SourceArn to the domain ARN about to be created.
+3. CreateDomain(DomainName=<name>, EngineVersion=OpenSearch_2.11, ClusterConfig={InstanceType:t3.small.search, InstanceCount:1, DedicatedMasterEnabled:false, ZoneAwarenessEnabled:false}, EBSOptions={EBSEnabled:true, VolumeType:gp3, VolumeSize:10}, AccessPolicies=<account-root es:*>), with NO LogPublishingOptions.
+4. Poll DescribeDomain for DomainStatus with Processing=false and Endpoint present. Observe the first read does not report it and the state only becomes reportable after a stored wall-clock span that a later call materialises, so a polling client spends a full interval per transition and the flow does not converge inside its window.
+5. Only once that settles would the rest run: UpdateDomainConfig(LogPublishingOptions={INDEX_SLOW_LOGS:{CloudWatchLogsLogGroupArn:<arn of a group nobody created>, Enabled:true}}) must be refused with ValidationException and leave no enabled option; the same call with the two granted group ARNs must be accepted; DescribeDomain must echo exactly those two LogTypes; a write to an index whose `index.indexing.slowlog.threshold.index.warn` is `0ms` (and a query against one whose `index.search.slowlog.threshold.query.warn` is `0ms`) must deliver a line into that LogType's own group and nowhere else, while a twin index left at the default `-1` delivers nothing.
+6. Replay: logs__opensearch.obs-opensearch-3-index-slow-and-application-logs-publish-to-their-own-log-groups, logs__opensearch.opensearch-search-slow-logs-reach-the-log-group-only-for-an-index-over-threshold.
