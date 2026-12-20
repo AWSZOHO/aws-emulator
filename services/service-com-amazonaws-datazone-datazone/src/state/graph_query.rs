@@ -15,9 +15,13 @@
 //! it, so following the edges INTO an entity reaches what is upstream of it and following
 //! the ones out of it reaches what is downstream — the two members of `RelationDirection`
 //! ("The direction to query", smithy_query shape="RelationPattern"
-//! member="relationDirection"). A node's edges are the ones its LATEST version states, which
-//! is what the graph store holds about it now; the versions behind it are its history
-//! ([`super::LineageNode::version_summary`]).
+//! member="relationDirection"). The relation is a property of the GRAPH rather than of one
+//! version of a node: a node's edges are the ones EVERY version of it states, so a dataset
+//! several jobs have written stays downstream of all of them however long ago each wrote it,
+//! and a walk reports each reached entity once ([`graph_traversal`]). A node's versions
+//! themselves are its history ([`super::LineageNode::version_summary`]), and the version a
+//! reached entity is REPORTED at is its latest, which is what the graph store holds about it
+//! now.
 //!
 //! The relation is stated at JOB granularity: the edges the events record run between the
 //! datasets and the RUN that read and wrote them, and a run this walk reaches is reported —
@@ -97,14 +101,11 @@ pub fn graph_traversal<'a>(
     for distance in 1..=max_path_length {
         let mut next: Vec<&LineageNode> = Vec::new();
         for node in &frontier {
-            let Some(version) = node.latest_version() else {
-                continue;
-            };
-            for neighbor in relation_neighbors(version, direction) {
+            for neighbor in relation_neighbors(node, direction) {
                 // An edge names a node by its id, so the node it names is the one the
                 // domain holds under that id; an id the domain holds nothing under names no
                 // entity to report.
-                let Some(named) = domain.lineage_nodes.get(neighbor) else {
+                let Some(named) = domain.lineage_nodes.get(&neighbor) else {
                     continue;
                 };
                 // At JOB granularity: a RUN the edges name is reported as the job it is one
@@ -134,15 +135,30 @@ pub fn graph_traversal<'a>(
     hits
 }
 
-/// The neighbours one version states on the side `direction` asks about, and none at all for
-/// a direction outside the modelled member set — which the handler refuses before it
-/// traverses anything.
-fn relation_neighbors<'a>(version: &'a LineageNodeVersion, direction: &str) -> &'a [String] {
-    match direction {
-        RELATION_DIRECTION_IN => &version.upstream_node_ids,
-        RELATION_DIRECTION_OUT => &version.downstream_node_ids,
-        _ => &[],
+/// The neighbours `node` has on the side `direction` asks about: the ones EVERY version of
+/// it states, once each and in the order they were stated, and none at all for a direction
+/// outside the modelled member set — which the handler refuses before it traverses anything.
+///
+/// Every version, because the lineage relation holds of the graph rather than of one version:
+/// each event about a thing states the neighbours it reports at ITS instant
+/// ([`super::LineageNode::record_version`]), so a node whose later events report other
+/// neighbours is still related to the ones its earlier events reported — a dataset is written
+/// by every job that has ever written it, not only by the one that wrote it last.
+fn relation_neighbors(node: &LineageNode, direction: &str) -> Vec<String> {
+    let mut neighbors: Vec<String> = Vec::new();
+    for version in node.versions.values() {
+        let stated: &[String] = match direction {
+            RELATION_DIRECTION_IN => &version.upstream_node_ids,
+            RELATION_DIRECTION_OUT => &version.downstream_node_ids,
+            _ => &[],
+        };
+        for neighbor in stated {
+            if !neighbors.iter().any(|kept| kept == neighbor) {
+                neighbors.push(neighbor.clone());
+            }
+        }
     }
+    neighbors
 }
 
 /// The key one reached entity is ordered and paged by: the hops it was reached in and its

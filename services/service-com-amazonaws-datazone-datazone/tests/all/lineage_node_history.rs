@@ -67,13 +67,24 @@ fn history_path(domain: &str, identifier: &str, query: &str) -> String {
 
 /// One OpenLineage run event, as a producer sends it.
 fn run_event(event_type: &str, run_id: &str, event_time: &str, datasets: (Vec<Value>, Vec<Value>)) -> Vec<u8> {
+    job_run_event(JOB_NAME, event_type, run_id, event_time, datasets)
+}
+
+/// The same, for a run of the job `job` rather than of this suite's own job.
+fn job_run_event(
+    job: &str,
+    event_type: &str,
+    run_id: &str,
+    event_time: &str,
+    datasets: (Vec<Value>, Vec<Value>),
+) -> Vec<u8> {
     let event = json!({
         "eventTime": event_time,
         "producer": "https://github.com/OpenLineage/OpenLineage/tree/1.9.0/integration/airflow",
         "schemaURL": "https://openlineage.io/spec/1-0-5/OpenLineage.json#/definitions/RunEvent",
         "eventType": event_type,
         "run": { "runId": run_id },
-        "job": { "namespace": JOB_NAMESPACE, "name": JOB_NAME },
+        "job": { "namespace": JOB_NAMESPACE, "name": job },
         "inputs": datasets.0,
         "outputs": datasets.1,
     });
@@ -103,13 +114,23 @@ fn node_identifier(namespace: Option<&str>, name: &str) -> String {
 /// The identifier of the node this suite's JOB contributes: a job's namespace and name are
 /// joined with a DOT, where a dataset's are joined with a slash.
 fn job_identifier() -> String {
-    format!("{JOB_NAMESPACE}.{JOB_NAME}")
+    job_identifier_of(JOB_NAME)
+}
+
+/// The same, for any job of this suite's namespace.
+fn job_identifier_of(job: &str) -> String {
+    format!("{JOB_NAMESPACE}.{job}")
 }
 
 /// The identifier of the node one RUN of this suite's job contributes: the job's dotted
 /// identifier, then the `runId`.
 fn run_identifier(run_id: &str) -> String {
-    format!("{}/{run_id}", job_identifier())
+    run_identifier_of(JOB_NAME, run_id)
+}
+
+/// The same, for a run of any job of this suite's namespace.
+fn run_identifier_of(job: &str, run_id: &str) -> String {
+    format!("{}/{run_id}", job_identifier_of(job))
 }
 
 /// A timestamp as a client puts an `@httpQuery` one on the wire: the RFC-3339 date-time
@@ -182,8 +203,12 @@ async fn await_history(dz: &Emulator, domain: &str, identifier: &str, versions: 
 struct Contributed {
     case: &'static str,
     identifier: String,
+    /// The `sourceIdentifier` the ROW of the answered history reports, which is the
+    /// addressed node's own for everything the events report versions of — and the RUN's for
+    /// a JOB node, whose history is the runs of that job.
+    row_identifier: String,
     type_name: &'static str,
-    name: &'static str,
+    name: String,
     /// Whether the node has an upstream neighbour at this event, and a downstream one.
     upstream: bool,
     downstream: bool,
@@ -223,48 +248,56 @@ async fn a_processed_run_event_builds_a_node_for_everything_it_names() {
         Contributed {
             case: "a dataset the run read",
             identifier: node_identifier(Some("glue"), "sales.orders"),
+            row_identifier: node_identifier(Some("glue"), "sales.orders"),
             type_name: DATASET_NODE_TYPE,
-            name: "sales.orders",
+            name: "sales.orders".to_string(),
             upstream: false,
             downstream: true,
         },
         Contributed {
             case: "a dataset the run read that carries no namespace",
             identifier: node_identifier(None, "standalone-feed"),
+            row_identifier: node_identifier(None, "standalone-feed"),
             type_name: DATASET_NODE_TYPE,
-            name: "standalone-feed",
+            name: "standalone-feed".to_string(),
             upstream: false,
             downstream: true,
         },
         Contributed {
             case: "a dataset the run wrote",
             identifier: node_identifier(Some("glue"), "sales.daily_totals"),
+            row_identifier: node_identifier(Some("glue"), "sales.daily_totals"),
             type_name: DATASET_NODE_TYPE,
-            name: "sales.daily_totals",
+            name: "sales.daily_totals".to_string(),
             upstream: true,
             downstream: false,
         },
         Contributed {
             case: "a dataset the run both read and wrote",
             identifier: node_identifier(Some("glue"), "sales.scratch"),
+            row_identifier: node_identifier(Some("glue"), "sales.scratch"),
             type_name: DATASET_NODE_TYPE,
-            name: "sales.scratch",
+            name: "sales.scratch".to_string(),
             upstream: true,
             downstream: true,
         },
         Contributed {
-            case: "the job the run belongs to",
+            // What has happened to a JOB is its executions, so its history is the run the
+            // event reported rather than the job re-reported once per event.
+            case: "the job the run belongs to, whose history is that run",
             identifier: job_identifier(),
-            type_name: JOB_NODE_TYPE,
-            name: JOB_NAME,
+            row_identifier: run_identifier(run_id),
+            type_name: JOB_RUN_NODE_TYPE,
+            name: run_id.to_string(),
             upstream: true,
             downstream: true,
         },
         Contributed {
             case: "the run itself",
             identifier: run_identifier(run_id),
+            row_identifier: run_identifier(run_id),
             type_name: JOB_RUN_NODE_TYPE,
-            name: run_id,
+            name: run_id.to_string(),
             upstream: true,
             downstream: true,
         },
@@ -273,6 +306,7 @@ async fn a_processed_run_event_builds_a_node_for_everything_it_names() {
     for Contributed {
         case,
         identifier,
+        row_identifier,
         type_name,
         name,
         upstream,
@@ -284,7 +318,7 @@ async fn a_processed_run_event_builds_a_node_for_everything_it_names() {
         assert_eq!(
             nodes.len(),
             1,
-            "case {case:?}: one event names the node once, so its history is one version, \
+            "case {case:?}: one event names the node once, so its history is one row, \
              got {nodes:?}"
         );
         let node = &nodes[0];
@@ -297,8 +331,8 @@ async fn a_processed_run_event_builds_a_node_for_everything_it_names() {
             ),
             (
                 type_name.to_string(),
-                identifier.clone(),
-                name.to_string(),
+                row_identifier.clone(),
+                name.clone(),
                 domain.clone(),
             ),
             "case {case:?}: expected the node the event named, got {node:?}"
@@ -732,4 +766,198 @@ async fn a_history_request_this_service_cannot_answer_is_refused() {
             );
         }
     }
+}
+
+/// One job the run-history rule is asserted over: the case it stands for, the job's name, and
+/// the runs posted for it — each a `runId`, the instant its event states, and that instant in
+/// epoch seconds, which is how the wire reports a timestamp here.
+struct JobRuns {
+    case: &'static str,
+    job: &'static str,
+    runs: Vec<(&'static str, &'static str, i64)>,
+}
+
+/// The jobs the rule is asserted over, differing along how many runs of the job the events
+/// reported.
+fn job_runs() -> Vec<JobRuns> {
+    vec![
+        JobRuns {
+            case: "a job reported over one run",
+            job: "once-only",
+            runs: vec![("8f1a2b3c-4d5e-4f60-8a1b-2c3d4e5f6071", "2026-09-10T11:12:13Z", 1789038733)],
+        },
+        JobRuns {
+            case: "a job reported over two runs",
+            job: "twice-over",
+            runs: vec![
+                ("9021b3c4-5d6e-4f70-8b2c-3d4e5f607182", "2026-09-10T12:12:13Z", 1789042333),
+                ("a132c4d5-6e7f-4081-9c3d-4e5f60718293", "2026-09-10T13:12:13Z", 1789045933),
+            ],
+        },
+        JobRuns {
+            case: "a job reported over three runs",
+            job: "thrice-over",
+            runs: vec![
+                ("b243d5e6-7f80-4192-8d4e-5f6071829304", "2026-09-10T14:12:13Z", 1789049533),
+                ("c354e6f7-8091-42a3-9e5f-60718293a415", "2026-09-10T15:12:13Z", 1789053133),
+                ("d465f708-91a2-43b4-8f60-718293a4b526", "2026-09-10T16:12:13Z", 1789056733),
+            ],
+        },
+    ]
+}
+
+/// Read one lineage node (smithy_query operation="GetLineageNode").
+async fn read_node(dz: &Emulator, domain: &str, identifier: &str) -> Answer {
+    dz.call(
+        "GET",
+        &format!(
+            "/v2/domains/{domain}/lineage/nodes/{}",
+            urlencode(identifier)
+        ),
+        None,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_job_nodes_history_is_one_row_per_run_of_that_job() {
+    let dz = Emulator::new();
+    let domain = dz.available_domain("lineage job run history").await;
+
+    // Every event of every case is posted first, so the graph of all of them is built in one
+    // wait rather than one per case. Each job reads one dataset and writes another, so every
+    // run has a neighbour on both sides.
+    for JobRuns { job, runs, .. } in &job_runs() {
+        for (run_id, event_time, _) in runs {
+            post_event(
+                &dz,
+                &domain,
+                &job_run_event(
+                    job,
+                    "COMPLETE",
+                    run_id,
+                    event_time,
+                    (
+                        vec![dataset("glue", "sales.orders")],
+                        vec![dataset("glue", "sales.daily_totals")],
+                    ),
+                ),
+            )
+            .await;
+        }
+    }
+
+    for JobRuns { case, job, runs } in job_runs() {
+        let job_node = job_identifier_of(job);
+        let answered = await_history(&dz, &domain, &job_node, runs.len()).await;
+        let rows = nodes_of(&answered);
+        assert_eq!(
+            rows.len(),
+            runs.len(),
+            "case {case:?}: the history of a job is its runs, so it has {} row(s), got \
+             {rows:?}",
+            runs.len()
+        );
+
+        // Every row is a RUN node: its own type, its own identifier and the instant of the
+        // event that reported that execution, oldest execution first.
+        let kinds: Vec<String> = rows.iter().map(|row| member(row, "typeName")).collect();
+        assert!(
+            kinds.iter().all(|kind| kind == JOB_RUN_NODE_TYPE),
+            "case {case:?}: every row of a job's history is one of its runs, got {kinds:?}"
+        );
+        assert_eq!(
+            rows.iter()
+                .map(|row| (
+                    member(row, "sourceIdentifier"),
+                    member(row, "eventTimestamp"),
+                ))
+                .collect::<Vec<(String, String)>>(),
+            runs.iter()
+                .map(|(run_id, _, seconds)| (
+                    run_identifier_of(job, run_id),
+                    seconds.to_string()
+                ))
+                .collect::<Vec<(String, String)>>(),
+            "case {case:?}: expected one row per posted run, at the instant that run's event \
+             stated, got {:?}",
+            answered.body
+        );
+
+        // The rows carry DISTINCT ids — one per run, each the id that run's own node reports
+        // — and none of them is the job node's own id, so a client can address an individual
+        // execution from the history it read.
+        let ids: Vec<String> = rows.iter().map(|row| member(row, "id")).collect();
+        let mut distinct = ids.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(
+            distinct.len(),
+            ids.len(),
+            "case {case:?}: each run of the job is a node of its own, got the ids {ids:?}"
+        );
+        let addressed = read_node(&dz, &domain, &job_node).await;
+        assert_eq!(
+            (addressed.status, member(&addressed.body, "typeName")),
+            (200, JOB_NODE_TYPE.to_string()),
+            "case {case:?}: the node addressed is still the JOB, got {} {:?}",
+            addressed.status,
+            addressed.body
+        );
+        let job_node_id = member(&addressed.body, "id");
+        assert!(
+            !ids.contains(&job_node_id),
+            "case {case:?}: a job's history must not re-report the job node {job_node_id:?}, \
+             got {ids:?}"
+        );
+        for ((run_id, _, _), reported_id) in runs.iter().zip(ids.iter()) {
+            let run_node = read_node(&dz, &domain, &run_identifier_of(job, run_id)).await;
+            assert_eq!(
+                (run_node.status, member(&run_node.body, "id")),
+                (200, reported_id.clone()),
+                "case {case:?}: the row must name the run's own node, got {} {:?}",
+                run_node.status,
+                run_node.body
+            );
+        }
+    }
+
+    // And the rows are paged like any other history: one run per page, the pages together the
+    // job's runs once each, in order.
+    let JobRuns { job, runs, .. } = job_runs()
+        .into_iter()
+        .next_back()
+        .expect("the table names a job");
+    let job_node = job_identifier_of(job);
+    let mut paged: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    for _ in 0..=runs.len() {
+        let query = match token.as_deref() {
+            Some(token) => format!("?maxResults=1&nextToken={token}"),
+            None => "?maxResults=1".to_string(),
+        };
+        let page = history(&dz, &domain, &job_node, &query).await;
+        assert_eq!(
+            page.status, 200,
+            "paging a job's runs must be served, got {} {:?}",
+            page.status, page.body
+        );
+        let page_rows = nodes_of(&page);
+        assert!(
+            page_rows.len() <= 1,
+            "maxResults=1 must answer at most one run, got {page_rows:?}"
+        );
+        paged.extend(page_rows.iter().map(|row| member(row, "sourceIdentifier")));
+        match page.body.get("nextToken").and_then(Value::as_str) {
+            Some(next) => token = Some(next.to_string()),
+            None => break,
+        }
+    }
+    assert_eq!(
+        paged,
+        runs.iter()
+            .map(|(run_id, _, _)| run_identifier_of(job, run_id))
+            .collect::<Vec<String>>(),
+        "the pages together must be the job's runs once each, in order, got {paged:?}"
+    );
 }

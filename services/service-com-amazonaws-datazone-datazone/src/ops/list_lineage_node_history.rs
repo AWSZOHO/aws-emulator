@@ -2,12 +2,16 @@
 
 //! @op ListLineageNodeHistory
 //!
-//! Lists the HISTORY of one data lineage node: every version of the node this domain's
-//! processed lineage events have built, each one standing at the instant of the event that
-//! made it (`crate::state::LineageNodeVersion`). The node is addressed either by the
-//! identifier this service minted for it or by the `sourceIdentifier` the events name it by
-//! (`crate::state::LineageNode::addressed_by`), and a domain that holds no such node has no
-//! history to list, which is the `ResourceNotFoundException` this operation models.
+//! Lists the HISTORY of one data lineage node: what this domain's processed lineage events
+//! report has happened to the thing the node stands for
+//! (`crate::state::lineage_node_history`). For a dataset and for a run that is the node's own
+//! sequence of versions, each standing at the instant of the event that made it
+//! (`crate::state::LineageNodeVersion`); for a JOB it is the job's RUNS, one row per
+//! execution the events reported, because a job is the thing whose executions the events
+//! report rather than a thing they report later states of. The node is addressed either by
+//! the identifier this service minted for it or by the `sourceIdentifier` the events name it
+//! by (`crate::state::LineageNode::addressed_by`), and a domain that holds no such node has
+//! no history to list, which is the `ResourceNotFoundException` this operation models.
 //!
 //! ## Shape of an operation
 //!
@@ -185,8 +189,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            decode_page_token, encode_page_token, lineage_node, lineage_version_page_key,
-            lineage_version_resume_key, now_ms, ResourceKind, SORT_ORDER_DESCENDING,
+            decode_page_token, encode_page_token, lineage_node, lineage_node_history,
+            lineage_version_page_key, lineage_version_resume_key, now_ms, ResourceKind,
+            SORT_ORDER_DESCENDING,
         };
         let _ = ctx;
 
@@ -281,37 +286,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // The versions the request asks for, in event order: the window the timestamp
-        // bounds name — compared at the WHOLE-SECOND resolution every instant this service
-        // reports is rendered in, so a bound and the `eventTimestamp` it is compared with
-        // are the same kind of value, and no bound is ever silently dropped — and the side
-        // of the graph `direction` asks about. The key is the one the node holds its
-        // versions under, so a page's token (which carries it) resumes exactly after the
-        // version this page ended on however the node has changed.
-        let mut ordered: Vec<(String, &crate::state::LineageNodeVersion)> = node
-            .versions
-            .values()
-            .filter(|version| {
+        // The rows the request asks for, in event order: the history of the addressed node
+        // (`crate::state::lineage_node_history` — the node's own versions, and for a JOB node
+        // the runs of it, which is what has happened to a job), narrowed to the window the
+        // timestamp bounds name — compared at the WHOLE-SECOND resolution every instant this
+        // service reports is rendered in, so a bound and the `eventTimestamp` it is compared
+        // with are the same kind of value, and no bound is ever silently dropped — and the
+        // side of the graph `direction` asks about. The key is the one a row's version is
+        // held under, so a page's token (which carries it) resumes exactly after the row this
+        // page ended on however the graph has changed.
+        let mut ordered: Vec<(
+            String,
+            &crate::state::LineageNode,
+            &crate::state::LineageNodeVersion,
+        )> = lineage_node_history(domain, node)
+            .into_iter()
+            .filter(|(_, version)| {
                 input
                     .event_timestamp_gte
                     .as_ref()
                     .map(::aws_smithy_types::DateTime::secs)
                     .is_none_or(|from| version.event_timestamp_ms.div_euclid(1000) >= from)
             })
-            .filter(|version| {
+            .filter(|(_, version)| {
                 input
                     .event_timestamp_lte
                     .as_ref()
                     .map(::aws_smithy_types::DateTime::secs)
                     .is_none_or(|until| version.event_timestamp_ms.div_euclid(1000) <= until)
             })
-            .filter(|version| {
+            .filter(|(_, version)| {
                 input
                     .direction
                     .as_deref()
                     .is_none_or(|direction| version.has_neighbor(direction))
             })
-            .map(|version| (lineage_version_page_key(version), version))
+            .map(|(row, version)| (lineage_version_page_key(version), row, version))
             .collect();
         if descending {
             ordered.reverse();
@@ -320,7 +330,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // runs — located by comparison, so a version recorded between two pages cannot make
         // the next page skip or repeat a different one.
         let start = match resume_after {
-            Some((instant, event)) => ordered.partition_point(|(_, version)| {
+            Some((instant, event)) => ordered.partition_point(|(_, _, version)| {
                 let position = (version.event_timestamp_ms, version.source_event_id.as_str());
                 let after = (instant, event.as_str());
                 if descending {
@@ -336,14 +346,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let nodes: Vec<LineageNodeSummary> = remaining
             .iter()
             .take(page_size)
-            .map(|(_, version)| node.version_summary(version))
+            .map(|(_, row, version)| row.version_summary(version))
             .collect();
-        // A token only when a version is left over, and it names the key this page ended
-        // on, so the next call resumes exactly after it.
+        // A token only when a row is left over, and it names the key this page ended on, so
+        // the next call resumes exactly after it.
         let next_token = remaining
             .get(page_size)
             .and(remaining.get(page_size - 1))
-            .map(|(key, _)| encode_page_token(key));
+            .map(|(key, _, _)| encode_page_token(key));
 
         Ok(ListLineageNodeHistoryOutput {
             nodes: Some(nodes),

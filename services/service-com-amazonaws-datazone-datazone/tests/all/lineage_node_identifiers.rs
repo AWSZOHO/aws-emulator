@@ -24,7 +24,7 @@
 //! `ListLineageNodeHistory` and reached through a `QueryGraph` traversal.
 
 use crate::domain_project_lifecycle::urlencode;
-use crate::harness::{Answer, Emulator};
+use crate::harness::Emulator;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
@@ -219,16 +219,6 @@ fn run_event(row: &Row) -> Vec<u8> {
     serde_json::to_vec(&event).expect("a JSON payload serializes")
 }
 
-/// The `nodes` of an answered history.
-fn nodes_of(answer: &Answer) -> Vec<Value> {
-    answer
-        .body
-        .get("nodes")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-}
-
 /// A member of one reported node, as a string.
 fn member(node: &Value, member: &str) -> String {
     node.get(member)
@@ -239,16 +229,17 @@ fn member(node: &Value, member: &str) -> String {
 
 /// Look again until `identifier` names a node, or a generous deadline passes: the graph is
 /// built by the CLOCK, so the wait is for that condition and never for a fixed time.
+///
+/// The node is taken from the READ of it, which reports the node the identifier addresses
+/// whatever kind of node that is — where a HISTORY reports what has happened to the thing the
+/// node stands for, which for a job is its runs
+/// (`crate::state::lineage_node_history`).
 async fn await_node(dz: &Emulator, domain: &str, case: &str, identifier: &str) -> Value {
     let started = Instant::now();
     loop {
-        let answer = dz
-            .call("GET", &history_path(domain, identifier), None)
-            .await;
+        let answer = dz.call("GET", &node_path(domain, identifier), None).await;
         if answer.status == 200 {
-            if let Some(node) = nodes_of(&answer).first() {
-                return node.clone();
-            }
+            return answer.body.clone();
         }
         assert!(
             started.elapsed() < GRAPH_DEADLINE,

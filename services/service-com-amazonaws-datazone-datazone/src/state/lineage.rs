@@ -40,6 +40,15 @@ pub const LINEAGE_EVENT_PROCESSING_STATUS_REQUESTED: &str = "REQUESTED";
 pub const LINEAGE_EVENT_PROCESSING_STATUS_PROCESSING: &str = "PROCESSING";
 pub const LINEAGE_EVENT_PROCESSING_STATUS_SUCCESS: &str = "SUCCESS";
 
+/// The status a DELETE of a lineage event answers with: the phase of the DELETION the call
+/// accepted, rather than the ingestion the removed record had reached.
+///
+/// Recorded behaviour, and outside the member set the model publishes — an AWS enum is open,
+/// so a value the model does not list is expected on the wire for a phase the model has no
+/// member for. The status a deletion reports is the state of the deletion, so a client that
+/// polls it learns that the event is being purged rather than that its ingestion succeeded.
+pub const LINEAGE_EVENT_PROCESSING_STATUS_DELETE_PENDING: &str = "DELETE_PENDING";
+
 /// The span this emulator gives one step of a lineage event's processing: how long after
 /// the post its next status is due (`REQUESTED` -> `PROCESSING`, then `PROCESSING` ->
 /// `SUCCESS`).

@@ -8,13 +8,20 @@
 //!
 //! A MUTATION, and the only other write on this path is the clock's own: the processing
 //! that was already due at this instant (`crate::state::settle_lineage_events`) is
-//! materialised first, as every handler here does, so the status the removal reports is the
-//! status a read at the same instant would have reported.
+//! materialised first, as every handler here does, so what this call removes is the event as
+//! a read at the same instant would have reported it.
 //!
-//! What is removed is the EVENT record. The lineage NODES its processing contributed are
-//! resources of their own, addressed by their own identifiers and reported by the node
-//! operations, so they stay: this operation's contract reaches the named event and nothing
-//! else.
+//! What is removed is the EVENT record AND the graph that record alone stated: the lineage
+//! NODES this service serves are what the processed events of the domain report, so once an
+//! event is gone the graph is what the REMAINING events state
+//! (`crate::state::ComAmazonawsDatazoneDatazoneState::rebuild_lineage_graph`) — a node no
+//! remaining event names goes with the event that named it, and one other events still name
+//! keeps its identifier and the versions those events contributed.
+//!
+//! The status answered is the phase of the DELETION this call accepted
+//! (`crate::state::LINEAGE_EVENT_PROCESSING_STATUS_DELETE_PENDING`), not the ingestion status
+//! the removed record carried: a client polls the status to learn that the event is being
+//! purged, and the ingestion status it already had says nothing about that.
 //!
 //! ## Shape of an operation
 //!
@@ -156,7 +163,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        use crate::state::{not_permitted_message, now_ms, ResourceKind, DOMAIN_STATUS_DELETED};
+        use crate::state::{
+            not_permitted_message, now_ms, ResourceKind, DOMAIN_STATUS_DELETED,
+            LINEAGE_EVENT_PROCESSING_STATUS_DELETE_PENDING,
+        };
         let _ = ctx;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -165,7 +175,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         let mut store = state.lock();
-        store.settle_clock(now_ms());
+        let now = now_ms();
+        store.settle_clock(now);
 
         // Authorization comes FIRST, as it does for every domain-scoped call: a permission
         // is held ON a domain, so a caller holds none on an identifier this store serves no
@@ -197,12 +208,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        // Read off the record that was removed, so the answer reports the event this call
-        // actually took out of the store and the processing it had reached by this instant.
+        // The graph the domain's events state, now that this event is not one of them: the
+        // nodes this event alone contributed go with it, and the ones other events still
+        // name keep their identifiers and those events' versions.
+        store.rebuild_lineage_graph(&input.domain_identifier, now);
+
+        // The event and the domain are read off the record that was removed, so the answer
+        // reports the event this call actually took out of the store; the status is the
+        // DELETION's, which is what this call put the event into.
         Ok(DeleteLineageEventOutput {
             id: Some(removed.id),
             domain_id: Some(removed.domain_id),
-            processing_status: Some(removed.processing_status),
+            processing_status: Some(LINEAGE_EVENT_PROCESSING_STATUS_DELETE_PENDING.to_string()),
         })
     }
 }

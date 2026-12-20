@@ -25,8 +25,8 @@
 //! Every version of one node shares that node's `LineageNodeId` and differs by its
 //! `eventTimestamp` — exactly the pair a `LineageNodeReference` names one version with
 //! (smithy_query shape="LineageNodeReference"), which is why a node stands at ONE version
-//! per instant and a further event about an instant it already stands at replaces that
-//! version.
+//! per instant and a further event about an instant it already stands at is a further report
+//! ABOUT that instant: the version there states what every one of those events reported.
 //!
 //! A node that stands for one RUN is the exception, because of what it stands for: a run is
 //! ONE execution, named by the `runId` its events repeat, and each further event about it
@@ -267,11 +267,13 @@ impl LineageNode {
     /// written by the run that wrote it then, not by every run that ever did.
     ///
     /// One version per INSTANT: an event stating an instant this node already stands at is a
-    /// further report ABOUT that instant, so it replaces the version there instead of adding
-    /// a second version the same `LineageNodeReference` would name. A node that keeps ONE
-    /// record ([`Self::keeps_one_version`]) replaces that record instead: each event about
-    /// one run reports a later state of the same execution, so the run stays one node with
-    /// one current record of it.
+    /// further report ABOUT that instant, so the node keeps standing at one version there
+    /// rather than at a second one the same `LineageNodeReference` would name — and that
+    /// version states what EVERY event about that instant reported, so two runs that wrote
+    /// one dataset at the same instant are both beside it. A node that keeps ONE record
+    /// ([`Self::keeps_one_version`]) replaces that record instead: each event about one run
+    /// reports a later state of the same execution, so the run stays one node with one
+    /// current record of it.
     fn record_version(&mut self, mut version: LineageNodeVersion) {
         let key = (version.event_timestamp_ms, version.source_event_id.clone());
         let earlier = self
@@ -292,14 +294,47 @@ impl LineageNode {
         if self.keeps_one_version() {
             self.versions.clear();
         }
-        self.versions
-            .retain(|(instant, _), _| *instant != version.event_timestamp_ms);
+        // What was already stated AT this instant: the node stands at one version there, and
+        // it states every report about that instant, so the version taking its place adds
+        // the neighbours the earlier reports named instead of taking them off the node.
+        let at_this_instant: Vec<LineageNodeVersion> = {
+            let keys: Vec<(i64, String)> = self
+                .versions
+                .range((version.event_timestamp_ms, String::new())..)
+                .take_while(|((instant, _), _)| *instant == version.event_timestamp_ms)
+                .map(|(key, _)| key.clone())
+                .collect();
+            keys.iter()
+                .filter_map(|key| self.versions.remove(key))
+                .collect()
+        };
+        for stated in &at_this_instant {
+            merge_neighbors(&mut version.upstream_node_ids, &stated.upstream_node_ids);
+            merge_neighbors(&mut version.downstream_node_ids, &stated.downstream_node_ids);
+        }
         self.versions.insert(key, version);
         while self.versions.len() > MAX_LINEAGE_NODE_VERSIONS {
             let Some(oldest) = self.versions.keys().next().cloned() else {
                 break;
             };
             self.versions.remove(&oldest);
+        }
+    }
+}
+
+/// Add the neighbours `stated` names on one side to the ones this version already names
+/// there, once each and up to the bound a node reports its neighbours by
+/// ([`MAX_LINEAGE_NEIGHBORS`]).
+///
+/// What two reports ABOUT ONE INSTANT come to: the node stands at one version at that instant,
+/// so that version names what both of them stated.
+fn merge_neighbors(into: &mut Vec<String>, stated: &[String]) {
+    for neighbor in stated {
+        if into.len() >= MAX_LINEAGE_NEIGHBORS {
+            return;
+        }
+        if !into.iter().any(|kept| kept == neighbor) {
+            into.push(neighbor.clone());
         }
     }
 }
@@ -720,6 +755,45 @@ fn resolved_ids(
     ids
 }
 
+impl super::ComAmazonawsDatazoneDatazoneState {
+    /// Rebuild the lineage graph of the domain `domain_id` from the events it STILL holds,
+    /// as of `now`.
+    ///
+    /// The graph is what the processed events state, so once an event is no longer one of
+    /// them the graph has to be what the rest of them state: the versions every node holds
+    /// are dropped and the events whose nodes they were are owed their graph again, which
+    /// [`Self::settle_clock`] records in the order those events happened — exactly as it
+    /// first did. A node the remaining events still name KEEPS its `LineageNodeId` and the
+    /// instant it came into being, because the node map is keyed by that id and a node is
+    /// resolved by what it stands for ([`stored_node_id`]), so a client holding an
+    /// identifier still addresses the same node; a node no remaining event names is left
+    /// with no version at all and goes.
+    ///
+    /// Called by the one operation that takes an event back out of the store
+    /// (`crate::ops::delete_lineage_event`), so the nodes an event alone contributed do not
+    /// outlive it. Bounded by the events and nodes one domain keeps
+    /// ([`super::MAX_LINEAGE_EVENTS_PER_DOMAIN`], [`MAX_LINEAGE_NODES_PER_DOMAIN`]).
+    pub fn rebuild_lineage_graph(&mut self, domain_id: &str, now: i64) {
+        let Some(domain) = self.domains.get_mut(domain_id) else {
+            return;
+        };
+        for node in domain.lineage_nodes.values_mut() {
+            node.versions.clear();
+        }
+        for event in domain.lineage_events.values_mut() {
+            event.nodes_recorded = false;
+        }
+        // The graph every remaining event owes, recorded by the one pass that records it.
+        self.settle_clock(now);
+        let Some(domain) = self.domains.get_mut(domain_id) else {
+            return;
+        };
+        domain
+            .lineage_nodes
+            .retain(|_, node| !node.versions.is_empty());
+    }
+}
+
 /// The node of `domain` that `identifier` addresses, when the domain holds one.
 ///
 /// The one lookup every lineage node operation resolves its `identifier` with
@@ -764,6 +838,50 @@ pub fn job_of_run<'a>(domain: &'a Domain, node: &LineageNode) -> Option<&'a Line
         candidate.type_name == LINEAGE_NODE_TYPE_JOB
             && candidate.source_identifier == job_identifier
     })
+}
+
+/// The rows a HISTORY of `node` reports: each row the node it describes and the version of
+/// that node the row stands at, oldest first.
+///
+/// A node's history is what has HAPPENED to the thing the node stands for. For everything an
+/// event names once per instant — a dataset, and one run — that is the node's own sequence of
+/// versions, each version standing at the instant of the event that made it.
+///
+/// A JOB is the exception, because of what a job IS: a job is not a thing events report later
+/// states of, it is the thing whose EXECUTIONS the events report, so what has happened to a
+/// job is its runs. The history of a job node is therefore one row per run of it — each row
+/// that run's own node, so it carries the run's own `LineageNodeId`, the run node type and
+/// the instant of the event that reported that execution — and a client reading the history
+/// to enumerate a job's executions can address each one it names.
+///
+/// Ordered by the instant each row stands at and then by the event that made it, which is the
+/// key a page token carries ([`lineage_version_page_key`]), so the order is TOTAL and a page
+/// resumes exactly after the row the one before it ended on.
+#[must_use]
+pub fn lineage_node_history<'a>(
+    domain: &'a Domain,
+    node: &'a LineageNode,
+) -> Vec<(&'a LineageNode, &'a LineageNodeVersion)> {
+    if node.type_name != LINEAGE_NODE_TYPE_JOB {
+        return node
+            .versions
+            .values()
+            .map(|version| (node, version))
+            .collect();
+    }
+    let mut runs: Vec<(&LineageNode, &LineageNodeVersion)> = domain
+        .lineage_nodes
+        .values()
+        .filter(|candidate| {
+            job_source_identifier_of_run(candidate) == Some(node.source_identifier.as_str())
+        })
+        .filter_map(|run| run.latest_version().map(|version| (run, version)))
+        .collect();
+    runs.sort_by(|(_, left), (_, right)| {
+        (left.event_timestamp_ms, left.source_event_id.as_str())
+            .cmp(&(right.event_timestamp_ms, right.source_event_id.as_str()))
+    });
+    runs
 }
 
 /// The `LineageNodeReference`s one side of a node's edges names, as a read of that node

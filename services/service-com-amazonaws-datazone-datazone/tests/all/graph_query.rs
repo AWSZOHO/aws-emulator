@@ -17,7 +17,10 @@
 //! a run the walk reaches is reported — and walked on — as the JOB it is one execution of, so
 //! a traversal from a dataset reaches jobs and datasets and a run is not a step on the path
 //! between two datasets. A walk STARTING at a run reports the datasets of that one execution,
-//! because the root is where the walk starts rather than something it reached.
+//! because the root is where the walk starts rather than something it reached. The relation
+//! is a property of that GRAPH rather than of one version of a node, so a dataset several jobs
+//! have written reports every one of them upstream, each exactly once, however long ago it
+//! wrote.
 //!
 //! The rows of the tables below differ along what the rule generalises over: the hop count
 //! asked for (each value the published range admits and one past it), the direction followed,
@@ -472,7 +475,7 @@ async fn a_traversal_reaches_the_entities_within_the_hops_it_asks_for() {
 }
 
 #[tokio::test]
-async fn a_dataset_names_the_jobs_that_wrote_it_and_not_their_runs() {
+async fn a_dataset_names_every_job_that_wrote_it_and_not_their_runs() {
     let dz = Emulator::new();
     let domain = dz.available_domain("graph query job aggregation").await;
 
@@ -491,34 +494,75 @@ async fn a_dataset_names_the_jobs_that_wrote_it_and_not_their_runs() {
         )
         .await;
     }
-    await_graph(&dz, &domain, MART_DATASET, "IN", 2).await;
+    await_graph(&dz, &domain, MART_DATASET, "IN", 4).await;
 
     let alpha = job_identifier("alpha");
     let beta = job_identifier("beta");
 
-    // One hop upstream of the written dataset is the JOB of the run that wrote it as the
-    // dataset now stands — one entity per job, however many runs of it that job is reported
-    // over — and no run is on that path.
+    // One hop upstream of the written dataset is EVERY job that wrote it — one entity per
+    // job, however many runs of it that job is reported over and however long ago it wrote —
+    // and no run is on that path.
     let one_hop = traverse(&dz, &domain, MART_DATASET, "IN", Some(1)).await;
     assert_eq!(
         reported_set(&one_hop),
-        sorted(&[beta.as_str()]),
-        "a written dataset must name the job of the run that wrote it, got {:?}",
+        sorted(&[alpha.as_str(), beta.as_str()]),
+        "a written dataset must name every job that wrote it, got {:?}",
         one_hop.body
     );
+    for run in runs {
+        assert!(
+            !reported(&one_hop).contains(&run_identifier(run.0, run.1)),
+            "a run must not be on the path between two datasets, got {:?}",
+            one_hop.body
+        );
+    }
 
-    // Two hops reaches what that job read.
+    // Two hops reaches what each of those jobs read.
     let two_hops = traverse(&dz, &domain, MART_DATASET, "IN", Some(2)).await;
     assert_eq!(
         reported_set(&two_hops),
-        sorted(&[beta.as_str(), OTHER_RAW_DATASET]),
-        "a second hop must reach what that job read, got {:?}",
+        sorted(&[
+            alpha.as_str(),
+            beta.as_str(),
+            RAW_DATASET,
+            OTHER_RAW_DATASET
+        ]),
+        "a second hop must reach what those jobs read, got {:?}",
         two_hops.body
     );
 
-    // The runs that wrote the dataset EARLIER are what its earlier versions name: a read of
-    // the dataset as of the second run's instant names that run, which is the per-run edge
-    // the events recorded — the job-level relation above is the graph query's view of it.
+    // Each job still reports the dataset it wrote as its own downstream neighbour, which is
+    // what a client rebuilding the graph from the answer draws the edge from.
+    let mart_id = node_id(&dz, &domain, MART_DATASET).await;
+    for (case, identifier) in [
+        ("the job that ran twice", alpha.as_str()),
+        ("the job that ran once", beta.as_str()),
+    ] {
+        let reported_job = nodes_of(&one_hop)
+            .into_iter()
+            .find(|node| member(node, "sourceIdentifier") == identifier)
+            .unwrap_or_else(|| panic!("case {case:?}: {identifier:?} must be reached"));
+        let downstream: Vec<String> = reported_job
+            .get("downstreamLineageNodeIds")
+            .and_then(Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            downstream.contains(&mart_id),
+            "case {case:?}: the job must name the dataset it wrote downstream of it, got \
+             {reported_job:?}"
+        );
+    }
+
+    // A READ of the node is still version-scoped, which is what makes the two views differ: a
+    // read of the dataset as of the second run's instant names the run that wrote it THEN,
+    // the per-run edge that event recorded, while the relation a graph query follows holds of
+    // the whole graph and so spans every version of the node.
     let earlier_run = run_identifier("alpha", runs[1].1);
     let earlier_run_id = node_id(&dz, &domain, &earlier_run).await;
     let as_of_second_run = dz
@@ -575,7 +619,7 @@ async fn a_dataset_names_the_jobs_that_wrote_it_and_not_their_runs() {
         );
     }
 
-    // And the two entities two hops upstream of the dataset are paged one at a time.
+    // And the two jobs one hop upstream of the dataset are paged one at a time.
     let mut paged: Vec<String> = Vec::new();
     let mut token: Option<String> = None;
     for _ in 0..=2 {
@@ -586,7 +630,7 @@ async fn a_dataset_names_the_jobs_that_wrote_it_and_not_their_runs() {
         let page = query(
             &dz,
             &domain,
-            json!({ "match": match_clauses(MART_DATASET, "IN", Some(2), None) }),
+            json!({ "match": match_clauses(MART_DATASET, "IN", Some(1), None) }),
             &params,
         )
         .await;
@@ -605,14 +649,118 @@ async fn a_dataset_names_the_jobs_that_wrote_it_and_not_their_runs() {
     paged.sort();
     assert_eq!(
         paged,
-        sorted(&[beta.as_str(), OTHER_RAW_DATASET]),
-        "the pages together must be the entities upstream of the dataset, once each, got \
+        sorted(&[alpha.as_str(), beta.as_str()]),
+        "the pages together must be the jobs upstream of the dataset, once each, got \
          {paged:?}"
     );
-    assert!(
-        !paged.contains(&alpha),
-        "the job of a run the dataset no longer names must not be on that path, got {paged:?}"
-    );
+}
+
+/// One group of jobs that wrote ONE dataset at ONE instant: the case it stands for, the
+/// dataset they all wrote, the instant their events state, and the jobs.
+struct SharedWrite {
+    case: &'static str,
+    dataset: &'static str,
+    event_time: &'static str,
+    jobs: Vec<(&'static str, &'static str)>,
+}
+
+#[tokio::test]
+async fn a_dataset_several_jobs_wrote_at_one_instant_still_names_them_all() {
+    let dz = Emulator::new();
+    let domain = dz.available_domain("graph query one instant").await;
+
+    // The rows differ along how many jobs wrote the one dataset at the one instant: a node
+    // stands at ONE version per instant, so every event about that instant is a report about
+    // the same version of it, and the relation still holds of every job that wrote.
+    let writes = vec![
+        SharedWrite {
+            case: "two jobs writing one dataset at one instant",
+            dataset: "shared/dst-two",
+            event_time: "2026-10-11T12:13:14Z",
+            jobs: vec![
+                ("two-a", "e576f819-a2b3-44c5-8071-8293a4b5c6d7"),
+                ("two-b", "f687091a-b3c4-45d6-9182-93a4b5c6d7e8"),
+            ],
+        },
+        SharedWrite {
+            case: "three jobs writing one dataset at one instant",
+            dataset: "shared/dst-three",
+            event_time: "2026-10-11T13:13:14Z",
+            jobs: vec![
+                ("three-a", "0798102b-c4d5-46e7-8293-a4b5c6d7e8f9"),
+                ("three-b", "18a9213c-d5e6-47f8-93a4-b5c6d7e8f901"),
+                ("three-c", "29ba324d-e6f7-4809-84b5-c6d7e8f90112"),
+            ],
+        },
+    ];
+
+    for SharedWrite {
+        dataset,
+        event_time,
+        jobs,
+        ..
+    } in &writes
+    {
+        for (job, run) in jobs {
+            post_event(
+                &dz,
+                &domain,
+                &run_event(job, run, event_time, &[&format!("src/{job}")], &[dataset]),
+            )
+            .await;
+        }
+    }
+
+    for SharedWrite {
+        case,
+        dataset,
+        jobs,
+        ..
+    } in &writes
+    {
+        await_graph(&dz, &domain, dataset, "IN", jobs.len()).await;
+        let upstream = traverse(&dz, &domain, dataset, "IN", Some(1)).await;
+        assert_eq!(
+            reported_set(&upstream),
+            sorted(
+                &jobs
+                    .iter()
+                    .map(|(job, _)| job_identifier(job))
+                    .collect::<Vec<String>>()
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<&str>>()
+            ),
+            "case {case:?}: every job that wrote the dataset at that instant must be upstream \
+             of it, got {:?}",
+            upstream.body
+        );
+
+        // And the dataset still stands at ONE version at that instant, which is what a
+        // `LineageNodeReference` names one version of a node by.
+        let history = dz
+            .call(
+                "GET",
+                &format!(
+                    "/v2/domains/{domain}/lineage/nodes/{}/history",
+                    urlencode(dataset)
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(
+            history
+                .body
+                .get("nodes")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or_default(),
+            1,
+            "case {case:?}: the events state one instant, so the node stands at one version, \
+             got {:?}",
+            history.body
+        );
+    }
 }
 
 /// The id the graph store minted for the node `identifier` addresses, read off its history.
