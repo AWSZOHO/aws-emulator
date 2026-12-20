@@ -23,7 +23,7 @@
 //!   `UpdateStage` / `UpdateRoute` / `UpdateIntegration`;
 //! * UPDATE applies the CHANGED declaration the same way, so an edited override reaches the
 //!   managed resource rather than being dropped — and a member the revision no longer states is
-//!   given back the value it would have had with no override at all ([`dropped_overrides`]),
+//!   given back the value it would have had with no override at all ([`restored_overrides`]),
 //!   because the resource is brought to the declaration it is HANDED;
 //! * DELETE applies nothing. The values live on resources this resource never created and
 //!   that outlive it — API Gateway publishes no call that restores a managed resource's
@@ -190,10 +190,10 @@ pub(in crate::state) async fn describe_apigatewayv2_managed_overrides(
 ///
 /// A member an EARLIER revision overrode and this declaration no longer states is part of that
 /// one write: the resource is brought to the declaration it is HANDED, so such a member is given
-/// back the value it would have had with no override at all ([`dropped_overrides`]) rather than
-/// left at what an earlier revision put there. That is the same reading every other property of
-/// this emulator's API Gateway v2 declarations takes of a DROPPED value
-/// ([`super::apigatewayv2_clear_dropped_properties`]).
+/// back the value it would have had with no override at all ([`dropped_properties`] and
+/// [`restored_overrides`]) rather than left at what an earlier revision put there. That is the
+/// same reading every other property of this emulator's API Gateway v2 declarations takes of a
+/// DROPPED value ([`super::apigatewayv2_clear_dropped_properties`]).
 async fn apply_apigatewayv2_managed_overrides(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -203,10 +203,21 @@ async fn apply_apigatewayv2_managed_overrides(
     let api_id = required_property(resource, MANAGED_OVERRIDES_API_ID)?;
     for managed in MANAGED_RESOURCES {
         let stated = stated_overrides(declared, managed);
-        let dropped = dropped_overrides(&resource.properties, declared, managed);
-        if stated.is_none() && dropped.is_none() {
+        let dropped = dropped_properties(&resource.properties, declared, managed);
+        if stated.is_none() && !restores_anything(&dropped, managed) {
             continue;
         }
+        // The api's own `ProtocolType`, read off the owning service for the dropped members whose
+        // default is the PROTOCOL's ([`restored_from_the_apis_protocol`]) and for no other
+        // revision, so a declaration that dropped none of them asks nothing extra of it.
+        let protocol_type = match dropped
+            .keys()
+            .any(|property| restored_from_the_apis_protocol(property, managed))
+        {
+            true => Some(apigatewayv2_api_protocol_type(ctx, region, &api_id).await?),
+            false => ::std::option::Option::None,
+        };
+        let dropped = restored_overrides(&dropped, managed, protocol_type.as_deref());
         let collection = managed_collection_uri(&api_id, managed);
         let identifier = managed_identifier(
             ctx,
@@ -244,25 +255,26 @@ async fn apply_apigatewayv2_managed_overrides(
     Ok(())
 }
 
-/// The overrides `stored` states for one kind of managed resource that `declared` no longer
-/// states, each carried as the value that CLEARS it on that resource's own patch — or `None`
-/// where this revision dropped nothing that can be cleared.
+/// The override members `stored` states for one kind of managed resource that `declared` no
+/// longer states, each with the value the earlier revision overrode it WITH.
 ///
 /// A declaration is the whole of what the resource asks for, so a member it stops stating is one
 /// the managed resource must stop carrying: a client that removes an override and reads the
 /// resource back finds the value API Gateway itself gave it, not the one an earlier revision
-/// wrote. The patch each kind takes is where that removal is made, and WHICH value removes a
-/// member is the member's own: a free-text member is cleared by the empty value, and a map of the
-/// caller's own keys by the empty map ([`cleared_override`]).
-fn dropped_overrides(
+/// wrote. WHICH value puts each of them back is [`restored_overrides`]'s.
+fn dropped_properties(
     stored: &Value,
     declared: &Value,
     managed: &ManagedResource,
-) -> Option<Value> {
-    let previous = stated_overrides(stored, managed)?;
-    let previous = previous.as_object()?;
+) -> Map<String, Value> {
+    let Some(previous) = stated_overrides(stored, managed) else {
+        return Map::new();
+    };
+    let Some(previous) = previous.as_object() else {
+        return Map::new();
+    };
     let stated = stated_overrides(declared, managed);
-    let cleared: Map<String, Value> = previous
+    previous
         .iter()
         .filter(|(property, _value)| {
             stated
@@ -270,20 +282,123 @@ fn dropped_overrides(
                 .and_then(|stated| stated.get(*property))
                 .is_none_or(Value::is_null)
         })
-        .filter_map(|(property, value)| {
-            cleared_override(property, value, managed).map(|cleared| (property.clone(), cleared))
-        })
-        .collect();
-    (!cleared.is_empty()).then(|| Value::Object(cleared))
+        .map(|(property, value)| (property.clone(), value.clone()))
+        .collect()
 }
 
-/// The value that CLEARS the override `property` on a managed resource's own patch, given the
-/// value an earlier revision overrode it with — or `None` for a member that patch publishes no
-/// clearing form for.
+/// The members `dropped` holds, each carried as the value that puts the managed resource back to
+/// what it reports with NO override of that member at all — or `None` where none of them can be
+/// put back.
+///
+/// `protocol_type` is the api's own `ProtocolType`, needed only for the members whose restored
+/// value is the protocol's own default ([`restored_from_the_apis_protocol`]).
+fn restored_overrides(
+    dropped: &Map<String, Value>,
+    managed: &ManagedResource,
+    protocol_type: Option<&str>,
+) -> Option<Value> {
+    let restored: Map<String, Value> = dropped
+        .iter()
+        .filter_map(|(property, value)| {
+            restoring_value(property, value, managed, protocol_type)
+                .map(|restored| (property.clone(), restored))
+        })
+        .collect();
+    (!restored.is_empty()).then(|| Value::Object(restored))
+}
+
+/// Whether ANY member of `dropped` has a value that puts the managed resource back, which is what
+/// decides whether a revision that states no override of this kind asks for a patch at all.
+///
+/// The members whose restored value is the api's protocol default always do
+/// ([`restored_from_the_apis_protocol`]), and the others are judged without one, since no value
+/// [`restoring_value`] answers for them depends on the protocol.
+fn restores_anything(dropped: &Map<String, Value>, managed: &ManagedResource) -> bool {
+    dropped.iter().any(|(property, value)| {
+        restored_from_the_apis_protocol(property, managed)
+            || restoring_value(property, value, managed, ::std::option::Option::None).is_some()
+    })
+}
+
+/// Whether the value that restores the override `property` is the api's own PROTOCOL default —
+/// the one member of these overrides whose default the model states per protocol.
+///
+/// `Integration$TimeoutInMillis` is "Custom timeout between 50 and 29,000 milliseconds for
+/// WebSocket APIs and between 50 and 30,000 milliseconds for HTTP APIs. The default timeout is 29
+/// seconds for WebSocket APIs and 30 seconds for HTTP APIs"
+/// (`smithy_query(query="doc",shape="UpdateIntegrationRequest",member="TimeoutInMillis")`), so
+/// the value the managed integration carries with no override of it is that protocol's default
+/// ([`default_integration_timeout_millis`]) rather than the absence of a value.
+///
+/// No other member of these three override sets is restored from a documented default: the model
+/// documents one for `UpdateStage$AutoDeploy` ("The default value is false") but the stage API
+/// Gateway manages for a quick-created api is "configured to automatically deploy changes"
+/// (`Stage$ApiGatewayManaged`), so that default is not the value THAT resource carries with no
+/// override, and the rest state no default at all.
+fn restored_from_the_apis_protocol(property: &str, managed: &ManagedResource) -> bool {
+    managed.property == INTEGRATION_OVERRIDES
+        && property.eq_ignore_ascii_case(INTEGRATION_TIMEOUT_IN_MILLIS)
+}
+
+/// The property that carries the managed INTEGRATION's overrides, and the member of it whose
+/// restored value the api's protocol decides.
+const INTEGRATION_OVERRIDES: &str = "Integration";
+const INTEGRATION_TIMEOUT_IN_MILLIS: &str = "TimeoutInMillis";
+
+/// The timeout an integration of an api of `protocol_type` carries when nothing overrode it: "The
+/// default timeout is 29 seconds for WebSocket APIs and 30 seconds for HTTP APIs"
+/// (`Integration$TimeoutInMillis`), in the milliseconds the member is stated in.
+///
+/// `ProtocolType` is an enum of exactly `HTTP | WEBSOCKET`, so the HTTP arm covers every other
+/// value a later model could carry — the protocol quick create makes a managed integration for.
+fn default_integration_timeout_millis(protocol_type: &str) -> u64 {
+    match protocol_type.eq_ignore_ascii_case(WEBSOCKET_PROTOCOL_TYPE) {
+        true => DEFAULT_WEBSOCKET_TIMEOUT_MILLIS,
+        false => DEFAULT_HTTP_TIMEOUT_MILLIS,
+    }
+}
+
+/// The two defaults above, and the `ProtocolType` value that tells them apart.
+const DEFAULT_HTTP_TIMEOUT_MILLIS: u64 = 30_000;
+const DEFAULT_WEBSOCKET_TIMEOUT_MILLIS: u64 = 29_000;
+const WEBSOCKET_PROTOCOL_TYPE: &str = "WEBSOCKET";
+
+/// The `ProtocolType` of the api whose managed resources these overrides are written onto, read
+/// off that service's own `GetApi` — the one record that says which protocol's defaults the api's
+/// managed resources carry. An api reporting none is read as the protocol quick create makes a
+/// managed integration for ([`default_integration_timeout_millis`]).
+async fn apigatewayv2_api_protocol_type(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    api_id: &str,
+) -> Result<String, Refusal> {
+    let answered = call_rest_json(
+        ctx,
+        API_GATEWAY_SIGNING_NAME,
+        region,
+        "GET",
+        &apigatewayv2_api_uri(api_id),
+        None,
+    )
+    .await?;
+    Ok(answered
+        .get("protocolType")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string())
+}
+
+/// The value that puts the override `property` back to what the managed resource reports with no
+/// override of it, given the value an earlier revision overrode it with — or `None` for a member
+/// that resource's patch publishes no such value for.
 ///
 /// `UpdateIntegration`, `UpdateRoute` and `UpdateStage` are PATCHes, so a member they omit leaves
-/// the stored value alone and a removal has to be stated as a value:
+/// the stored value alone and a restore has to be stated as a value:
 ///
+/// * a member whose DEFAULT the model states per protocol is put back to that default
+///   ([`restored_from_the_apis_protocol`]) — the value the managed resource carries when nothing
+///   overrode it is a value, not the absence of one, so clearing it would leave the resource
+///   diverging from the declaration that no longer configures it;
 /// * a FREE-TEXT member (a description, an operation name, a method, a payload format version) is
 ///   cleared by the empty value, which is what those operations read as "no value" — the api then
 ///   reports the member as the resource carried it before any override;
@@ -291,11 +406,21 @@ fn dropped_overrides(
 ///   property carries, [`ManagedResource::data_keys`]) is cleared by the empty map, since a map a
 ///   patch carries replaces the stored one wholesale;
 /// * a member whose value is one of a NAMED SET or one the owning operation REQUIRES
-///   ([`OVERRIDES_WITHOUT_A_CLEARING_FORM`]), a boolean, a number or a structure has no such
-///   form — the empty value is no member of the set, no number, and no value at all for a member
-///   that must carry one — so it keeps what the override put there, exactly as a property no
-///   clearing call exists for does ([`super::apigatewayv2_clear_dropped_properties`]).
-fn cleared_override(property: &str, value: &Value, managed: &ManagedResource) -> Option<Value> {
+///   ([`OVERRIDES_WITHOUT_A_CLEARING_FORM`]), a boolean, a structure, or a number the model states
+///   no default for has no such form — the empty value is no member of the set, no number, and no
+///   value at all for a member that must carry one — so it keeps what the override put there,
+///   exactly as a property no clearing call exists for does
+///   ([`super::apigatewayv2_clear_dropped_properties`]).
+fn restoring_value(
+    property: &str,
+    value: &Value,
+    managed: &ManagedResource,
+    protocol_type: Option<&str>,
+) -> Option<Value> {
+    if restored_from_the_apis_protocol(property, managed) {
+        return protocol_type
+            .map(|protocol_type| Value::from(default_integration_timeout_millis(protocol_type)));
+    }
     match value {
         Value::String(_) if !OVERRIDES_WITHOUT_A_CLEARING_FORM.contains(&property) => {
             Some(Value::String(String::new()))
@@ -478,11 +603,28 @@ mod tests {
     }
 
     /// RULE: a member an earlier revision overrode and this declaration no longer states is
-    /// carried in the patch as the value that CLEARS it, so the managed resource is brought to
-    /// the declaration it was handed; a member the patch publishes no clearing form for keeps
-    /// what the override put there.
+    /// carried in the patch as the value that puts the managed resource back to what it reports
+    /// with no override of that member — the api protocol's own default where the model states
+    /// one, the empty value for a free-text member and the empty map for a map of the caller's
+    /// own keys; a member the patch publishes no such value for keeps what the override put
+    /// there.
+    ///
+    /// One ROW of that table: the case, the kind of managed resource the revision edits, the
+    /// api's `ProtocolType`, the properties the stack last deployed, the ones the revision
+    /// declares, and the patch the drop is expected to be carried as (`Value::Null` for a
+    /// revision that asks for none).
+    type DroppedRow<'a> = (
+        &'a str,
+        &'a ManagedResource,
+        Option<&'a str>,
+        Value,
+        Value,
+        Value,
+    );
+
+    /// RULE: see [`DroppedRow`].
     #[test]
-    fn a_dropped_override_is_carried_as_the_value_that_clears_it() {
+    fn a_dropped_override_is_carried_as_the_value_that_restores_it() {
         let integration = MANAGED_RESOURCES
             .iter()
             .find(|managed| managed.property == "Integration")
@@ -493,21 +635,52 @@ mod tests {
             .expect("the type publishes a Stage property");
         // The rows differ along what the reading generalises over: WHICH kind of managed
         // resource the revision edits, the KIND of value dropped (free text, a map of the
-        // caller's own keys, a number, a boolean, a value of a named set), whether the whole
-        // property or one member of it was dropped, and a revision that dropped nothing.
-        let rows: &[(&str, &ManagedResource, Value, Value, Value)] = &[
+        // caller's own keys, the number whose default the model states, a boolean, a value of a
+        // named set), the api's PROTOCOL, which decides that default, whether the whole property
+        // or one member of it was dropped, and a revision that dropped nothing.
+        let rows: &[DroppedRow<'_>] = &[
             (
-                "the whole Integration override dropped",
+                "the whole Integration override of an HTTP api dropped",
                 integration,
+                Some("HTTP"),
                 ::serde_json::json!({
                     "Integration": { "Description": "set", "TimeoutInMillis": 20000 }
                 }),
                 ::serde_json::json!({}),
-                ::serde_json::json!({ "Description": "" }),
+                ::serde_json::json!({ "Description": "", "TimeoutInMillis": 30000 }),
+            ),
+            (
+                "the whole Integration override of a WEBSOCKET api dropped",
+                integration,
+                Some("WEBSOCKET"),
+                ::serde_json::json!({
+                    "Integration": { "Description": "set", "TimeoutInMillis": 9000 }
+                }),
+                ::serde_json::json!({}),
+                ::serde_json::json!({ "Description": "", "TimeoutInMillis": 29000 }),
+            ),
+            (
+                "the timeout alone dropped, with the description still declared",
+                integration,
+                Some("HTTP"),
+                ::serde_json::json!({
+                    "Integration": { "Description": "set", "TimeoutInMillis": 12000 }
+                }),
+                ::serde_json::json!({ "Integration": { "Description": "set" } }),
+                ::serde_json::json!({ "TimeoutInMillis": 30000 }),
+            ),
+            (
+                "an api whose protocol a later model could carry",
+                integration,
+                Some("GRPC"),
+                ::serde_json::json!({ "Integration": { "TimeoutInMillis": 12000 } }),
+                ::serde_json::json!({}),
+                ::serde_json::json!({ "TimeoutInMillis": 30000 }),
             ),
             (
                 "one free-text member of the Integration override dropped",
                 integration,
+                Some("HTTP"),
                 ::serde_json::json!({
                     "Integration": { "Description": "set", "IntegrationMethod": "POST" }
                 }),
@@ -517,6 +690,7 @@ mod tests {
             (
                 "a member the revision states again",
                 integration,
+                Some("HTTP"),
                 ::serde_json::json!({ "Integration": { "Description": "set" } }),
                 ::serde_json::json!({ "Integration": { "Description": "other" } }),
                 Value::Null,
@@ -524,6 +698,7 @@ mod tests {
             (
                 "a value of a named set, which the empty value is no member of",
                 integration,
+                Some("HTTP"),
                 ::serde_json::json!({ "Integration": { "PassthroughBehavior": "WHEN_NO_MATCH" } }),
                 ::serde_json::json!({}),
                 Value::Null,
@@ -531,6 +706,7 @@ mod tests {
             (
                 "a member the integration itself must carry",
                 integration,
+                Some("HTTP"),
                 ::serde_json::json!({ "Integration": { "PayloadFormatVersion": "1.0" } }),
                 ::serde_json::json!({}),
                 Value::Null,
@@ -538,6 +714,7 @@ mod tests {
             (
                 "the maps and the flags of a Stage override dropped",
                 stage,
+                Some("HTTP"),
                 ::serde_json::json!({
                     "Stage": {
                         "Description": "set",
@@ -552,17 +729,27 @@ mod tests {
             (
                 "a declaration that dropped nothing",
                 stage,
+                Some("HTTP"),
                 ::serde_json::json!({}),
                 ::serde_json::json!({ "Stage": { "Description": "set" } }),
                 Value::Null,
             ),
         ];
-        for (case, managed, stored, declared, expected) in rows {
-            let dropped = dropped_overrides(stored, declared, managed);
+        for (case, managed, protocol_type, stored, declared, expected) in rows {
+            let dropped = dropped_properties(stored, declared, managed);
+            let restored = restored_overrides(&dropped, managed, *protocol_type);
             let expected = (!expected.is_null()).then(|| expected.clone());
             assert_eq!(
-                dropped, expected,
-                "case {case:?}: expected {expected:?}, got {dropped:?}"
+                restored, expected,
+                "case {case:?}: expected {expected:?}, got {restored:?}"
+            );
+            // And a revision that restores something is one that asks for the patch at all,
+            // whether or not the api's protocol has been read yet.
+            assert_eq!(
+                restores_anything(&dropped, managed),
+                expected.is_some(),
+                "case {case:?}: expected a patch={:?}, got {dropped:?}",
+                expected.is_some()
             );
         }
     }

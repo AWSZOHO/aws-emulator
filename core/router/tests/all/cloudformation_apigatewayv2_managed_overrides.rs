@@ -56,6 +56,13 @@ const ROUTE_OPERATION_NAME: &str = "catchAll";
 const INTEGRATION_DESCRIPTION: &str = "the managed integration, configured by the template";
 const INTEGRATION_TIMEOUT: u64 = 20_000;
 
+/// The timeout an HTTP api's integration carries when nothing overrides it: "The default timeout
+/// is 29 seconds for WebSocket APIs and 30 seconds for HTTP APIs"
+/// (`smithy_query(query="doc",shape="UpdateIntegrationRequest",member="TimeoutInMillis")`), in
+/// the milliseconds the member is stated in. Quick create is "supported only for HTTP APIs"
+/// (`CreateApi$Target`), so the managed integration an override reaches is always an HTTP api's.
+const HTTP_DEFAULT_TIMEOUT_MILLIS: u64 = 30_000;
+
 /// How often the deploy asks the stack whether it has settled, and how long it goes on
 /// asking. The wait is on the CONDITION — the stack reporting a settled status — and the
 /// deadline is only there so the wait terminates; nothing here is timed.
@@ -467,9 +474,22 @@ async fn a_dropped_override_restores_the_managed_resources_default() {
     );
     let restored = managed(&router, case, &api_id, "integrations").await;
     assert_eq!(
-        restored.get("description").and_then(Value::as_str),
-        None,
-        "case {case:?}: expected the dropped Description override cleared, got {restored}"
+        (
+            restored.get("description").and_then(Value::as_str),
+            restored.get("timeoutInMillis").and_then(Value::as_u64),
+            restored.get("integrationMethod").and_then(Value::as_str),
+            restored.get("payloadFormatVersion").and_then(Value::as_str),
+        ),
+        (
+            None,
+            Some(HTTP_DEFAULT_TIMEOUT_MILLIS),
+            None,
+            Some("1.0"),
+        ),
+        "case {case:?}: expected every dropped override given back the value the managed \
+         integration carries without one — the description and the method absent and the \
+         timeout back at the HTTP api default — with the payload format version, which the \
+         integration must carry, left as the override set it; got {restored}"
     );
 }
 
