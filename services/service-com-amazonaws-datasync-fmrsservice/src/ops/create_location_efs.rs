@@ -218,7 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let location_uri = crate::state::LocationKind::Efs.location_uri(
-            &efs_global_id(&input.efs_filesystem_arn),
+            &crate::state::file_system_global_id(&input.efs_filesystem_arn),
             input.subdirectory.as_deref(),
         );
 
@@ -265,31 +265,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(CreateLocationEfsOutput {
             location_arn: Some(location_arn),
         })
-    }
-}
-
-/// The GLOBAL_ID of an Amazon EFS file system: the Region it lives in and its file
-/// system id, as a `LocationUri` spells them (`efs://<region>.<file-system-id>/`).
-///
-/// Both come out of the modelled `EfsFilesystemArn`
-/// (`arn:<partition>:elasticfilesystem:<region>:<account>:file-system/<file-system-id>`),
-/// so the URI names the file system's own Region whichever Region the request was
-/// signed for.
-fn efs_global_id(filesystem_arn: &str) -> String {
-    let mut fields = filesystem_arn.splitn(6, ':');
-    // Fields 0..3 are `arn`, the partition and the service namespace; field 3 is the
-    // Region, field 4 the account id and field 5 the `file-system/<id>` resource.
-    let region = fields.nth(3).unwrap_or_default();
-    let resource = fields.nth(1).unwrap_or_default();
-    let filesystem_id = resource
-        .split('/')
-        .next_back()
-        .unwrap_or(resource)
-        .trim_matches('/');
-    if region.is_empty() {
-        filesystem_id.to_string()
-    } else {
-        format!("{region}.{filesystem_id}")
     }
 }
 

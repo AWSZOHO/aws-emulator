@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateLocationFsxLustre
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateLocationFsxLustre`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateLocationFsxLustre::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints a `LocationArn` and stores the whole Amazon FSx for Lustre transfer location in
+//! [`crate::state`], so `DescribeLocationFsxLustre` and `CreateTask` can resolve it again.
+//! Nothing is echoed back: the response carries only the newly minted ARN, and each call
+//! mints its own — two requests carrying the same file system address two independent
+//! locations. The mount path the location is limited to becomes the SUBDIR of its
+//! `LocationUri`, and a request that names none takes the file system's root directory,
+//! which `Subdirectory`'s own documentation states is the default.
 //!
 //! ## Shape of an operation
 //!
@@ -160,18 +159,78 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateLocationFsxLustre` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateLocationFsxLustreErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateLocationFsxLustre"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateLocationFsxLustreErrorModeled::InternalException(
+                InternalException {
+                    message: Some(
+                        "the DataSync emulator could not reach its state store".to_string(),
+                    ),
+                    error_code: None,
+                },
+            )
+            .into());
+        };
+
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+
+        // The mount path in force: the one the request asked for, or the file system's
+        // root directory, which is what `Subdirectory` documents a request that leaves it
+        // out as using ("If you don't include this parameter, DataSync uses the file
+        // system's root directory (/)").
+        let subdirectory = input
+            .subdirectory
+            .unwrap_or_else(|| FILE_SYSTEM_ROOT_DIRECTORY.to_string());
+        let location_uri = crate::state::LocationKind::FsxLustre.location_uri(
+            &crate::state::file_system_global_id(&input.fsx_filesystem_arn),
+            Some(&subdirectory),
+        );
+
+        let location_arn = {
+            let mut store = state.lock();
+            store.advance_clock(crate::state::clock_now(&*self.engine));
+            if let Some(message) = store.at_capacity(crate::state::ResourceStore::Locations) {
+                return Err(CreateLocationFsxLustreErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                        error_code: None,
+                        datasync_error_code: None,
+                    },
+                )
+                .into());
+            }
+
+            let (location_arn, seq) = store.mint_location_arn(&region);
+            store.locations.insert(
+                location_arn.clone(),
+                crate::state::Location {
+                    arn: location_arn.clone(),
+                    seq,
+                    location_uri,
+                    subdirectory: Some(subdirectory),
+                    // DataSync reaches an FSx for Lustre file system over the network
+                    // through the security groups the request names, so this location has
+                    // no agents: the operation models no `AgentArns` member at all.
+                    agent_arns: Vec::new(),
+                    tags: input.tags.unwrap_or_default(),
+                    creation_time: now,
+                    config: crate::state::LocationConfig::FsxLustre(
+                        crate::state::FsxLustreLocationConfig {
+                            filesystem_arn: input.fsx_filesystem_arn,
+                            security_group_arns: input.security_group_arns,
+                        },
+                    ),
+                },
+            );
+            location_arn
+        };
+
+        Ok(CreateLocationFsxLustreOutput {
+            location_arn: Some(location_arn),
+        })
     }
 }
+
+/// The mount path of a location that transfers the WHOLE file system: its root directory,
+/// as `Subdirectory`'s own documentation spells the default (`/`).
+const FILE_SYSTEM_ROOT_DIRECTORY: &str = "/";

@@ -220,6 +220,8 @@ pub enum LocationKind {
     Smb,
     /// A Hadoop Distributed File System cluster an agent reaches.
     Hdfs,
+    /// An Amazon FSx for Lustre file system.
+    FsxLustre,
 }
 
 impl LocationKind {
@@ -233,6 +235,11 @@ impl LocationKind {
             Self::Nfs => "nfs",
             Self::Smb => "smb",
             Self::Hdfs => "hdfs",
+            // Every FSx file system kind has a scheme of its own, which the modelled
+            // `LocationUri` pattern admits as `fsx[a-z0-9-]+`; the one the model's own
+            // example spells for the OpenZFS kind is `fsxz`
+            // (`DescribeLocationFsxOpenZfsResponse$LocationUri`), and Lustre's is `fsxl`.
+            Self::FsxLustre => "fsxl",
         }
     }
 
@@ -274,6 +281,7 @@ impl LocationKind {
             Self::Nfs => "NFS",
             Self::Smb => "SMB",
             Self::Hdfs => "HDFS",
+            Self::FsxLustre => "FSX_LUSTRE",
         }
     }
 
@@ -290,7 +298,9 @@ impl LocationKind {
             // instead of a POSIX owner, group and mode, so it is the one agent-mounted
             // kind whose files carry no POSIX metadata to read or to write.
             Self::S3 | Self::AzureBlob | Self::ObjectStorage | Self::Smb => false,
-            Self::Efs | Self::Nfs | Self::Hdfs => true,
+            // Lustre is a POSIX file system, so each of its files carries the owner,
+            // group and mode a transfer reads and writes.
+            Self::Efs | Self::Nfs | Self::Hdfs | Self::FsxLustre => true,
         }
     }
 
@@ -306,7 +316,7 @@ impl LocationKind {
     pub fn carries_smb_security_descriptors(self) -> bool {
         match self {
             Self::S3 | Self::AzureBlob | Self::ObjectStorage | Self::Efs | Self::Nfs
-            | Self::Hdfs => false,
+            | Self::Hdfs | Self::FsxLustre => false,
             Self::Smb => true,
         }
     }
@@ -321,6 +331,7 @@ impl LocationKind {
             Self::Nfs => "an NFS",
             Self::Smb => "an SMB",
             Self::Hdfs => "an HDFS",
+            Self::FsxLustre => "an Amazon FSx for Lustre",
         }
     }
 }
@@ -531,6 +542,18 @@ pub struct HdfsLocationConfig {
     pub secret: LocationSecret,
 }
 
+/// The Amazon FSx for Lustre configuration of a transfer location.
+///
+/// DataSync reaches an FSx for Lustre file system over the network rather than through an
+/// agent, so what the location holds beside the file system it addresses is the set of
+/// security groups that give it access to the file system's ports — the one member
+/// `DescribeLocationFsxLustre` reports back beside the ARN, the URI and the creation time.
+#[derive(Debug, Clone)]
+pub struct FsxLustreLocationConfig {
+    pub filesystem_arn: String,
+    pub security_group_arns: Vec<String>,
+}
+
 /// The per-kind configuration of a transfer location: one variant per
 /// [`LocationKind`], so a location holds the members of its own kind and no others.
 #[derive(Debug, Clone)]
@@ -542,6 +565,7 @@ pub enum LocationConfig {
     Nfs(NfsLocationConfig),
     Smb(SmbLocationConfig),
     Hdfs(HdfsLocationConfig),
+    FsxLustre(FsxLustreLocationConfig),
 }
 
 impl LocationConfig {
@@ -555,6 +579,7 @@ impl LocationConfig {
             Self::Nfs(_) => LocationKind::Nfs,
             Self::Smb(_) => LocationKind::Smb,
             Self::Hdfs(_) => LocationKind::Hdfs,
+            Self::FsxLustre(_) => LocationKind::FsxLustre,
         }
     }
 
@@ -611,6 +636,14 @@ impl LocationConfig {
     pub fn as_hdfs(&self) -> Option<&HdfsLocationConfig> {
         match self {
             Self::Hdfs(hdfs) => Some(hdfs),
+            _ => None,
+        }
+    }
+
+    /// The Amazon FSx for Lustre configuration, when that is this location's kind.
+    pub fn as_fsx_lustre(&self) -> Option<&FsxLustreLocationConfig> {
+        match self {
+            Self::FsxLustre(fsx_lustre) => Some(fsx_lustre),
             _ => None,
         }
     }
@@ -1355,6 +1388,19 @@ impl ComAmazonawsDatasyncFmrsserviceState {
         arn: &str,
     ) -> Result<(&Location, &SmbLocationConfig), LocationRefusal> {
         self.located(arn, LocationKind::Smb, LocationConfig::as_smb)
+    }
+
+    /// The Amazon FSx for Lustre location stored under `arn`, with its FSx for Lustre
+    /// configuration.
+    pub fn fsx_lustre_location(
+        &self,
+        arn: &str,
+    ) -> Result<(&Location, &FsxLustreLocationConfig), LocationRefusal> {
+        self.located(
+            arn,
+            LocationKind::FsxLustre,
+            LocationConfig::as_fsx_lustre,
+        )
     }
 
     /// The Hadoop Distributed File System location stored under `arn`, with its HDFS
@@ -2246,6 +2292,34 @@ pub fn applied_options(
             ignored()
         },
         ..options.clone()
+    }
+}
+
+/// The GLOBAL_ID of a file system a transfer location addresses: the Region it lives in
+/// and its file system id, as a `LocationUri` spells them (`<region>.<file-system-id>`).
+///
+/// `LocationUri` is `TYPE://GLOBAL_ID/SUBDIR`, where GLOBAL_ID is "the globally unique
+/// identifier of the resource that backs the location. An example for EFS is
+/// `us-east-2.fs-abcd1234`" (`LocationListEntry$LocationUri`), and the model's example for
+/// an FSx file system spells the same two fields
+/// (`fsxz://us-west-2.fs-1234567890abcdef02/fsx/folderA/folder`). Both come out of the
+/// file system's own ARN, so the URI names the Region holding the file system whichever
+/// Region the request was signed for.
+pub fn file_system_global_id(filesystem_arn: &str) -> String {
+    let mut fields = filesystem_arn.splitn(6, ':');
+    // Fields 0..3 are `arn`, the partition and the service namespace; field 3 is the
+    // Region, field 4 the account id and field 5 the `file-system/<id>` resource.
+    let region = fields.nth(3).unwrap_or_default();
+    let resource = fields.nth(1).unwrap_or_default();
+    let filesystem_id = resource
+        .split('/')
+        .next_back()
+        .unwrap_or(resource)
+        .trim_matches('/');
+    if region.is_empty() {
+        filesystem_id.to_string()
+    } else {
+        format!("{region}.{filesystem_id}")
     }
 }
 
