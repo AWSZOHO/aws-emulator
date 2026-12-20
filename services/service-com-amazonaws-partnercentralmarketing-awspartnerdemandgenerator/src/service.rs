@@ -41,9 +41,13 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, Operation, Refusal, Refused, Service,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
+
+/// How this service words a request a modelled constraint refused before any handler ran.
+pub mod validation;
 
 /// The `com-amazonaws-partnercentralmarketing-awspartnerdemandgenerator` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -52,6 +56,31 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// One [`validation::ModelledValidation`] per operation this service declares, keyed
+    /// by the routing key the model names the operation by, so a refused input is answered
+    /// in the modelled `ValidationException` whichever operation it was sent to.
+    validation_front: HashMap<&'static str, Box<dyn ErasedOperation>>,
+}
+
+/// Put one [`validation::ModelledValidation`] per operation into the front, keyed by that
+/// operation's own modelled `NAME`.
+///
+/// A macro so the list is one line per operation and every entry is built the same way: the
+/// key is read off the operation's `impl Operation`, never spelled out, so an operation
+/// cannot be registered under a key the router will not resolve.
+macro_rules! validation_front {
+    ($($op:ty),+ $(,)?) => {{
+        let mut front: HashMap<&'static str, Box<dyn ErasedOperation>> = HashMap::new();
+        $(
+            front.insert(
+                <$op as Operation>::NAME,
+                Box::new(validation::ModelledValidation::<$op>(
+                    ::std::marker::PhantomData,
+                )) as Box<dyn ErasedOperation>,
+            );
+        )+
+        front
+    }};
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -61,6 +90,34 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            // EVERY operation the model binds: an input constraint is a shape fact, so
+            // the operation a refused request happened to name changes nothing about how
+            // the refusal is stated.
+            validation_front: validation_front![
+                crate::ops::batch_create_campaign_asset::BatchCreateCampaignAsset<Eng>,
+                crate::ops::create_campaign::CreateCampaign<Eng>,
+                crate::ops::create_social_connection_authorization_url::CreateSocialConnectionAuthorizationUrl<Eng>,
+                crate::ops::deactivate_campaign_asset::DeactivateCampaignAsset<Eng>,
+                crate::ops::delete_campaign::DeleteCampaign<Eng>,
+                crate::ops::delete_campaign_asset::DeleteCampaignAsset<Eng>,
+                crate::ops::delete_social_connection::DeleteSocialConnection<Eng>,
+                crate::ops::get_campaign::GetCampaign<Eng>,
+                crate::ops::get_campaign_asset::GetCampaignAsset<Eng>,
+                crate::ops::get_campaign_asset_activation_task::GetCampaignAssetActivationTask<Eng>,
+                crate::ops::get_campaign_asset_export_task::GetCampaignAssetExportTask<Eng>,
+                crate::ops::get_campaign_template::GetCampaignTemplate<Eng>,
+                crate::ops::list_campaign_assets::ListCampaignAssets<Eng>,
+                crate::ops::list_campaigns::ListCampaigns<Eng>,
+                crate::ops::list_social_connections::ListSocialConnections<Eng>,
+                crate::ops::list_tags_for_resource::ListTagsForResource<Eng>,
+                crate::ops::search_campaign_templates::SearchCampaignTemplates<Eng>,
+                crate::ops::start_campaign_asset_activation_task::StartCampaignAssetActivationTask<Eng>,
+                crate::ops::start_campaign_asset_export_task::StartCampaignAssetExportTask<Eng>,
+                crate::ops::tag_resource::TagResource<Eng>,
+                crate::ops::untag_resource::UntagResource<Eng>,
+                crate::ops::update_campaign::UpdateCampaign<Eng>,
+                crate::ops::update_campaign_asset::UpdateCampaignAsset<Eng>,
+            ],
         }
     }
 }
@@ -87,26 +144,42 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // Every modelled operation is served through its `ModelledValidation` front, so a
+        // request whose input violates a modelled constraint is refused in this service's
+        // own `ValidationException` — with the `Reason` and `FieldList` that shape carries
+        // beside `Message` — instead of the framework's generic refusal body, which can
+        // carry neither. A request with no violation falls through the front to the
+        // generated walk unchanged; a routing key this service does not model resolves
+        // here to `None`, as it must, so the routing error is still the entry's.
+        let routing_key = self.entry.wire_protocol(req).protocol().routing_key(req).ok()?;
+        self.validation_front
+            .get(routing_key)
+            .map(::std::convert::AsRef::as_ref)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // service reword it.
+        //
+        // This service states such a refusal in the modelled `ValidationException`
+        // (HTTP 400, which is the code the framework would have answered too —
+        // only the wording changes) and names the member the way the REQUEST names
+        // it, states what it had to satisfy, and echoes none of the value that
+        // failed. `validation` owns those words, so the boundary's refusal and a
+        // handler's read alike.
+        //
+        // This is the second line of defence, not the main one: a violation on a
+        // request the model names an operation for is answered by
+        // `validation::ModelledValidation` in the modelled shape before the walk
+        // gets here, because `Refused` is a code and a message and so cannot carry
+        // the `Reason` and `FieldList` that shape also declares. What still reaches
+        // here is a refusal that front declined, so the wording stays single-homed
+        // either way.
+        //
+        // An authentication refusal keeps the framework's wording: it is not an
+        // input-constraint failure.
+        validation::constraint_refusal(refusal)
     }
 
     fn override_routing_error(

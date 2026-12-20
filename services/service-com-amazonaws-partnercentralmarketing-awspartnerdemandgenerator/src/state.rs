@@ -640,7 +640,11 @@ const CONFLICT_REASON_CAMPAIGN_HAS_ACTIVE_ASSETS: &str = "CAMPAIGN_HAS_ACTIVE_AS
 
 /// `ValidationExceptionReason` for a request whose named members failed — a member of
 /// [`crate::ops::types::VALIDATION_EXCEPTION_REASON_VALUES`].
-const VALIDATION_REASON_FIELD_VALIDATION_FAILED: &str = "FIELD_VALIDATION_FAILED";
+///
+/// `pub(crate)` because the request BOUNDARY reports the same reason for the same class of
+/// failure ([`crate::service::validation`]): a member of the request failed, whether this
+/// service's own rules found it or the modelled constraints did.
+pub(crate) const VALIDATION_REASON_FIELD_VALIDATION_FAILED: &str = "FIELD_VALIDATION_FAILED";
 
 /// `ValidationExceptionReason` for a request that is invalid for a reason no single
 /// member is attributable for.

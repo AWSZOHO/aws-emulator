@@ -99,6 +99,13 @@ impl Answer {
             .any(|window| window == needle.as_bytes())
     }
 
+    /// The answered body as it came off the wire, for a suite that reads a shape the
+    /// generated codec writes no reader for — an error shape, which carries no
+    /// `DeserializableStruct` impl.
+    pub(crate) fn wire_body(&self) -> &[u8] {
+        &self.body
+    }
+
     /// The modelled output this answer carries, read back through the generated
     /// deserializer.
     pub(crate) fn output<O: DeserializableStruct>(&self, case: &str) -> O {

@@ -37,6 +37,9 @@ emulator-core-build-support = { workspace = true }
 automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+# `ciborium`: reads an ANSWERED `rpcv2Cbor` error body back as a CBOR map, so a test can
+# assert the members of a modelled error shape the generated codec writes no reader for.
+ciborium = "0.2"
 
 [lints]
 workspace = true
