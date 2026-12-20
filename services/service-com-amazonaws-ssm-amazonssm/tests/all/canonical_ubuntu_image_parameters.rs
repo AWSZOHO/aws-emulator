@@ -34,11 +34,12 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::parameter_store::{call, error_code, error_message};
 use super::public_parameter_catalog::{
     describe_image, element, emulator, is_ami_id, names, read_published, recursive_listing,
-    PUBLISHED_TYPE,
+    PUBLISHED_TYPE, UBUNTU_NAMESPACE,
 };
 
-/// The level of AWS's published hierarchy Canonical publishes its Ubuntu images under.
-const CANONICAL_UBUNTU_NAMESPACE: &str = "/aws/service/canonical/ubuntu";
+/// The level of AWS's published hierarchy Canonical publishes its Ubuntu images under — the one
+/// the published-catalog harness holds for every suite of this binary.
+const CANONICAL_UBUNTU_NAMESPACE: &str = UBUNTU_NAMESPACE;
 
 /// The levels a published Ubuntu `ami-id` path carries, counting from the root separator:
 /// `aws/service/canonical/ubuntu/server/<release>/stable/current/<architecture>/hvm/<root

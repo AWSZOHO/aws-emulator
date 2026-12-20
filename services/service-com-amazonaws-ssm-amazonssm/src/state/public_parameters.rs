@@ -27,17 +27,14 @@
 //! read of it changes nothing a later caller sees and the values it reports are the values
 //! that state holds.
 //!
-//! What each published name resolves to is also what its `DataType` says — "the data type of
-//! the parameter, such as `text`, `aws:ec2:image`, or `json`. The default is `text`"
-//! (`Parameter$DataType`): a name resolving to the IDENTIFIER OF A RESOURCE the publishing
-//! service serves carries that resource's data type, and a name resolving to a fact published
-//! beside it carries the default. An image id is the one such identifier this catalog
-//! publishes today, so a name whose value the image collection holds is reported as image
-//! data; the question is put to that collection rather than answered from the name, so the
-//! data type cannot disagree with the value beside it. The data type is a fact of the published
-//! RECORD rather than of the name's spelling: a catalogue some other publisher advertises an
-//! image id through under the default type would carry what that publisher publishes, and every
-//! image id published at this endpoint is published by the account's own image catalog.
+//! What a published name's `DataType` reports is what its PUBLISHER recorded with the record —
+//! "the data type of the parameter, such as `text`, `aws:ec2:image`, or `json`. The default is
+//! `text`" (`Parameter$DataType`). A data type is declared by whoever wrote the version and is
+//! reported back unchanged; it is never read off the value or off the name's spelling, so a
+//! value in the required format of some data type is not evidence that the record declares it.
+//! The publisher of a published name is the hierarchy it lies in, and what each publisher of
+//! this catalog records is held beside the names it publishes ([`publisher_data_type`]): the
+//! publishers whose records declare none report the default, image-valued aliases included.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -262,7 +259,6 @@ pub fn published_records<Eng: Send + Sync + 'static>(
                 &name,
                 &value,
                 super::global_infrastructure::PUBLISHED_AT,
-                DEFAULT_DATA_TYPE,
             )
         })
         .collect();
@@ -282,16 +278,7 @@ pub fn published_records<Eng: Send + Sync + 'static>(
                         // rather than now, so a read never reports an instant that moves
                         // between two reads.
                         .unwrap_or(SystemTime::UNIX_EPOCH);
-                    // A name of this catalogue resolves either to the ID OF AN IMAGE that
-                    // service serves or to a fact published beside it, and the data type says
-                    // which: the question is put to the collection that OWNS the images, so
-                    // nothing is read off the name or guessed from the shape of the value.
-                    let data_type = if store.images.contains_key(&published.value) {
-                        DATA_TYPE_EC2_IMAGE
-                    } else {
-                        DEFAULT_DATA_TYPE
-                    };
-                    published_record(region, &name, &published.value, published_at, data_type)
+                    published_record(region, &name, &published.value, published_at)
                 }),
         );
     }
@@ -300,15 +287,7 @@ pub fn published_records<Eng: Send + Sync + 'static>(
     // catalog, so the ARN this read reports is the one that service's own reads answer for
     // and a function's `Layers` accepts.
     records.extend(lambda::published_layer_parameters(region).into_iter().map(
-        |(name, value)| {
-            published_record(
-                region,
-                &name,
-                &value,
-                lambda::PUBLISHED_AT,
-                DEFAULT_DATA_TYPE,
-            )
-        },
+        |(name, value)| published_record(region, &name, &value, lambda::PUBLISHED_AT),
     ));
     // One ascending order over every catalogue, which is what makes a hierarchy read's
     // resume cursor total: no name can be in two of them, since none publishes in another's
@@ -380,19 +359,16 @@ pub fn addressed_by_filters(filters: &[(&str, &str, &[String])]) -> bool {
 /// stored one — so a published parameter is reported through [`ParameterRecord`]'s own
 /// `to_parameter` rather than through a second rendering that could disagree with it.
 ///
-/// It is a `String` parameter of the standard tier carrying `data_type` data — "the data type
-/// of the parameter, such as `text`, `aws:ec2:image`, or `json`. The default is `text`"
-/// (`Parameter$DataType`), which for a published name says WHAT ITS VALUE IS: the id of a
-/// resource the publishing service serves, or a fact published beside it — with the single
-/// version [`PUBLISHED_VERSION`] and no label: AWS publishes a value, not a hierarchy of
-/// labelled revisions of it, and nothing here holds an earlier build of the name. It carries no
-/// tag, because a published parameter is not the account's resource to tag.
+/// It is a `String` parameter of the standard tier carrying data of the type the name's
+/// publisher records ([`publisher_data_type`]), with the single version [`PUBLISHED_VERSION`]
+/// and no label: AWS publishes a value, not a hierarchy of labelled revisions of it, and nothing
+/// here holds an earlier build of the name. It carries no tag, because a published parameter is
+/// not the account's resource to tag.
 fn published_record(
     region: &str,
     name: &str,
     value: &str,
     published_at: SystemTime,
-    data_type: &str,
 ) -> ParameterRecord {
     ParameterRecord {
         name: name.to_string(),
@@ -402,7 +378,7 @@ fn published_record(
             version: PUBLISHED_VERSION,
             value: value.to_string(),
             type_: TYPE_STRING.to_string(),
-            data_type: data_type.to_string(),
+            data_type: publisher_data_type(name).to_string(),
             tier: TIER_STANDARD.to_string(),
             description: None,
             allowed_pattern: None,
@@ -414,6 +390,29 @@ fn published_record(
             last_modified_user: None,
             labels: Default::default(),
         }],
+    }
+}
+
+/// The `DataType` the PUBLISHER of `name` records with the parameter it publishes under it.
+///
+/// A data type is a fact of the published RECORD, declared by whoever wrote the version: the
+/// publishers whose records declare none — the operating-system AMI aliases AWS publishes its
+/// own families under, the recommended-image hierarchies its container and cluster services
+/// publish, the Global Infrastructure reference data and the layer versions AWS Lambda publishes
+/// — report [`DEFAULT_DATA_TYPE`], and a publisher whose records DO declare one reports that.
+/// The Ubuntu Server hierarchy Canonical publishes the id of each supported release's current
+/// build through ([`ec2::UBUNTU_ALIAS_NAMESPACE`]) is the one such publisher of this catalog: it
+/// records the image data type ([`DATA_TYPE_EC2_IMAGE`]) for the id it publishes. WHICH data
+/// type a publisher records is published data no model describes, so it is held beside the
+/// names rather than derived: nothing here reads the shape of a value, so an id published by a
+/// publisher that declares nothing stays the default type.
+fn publisher_data_type(name: &str) -> &'static str {
+    let published = canonical_name(name);
+    let canonical_publisher = canonical_name(ec2::UBUNTU_ALIAS_NAMESPACE);
+    if super::is_under_path(published, canonical_publisher, true) {
+        DATA_TYPE_EC2_IMAGE
+    } else {
+        DEFAULT_DATA_TYPE
     }
 }
 

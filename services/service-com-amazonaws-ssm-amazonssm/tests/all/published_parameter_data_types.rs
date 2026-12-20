@@ -1,31 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a published parameter's `DataType` says about its VALUE, end to end over the front
-//! door.
+//! What a published parameter's `DataType` reports, end to end over the front door.
 //!
 //! RULE under test: "the data type of the parameter, such as `text`, `aws:ec2:image`, or
 //! `json`. The default is `text`" (`smithy_query(query="doc", shape="Parameter",
-//! member="DataType")`) — so a parameter AWS publishes whose value is the IDENTIFIER OF A
-//! RESOURCE carries that resource's data type, and one whose value is a fact published beside
-//! it carries the default. The identifier this catalog publishes today is an Amazon EC2 image
-//! id, which is the data type whose value "is in the required format … and that the specified
-//! AMI is available in your Amazon Web Services account"
-//! (`smithy_query(query="doc", shape="PutParameterRequest", member="DataType")`): a client
-//! branches on the member to decide whether a value has to be revalidated against the image
-//! catalog, so a published AMI alias reported as free text cannot be told apart from a plain
-//! string parameter.
+//! member="DataType")`) — a parameter's data type is the one DECLARED for its version by whoever
+//! wrote it, reported back unchanged, and the default when nothing declared one; it is never
+//! read off the value or off the name's spelling, so a value in the required format of some data
+//! type is not evidence that the record declares it. For a name of the hierarchy AWS publishes
+//! its own parameters in, that writer is the PUBLISHER of the hierarchy the name lies in: the
+//! publishers that declare none report the default, image-valued aliases included, and one that
+//! declares a data type reports that one for every name it publishes.
 //!
 //! Every case goes through the wire a client uses: `POST /` with
 //! `X-Amz-Target: AmazonSSM.<Operation>` and an `awsJson1_1` body for Parameter Store, and an
-//! `ec2Query` form POST for the Amazon EC2 read that proves the image-typed value names an
-//! image that service really serves (`OPERATIONS.md`, "Wire protocol"). Nothing reaches into a
-//! state struct; the harness is this crate's own ([`super::public_parameter_catalog`]).
+//! `ec2Query` form POST for the Amazon EC2 read that proves an alias's value names an image that
+//! service really serves (`OPERATIONS.md`, "Wire protocol"). Nothing reaches into a state
+//! struct; the harness is this crate's own ([`super::public_parameter_catalog`]).
 //!
 //! The rows span what the rule generalises over — which service publishes the name (the Amazon
 //! Linux and Windows AMI aliases, a container host's recommended-image hierarchy, a
-//! Bottlerocket build, a Canonical Ubuntu build), which name form it publishes it under (an
-//! alias leaf, an `image_id` leaf, an `ami-id` leaf) and whether the value is an identifier or
-//! a fact — and the catalog-wide suite reads the rule off the whole published hierarchy rather
+//! Bottlerocket build, a Canonical Ubuntu build, the Global Infrastructure reference data),
+//! which name form it publishes it under (an alias leaf, an `image_id` leaf, an `ami-id` leaf, a
+//! fact leaf), whether the value is an identifier or a fact, and which data type the publisher
+//! records — and the catalog-wide suite reads the rule off the WHOLE published hierarchy rather
 //! than off this table, so the two cannot disagree about what is published.
 
 use serde_json::json;
@@ -46,8 +44,10 @@ struct Published {
     /// The published name.
     name: &'static str,
     /// Whether its value is the identifier of an image rather than a fact published beside
-    /// one.
+    /// one — which the rule says does not decide the reported data type.
     names_an_image: bool,
+    /// The data type the publisher of the name records with it.
+    data_type: &'static str,
 }
 
 /// The published names the table below reads.
@@ -63,32 +63,40 @@ const PUBLISHED: &[Published] = &[
         case: "the Amazon Linux 2023 alias for 64-bit x86",
         name: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",
         names_an_image: true,
+        data_type: PUBLISHED_DATA_TYPE,
     },
     Published {
         case: "the same family on 64-bit Arm",
         name: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64",
         names_an_image: true,
+        data_type: PUBLISHED_DATA_TYPE,
     },
     Published {
         case: "a Windows Server alias",
         name: "/aws/service/ami-windows-latest/Windows_Server-2022-English-Full-Base",
         names_an_image: true,
+        data_type: PUBLISHED_DATA_TYPE,
     },
     Published {
         case: "the image_id leaf of a container host's recommended-image hierarchy",
         name: "/aws/service/ecs/optimized-ami/amazon-linux-2023/recommended/image_id",
         names_an_image: true,
+        data_type: PUBLISHED_DATA_TYPE,
     },
     Published {
         case: "a Bottlerocket build's image_id leaf",
         name: "/aws/service/bottlerocket/aws-ecs-2/arm64/latest/image_id",
         names_an_image: true,
+        data_type: PUBLISHED_DATA_TYPE,
     },
+    // The publisher that DOES record a data type: the same kind of value as the aliases above,
+    // reported under the data type its own records declare.
     Published {
         case: "the ami-id leaf of a Canonical Ubuntu build",
         name: "/aws/service/canonical/ubuntu/server/22.04/stable/current/amd64/hvm/ebs-gp2/\
                ami-id",
         names_an_image: true,
+        data_type: PUBLISHED_IMAGE_DATA_TYPE,
     },
     // The contrast: published values that are FACTS, in a hierarchy that publishes an image
     // beside them and in one that publishes no image at all.
@@ -96,30 +104,39 @@ const PUBLISHED: &[Published] = &[
         case: "the operating system a recommended image is built on",
         name: "/aws/service/ecs/optimized-ami/amazon-linux-2023/recommended/os",
         names_an_image: false,
+        data_type: PUBLISHED_DATA_TYPE,
     },
     Published {
         case: "the long name of a Region, published by nothing that owns an image",
         name: "/aws/service/global-infrastructure/regions/us-west-2/longName",
         names_an_image: false,
+        data_type: PUBLISHED_DATA_TYPE,
     },
 ];
 
-/// RULE: each published name reports the data type of what its value IS — the image data type
-/// for an identifier, the default for a fact — through the single read, and the metadata read
-/// of the same name reports that very data type, so the two readers cannot disagree.
+/// RULE: every published name reports the data type ITS PUBLISHER records — the default where
+/// the publisher declares none, whether the value is an image id or a fact — through the single
+/// read, and the metadata read of the same name reports that very data type, so the two readers
+/// cannot disagree.
 #[tokio::test]
-async fn a_published_name_reports_the_data_type_of_its_value() {
+async fn a_published_name_reports_the_data_type_its_publisher_records() {
     let router = emulator();
+    assert!(
+        PUBLISHED
+            .iter()
+            .any(|row| row.data_type == PUBLISHED_IMAGE_DATA_TYPE)
+            && PUBLISHED
+                .iter()
+                .any(|row| row.data_type == PUBLISHED_DATA_TYPE),
+        "the table must span both the publishers that declare a data type and those that \
+         declare none"
+    );
 
     for row in PUBLISHED {
         let case = row.case;
+        let expected = row.data_type;
         let parameter = read_published(&router, row.name).await;
         let value = parameter["Value"].as_str().unwrap_or_default().to_string();
-        let expected = if row.names_an_image {
-            PUBLISHED_IMAGE_DATA_TYPE
-        } else {
-            PUBLISHED_DATA_TYPE
-        };
         assert_eq!(
             is_ami_id(&value),
             row.names_an_image,
@@ -141,7 +158,7 @@ async fn a_published_name_reports_the_data_type_of_its_value() {
             "case {case:?}: expected Type {PUBLISHED_TYPE}, got {parameter}"
         );
 
-        // The metadata read reports no value, so its data type is the only thing that says
+        // The metadata read reports no value, so its data type is the only thing it says about
         // what the name resolves to: it must be the same one.
         let (status, described) = call(
             &router,
@@ -173,12 +190,12 @@ async fn a_published_name_reports_the_data_type_of_its_value() {
     }
 }
 
-/// RULE, read off the CATALOG rather than off the table above: every published parameter whose
-/// value is an image id carries the image data type and every other one carries the default —
-/// so no published name of any namespace is reported as free text where its value is an
-/// identifier, and none is reported as an image where its value is a fact.
+/// RULE, read off the CATALOG rather than off the table above: every published parameter carries
+/// the data type its publisher records — so no published name of any namespace is reported under
+/// a data type its record never declared, and the catalog publishes identifiers under BOTH data
+/// types, which is what shows the shape of the value does not decide the member.
 #[tokio::test]
-async fn the_whole_catalog_types_its_identifiers_and_its_facts() {
+async fn the_whole_catalog_reports_what_each_publisher_records() {
     let router = emulator();
     let catalog = recursive_listing(&router, "the whole published catalog", PUBLISHED_ROOT).await;
     assert!(
@@ -187,17 +204,20 @@ async fn the_whole_catalog_types_its_identifiers_and_its_facts() {
         names(&catalog)
     );
 
-    let mut images = 0_usize;
+    let mut default_typed_identifiers = 0_usize;
+    let mut image_typed_identifiers = 0_usize;
     let mut facts = 0_usize;
     for parameter in &catalog {
         let name = parameter["Name"].as_str().unwrap_or_default().to_string();
         let value = parameter["Value"].as_str().unwrap_or_default().to_string();
         let case = format!("published name {name}");
-        let expected = published_data_type(&value);
-        if is_ami_id(&value) {
-            images += 1;
-        } else {
+        let expected = published_data_type(&name);
+        if !is_ami_id(&value) {
             facts += 1;
+        } else if expected == PUBLISHED_IMAGE_DATA_TYPE {
+            image_typed_identifiers += 1;
+        } else {
+            default_typed_identifiers += 1;
         }
         assert_eq!(
             parameter["DataType"].as_str(),
@@ -206,17 +226,19 @@ async fn the_whole_catalog_types_its_identifiers_and_its_facts() {
         );
     }
     assert!(
-        images > 0 && facts > 0,
-        "the catalog must publish both identifiers and facts for this to be a contrast, got \
-         {images} identifiers and {facts} facts"
+        default_typed_identifiers > 0 && image_typed_identifiers > 0 && facts > 0,
+        "the catalog must publish identifiers under both data types and facts beside them for \
+         this to be a contrast, got {default_typed_identifiers} default-typed identifiers, \
+         {image_typed_identifiers} image-typed identifiers and {facts} facts"
     );
 }
 
-/// RULE: the image data type is a claim about the value — the id "is available in your Amazon
-/// Web Services account" — so every value published under it names an image Amazon EC2 itself
-/// serves, read through that service's own front door.
+/// RULE (the backed outcome the data type says nothing about): a published name whose value is an
+/// image id names an image Amazon EC2 itself serves, read through that service's own front door
+/// — under either data type a publisher records it, so the member is shown not to decide what
+/// the value is.
 #[tokio::test]
-async fn every_image_typed_value_names_an_image_ec2_serves() {
+async fn every_published_image_id_names_an_image_ec2_serves() {
     let router = emulator();
 
     for row in PUBLISHED.iter().filter(|row| row.names_an_image) {
@@ -225,8 +247,9 @@ async fn every_image_typed_value_names_an_image_ec2_serves() {
         let image_id = parameter["Value"].as_str().unwrap_or_default().to_string();
         assert_eq!(
             parameter["DataType"].as_str(),
-            Some(PUBLISHED_IMAGE_DATA_TYPE),
-            "case {case:?}: expected DataType {PUBLISHED_IMAGE_DATA_TYPE}, got {parameter}"
+            Some(row.data_type),
+            "case {case:?}: expected DataType {}, got {parameter}",
+            row.data_type
         );
 
         let (status, body) = describe_image(&router, &image_id).await;

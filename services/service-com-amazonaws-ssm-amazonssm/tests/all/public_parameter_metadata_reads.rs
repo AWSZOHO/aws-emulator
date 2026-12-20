@@ -255,11 +255,11 @@ async fn the_remaining_filters_narrow_the_published_catalog_as_well() {
         ("Tier", PUBLISHED_TIER, true),
         ("Tier", "Advanced", false),
         ("Tier", "Intelligent-Tiering", false),
-        // Every name of this namespace resolves to the id of an image, so the data type AWS
-        // publishes them with is the image one and `text` is the other value of that
-        // attribute.
-        ("DataType", PUBLISHED_IMAGE_DATA_TYPE, true),
-        ("DataType", PUBLISHED_DATA_TYPE, false),
+        // The publisher of this namespace records no data type of its own, so every name of it
+        // carries the default one and a listing narrowed by any other data type the
+        // documentation lists reports none of them.
+        ("DataType", PUBLISHED_DATA_TYPE, true),
+        ("DataType", PUBLISHED_IMAGE_DATA_TYPE, false),
     ];
 
     for (key, value, matches) in rows {

@@ -61,22 +61,27 @@ const MAX_PAGE_SIZE: i64 = 10;
 /// (`smithy_query(query="shape", shape="ParameterType")`).
 pub(super) const PUBLISHED_TYPE: &str = "String";
 
-/// The `ParameterDataType` of a published parameter whose value is a FACT rather than the id
-/// of a resource (`smithy_query(query="doc", shape="PutParameterRequest", member="DataType")`:
-/// "text aws:ec2:image aws:ssm:integration").
+/// The `ParameterDataType` a published parameter carries when its publisher records none: the
+/// default, "the data type of the parameter, such as `text`, `aws:ec2:image`, or `json`. The
+/// default is `text`" (`smithy_query(query="doc", shape="Parameter", member="DataType")`).
 pub(super) const PUBLISHED_DATA_TYPE: &str = "text";
 
-/// The `ParameterDataType` of a published parameter whose value is the id of an image (the
-/// same doc), which is what a client branches on to decide a value has to be revalidated
-/// against the image catalog.
+/// The `ParameterDataType` the one publisher of this catalog that records a data type of its own
+/// records (the same doc, whose listing is "text aws:ec2:image aws:ssm:integration").
 pub(super) const PUBLISHED_IMAGE_DATA_TYPE: &str = "aws:ec2:image";
 
-/// The `DataType` the catalog publishes a parameter carrying `value` under: "the data type of
-/// the parameter, such as `text`, `aws:ec2:image`, or `json`. The default is `text`"
-/// (`smithy_query(query="doc", shape="Parameter", member="DataType")`) — the image data type
-/// for a value that is an image id, and the default for a published fact.
-pub(super) fn published_data_type(value: &str) -> &'static str {
-    if is_ami_id(value) {
+/// The hierarchy Canonical publishes the id of each supported Ubuntu Server release's current
+/// build through — the one publisher of this catalog whose records declare a data type.
+pub(super) const UBUNTU_NAMESPACE: &str = "/aws/service/canonical/ubuntu";
+
+/// The `DataType` the PUBLISHER of the published name `name` records with it — a fact of the
+/// published record rather than of the value beside it or of the name's spelling.
+///
+/// SOURCE: the published catalogues this emulator serves. Every publisher of it records none,
+/// and so reports [`PUBLISHED_DATA_TYPE`], except Canonical's Ubuntu Server hierarchy
+/// ([`UBUNTU_NAMESPACE`]), which records [`PUBLISHED_IMAGE_DATA_TYPE`] for the id it publishes.
+pub(super) fn published_data_type(name: &str) -> &'static str {
+    if name.starts_with(&format!("{UBUNTU_NAMESPACE}/")) {
         PUBLISHED_IMAGE_DATA_TYPE
     } else {
         PUBLISHED_DATA_TYPE
@@ -394,9 +399,9 @@ async fn a_published_name_resolves_through_every_read() {
         );
         assert_eq!(
             single["DataType"].as_str(),
-            Some(published_data_type(&value)),
+            Some(published_data_type(name)),
             "case {case}: expected DataType {}, got {single}",
-            published_data_type(&value)
+            published_data_type(name)
         );
         assert!(
             version >= 1,

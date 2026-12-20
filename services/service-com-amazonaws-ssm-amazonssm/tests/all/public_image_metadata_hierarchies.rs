@@ -160,10 +160,9 @@ async fn every_leaf_is_shaped_as_a_published_parameter() {
             );
             assert_eq!(
                 parameter["DataType"].as_str(),
-                Some(published_data_type(
-                    parameter["Value"].as_str().unwrap_or_default()
-                )),
-                "case {case:?}: expected the data type of the value, got {parameter}"
+                Some(published_data_type(&name)),
+                "case {case:?}: expected DataType {}, got {parameter}",
+                published_data_type(&name)
             );
             assert!(
                 parameter["Version"].as_i64().unwrap_or_default() >= 1,

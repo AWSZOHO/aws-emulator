@@ -33,8 +33,8 @@ use serde_json::{json, Value};
 
 use crate::parameter_store::{call, error_code};
 use crate::public_parameter_catalog::{
-    describe_image, element, emulator, is_ami_id, names, read_published, recursive_listing,
-    PUBLISHED_IMAGE_DATA_TYPE, PUBLISHED_TYPE,
+    describe_image, element, emulator, is_ami_id, names, published_data_type, read_published,
+    recursive_listing, PUBLISHED_TYPE,
 };
 
 /// The namespace Amazon EKS publishes its recommended node images in.
@@ -169,9 +169,10 @@ async fn every_node_image_parameter_resolves_to_an_ami_ec2_describes() {
         );
         assert_eq!(
             parameter["DataType"].as_str(),
-            Some(PUBLISHED_IMAGE_DATA_TYPE),
-            "case {case:?} ({name}): expected DataType {PUBLISHED_IMAGE_DATA_TYPE}, got \
-             {parameter}"
+            Some(published_data_type(&name)),
+            "case {case:?} ({name}): expected DataType {}, got \
+             {parameter}",
+            published_data_type(&name)
         );
         assert_eq!(
             parameter["Name"].as_str(),

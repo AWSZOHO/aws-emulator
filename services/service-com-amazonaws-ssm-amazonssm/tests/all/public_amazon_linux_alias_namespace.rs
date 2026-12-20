@@ -33,7 +33,7 @@ use serde_json::{json, Value};
 use super::parameter_store::REGION;
 use super::public_parameter_catalog::{
     describe_image, element, emulator, is_ami_id, listing, names, read_published,
-    recursive_listing, AMAZON_LINUX_NAMESPACE, PUBLISHED_IMAGE_DATA_TYPE, PUBLISHED_TYPE,
+    recursive_listing, published_data_type, AMAZON_LINUX_NAMESPACE, PUBLISHED_TYPE,
 };
 
 /// One published family of the namespace: the alias leaves it publishes, and the form of the
@@ -290,8 +290,9 @@ async fn every_enumerated_alias_is_shaped_as_a_published_parameter() {
         );
         assert_eq!(
             parameter["DataType"].as_str(),
-            Some(PUBLISHED_IMAGE_DATA_TYPE),
-            "case {case:?}: expected DataType {PUBLISHED_IMAGE_DATA_TYPE}, got {parameter}"
+            Some(published_data_type(&name)),
+            "case {case:?}: expected DataType {}, got {parameter}",
+            published_data_type(&name)
         );
         assert!(
             parameter["Version"].as_i64().unwrap_or_default() >= 1,
