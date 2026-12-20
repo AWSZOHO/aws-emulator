@@ -138,7 +138,7 @@ pub fn put_integration_flow<Eng: Send + Sync + 'static>(
 /// it. Answers whether AppFlow held such a flow.
 pub fn delete_integration_flow<Eng: Send + Sync + 'static>(engine: &Eng, flow_name: &str) -> bool {
     appflow_state::service_state(engine)
-        .is_some_and(|flows| flows.lock().delete_managed_flow(flow_name))
+        .is_some_and(|flows| flows.lock().delete_managed_flow(engine, flow_name))
 }
 
 /// The `BadRequestException` message for a put whose flow name is one the account already

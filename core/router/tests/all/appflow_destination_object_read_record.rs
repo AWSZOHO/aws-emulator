@@ -67,6 +67,13 @@ const FULL_OBJECT: &str = "FULL_OBJECT";
 const SSE_HEADER: &str = "x-amz-server-side-encryption";
 const SSE_KMS_KEY_ID_HEADER: &str = "x-amz-server-side-encryption-aws-kms-key-id";
 
+/// The key ids of the KMS keys this suite's rows name, stood up in the KMS store the
+/// emulator mounts on the same engine.
+const FIXTURE_KMS_KEY_IDS: [&str; 2] = [
+    "11111111-2222-3333-4444-555555555555",
+    "66666666-7777-8888-9999-aaaaaaaaaaaa",
+];
+
 /// The `ServerSideEncryption` value that states a KMS key sealed the object — one of the
 /// values that enum publishes.
 const SSE_KMS: &str = "aws:kms";
@@ -132,6 +139,29 @@ impl Emulator {
                 Arc::clone(&engine),
             ),
         );
+        // The keys the rows that name one point their flow at. A flow is stored only when its
+        // `kmsArn` names a key KMS holds for this account and Region, so each key is stood up
+        // in the KMS store on this engine — the `kms:CreateKey` a client makes before
+        // pointing a flow at its own key.
+        if let Some(keys) = service_com_amazonaws_kms_trentservice::state::service_state(&*engine) {
+            use service_com_amazonaws_kms_trentservice::state as kms;
+
+            let mut keys = keys.lock();
+            for key_id in FIXTURE_KMS_KEY_IDS {
+                keys.insert_key(kms::Cmk::new(
+                    key_id.to_string(),
+                    REGION.to_string(),
+                    String::new(),
+                    kms::KEY_USAGE_ENCRYPT_DECRYPT.to_string(),
+                    kms::KEY_SPEC_SYMMETRIC_DEFAULT.to_string(),
+                    kms::ORIGIN_AWS_KMS.to_string(),
+                    false,
+                    kms::default_key_policy(),
+                    std::collections::BTreeMap::new(),
+                    kms::KeyMaterial::Aes256([0x5a; kms::MATERIAL_LEN]),
+                ));
+            }
+        }
         Self { router }
     }
 

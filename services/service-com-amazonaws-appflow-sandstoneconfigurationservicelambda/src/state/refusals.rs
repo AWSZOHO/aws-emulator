@@ -166,6 +166,20 @@ pub fn no_such_connector_profile_addressed(connector_profile_name: &str) -> Stri
 /// same absence with.
 pub const DESIRED_RESOURCE_ABSENT: &str = "The desired resource does not exist.";
 
+/// The message of the `ResourceNotFoundException` a request naming a `kmsArn` that resolves
+/// to no KMS key this service may encrypt with is refused with — a key ARN KMS holds no key
+/// for, and an alias ARN, which names no key at all (see
+/// [`super::flow_encryption_key::unusable_kms_arn`]).
+///
+/// FIXED text from end to end: it interpolates nothing, not even the ARN the request named,
+/// because what the request got wrong is that identifier as a whole and the caller already
+/// holds it. The sentence covers a key policy's own ARNs as well as the one the request
+/// carried, which is the other way a KMS ARN this service resolves can fail to name a key it
+/// may use.
+pub const KMS_ARN_NOT_FOUND: &str = "The request was rejected because a specified KMS ARN, \
+                                     or an ARN in a key policy, is either not valid or not \
+                                     found.";
+
 /// The message of the `ConflictException` a `CreateFlow` is refused with when the account
 /// already holds a flow of that name — "a flow with the given name already exists within
 /// the account" (`smithy_query(query="shape", shape="ConflictException")`).

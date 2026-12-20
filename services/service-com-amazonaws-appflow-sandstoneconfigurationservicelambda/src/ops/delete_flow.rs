@@ -126,6 +126,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         flow.settle_due_executions(::std::time::SystemTime::now());
+        let flow_key = flow.kms_arn.clone();
 
         // `forceDelete` is the caller's explicit opt-in to destroying a flow that is IN
         // USE — "whether Amazon AppFlow should delete the flow, even if it is currently in
@@ -145,6 +146,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         store.flows.remove(&input.flow_name);
+        // The permission AppFlow holds on a flow's key exists for the flows that use that
+        // key, so the last flow to stop using it takes it back with it
+        // (`crate::state::flow_encryption_key`). A key another flow still names keeps its
+        // grants.
+        if let Some(flow_key) = flow_key {
+            if !store.any_flow_encrypted_under(&flow_key) {
+                crate::state::retire_appflow_use_of_key(&*self.engine, &flow_key);
+            }
+        }
         Ok(DeleteFlowOutput {})
     }
 }

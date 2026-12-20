@@ -141,8 +141,11 @@ impl super::ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
             // schema is compared BEFORE the new definition is stored.
             let schema_changed =
                 super::schema_descriptor(&tasks) != held.schema_descriptor();
+            // The key this flow was encrypted under BEFORE the re-definition, which may be
+            // another than the one it is encrypted under after it.
+            let previous_key = held.kms_arn.clone();
             held.description = description;
-            held.kms_arn = kms_arn;
+            held.kms_arn = kms_arn.clone();
             held.trigger_config = trigger_config;
             held.source_flow_config = source_flow_config;
             held.destination_flow_config_list = destination_flow_config_list;
@@ -160,7 +163,9 @@ impl super::ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
             // draft or suspended is active again; a status the flow's own lifecycle moved
             // it to otherwise is not reset.
             held.activate_trigger();
-            return ManagedFlowWrite::Stored(held.flow_arn.clone());
+            let flow_arn = held.flow_arn.clone();
+            self.settle_flow_key_grants(engine, kms_arn.as_deref(), previous_key.as_deref());
+            return ManagedFlowWrite::Stored(flow_arn);
         }
 
         if self.flows.len() >= super::MAX_FLOWS_PER_ACCOUNT {
@@ -175,7 +180,7 @@ impl super::ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
             client_token: None,
             last_update_client_token: None,
             description,
-            kms_arn,
+            kms_arn: kms_arn.clone(),
             flow_status: super::initial_flow_status(&trigger_config),
             flow_status_message: None,
             trigger_config,
@@ -196,7 +201,33 @@ impl super::ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
         flow.activate_trigger();
         let flow_arn = flow.flow_arn.clone();
         self.flows.insert(flow_name, flow);
+        self.settle_flow_key_grants(engine, kms_arn.as_deref(), None);
         ManagedFlowWrite::Stored(flow_arn)
+    }
+
+    /// Bring the permission AppFlow holds on a managed flow's key into line with the key the
+    /// flow is encrypted under AFTER the write: `holds` is that key, and `released` the key
+    /// it was encrypted under before, if the write moved it.
+    ///
+    /// A flow this service stores is encrypted under a KMS key whichever call stored it, and
+    /// a run of it asks that key for the data key its output is sealed under, so AppFlow
+    /// holds the same standing permission here as it does on the key a caller's own
+    /// `CreateFlow` named (`super::flow_encryption_key`) — and a key this account's flows no
+    /// longer name holds none.
+    fn settle_flow_key_grants<Eng: Send + Sync + 'static>(
+        &self,
+        engine: &Eng,
+        holds: Option<&str>,
+        released: Option<&str>,
+    ) {
+        if let Some(flow_key) = holds {
+            super::grant_appflow_use_of_key(engine, flow_key);
+        }
+        if let Some(released) = released.filter(|released| Some(*released) != holds) {
+            if !self.any_flow_encrypted_under(released) {
+                super::retire_appflow_use_of_key(engine, released);
+            }
+        }
     }
 
     /// Drop the managed flow of this name, answering whether the account held one.
@@ -206,7 +237,19 @@ impl super::ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
     /// removed whatever state it is in — the caller's own `DeleteFlow` asks for
     /// `forceDelete` to destroy a flow that is in use, and a flow whose reason to exist has
     /// been deleted is exactly that case — and with it the runs it recorded.
-    pub fn delete_managed_flow(&mut self, flow_name: &str) -> bool {
-        self.flows.remove(flow_name).is_some()
+    ///
+    /// `engine` is the shared engine this store lives on, so the permission AppFlow held on
+    /// the deleted flow's key goes back when no flow of the account names that key any more
+    /// ([`Self::settle_flow_key_grants`]).
+    pub fn delete_managed_flow<Eng: Send + Sync + 'static>(
+        &mut self,
+        engine: &Eng,
+        flow_name: &str,
+    ) -> bool {
+        let Some(flow) = self.flows.remove(flow_name) else {
+            return false;
+        };
+        self.settle_flow_key_grants(engine, None, flow.kms_arn.as_deref());
+        true
     }
 }

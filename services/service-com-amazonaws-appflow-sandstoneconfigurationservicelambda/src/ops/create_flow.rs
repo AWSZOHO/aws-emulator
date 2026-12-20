@@ -255,8 +255,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The key a flow naming none is encrypted under is the Amazon Web Services managed
         // key of this service, which KMS owns: resolved through that service's own store, so
         // the ARN this flow reports is one `kms:DescribeKey` resolves.
+        //
+        // A key the request NAMED is resolved in that same store before anything is stored: a
+        // `kmsArn` is the ARN of a KMS key this service has to be able to encrypt the flow's
+        // data under, so one that resolves to no such key — an ARN KMS holds no key for, or
+        // an alias ARN, which names no key at all — leaves no flow behind
+        // (`crate::state::flow_encryption_key`).
         let kms_arn = match input.kms_arn {
-            Some(requested) => requested,
+            Some(requested) => {
+                if crate::state::unusable_kms_arn(&*self.engine, &region, &requested) {
+                    return Err(CreateFlowErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(crate::state::KMS_ARN_NOT_FOUND.to_string()),
+                        },
+                    )
+                    .into());
+                }
+                requested
+            }
             None => crate::state::managed_kms_key_arn(&*self.engine, &mut store, &region),
         };
         // The definition this request carries, as one comparable value. A definition
@@ -361,7 +377,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             flow_arn: Some(flow.flow_arn.clone()),
             flow_status: Some(flow.flow_status.as_str().to_string()),
         };
+        let flow_key = flow.kms_arn.clone();
         store.flows.insert(flow_name, flow);
+        // The flow is encrypted under a KMS key, and a run of it asks that key for the data
+        // key its output is sealed under long after this call has returned: so accepting the
+        // flow leaves AppFlow grantable on the key it names
+        // (`crate::state::flow_encryption_key`).
+        if let Some(flow_key) = flow_key {
+            crate::state::grant_appflow_use_of_key(&*self.engine, &flow_key);
+        }
         Ok(output)
     }
 }

@@ -239,7 +239,56 @@ pub(crate) fn appflow_with_engine() -> (MultiServiceRouter, Arc<engine::InMemory
             }
         }
     }
+    seed_fixture_kms_keys(&engine);
     (router, engine)
+}
+
+/// The KMS keys the fixtures of this crate's suites name as a flow's `kmsArn`.
+///
+/// A flow is stored only when the key its definition names is a key KMS holds for this
+/// account and Region — a `kmsArn` naming no such key is refused rather than stored — so the
+/// harness stands each of these up in the KMS store on the same engine, which is the
+/// `kms:CreateKey` a client makes before pointing a flow at its own key. A case naming a key
+/// that is NOT here is refused loudly rather than silently served.
+pub(crate) const FIXTURE_KMS_KEY_IDS: [&str; 3] = [
+    "11111111-2222-3333-4444-555555555555",
+    "66666666-7777-8888-9999-aaaaaaaaaaaa",
+    "9fd1f0a4-7b1a-4a7f-9a3a-1d2c3b4a5e6f",
+];
+
+/// The key ARN the fixture key `key_id` is named by in [`REGION`] — the form the `kmsArn`
+/// member carries (`^arn:aws:kms:.*:[0-9]+:`), which is how the fixtures name these keys.
+fn fixture_kms_key_arn(key_id: &str) -> String {
+    format!("arn:aws:kms:{REGION}:{ACCOUNT}:key/{key_id}")
+}
+
+/// Stand up [`FIXTURE_KMS_KEY_IDS`] as customer managed keys of [`REGION`] in the KMS store
+/// on `engine`: the keys the fixtures point a flow at.
+///
+/// Written straight into that service's store rather than through `kms:CreateKey`, the way
+/// the harness seeds the fixture buckets and connector profiles, because the suites here
+/// mount AppFlow alone and name their keys by a fixed id.
+pub(crate) fn seed_fixture_kms_keys(engine: &engine::InMemoryEngine) {
+    use service_com_amazonaws_kms_trentservice::state as kms;
+
+    let Some(state) = kms::service_state(engine) else {
+        return;
+    };
+    let mut keys = state.lock();
+    for key_id in FIXTURE_KMS_KEY_IDS {
+        keys.insert_key(kms::Cmk::new(
+            key_id.to_string(),
+            REGION.to_string(),
+            String::new(),
+            kms::KEY_USAGE_ENCRYPT_DECRYPT.to_string(),
+            kms::KEY_SPEC_SYMMETRIC_DEFAULT.to_string(),
+            kms::ORIGIN_AWS_KMS.to_string(),
+            false,
+            kms::default_key_policy(),
+            std::collections::BTreeMap::new(),
+            kms::KeyMaterial::Aes256([0x5a; kms::MATERIAL_LEN]),
+        ));
+    }
 }
 
 /// One AppFlow service on one shared engine.
@@ -500,7 +549,7 @@ fn flow_cases() -> Vec<FlowCase> {
             request: json!({
                 "flowName": "catalogued-s3-flow",
                 "triggerConfig": on_demand_trigger(),
-                "kmsArn": format!("arn:aws:kms:us-east-1:{ACCOUNT}:key/11111111-2222-3333-4444-555555555555"),
+                "kmsArn": fixture_kms_key_arn(FIXTURE_KMS_KEY_IDS[0]),
                 "sourceFlowConfig": s3_source("raw-events"),
                 "destinationFlowConfigList": [s3_destination("curated-events")],
                 "tasks": [map_task("event_id", "id"), map_task("ts", "timestamp")],

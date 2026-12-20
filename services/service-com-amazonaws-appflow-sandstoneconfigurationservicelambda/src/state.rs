@@ -54,6 +54,9 @@ mod managed_flow;
 /// The Amazon Web Services managed key of this service, which a flow or a connector profile
 /// created with no key of its own is encrypted under.
 mod managed_kms_key;
+/// The KMS key a flow's data is encrypted under: whether a named one is a key this service
+/// may use, and the standing permission that use needs on it.
+mod flow_encryption_key;
 /// The sentences this service refuses a request with.
 mod refusals;
 /// The ENTITY a connector exposes, and the data model of the fields it carries.
@@ -69,6 +72,7 @@ pub use flow_run::*;
 pub use profiles_destination::*;
 pub use managed_flow::*;
 pub use managed_kms_key::*;
+pub use flow_encryption_key::*;
 pub use refusals::*;
 pub use connector_entities::*;
 
@@ -929,6 +933,19 @@ impl ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
         self.flows
             .values()
             .find(|flow| flow.client_token.as_deref() == Some(client_token))
+    }
+
+    /// Whether ANY flow of this account is encrypted under the KMS key `kms_arn` names.
+    ///
+    /// What the permission AppFlow holds on a flow's key is settled from: the grants on a key
+    /// exist for the flows that use it ([`grant_appflow_use_of_key`]), so a delete asks this
+    /// before it takes them back. Scans the flows, which [`MAX_FLOWS_PER_ACCOUNT`] bounds,
+    /// rather than keeping a second index of which key each flow names — the flow records are
+    /// the one place that is written.
+    pub fn any_flow_encrypted_under(&self, kms_arn: &str) -> bool {
+        self.flows
+            .values()
+            .any(|flow| flow.kms_arn.as_deref() == Some(kms_arn))
     }
 
     /// The connector profile a repeated `CreateConnectorProfile` `@idempotencyToken` already
