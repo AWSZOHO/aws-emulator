@@ -166,6 +166,118 @@ enum ReportedResource {
     NoRecommendation(IdleRecommendationError),
 }
 
+/// Which channel of the answer reports an entry, and so which of the two blocks of the reported
+/// sequence it sits in: the recommendations first, then the named resources that have none.
+const CHANNEL_RECOMMENDATION: u8 = 0;
+/// See [`CHANNEL_RECOMMENDATION`].
+const CHANNEL_NO_RECOMMENDATION: u8 = 1;
+
+/// WHERE one entry is reported in the sequence this walk reports: the key that sequence is
+/// ORDERED by, and so the boundary a page token of this walk names
+/// ([`crate::state::boundary_page`]).
+///
+/// The selected sequence is re-derived from the account's live inventory on every call and
+/// re-ordered on every call by the figure `orderBy` names, so a position in it names a
+/// different entry as soon as either changes. What places a page of such a walk is the entry
+/// itself: the channel it is reported in, the savings figure it was ordered by, and the ARN of
+/// the resource it is about — which is why this sequence is SORTED by this key and resumed at
+/// the first entry whose key is at or after the one a token carries. Everything ahead of that
+/// key was reported on an earlier page and everything at or after it is still ahead of the walk,
+/// whether or not the entry the key names is still part of the selection.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ReportedAt {
+    /// Which channel reports the entry ([`CHANNEL_RECOMMENDATION`]): a resource with no
+    /// recommendation carries no savings figure to be ordered by, so those entries follow every
+    /// recommendation however the recommendations are ordered.
+    channel: u8,
+    /// The savings figure the request asked the recommendations to be ordered on, as the
+    /// integer that sorts like it ([`savings_rank`]), or `None` when the request asked for no
+    /// ordering and for an entry that carries no such figure at all.
+    savings: Option<i64>,
+    /// The ARN this endpoint reports the resource under, which places an entry no savings
+    /// figure separates and identifies the resource the entry is about.
+    resource_arn: String,
+}
+
+impl ReportedAt {
+    /// Where a reported recommendation sits: among the recommendations, placed by the savings
+    /// figure of the dimension the request named — in the direction it asked for — and then by
+    /// the ARN of the resource it is about.
+    fn recommendation(
+        recommendation: &IdleRecommendation,
+        order_by: Option<(&str, bool)>,
+    ) -> Self {
+        Self {
+            channel: CHANNEL_RECOMMENDATION,
+            savings: order_by.map(|(dimension, descending)| {
+                savings_rank(
+                    crate::state::idle_savings_value(recommendation, dimension),
+                    descending,
+                )
+            }),
+            resource_arn: recommendation.resource_arn.clone().unwrap_or_default(),
+        }
+    }
+
+    /// Where a named resource with no recommendation sits: after every recommendation, in ARN
+    /// order, because this service holds no savings figure for a resource it has no
+    /// recommendation for.
+    fn without_recommendation(error: &IdleRecommendationError) -> Self {
+        Self {
+            channel: CHANNEL_NO_RECOMMENDATION,
+            savings: None,
+            resource_arn: error.identifier.clone().unwrap_or_default(),
+        }
+    }
+
+    /// This place as the payload a page token carries it as: the channel, the savings figure's
+    /// rank — empty where the walk is ordered by none — and the ARN, which holds every byte
+    /// after the second separator and so keeps the colons of an ARN intact.
+    fn encode(&self) -> String {
+        let channel = self.channel;
+        let savings = self.savings.map(|rank| rank.to_string()).unwrap_or_default();
+        let resource_arn = &self.resource_arn;
+        format!("{channel}:{savings}:{resource_arn}")
+    }
+
+    /// The place a token payload names, or `None` for a payload no walk of this reader minted.
+    ///
+    /// A token this service issued carries EXACTLY the payload [`Self::encode`] renders for the
+    /// place it names ([`crate::state::canonical_token`] states the rule for the token itself),
+    /// so a payload that merely parses as one — a rank written with a leading `+` or leading
+    /// zeros, a channel the answer has no block for — names no place of this walk.
+    fn parse(payload: &str) -> Option<Self> {
+        let mut fields = payload.splitn(3, ':');
+        let place = Self {
+            channel: fields.next()?.parse().ok()?,
+            savings: match fields.next()? {
+                "" => None,
+                rank => Some(rank.parse().ok()?),
+            },
+            resource_arn: fields.next()?.to_string(),
+        };
+        (place.channel <= CHANNEL_NO_RECOMMENDATION && place.encode() == payload).then_some(place)
+    }
+}
+
+/// The savings figure an `orderBy` dimension places a recommendation by, as the integer that
+/// SORTS like that figure: the key a page token can carry and compare, negated for a descending
+/// order so the sequence is read in ascending key order either way.
+///
+/// The bit pattern of a float orders like the float itself once its sign is folded into the
+/// remaining bits, which is the total order `f64::total_cmp` puts two figures in — so two
+/// figures rank in exactly the order the dimension sorts them in, and the rank of a figure is
+/// the same on every call that reads it.
+fn savings_rank(value: f64, descending: bool) -> i64 {
+    let bits = value.to_bits() as i64;
+    let ordered = bits ^ (((bits >> 63) as u64) >> 1) as i64;
+    if descending {
+        ordered.saturating_neg()
+    } else {
+        ordered
+    }
+}
+
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::get_idle_recommendations::GetIdleRecommendationsError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
@@ -334,12 +446,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &order_by,
             &region,
         ));
-        let Some(offset) =
-            crate::state::resume_offset(input.next_token.as_deref(), &selection_fingerprint)
-        else {
-            return Err(invalid_parameter(
-                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-            ));
+        // WHERE a resumed walk starts: the PLACE in this sequence the token names — the reported
+        // resource and the figure it was ordered by ([`ReportedAt`]) — and not a position in the
+        // sequence. The sequence below is re-derived from the account's live inventory on every
+        // call and re-ordered on every call by the figure the request asks for, so the positions
+        // of its members shift whenever that inventory or one of those figures changes between
+        // two pages of one walk — and a position would then name a different resource, skipping
+        // one the walk never reported or reporting one twice. Naming the place itself is what
+        // makes a page of this walk resume at exactly the resource it stopped before, which is
+        // how this service's other readers over a live inventory — EC2 instances, EBS volumes,
+        // Lambda function versions, Amazon ECS services, Amazon Aurora and RDS databases —
+        // resume theirs ([`crate::state::decode_resource_page_token`]).
+        let resume_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => {
+                match crate::state::decode_resource_page_token(&selection_fingerprint, token)
+                    .as_deref()
+                    .and_then(ReportedAt::parse)
+                {
+                    Some(place) => Some(place),
+                    None => {
+                        return Err(invalid_parameter(
+                            crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                        ))
+                    }
+                }
+            }
         };
 
         // `maxResults` is modelled 0..100 (the request boundary refuses anything outside
@@ -460,7 +592,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Each recommendation is COMPUTED from the stored analysis first and selected second,
         // so a `Finding` or `ResourceType` filter selects on what this service derived for the
         // resource and never on anything the request supplied.
-        let mut selected: Vec<IdleRecommendation> = analysed
+        let selected: Vec<IdleRecommendation> = analysed
             .into_iter()
             .filter(|recommendation| {
                 selected_resources.as_ref().is_none_or(|selected| {
@@ -475,59 +607,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
-        // "The order to sort the idle resource recommendations": the dimension names the
-        // savings figure to sort on and `order` the direction. With no dimension there is
-        // nothing to sort on, so the recommendations keep the order the analysis recorded
-        // them in. The model documents no default direction, so this emulator sorts
-        // ascending unless `Desc` asks otherwise. The ordering resolved above is the one
-        // bound into this walk's page tokens.
-        if let Some((dimension, descending)) = order_by {
-            selected.sort_by(|left, right| {
-                let ordering = crate::state::idle_savings_value(left, dimension)
-                    .total_cmp(&crate::state::idle_savings_value(right, dimension));
-                if descending {
-                    ordering.reverse()
-                } else {
-                    ordering
-                }
-            });
-        }
-
-        // What this request is answered with, in the order it is reported: the recommendations
-        // it selected, and then the resources it named that have none. A resource with no
-        // recommendation carries no savings figure for an `orderBy` dimension to sort it on,
-        // so the ordering above orders the recommendations and the rest follow them, in ARN
-        // order.
-        let answer: Vec<ReportedResource> = selected
+        // What this request is answered with, each entry paired with the PLACE it is reported at
+        // ([`ReportedAt`], the key this sequence is ordered by and the boundary its page tokens
+        // name): the recommendations it selected, and then the resources it named that have none.
+        //
+        // "The order to sort the idle resource recommendations": the `orderBy` dimension names
+        // the savings figure a recommendation is placed by and `order` the direction, which is
+        // part of that place; with no dimension there is nothing to sort on, so the
+        // recommendations are placed by the ARN alone. The model documents no default direction,
+        // so this emulator orders ascending unless `Desc` asks otherwise. A resource with no
+        // recommendation carries no savings figure for a dimension to place it by, so those
+        // entries follow every recommendation, in ARN order.
+        let mut answer: Vec<(ReportedAt, ReportedResource)> = selected
             .into_iter()
-            .map(|recommendation| ReportedResource::Recommendation(Box::new(recommendation)))
-            .chain(
-                no_recommendation
-                    .into_iter()
-                    .map(ReportedResource::NoRecommendation),
-            )
+            .map(|recommendation| {
+                (
+                    ReportedAt::recommendation(&recommendation, order_by),
+                    ReportedResource::Recommendation(Box::new(recommendation)),
+                )
+            })
+            .chain(no_recommendation.into_iter().map(|error| {
+                (
+                    ReportedAt::without_recommendation(&error),
+                    ReportedResource::NoRecommendation(error),
+                )
+            }))
             .collect();
+        answer.sort_by(|(left, _), (right, _)| left.cmp(right));
 
-        // One page of that sequence. A next token is handed out only when the sequence
-        // continues past this page, and it resumes exactly where this page stopped.
-        // A position the sequence does not reach names no boundary of THIS result
-        // set, so it is refused rather than answered with an empty final page a caller would
-        // read as "no more recommendations" — the rule this service's boundary-paged readers
-        // apply to a token naming a resource their selection no longer holds.
-        let Some((page, next_token)) =
-            crate::state::offset_page(answer, offset, page_size, selection_fingerprint)
-        else {
-            return Err(invalid_parameter(
-                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-            ));
-        };
+        // One page of that sequence, resuming at the place a `nextToken` named, plus the place
+        // the next page starts at when the sequence continues past this one — the tail every
+        // boundary-paged reader of this service shares ([`crate::state::boundary_page`]). The
+        // sequence is re-derived and re-ordered on every call, so the resource a token names can
+        // have left it between two pages of one walk — it left the account's inventory, its
+        // analysis moved on, or the filters no longer admit its finding — and the order of the
+        // place still fixes the walk's remainder: the walk ends with the entries that follow that
+        // place, an empty last page when none do, rather than refusing a token this service
+        // itself minted. A value no walk handed out is still refused, above, where the token is
+        // decoded.
+        let (page, next_token) = crate::state::boundary_page(
+            answer,
+            resume_at.as_ref(),
+            page_size,
+            |(place, _)| place,
+            |place| {
+                crate::state::encode_resource_page_token(&selection_fingerprint, &place.encode())
+            },
+        );
 
         // The one page, reported in the two channels the response declares: the
         // recommendations under `idleRecommendations` and the named resources that have none
         // under `errors`.
         let mut idle_recommendations: Vec<IdleRecommendation> = Vec::new();
         let mut errors: Vec<IdleRecommendationError> = Vec::new();
-        for reported in page {
+        for (_, reported) in page {
             match reported {
                 ReportedResource::Recommendation(recommendation) => {
                     idle_recommendations.push(*recommendation);
@@ -610,4 +743,127 @@ fn requested_account_id(
     account_ids: Option<&[String]>,
 ) -> Result<String, GetIdleRecommendationsError> {
     crate::state::requested_account_id(membership, account_ids).map_err(invalid_parameter)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The savings figures a place can be ordered by, spanning the class: nothing saved, a figure
+    /// below a cent, the cents the analysis prices resources in, a figure of a different
+    /// magnitude, the largest figure a `Double` carries, and a negative one — which no idle
+    /// analysis produces but no member's range forbids.
+    const FIGURES: &[f64] = &[
+        0.0,
+        0.004,
+        0.01,
+        11.39,
+        35.0,
+        112.42,
+        1_000_000.0,
+        f64::MAX,
+        -5.0,
+    ];
+
+    /// Two places of one walk compare in exactly the order the savings dimension sorts their
+    /// figures in — ascending as written, reversed where the request asked for `Desc` — so the
+    /// sequence a walk reports and the boundary its tokens name are ordered the same way.
+    #[test]
+    fn a_savings_rank_orders_like_the_figure_it_ranks() {
+        for left in FIGURES {
+            for right in FIGURES {
+                for descending in [false, true] {
+                    let wanted = if descending {
+                        right.total_cmp(left)
+                    } else {
+                        left.total_cmp(right)
+                    };
+                    let got = savings_rank(*left, descending).cmp(&savings_rank(*right, descending));
+                    assert_eq!(
+                        got, wanted,
+                        "case {left} vs {right} (descending: {descending}): expected {wanted:?}, \
+                         got {got:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Every place a walk can mint a token for survives the payload that carries it — the channel,
+    /// the rank and an ARN whose own colons are part of it — so a resumed walk starts at the place
+    /// its page stopped before.
+    #[test]
+    fn a_place_round_trips_through_the_payload_a_token_carries() {
+        let arns = [
+            "arn:aws:ec2:us-east-1:000000000000:volume/vol-0a1b2c3d4e5f60009",
+            // A resource whose ARN keeps colons of its own inside the resource field.
+            "arn:aws:elasticache:us-east-1:000000000000:cluster:sessions-cache",
+            "",
+        ];
+        for resource_arn in arns {
+            for channel in [CHANNEL_RECOMMENDATION, CHANNEL_NO_RECOMMENDATION] {
+                for savings in [
+                    None,
+                    Some(savings_rank(0.0, false)),
+                    Some(savings_rank(112.42, false)),
+                    Some(savings_rank(112.42, true)),
+                ] {
+                    let place = ReportedAt {
+                        channel,
+                        savings,
+                        resource_arn: resource_arn.to_string(),
+                    };
+                    let parsed = ReportedAt::parse(&place.encode());
+                    assert_eq!(
+                        parsed.as_ref(),
+                        Some(&place),
+                        "case {place:?}: expected the place its own payload names, got {parsed:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A payload no walk of this reader minted names no place: a token is opaque, so only the one
+    /// spelling a walk handed out resumes it — not a respelling that merely decodes to the same
+    /// place, not a channel the answer has no block for, and not a payload of another shape.
+    #[test]
+    fn a_payload_no_walk_minted_names_no_place() {
+        let minted = ReportedAt {
+            channel: CHANNEL_RECOMMENDATION,
+            savings: Some(-42),
+            resource_arn: "arn:aws:ec2:us-east-1:000000000000:volume/vol-1".to_string(),
+        };
+        let payload = minted.encode();
+        let rows = [
+            ("the channel with a leading zero", payload.replacen('0', "00", 1)),
+            ("the rank with leading zeros", payload.replace("-42", "-0042")),
+            ("the rank with a leading plus", payload.replace("-42", "+42")),
+            ("the rank as a fraction", payload.replace("-42", "-42.0")),
+            (
+                "a channel the answer has no block for",
+                payload.replacen('0', "2", 1),
+            ),
+            ("a payload carrying no ARN field", "0:-42".to_string()),
+            ("a payload of no walk at all", "not-a-place".to_string()),
+            ("the empty payload", String::new()),
+        ];
+        for (case, respelled) in rows {
+            assert_ne!(
+                respelled, payload,
+                "case {case:?}: a respelling must differ from the payload as minted"
+            );
+            let parsed = ReportedAt::parse(&respelled);
+            assert!(
+                parsed.is_none(),
+                "case {case:?}: {respelled:?} names no place of this walk, got {parsed:?}"
+            );
+        }
+        // The control: the payload as minted still names its place.
+        assert_eq!(
+            ReportedAt::parse(&payload).as_ref(),
+            Some(&minted),
+            "the payload as minted must name the place it was written for"
+        );
+    }
 }

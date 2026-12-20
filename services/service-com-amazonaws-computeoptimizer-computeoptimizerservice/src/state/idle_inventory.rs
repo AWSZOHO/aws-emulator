@@ -383,9 +383,10 @@ pub fn idle_auto_scaling_group_analysis(
 /// opted out and one whose analysis is not due yet hold no idle analysis at all, whatever their
 /// inventory holds.
 ///
-/// The live records are ordered by the resource's own identity, so the sequence a page of this
-/// analysis walks is the same sequence on every call, whatever order another service's store
-/// iterates its resources in.
+/// The live records are ordered by the resource's own identity, and the whole sequence with them,
+/// so the sequence a page of this analysis walks is the same sequence on every call — in the order
+/// of an identity a page boundary of it can NAME — whatever order another service's store iterates
+/// its resources in.
 ///
 /// `store` is what the caller copied out of this service's store before releasing its lock
 /// ([`AnalysisInputs`]), so none of the inventories swept below is locked while this service's
@@ -477,8 +478,13 @@ pub fn analysed_idle_resources<Eng: Send + Sync + 'static>(
         live.extend(idle_auto_scaling_group_analysis(&group, look_back_days));
     }
 
-    live.sort_by_key(IdleResourceAnalysis::identity);
     analyses.extend(live);
+    // The WHOLE analysis in the order of the resource's own identity — the records this store
+    // holds and the live ones alike — so the sequence every idle surface reads is placed by the
+    // resources it holds rather than by when each of them was recorded: a page of it can then name
+    // the resource it stopped before, and the resources a record joins or leaves the analysis
+    // between two pages of one walk still sit where that identity places them.
+    analyses.sort_by_key(IdleResourceAnalysis::identity);
     analyses
 }
 

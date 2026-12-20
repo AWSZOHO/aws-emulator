@@ -1,24 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The RESUME half of the paging rule every OFFSET-paged reader of Compute Optimizer shares,
-//! driven over the wire of the assembled emulator.
+//! The RESUME half of the paging rule every PAGED reader of Compute Optimizer shares, driven
+//! over the wire of the assembled emulator.
 //!
-//! RULE: a reader of this service that walks its selection by OFFSET starts at the beginning
-//! of that selection for a request carrying no `nextToken`, resumes at the offset a token this
-//! service minted for the SAME operation and selection carries, and refuses any other value —
-//! one no walk of this service minted, or one minted for another walk — with
-//! `InvalidParameterValueException` and the one sentence this service words for a `nextToken`
-//! it cannot resume, rather than answering it with a page of a different result set or an empty
-//! final page a client would read as "the walk is finished".
+//! RULE: a reader of this service starts at the beginning of its selection for a request carrying
+//! no `nextToken`, resumes where a token this service minted for the SAME operation and selection
+//! says it stopped, and refuses any other value — one no walk of this service minted, or one
+//! minted for another walk — with `InvalidParameterValueException` and the one sentence this
+//! service words for a `nextToken` it cannot resume, rather than answering it with a page of a
+//! different result set or an empty final page a client would read as "the walk is finished".
 //!
-//! That rule lives in ONE place (`crate::state::resume_offset`, beside `offset_page`, which
-//! states which items a page carries and the token that follows it), as its boundary-paged twin
-//! does (`crate::state::decode_resource_page_token`). What this suite pins is that every reader
-//! that used to spell the resume check out for itself answers by that one rule.
+//! That rule lives in ONE place per paging style (`crate::state::decode_resource_page_token`,
+//! beside `boundary_page`, which states which items a page carries and the token that follows it;
+//! `crate::state::resume_offset` beside `offset_page` for a reader that walks a sequence nothing
+//! re-derives). What this suite pins is that every reader that used to spell the resume check out
+//! for itself answers by that one rule.
 //!
-//! A reader whose selection is re-swept from ANOTHER service's live state on every call is
-//! not one of them: a position in such a sequence names a different record as soon as that
-//! state changes, so those readers page by the boundary record instead.
+//! Both readers below walk a selection RE-DERIVED on every call — the export jobs a Region holds,
+//! whose status the clock owes, and the idle resources of the account's live inventory — so each
+//! of them resumes at the RECORD its token names rather than at a position that record's
+//! neighbours can shift.
 //!
 //! The suite mounts Compute Optimizer and Amazon S3 on ONE engine, exactly as `core/router`
 //! assembles them — the export-job reader reports the jobs an `Export*Recommendations` created,
@@ -60,7 +61,7 @@ const BUCKET: &str = "offset-paged-resume";
 /// it a PATH-STYLE request: `PUT /<bucket>`.
 const OBJECT_ENDPOINT_HOST: &str = "127.0.0.1:9297";
 
-/// One offset-paged reader of Compute Optimizer: how to call it, where its page is reported,
+/// One paged reader of Compute Optimizer: how to call it, where its page is reported,
 /// and the member of an item that identifies it, so two reads can be compared item by item
 /// without depending on anything a clock derives.
 struct Reader {
@@ -74,8 +75,8 @@ struct Reader {
     identity: &'static str,
 }
 
-/// Every reader of this service that resolves a `nextToken` into an OFFSET into its selected
-/// sequence: the export-job reader and the idle recommendation reader.
+/// Every reader of this service whose walk this suite drives over the assembled emulator: the
+/// export-job reader and the idle recommendation reader.
 ///
 /// The rows select over two unrelated kinds of record — jobs created at a regional endpoint and
 /// the analysis of an observed workload — because the rule is about the token a walk hands out,
@@ -99,9 +100,9 @@ fn readers() -> Vec<Reader> {
 
 /// A request carrying no `nextToken` starts the walk at the beginning of the selected sequence,
 /// and a token the reader minted resumes it at exactly the item the page that handed it out
-/// stopped before — the same way at every offset-paged reader.
+/// stopped before — the same way at every paged reader.
 #[tokio::test]
-async fn every_offset_paged_reader_resumes_the_walk_its_token_minted() {
+async fn every_paged_reader_resumes_the_walk_its_token_minted() {
     let (router, _engine) = analysed_emulator().await;
 
     for reader in readers() {
@@ -136,7 +137,7 @@ async fn every_offset_paged_reader_resumes_the_walk_its_token_minted() {
                     .collect();
                 assert_eq!(
                     page, expected,
-                    "case {case:?}: a page resuming at offset {} must hold {expected:?}, got \
+                    "case {case:?}: a page resuming after {} item(s) must hold {expected:?}, got \
                      {page:?}",
                     walked.len()
                 );
@@ -177,7 +178,7 @@ async fn every_offset_paged_reader_resumes_the_walk_its_token_minted() {
 const UNRESUMABLE_TOKENS: &[&str] = &["not-a-token", "", "7b7d", "deadbeef", "0"];
 
 /// A `nextToken` that names no page of the walk it was handed to is refused by every
-/// offset-paged reader with the same refusal, whether no walk of this service minted it or
+/// paged reader with the same refusal, whether no walk of this service minted it or
 /// ANOTHER reader did — never with a page of a different result set, and never with an empty
 /// final page.
 ///
@@ -185,7 +186,7 @@ const UNRESUMABLE_TOKENS: &[&str] = &["not-a-token", "", "7b7d", "deadbeef", "0"
 /// pinned is the refusal of a value this walk cannot resume rather than a reader that refuses
 /// every token.
 #[tokio::test]
-async fn an_offset_token_this_walk_cannot_resume_is_refused_by_every_reader() {
+async fn a_token_this_walk_cannot_resume_is_refused_by_every_reader() {
     let (router, _engine) = analysed_emulator().await;
 
     // One token per reader, minted by a one-item page of its own walk: every row of the fixture

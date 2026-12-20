@@ -94,13 +94,13 @@ impl Seeded {
     }
 }
 
-/// The idle resource analysis an enrolled emulator reports, in the order it reports it: the
-/// records a freshly booted emulator holds for the resource kinds Compute Optimizer reports
-/// ONLY as idle resources, and then the resources of the account's own live inventory the
-/// analysis finds idle — here the UNATTACHED Amazon EBS volume [`unattached_volume`] puts in
-/// Amazon EC2's volume store. Each cost is the price the analysis computes for the resource;
-/// each look-back is the 14-day default capped by the days observed (the MemoryDB cluster has
-/// been observed for 9).
+/// The records a freshly booted emulator holds for the resource kinds Compute Optimizer reports
+/// ONLY as idle resources. Each cost is the price the analysis computes for the resource; each
+/// look-back is the 14-day default capped by the days observed (the MemoryDB cluster has been
+/// observed for 9).
+///
+/// WHICH of them an answer carries first is [`analysed`]: the analysis is reported in the order of
+/// the ARN a page boundary of it names, not in the order the records were written.
 fn seeded() -> Vec<Seeded> {
     vec![
         Seeded {
@@ -166,8 +166,8 @@ fn seeded() -> Vec<Seeded> {
             monthly_cost: 83.95,
             look_back_days: 14.0,
         },
-        // The account's own live inventory is reported after the records above; see
-        // [`live_volume`].
+        // The account's own live inventory is part of the same analysis; see [`live_volume`]
+        // and [`analysed`], which places every resource of it by its ARN.
     ]
 }
 
@@ -188,10 +188,23 @@ fn live_volume() -> Seeded {
 }
 
 /// The whole idle analysis an enrolled emulator of this suite reports, in the order it reports
-/// it: the records the store holds, then the idle resources of the account's own live
-/// inventory.
+/// it: the records the store holds and the idle resources of the account's own live inventory,
+/// each placed by the ARN this endpoint reports it under — the order a walk of this analysis
+/// pages it in, because a page of it resumes at the RESOURCE its token names
+/// (`crate::state::boundary_page`) rather than at a position the inventory can shift.
 fn analysed() -> Vec<Seeded> {
-    seeded().into_iter().chain([live_volume()]).collect()
+    let mut resources: Vec<Seeded> = seeded().into_iter().chain([live_volume()]).collect();
+    resources.sort_by_key(|resource| resource.arn_in(REGION));
+    resources
+}
+
+/// `arns` in the order an answer of this reader carries them: the order of the ARN its page
+/// boundary names, stated here so every expectation below can name the resources it selects
+/// without restating that order.
+fn reported_order(arns: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut arns: Vec<String> = arns.into_iter().collect();
+    arns.sort();
+    arns
 }
 
 /// The ARN of every resource [`analysed`] holds, at the endpoint in `region`, in reported
@@ -218,12 +231,9 @@ fn register_unattached_volume(engine: &Arc<engine::InMemoryEngine>) {
     );
 }
 
-/// The ARN of every record the store holds at the endpoint in `region`, in record order.
+/// The ARN of every record the store holds at the endpoint in `region`, in reported order.
 fn seeded_arns(region: &str) -> Vec<String> {
-    seeded()
-        .iter()
-        .map(|resource| resource.arn_in(region))
-        .collect()
+    reported_order(seeded().iter().map(|resource| resource.arn_in(region)))
 }
 
 /// One more idle resource of the caller's own account, recorded the way Compute Optimizer's
@@ -548,10 +558,11 @@ async fn a_reported_arn_names_the_region_the_request_addressed() {
         let wanted: Vec<String> = if region == REGION {
             own_arns_in(region)
         } else {
-            seeded_arns(region)
-                .into_iter()
-                .chain([recorded_instance_arn(region)])
-                .collect()
+            reported_order(
+                seeded_arns(region)
+                    .into_iter()
+                    .chain([recorded_instance_arn(region)]),
+            )
         };
         assert_eq!(
             reported_arns(&body),
@@ -593,7 +604,9 @@ async fn a_reported_arn_names_the_region_the_request_addressed() {
 #[tokio::test]
 async fn the_read_selects_by_resource_account_and_filter() {
     let (router, _engine, own_arns) = emulator_with_recorded_resource().await;
-    let [nat_gateway, table, cache, memorydb, docdb, workspace, endpoint, instance, volume] =
+    // The analysis in the order this reader reports it: the ARN of the resource each entry is
+    // about, which is what a page boundary of this walk names.
+    let [table, instance, nat_gateway, volume, cache, memorydb, docdb, endpoint, workspace] =
         <[String; 9]>::try_from(own_arns.clone()).expect("nine idle resources");
 
     // (case, request, the ARNs expected in the order expected)
@@ -605,9 +618,9 @@ async fn the_read_selects_by_resource_account_and_filter() {
             vec![volume.clone()],
         ),
         (
-            "three resource ARNs, reported in record order",
+            "three resource ARNs, reported in the order of their ARNs",
             json!({"resourceArns": [endpoint.clone(), nat_gateway.clone(), table.clone()]}),
-            vec![nat_gateway.clone(), table.clone(), endpoint.clone()],
+            reported_order([endpoint.clone(), nat_gateway.clone(), table.clone()]),
         ),
         (
             "the account the analysis is held for",
@@ -622,12 +635,12 @@ async fn the_read_selects_by_resource_account_and_filter() {
         (
             "two findings",
             json!({"filters": [{"name": "Finding", "values": ["Unused", "Unattached"]}]}),
-            vec![
+            reported_order([
                 nat_gateway.clone(),
                 memorydb.clone(),
                 workspace.clone(),
                 volume.clone(),
-            ],
+            ]),
         ),
         (
             "one resource type",
@@ -639,7 +652,7 @@ async fn the_read_selects_by_resource_account_and_filter() {
             json!({"filters": [
                 {"name": "ResourceType", "values": ["DocumentDBCluster", "EBSVolume"]},
             ]}),
-            vec![docdb.clone(), volume.clone()],
+            reported_order([docdb.clone(), volume.clone()]),
         ),
         (
             "a finding and a resource type are ANDed",
@@ -647,7 +660,7 @@ async fn the_read_selects_by_resource_account_and_filter() {
                 {"name": "Finding", "values": ["Idle"]},
                 {"name": "ResourceType", "values": ["ElastiCacheCluster", "DynamoDBTable"]},
             ]}),
-            vec![table.clone(), cache.clone()],
+            reported_order([table.clone(), cache.clone()]),
         ),
         (
             "a finding no analysed resource of that type carries",
@@ -673,7 +686,7 @@ async fn the_read_selects_by_resource_account_and_filter() {
                 "accountIds": [own_account()],
                 "resourceArns": [instance.clone(), table.clone()],
             }),
-            vec![table.clone(), instance.clone()],
+            reported_order([table.clone(), instance.clone()]),
         ),
         (
             // `accountIds: []` is a shape clients send: an empty list names no account, so
@@ -689,7 +702,7 @@ async fn the_read_selects_by_resource_account_and_filter() {
                 "resourceArns": [instance.clone(), table.clone(), volume.clone()],
                 "filters": [{"name": "Finding", "values": ["Idle"]}],
             }),
-            vec![table.clone(), instance.clone()],
+            reported_order([table.clone(), instance.clone()]),
         ),
     ];
 
@@ -800,12 +813,12 @@ async fn a_request_about_another_account_is_refused() {
 }
 
 /// The ordering rule: `orderBy` sorts the selection on the estimated monthly savings of the
-/// dimension it names, ascending unless `Desc` asks otherwise; with no dimension to sort on,
-/// the recommendations keep the order the analysis recorded them in.
+/// dimension it names, ascending unless `Desc` asks otherwise; with no dimension to sort on, the
+/// recommendations are reported in the order of the ARN a page boundary of the walk names.
 #[tokio::test]
 async fn order_by_sorts_the_selection_on_the_requested_savings_dimension() {
     let (router, _engine, own_arns) = emulator_with_recorded_resource().await;
-    let [nat_gateway, table, cache, memorydb, docdb, workspace, endpoint, instance, volume] =
+    let [table, instance, nat_gateway, volume, cache, memorydb, docdb, endpoint, workspace] =
         <[String; 9]>::try_from(own_arns.clone()).expect("nine idle resources");
 
     // Monthly cost, which is what dropping each resource saves: table 11.39 < volume 20.00 <
@@ -841,7 +854,7 @@ async fn order_by_sorts_the_selection_on_the_requested_savings_dimension() {
             // `SavingsValueAfterDiscount` reads the savings opportunity net of discounts,
             // which the savings-estimation-mode preference activates. This account stored
             // none, so no recommendation carries that member and every one sorts as its
-            // modelled default — leaving the record order the sort started from.
+            // modelled default — leaving the ARN order the recommendations are placed in.
             "SavingsValueAfterDiscount with the preference unset",
             json!({"orderBy": {"dimension": "SavingsValueAfterDiscount", "order": "Asc"}}),
             own_arns.clone(),
@@ -857,7 +870,7 @@ async fn order_by_sorts_the_selection_on_the_requested_savings_dimension() {
             ascending.clone(),
         ),
         (
-            "an order with no dimension keeps the record order",
+            "an order with no dimension keeps the ARN order",
             json!({"orderBy": {"order": "Desc"}}),
             own_arns.clone(),
         ),
@@ -1092,14 +1105,15 @@ async fn paging_walks_the_selection_exactly_once() {
 const OTHER_REGIONS: &[&str] = &[OTHER_REGION, "ap-southeast-2"];
 
 /// Every idle resource of the caller's own account as the endpoint in `region` names it, in
-/// reported order: the records the store holds, [`recorded_instance`] after them, and the idle
-/// resources of the account's own live inventory last.
+/// reported order: the records the store holds, [`recorded_instance`] and the idle resources of
+/// the account's own live inventory, each placed by its ARN.
 fn own_arns_in(region: &str) -> Vec<String> {
-    seeded_arns(region)
-        .into_iter()
-        .chain([recorded_instance_arn(region)])
-        .chain([live_volume().arn_in(region)])
-        .collect()
+    reported_order(
+        seeded_arns(region)
+            .into_iter()
+            .chain([recorded_instance_arn(region)])
+            .chain([live_volume().arn_in(region)]),
+    )
 }
 
 /// An opted-in emulator holding [`recorded_instance`] beside the seeded analysis, with that
@@ -1139,7 +1153,7 @@ async fn emulator_with_due_analysis() -> smithy_server_runtime::MultiServiceRout
 async fn a_page_token_resumes_only_the_endpoint_and_selection_that_minted_it() {
     let router = emulator_with_due_analysis().await;
 
-    // (case, which of the endpoint's own resources the selection names — by index into record
+    // (case, which of the endpoint's own resources the selection names — by index into reported
     // order — and the rest of the request)
     let rows: Vec<(&str, &[usize], Value)> = vec![
         ("no resourceArns", &[], json!({})),
