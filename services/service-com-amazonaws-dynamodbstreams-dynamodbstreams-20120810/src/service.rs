@@ -123,22 +123,26 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
-        // Three refusals of this service are worded by the service rather than by the
+        // Four refusals of this service are worded by the service rather than by the
         // framework, and none carries anything of the request inside it. A request that
         // OMITS the identifier it addresses draws that identifier's own sentence
         // ([`absent_identifier_refusal`]), so it is asked first: the request named no
         // position at all, which is the same fault as naming one of the wrong form and
-        // not a constraint on a value. A TABLE NAME the model's own constraints do not
-        // admit draws a single sentence stating the window a name has to fit, with no
-        // constraint envelope around it ([`table_name_refusal`]). Every other broken
-        // requirement draws the constraint envelope naming the member and the
-        // requirement alone ([`validation::refused`]). Authentication keeps the
-        // framework's wording: it is not an input failure, and its code and status
-        // are not this service's to change.
+        // not a constraint on a value. A request whose OPAQUE TOKEN the model's own
+        // constraints on it do not admit draws that same sentence
+        // ([`unreadable_token_refusal`]): the token is this service's to mint and the
+        // caller's only to echo back, so a value of any width is resolved rather than
+        // measured. A TABLE NAME the model's own constraints do not admit draws a single
+        // sentence stating the window a name has to fit, with no constraint envelope
+        // around it ([`table_name_refusal`]). Every other broken requirement draws the
+        // constraint envelope naming the member and the requirement alone
+        // ([`validation::refused`]). Authentication keeps the framework's wording: it is
+        // not an input failure, and its code and status are not this service's to change.
         let Refusal::Invalid(violations) = refusal else {
             return None;
         };
         absent_identifier_refusal(violations)
+            .or_else(|| unreadable_token_refusal(violations))
             .or_else(|| table_name_refusal(violations))
             .or_else(|| validation::refused(refusal))
     }
@@ -182,11 +186,13 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 ///
 /// Each sentence is the service's own, stated once in [`crate::state`] and answered
 /// wherever the identifier is judged: the handlers answer it for a value that is not
-/// written as that identifier, and this front door answers the same sentence for a
-/// request that carried no value at all — one fault with one wording, because neither
-/// request names a position this service could read. They are keyed on the SHAPE the
-/// member targets, which is what the sentence names, so every member of that shape is
-/// refused alike; the members this model declares for them are named after it
+/// written as that identifier, this front door answers the same sentence for a request
+/// that carried no value at all, and — for the one identifier a caller cannot compose
+/// ([`OPAQUE_IDENTIFIER`]) — for a value the model's own constraints on it do not admit.
+/// One fault with one wording, because none of those requests names a position this
+/// service could read. They are keyed on the SHAPE the member targets, which is what the
+/// sentence names, so every member of that shape is refused alike; the members this model
+/// declares for them are named after it
 /// (`DescribeStream$StreamArn`, `GetShardIterator$StreamArn`, `GetRecords$ShardIterator`).
 ///
 /// An identifier whose malformed value this service does NOT state a sentence of — a
@@ -216,6 +222,37 @@ fn absent_identifier_refusal(violations: &[Violation]) -> Option<Refused> {
         message: message.to_string(),
     })
 }
+
+/// How this service refuses a request whose OPAQUE TOKEN the model's own constraints on
+/// it do not admit: the same sentence an unreadable token draws anywhere else.
+///
+/// A shard iterator is minted by the service and only ECHOED by the caller, so there is
+/// no width a client could have written it at: the window the model declares on it states
+/// no requirement a request can be reshaped to meet. The value is therefore RESOLVED and
+/// never measured — a token of any width naming no position this service can read from is
+/// the one fault there is to report, and it is reported in the identifier's own sentence,
+/// the same one the handler answers for a well-sized value it never minted and this front
+/// door answers for a request that carried none.
+///
+/// `None` for a refusal naming no such member. Keyed on the model's own member rather
+/// than on an operation, so every member of this service's inputs carrying the token is
+/// refused alike. The identifiers a caller COMPOSES — a stream ARN, a shard id, a
+/// sequence number, a table name — keep their modelled windows, which are requirements a
+/// request can be reshaped to meet.
+fn unreadable_token_refusal(violations: &[Violation]) -> Option<Refused> {
+    let refused_at = path::member(input_member(OPAQUE_IDENTIFIER)?.member_name()?);
+    violations
+        .iter()
+        .find(|violation| violation.path == refused_at)?;
+    Some(Refused {
+        code: VALIDATION_EXCEPTION.to_string(),
+        message: addressing_identifier(&refused_at)?.to_string(),
+    })
+}
+
+/// The one identifier of [`ADDRESSING_IDENTIFIERS`] whose value no caller composes: this
+/// service mints it, hands it out, and reads back whatever came of it.
+const OPAQUE_IDENTIFIER: &str = "ShardIterator";
 
 /// The sentence the member refused at `refused_at` draws, if that member carries one of
 /// the identifiers this service addresses by.

@@ -13,12 +13,19 @@
 //! is the same rule and lives in `probe_tmp.rs`.
 //!
 //! The rows span the class rather than one member: every bounded member of every
-//! operation of this service, each at one past its floor and one past its ceiling, and
-//! over values that differ in length, in form (a number, a token, an ARN, a shard id, a
-//! sequence number) and in sign. Each bound is also exercised AT both published ends,
-//! where the rule requires the bound NOT to refuse, and beside the neighbouring classes
-//! the rule must not swallow: an absent required member, which keeps the `null` an
-//! absent member is stated with, and a request inside every bound, which is served.
+//! operation of this service whose value a CALLER COMPOSES, each at one past its floor
+//! and one past its ceiling, and over values that differ in length, in form (a number, an
+//! ARN, a shard id, a sequence number) and in sign. Each bound is also exercised AT both
+//! published ends, where the rule requires the bound NOT to refuse, and beside the
+//! neighbouring classes the rule must not swallow: an absent required member, which keeps
+//! the `null` an absent member is stated with, and a request inside every bound, which is
+//! served.
+//!
+//! The one member this rule does NOT cover is the opaque shard iterator, which the
+//! service mints and the caller only echoes back: no width is a width a client could have
+//! written it at, so the window the model declares on it is no front-door requirement and
+//! a value of any width is resolved instead of measured. That rule is pinned at the foot
+//! of this file.
 //!
 //! The modelled bounds the clauses state are named once below, from
 //! `smithy_query(query="operation",
@@ -347,13 +354,7 @@ async fn a_value_outside_a_modelled_length_window_states_the_window_and_no_value
     let shard_id = only_shard_id(&router, &stream_arn).await;
 
     // (operation, member path, the window, a value of the right form to size)
-    let members: [(&str, &str, (usize, usize), &str); 7] = [
-        (
-            "GetRecords",
-            "shardIterator",
-            SHARD_ITERATOR_LENGTH,
-            "iterator-token",
-        ),
+    let members: [(&str, &str, (usize, usize), &str); 6] = [
         (
             "GetShardIterator",
             "streamArn",
@@ -431,7 +432,6 @@ fn request_with(
     shard_id: &str,
 ) -> serde_json::Value {
     match (operation, member) {
-        ("GetRecords", _) => serde_json::json!({ "ShardIterator": value }),
         ("GetShardIterator", "streamArn") => serde_json::json!({
             "StreamArn": value,
             "ShardId": shard_id,
@@ -518,5 +518,150 @@ async fn an_absent_required_member_keeps_the_null_clause() {
         status, 200,
         "case a request inside every bound: expected it to be served, got {status} and \
          {answered}"
+    );
+}
+
+/// The whole sentence a request that names no readable position draws, whichever value it
+/// presented for the iterator.
+const INVALID_SHARD_ITERATOR: &str = "Invalid ShardIterator";
+
+/// `seed` resized to `len` characters and then made CERTAIN to be a value this service
+/// never minted, by moving its last character on.
+fn never_minted(seed: &str, len: usize) -> String {
+    let mut value = sized(seed, len);
+    if let Some(last) = value.pop() {
+        value.push(if last == '0' { '1' } else { '0' });
+    }
+    value
+}
+
+/// The member carrying this service's OPAQUE token is RESOLVED at every width rather than
+/// measured: a shard iterator is minted by the service and only echoed back by the caller,
+/// so the `@length` window the model declares on it states no requirement a request could
+/// be reshaped to meet and is no front-door refusal. A value that names no position this
+/// service can read from therefore draws the iterator's own fixed sentence — HTTP 400,
+/// `ValidationException`, `Invalid ShardIterator` — however wide it is, and never a length
+/// clause.
+///
+/// The rows span what the rule generalises over: the width (the empty string, the window's
+/// floor, the width a minted token really has, both ends of the window, one past the
+/// ceiling and far past it) and the form the value takes (plain text, base64 characters, a
+/// resized minted token). The neighbouring classes the rule must not swallow follow: the
+/// token this service really minted is still served, a member whose value a CALLER
+/// composes still draws its modelled window one past the end of it, and an unreadable
+/// iterator beside a second member that is itself outside its bounds is still refused over
+/// the position, which is the fault a caller has to fix first.
+#[tokio::test]
+async fn an_opaque_shard_iterator_is_resolved_at_every_width_rather_than_measured() {
+    let (engine, router) = build();
+    let stream_arn = register(&engine, "ledger", seconds_ago(3_600));
+    let shard_id = only_shard_id(&router, &stream_arn).await;
+    let minted = iterator(&router, &stream_arn, &shard_id).await;
+    let (min, max) = SHARD_ITERATOR_LENGTH;
+
+    let widths: [(&str, usize); 7] = [
+        ("one short of the floor", min - 1),
+        ("at the floor", min),
+        ("the width a minted token has", minted.chars().count()),
+        ("one short of the ceiling", max - 1),
+        ("at the ceiling", max),
+        ("one past the ceiling", max + 1),
+        ("far past the ceiling", max * 4),
+    ];
+
+    for (how, len) in widths {
+        let forms: [(&str, String); 3] = [
+            ("plain text", never_minted("iterator-token", len)),
+            ("base64 characters", never_minted("A", len)),
+            ("a resized minted token", never_minted(&minted, len)),
+        ];
+        for (form, submitted) in forms {
+            let case = format!("{form} {how} ({len} characters)");
+            let (status, answered) = call(
+                &router,
+                "GetRecords",
+                serde_json::json!({ "ShardIterator": submitted }),
+            )
+            .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: an iterator naming no position must be refused with 400, \
+                 got {status} and {answered}"
+            );
+            assert_eq!(
+                error_code(&answered),
+                "ValidationException",
+                "case {case:?}: expected ValidationException, got {answered}"
+            );
+            let stated = message(&answered);
+            assert_eq!(
+                stated, INVALID_SHARD_ITERATOR,
+                "case {case:?}: expected {INVALID_SHARD_ITERATOR:?}, got {stated:?}"
+            );
+            assert!(
+                !stated.contains("Member must have length"),
+                "case {case:?}: the window is no front-door requirement on this member, \
+                 got {stated:?}"
+            );
+        }
+    }
+
+    // The first neighbouring class: the token this service minted is served at its own
+    // width, so none of the above is the operation refusing every iterator.
+    let (status, answered) = call(
+        &router,
+        "GetRecords",
+        serde_json::json!({ "ShardIterator": minted }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case the minted token: expected it to be served, got {status} and {answered}"
+    );
+
+    // The second: a member whose value a caller COMPOSES still states its modelled window
+    // one past the end of it, so dropping the window on the opaque token dropped it
+    // nowhere else.
+    let (_, max_shard_id) = SHARD_ID_LENGTH;
+    let (status, answered) = call(
+        &router,
+        "GetShardIterator",
+        request_with(
+            "GetShardIterator",
+            "shardId",
+            &sized(&shard_id, max_shard_id + 1),
+            &stream_arn,
+            &shard_id,
+        ),
+    )
+    .await;
+    assert_bound_refusal(
+        "GetShardIterator$shardId one past the ceiling",
+        status,
+        &answered,
+        "shardId",
+        &max_length(max_shard_id),
+    );
+
+    // The third: a request wrong in both ways is refused over the position it names.
+    let (status, answered) = call(
+        &router,
+        "GetRecords",
+        serde_json::json!({
+            "ShardIterator": never_minted("iterator-token", max + 1),
+            "Limit": POSITIVE_INTEGER_FLOOR - 1,
+        }),
+    )
+    .await;
+    let stated = message(&answered);
+    assert_eq!(
+        status, 400,
+        "case an unreadable iterator beside a Limit below its floor: expected 400, got \
+         {status} and {answered}"
+    );
+    assert_eq!(
+        stated, INVALID_SHARD_ITERATOR,
+        "case an unreadable iterator beside a Limit below its floor: expected \
+         {INVALID_SHARD_ITERATOR:?}, got {stated:?}"
     );
 }

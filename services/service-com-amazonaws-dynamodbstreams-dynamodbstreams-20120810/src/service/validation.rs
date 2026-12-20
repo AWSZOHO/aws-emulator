@@ -20,7 +20,7 @@
 //! Nothing here is keyed to an operation, to a member path, to a constraint class or to
 //! a submitted value, so one rule covers every constrained member of every operation
 //! alike: the page sizes and record counts a `@range` floors, and the stream ARNs, shard
-//! ids, shard iterators and sequence numbers a `@length` window admits.
+//! ids, table names and sequence numbers a `@length` window admits.
 //!
 //! The one thing this module decides about what goes INSIDE a clause is the ORDER an
 //! enumerated type's value set is listed in: this front door holds the admissible values
@@ -32,11 +32,14 @@
 //! the enumerated TYPE rather than to a member, an operation or a depth: one type is listed
 //! alike wherever it is carried, and a type this model gains needs nothing added here.
 //!
-//! Two refusals are worded earlier still and never reach here: a request that OMITS the
-//! identifier it addresses — a stream ARN, a shard iterator — draws that identifier's
-//! own sentence ([`super::absent_identifier_refusal`]), and a `ListStreams` table name
-//! the model's own constraints do not admit draws one sentence stating the length window
-//! a name has to fit ([`super::table_name_refusal`]), with no envelope around either.
+//! Two refusals are worded earlier still and never reach here: a request that does not
+//! name the position it addresses — a stream ARN or a shard iterator the request omitted,
+//! or a shard iterator the model's own window does not admit, which is a token this
+//! service mints rather than a value a caller shapes — draws that identifier's own
+//! sentence ([`super::absent_identifier_refusal`], [`super::unreadable_token_refusal`]),
+//! and a `ListStreams` table name the model's own constraints do not admit draws one
+//! sentence stating the length window a name has to fit ([`super::table_name_refusal`]),
+//! with no envelope around either.
 
 use smithy_server_runtime::{Refusal, Refused, Violation};
 
@@ -106,9 +109,9 @@ mod tests {
             ),
             (
                 "a length ceiling",
-                violation("shardIterator", ViolationKind::MaxLength(2048), Some("xy")),
-                "Value at 'shardIterator' failed to satisfy constraint: Member must have \
-                 length less than or equal to 2048",
+                violation("shardId", ViolationKind::MaxLength(65), Some("xy")),
+                "Value at 'shardId' failed to satisfy constraint: Member must have \
+                 length less than or equal to 65",
             ),
             (
                 "a range floor",

@@ -5,8 +5,11 @@
 //! returns the records at the position it names (honouring `Limit`) and mints the
 //! token for the position after them. A token this service minted whose 15 minute
 //! lifetime has passed is `ExpiredIteratorException`; a value it never minted is no
-//! iterator at all and is refused as a `ValidationException`; a caught-up open shard
-//! is an empty `Records` list with a still-usable `NextShardIterator`.
+//! iterator at all and is refused as a `ValidationException` — whatever its width,
+//! because the token is this service's to mint and the caller's only to echo back, so
+//! the `@length` window the model declares on it is no front-door refusal (the front
+//! door states that choice in `crate::service`); a caught-up open shard is an empty
+//! `Records` list with a still-usable `NextShardIterator`.
 //!
 //! `Limit`'s documented ceiling of 1000 records is a bound the service ENFORCES: a
 //! larger page request is refused (`ValidationException`), not quietly served a
