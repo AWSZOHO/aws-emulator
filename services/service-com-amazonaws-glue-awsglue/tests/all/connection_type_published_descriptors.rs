@@ -59,7 +59,7 @@ const DECLARED_TYPE: &str = "REST-declared-descriptors";
 /// The phase a property of the connection's own configuration is supplied at.
 const CONNECTION_CREATION: &str = "CONNECTION_CREATION";
 
-/// The capability member a read of a REGISTERED connector reports and no other read does.
+/// The capability member a read of a connection type reports and no listing's brief does.
 const READ_ONLY_CAPABILITY: &str = "SupportsResourceRetrieval";
 
 /// Read one connection type's options, which must be answered.
@@ -257,7 +257,7 @@ const TEXT_ROWS: &[TextRow] = &[
         member: "AuthenticationConfiguration",
         key: "SecretArn",
         description: SECRET_ARN_DESCRIPTION,
-        display_name: "AWS Secret",
+        display_name: "AWS Secret Manager ARN",
     },
     TextRow {
         case: "the secret a shipped connector's credentials may be held in",
@@ -265,7 +265,7 @@ const TEXT_ROWS: &[TextRow] = &[
         member: "AuthenticationConfiguration",
         key: "SecretArn",
         description: SECRET_ARN_DESCRIPTION,
-        display_name: "AWS Secret",
+        display_name: "AWS Secret Manager ARN",
     },
 ];
 
@@ -531,9 +531,9 @@ const SECRET_FORMS: &[FormRow] = &[
         admitted: true,
     },
     FormRow {
-        case: "an isolated partition",
+        case: "an isolated partition, which the published form of a secret ARN does not name",
         value: "arn:aws-iso-e:secretsmanager:eu-isoe-west-1:000000000000:secret:warehouse",
-        admitted: true,
+        admitted: false,
     },
     FormRow {
         case: "an ARN naming no account",
@@ -564,7 +564,7 @@ const SECRET_FORMS: &[FormRow] = &[
 
 /// What the catalog states a value whose form is an ARN must be: one requirement for every
 /// ARN-valued property of the document.
-const ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format";
+const ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format.";
 
 /// One row per partition the catalog names and per shape of the account field of a role's
 /// ARN, and values no role ARN is written as.
@@ -777,16 +777,15 @@ async fn briefs_of(router: &MultiServiceRouter) -> std::collections::BTreeMap<St
 }
 
 /// A read of a connection type an account REGISTERED reports one flag the catalog publishes
-/// for no type of its own: whether the connector retrieves the resources of its source, which
-/// the registration's own REST configuration is what states. A connector the service SHIPS is
-/// published with the catalog's flags alone, so its read and its brief carry the same
-/// capability document. Every other capability member the brief and the read report is the
-/// same member with the same value.
+/// for no BRIEF: whether the connector retrieves the resources of its source, which a read of
+/// one type publishes for every kind of type and a listing's brief publishes for none. Every
+/// other capability member the brief and the read report is the same member with the same
+/// value.
 ///
 /// The rows are the registered connectors of this suite and the kinds of connector the service
 /// ships, which is what the rule divides.
 #[tokio::test]
-async fn only_a_registered_connector_reports_the_resource_retrieval_flag() {
+async fn only_a_read_of_one_type_reports_the_resource_retrieval_flag() {
     let router = emulator();
     given_registrations(&router).await;
     let briefs = briefs_of(&router).await;
@@ -794,16 +793,15 @@ async fn only_a_registered_connector_reports_the_resource_retrieval_flag() {
     let rows = [PUBLISHED_TYPE, DECLARED_TYPE, "ADOBEANALYTICS", "MYSQL", "NETWORK"];
     for connection_type in rows {
         let case = connection_type;
-        let registered = connection_type.starts_with(CUSTOM_PREFIX);
         let read = describe(&router, connection_type).await;
         let capabilities = read
             .get("Capabilities")
             .unwrap_or_else(|| panic!("case {case}: a read must report capabilities, got {read}"));
         assert_eq!(
             capabilities.get(READ_ONLY_CAPABILITY).and_then(Value::as_bool),
-            registered.then_some(false),
-            "case {case}: {READ_ONLY_CAPABILITY} is reported for a registered connector and \
-             for no other, got {capabilities}"
+            Some(false),
+            "case {case}: {READ_ONLY_CAPABILITY} is reported by a read of one type, and this \
+             service routes to no connector's resources, got {capabilities}"
         );
         // Every row is a type the listing reports, so each comparison below really happens:
         // the listing reports one brief per type the service serves.

@@ -41,9 +41,11 @@ use crate::ops::types::{
     ConnectorAuthenticationConfiguration, Property, RestConfiguration, Validation,
 };
 
+mod connectors;
 mod entries;
 mod publication;
 
+pub use connectors::*;
 pub use entries::*;
 pub use publication::*;
 
@@ -335,6 +337,14 @@ pub struct ConnectionTypeDetails {
     pub compute_environment_configurations: HashMap<String, ComputeEnvironmentConfiguration>,
     /// Where in a VPC the connection sits: the placement every connection may state.
     pub physical_connection_requirements: HashMap<String, Property>,
+    /// The create properties the ATHENA runtime addresses by keys of its own, under those
+    /// keys — the properties "specific to the Athena compute environment" — or `None` where
+    /// that runtime addresses every property by the key the create states it under.
+    pub athena_connection_properties: Option<HashMap<String, Property>>,
+    /// The same for the Python shell runtime; see [`Self::athena_connection_properties`].
+    pub python_connection_properties: Option<HashMap<String, Property>>,
+    /// The same for the Spark runtime; see [`Self::athena_connection_properties`].
+    pub spark_connection_properties: Option<HashMap<String, Property>>,
     /// How the connector's requests and responses are interpreted, which a type carries
     /// only where it was REGISTERED with one (`RegisterConnectionType`): `None` for every
     /// connector the service itself ships.
@@ -388,23 +398,45 @@ pub struct ConnectionTypeSummary {
 pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeDetails> {
     let entry = connection_type_entry(connection_type)?;
     let family = entry.family;
+    // What the connector itself publishes, over what every connector reached the same way
+    // publishes: the catalog records one row per connector, so a read of one type answers
+    // that connector's own descriptors wherever it records any.
+    let profile = connector_profile(connection_type);
     let summary = entry.summary();
-    let capabilities = summary.capabilities;
-    let connection_options = family.connection_options();
+    let mut capabilities = summary.capabilities;
+    // A read of ONE connection type states whether the connector RETRIEVES the resources of
+    // its source — enumerates the entities reachable through it. This service holds a route
+    // to no connector's resources, so no connector it ships retrieves any, exactly as no
+    // connector an account registered does ([`registered_connector_capabilities`]).
+    capabilities.supports_resource_retrieval = Some(false);
+    let connection_options = match profile {
+        Some(profile) => profile.published_connection_options(family.connection_options()),
+        None => family.connection_options(),
+    };
     let compute_environment_configurations =
         family.compute_environment_configurations(&capabilities, &connection_options);
     let authentication_configuration =
-        authentication_configuration(entry.authentication_types, family);
+        authentication_configuration(entry.authentication_types, family, profile);
+    let shared_properties =
+        family.connection_properties(takes_stored_credentials(entry.authentication_types));
+    let connection_properties = match profile {
+        Some(profile) => profile.published_connection_properties(shared_properties),
+        None => shared_properties,
+    };
+    let environment_properties = |environment: &str| {
+        environment_connection_properties(&capabilities, &connection_properties, family, environment)
+    };
     Some(ConnectionTypeDetails {
         connection_type: summary.connection_type,
         description: summary.description,
+        athena_connection_properties: environment_properties(COMPUTE_ENVIRONMENT_ATHENA),
+        python_connection_properties: environment_properties(COMPUTE_ENVIRONMENT_PYTHON),
+        spark_connection_properties: environment_properties(COMPUTE_ENVIRONMENT_SPARK),
         // A connector the service ships is published with the flags the catalog publishes for
         // it and no other, which are the ones its brief carries too
         // ([`reported_capabilities`]).
         capabilities,
-        connection_properties: at_connection_creation(
-            family.connection_properties(takes_stored_credentials(entry.authentication_types)),
-        ),
+        connection_properties: at_connection_creation(connection_properties),
         connection_options,
         authentication_configuration,
         compute_environment_configurations,
@@ -418,6 +450,43 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
         vendor: summary.vendor,
         categories: summary.categories,
     })
+}
+
+/// The create properties the runtime named here addresses by keys of ITS OWN, under those
+/// keys: the properties "specific to" that compute environment, which are the ones the
+/// environment renames ([`ConnectionFamily::property_name_overrides`]). `None` where the type
+/// is not published as usable from that environment at all, or where that environment
+/// addresses every property by the key the create states it under — a type that publishes no
+/// property of its own for an environment reports no map for it rather than an empty one.
+fn environment_connection_properties(
+    capabilities: &Capabilities,
+    connection_properties: &HashMap<String, Property>,
+    family: ConnectionFamily,
+    environment: &str,
+) -> Option<HashMap<String, Property>> {
+    if !capabilities
+        .supported_compute_environments
+        .iter()
+        .any(|supported| supported == environment)
+    {
+        return None;
+    }
+    let renamed = family.property_name_overrides(environment);
+    let properties: HashMap<String, Property> = renamed
+        .iter()
+        .filter_map(|(property, key)| {
+            let described = connection_properties.get(property)?;
+            Some((
+                key.clone(),
+                created_with(Property {
+                    name: key.clone(),
+                    display_name: Some(display_label(key)),
+                    ..described.clone()
+                }),
+            ))
+        })
+        .collect();
+    (!properties.is_empty()).then_some(properties)
 }
 
 impl ConnectionTypeEntry {
@@ -720,8 +789,37 @@ impl ConnectionFamily {
                 ),
             ],
             Self::DocumentStore => vec![
-                required_input("database", "The database to read or write."),
-                required_input("collection", "The collection to read or write."),
+                scoped(
+                    required_input("database", "The database a job reads or writes."),
+                    &[DATA_OPERATION_READ, DATA_OPERATION_WRITE],
+                ),
+                scoped(
+                    required_input("collection", "The collection a job reads or writes."),
+                    &[DATA_OPERATION_READ, DATA_OPERATION_WRITE],
+                ),
+                // How a READ of the collection is split across the cluster, which is the
+                // driver's own setting and so is scoped to the read alone.
+                scoped(
+                    optional_input(
+                        "partitioner",
+                        "The partitioner a read splits the collection across the cluster with.",
+                    ),
+                    &[DATA_OPERATION_READ],
+                ),
+                scoped(
+                    optional_input(
+                        "partitionerOptions.partitionKey",
+                        "The field the partitioner splits the collection on.",
+                    ),
+                    &[DATA_OPERATION_READ],
+                ),
+                scoped(
+                    optional_input(
+                        "partitionerOptions.partitionSizeMB",
+                        "The size in megabytes of each partition the collection is read in.",
+                    ),
+                    &[DATA_OPERATION_READ],
+                ),
             ],
             Self::Stream => vec![
                 required_input("topicName", "The topic to read or write."),
@@ -780,9 +878,10 @@ impl ConnectionFamily {
     }
 
     /// One configuration per compute environment the family supports, each carrying that
-    /// environment's own options. The families here override no property or option name per
-    /// environment, so the override maps are empty rather than absent: an empty override is
-    /// what "nothing is renamed in this environment" says.
+    /// environment's own options and the keys that environment addresses the type's create
+    /// properties by ([`Self::property_name_overrides`]) — the empty map where an environment
+    /// renames nothing, because an empty override is what "nothing is renamed in this
+    /// environment" says.
     pub fn compute_environment_configurations(
         self,
         capabilities: &Capabilities,
@@ -802,7 +901,8 @@ impl ConnectionFamily {
                             .supported_authentication_types
                             .clone(),
                         connection_options: connection_options.clone(),
-                        connection_property_name_overrides: HashMap::new(),
+                        connection_property_name_overrides: self
+                            .property_name_overrides(environment),
                         connection_option_name_overrides: HashMap::new(),
                         connection_properties_required_overrides: Vec::new(),
                         physical_connection_properties_required: Some(
@@ -811,6 +911,30 @@ impl ConnectionFamily {
                     },
                 )
             })
+            .collect()
+    }
+
+    /// The keys the compute environment named here addresses a connection of this family's
+    /// CREATE PROPERTIES by, where they are not the keys the create states them under.
+    ///
+    /// A runtime reaches the source through the DRIVER the way of reaching that source calls
+    /// for, and a driver names its own settings: the Spark runtime hands a document store's
+    /// driver the store's address and a JDBC driver its encryption setting under the keys
+    /// those drivers define, so the configuration states that key beside the create's. Which
+    /// settings are renamed therefore follows the way the source is reached and not the
+    /// individual product, and an environment that renames nothing states an empty map.
+    pub fn property_name_overrides(self, environment: &str) -> HashMap<String, String> {
+        if environment != COMPUTE_ENVIRONMENT_SPARK {
+            return HashMap::new();
+        }
+        let renamed: &[(&str, &str)] = match self {
+            Self::DocumentStore => &[("CONNECTION_URL", "connection.uri")],
+            Self::GenericJdbc | Self::Relational => &[("JDBC_ENFORCE_SSL", "ssl")],
+            _ => &[],
+        };
+        renamed
+            .iter()
+            .map(|(property, key)| ((*property).to_string(), (*key).to_string()))
             .collect()
     }
 
@@ -944,9 +1068,15 @@ pub fn takes_stored_credentials(authentication_types: &[&str]) -> bool {
 /// The descriptors reported are exactly the ones the supported types call for: the
 /// authentication type itself admits those types and nothing else, and each kind's own
 /// properties are reported only where that kind is one of them.
+///
+/// `profile` is the CONNECTOR's own catalog, where the service records one: the provider's
+/// own authorization and token endpoints and the keys its credential map is keyed by are
+/// published per connector, so two connectors reached the same way are reached through their
+/// own providers rather than through one shared descriptor.
 pub fn authentication_configuration(
     authentication_types: &[&str],
     family: ConnectionFamily,
+    profile: Option<&ConnectorProfile>,
 ) -> Option<AuthConfiguration> {
     if authentication_types.is_empty() {
         return None;
@@ -970,11 +1100,11 @@ pub fn authentication_configuration(
         authentication_type: supplied_at_credential_phase(authentication_type),
         secret_arn: takes_stored_credentials(authentication_types).then(secret_arn_property),
         o_auth2_properties: supports(AUTHENTICATION_TYPE_OAUTH2)
-            .then(|| at_credential_phase(oauth2_properties())),
+            .then(|| at_credential_phase(oauth2_properties(profile))),
         basic_authentication_properties: supports(AUTHENTICATION_TYPE_BASIC)
             .then(|| at_credential_phase(basic_authentication_properties(family))),
         custom_authentication_properties: supports(AUTHENTICATION_TYPE_CUSTOM)
-            .then(|| at_credential_phase(custom_authentication_properties())),
+            .then(|| at_credential_phase(custom_authentication_properties(profile))),
         __type: Some(AUTH_CONFIGURATION_TYPE_TAG.to_string()),
     })
 }
@@ -1002,19 +1132,19 @@ const SECRET_ARN_DESCRIPTION: &str = "Choose a secret from AWS Secrets Manager. 
                                       eliminate hardcoding sensitive information.";
 
 /// The label of the `SecretArn` property: what the value IS rather than the words of its
-/// own name — the secret of this cloud the connection's credentials are held in.
-const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret";
+/// own name — the ARN of the Secrets Manager secret the connection's credentials are held in.
+const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret Manager ARN";
 
 /// What the `SecretArn` validation requires of the value: an ARN, which is the form every
 /// ARN-valued property of this surface is written in — one requirement for every such
 /// property, the role a connection is reached as included ([`role_arn_property`]).
-const ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format";
+const ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format.";
 
 /// The pattern the catalog publishes for a `SecretArn`: the ARN of a Secrets Manager secret
 /// in any partition the catalog admits, whose account field may be empty or an account id,
 /// and whose resource field is the secret's name followed by the suffix Secrets Manager
 /// appends to it and by whatever stage or version the caller addressed.
-const SECRET_ARN_PATTERN: &str = r"^(arn:(?:aws|aws-cn|aws-us-gov|aws-eusc|aws-iso-e):secretsmanager:[\w\d-]*:\d{0,12}:secret:[\w\d-]*\/?[\w\d-]*)(\/.*)?.*$";
+const SECRET_ARN_PATTERN: &str = r"^(arn:(?:aws|aws-cn|aws-us-gov|aws-eusc):secretsmanager:[\w\d-]*:\d{0,12}:secret:[\w\d-]*\/?[\w\d-]*)(\/.*)?.*$";
 
 /// What the `AuthenticationType` property of a connection type IS, as the service publishes
 /// the descriptor: one sentence, the same for every connection type, because the property is
@@ -1061,30 +1191,77 @@ fn compute_environment_description(environment: &str) -> &'static str {
 /// A property only ONE grant calls for is required CONDITIONALLY — of a create that states
 /// that grant and of no other — so the descriptor states the grants it is required for
 /// ([`required_for_grants`]) rather than being reported required of every create of the type.
-fn oauth2_properties() -> HashMap<String, Property> {
+fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Property> {
+    // The addresses of the provider's own authorization server, which the SERVICE publishes
+    // for the connector and the caller picks one of: the environments of the product a
+    // connection may be created against, and the one such a create reaches when it picks
+    // none.
+    let published_endpoint = |mut endpoint: Property, endpoints: &[PublishedValue]| {
+        if endpoints.is_empty() {
+            return endpoint;
+        }
+        endpoint.allowed_values = Some(
+            endpoints
+                .iter()
+                .map(|published| {
+                    allowed_value(published.value, published.description.map(ToString::to_string))
+                })
+                .collect(),
+        );
+        endpoint.default_value = endpoints.first().map(|published| published.value.to_string());
+        endpoint
+    };
+    let token_urls = profile.map_or(&[][..], |profile| profile.token_urls);
+    let authorization_code_urls = profile.map_or(&[][..], |profile| profile.authorization_code_urls);
+    // The scopes the connector asks its token for, where the catalog records them: the value
+    // the service supplies for the type, which is what makes the scope a property the caller
+    // reads rather than one it states.
+    let mut scope = required_for_grants(
+        read_only_property("Scope", SCOPE_DESCRIPTION),
+        &[OAUTH2_GRANT_AUTHORIZATION_CODE],
+    );
+    scope.default_value = profile
+        .and_then(|profile| profile.scope)
+        .map(ToString::to_string);
+
     property_map(vec![
-        allowing(
-            required_input(
-                "OAuth2GrantType",
-                "The OAuth2 grant the access token is obtained by.",
+        defaulting(
+            allowing(
+                required_input(
+                    "OAuth2GrantType",
+                    "The OAuth2 grant the access token is obtained by.",
+                ),
+                // The modelled `OAuth2GrantType` values.
+                &[
+                    OAUTH2_GRANT_AUTHORIZATION_CODE,
+                    "CLIENT_CREDENTIALS",
+                    "JWT_BEARER",
+                    "REFRESH_TOKEN",
+                ],
             ),
-            // The modelled `OAuth2GrantType` values.
-            &[
-                OAUTH2_GRANT_AUTHORIZATION_CODE,
-                "CLIENT_CREDENTIALS",
-                "JWT_BEARER",
-                "REFRESH_TOKEN",
-            ],
+            OAUTH2_GRANT_AUTHORIZATION_CODE,
         ),
-        required_input(
-            "TokenUrl",
-            "The URL of the provider's authentication server, where a token is obtained.",
-        ),
-        required_for_grants(
+        // The token endpoint is the PROVIDER's, so the service publishes it for the connector
+        // and the caller reads it: a create states which of the published endpoints it reaches
+        // rather than writing an address of its own, which is why the descriptor is not
+        // reported as one the caller must supply.
+        published_endpoint(
             read_only_property(
-                "AuthorizationCodeUrl",
-                "The URL of the provider's authorization server the user is sent to, to issue \
-                 an authorization code for the AUTHORIZATION_CODE grant.",
+                "TokenUrl",
+                "The URL of the provider's authentication server, where a token is obtained.",
+            ),
+            token_urls,
+        ),
+        // The authorization endpoint is the one the USER is sent to, so a create of the grant
+        // whose leg sends them there states it, out of the addresses the connector publishes.
+        required_for_grants(
+            published_endpoint(
+                optional_input(
+                    "AuthorizationCodeUrl",
+                    "The URL of the provider's authorization server the user is sent to, to issue \
+                     an authorization code for the AUTHORIZATION_CODE grant.",
+                ),
+                authorization_code_urls,
             ),
             &[OAUTH2_GRANT_AUTHORIZATION_CODE],
         ),
@@ -1104,13 +1281,7 @@ fn oauth2_properties() -> HashMap<String, Property> {
         // The scopes a token is asked for are the ones the CONNECTOR asks for: the service
         // publishes them for the type and the caller reads them, so the property is reported
         // as one the service supplies, at the phase it is supplied at.
-        required_for_grants(
-            read_only_property(
-                "Scope",
-                "The scopes the access token is requested with, as the provider names them.",
-            ),
-            &[OAUTH2_GRANT_AUTHORIZATION_CODE],
-        ),
+        scope,
         optional_input(
             "UserManagedClientApplicationClientId",
             "The client id of the client application, when the caller manages it.",
@@ -1124,8 +1295,69 @@ fn oauth2_properties() -> HashMap<String, Property> {
             "The reference to the client application registered with the provider on this \
              service's side, used when the caller manages none of its own.",
         ),
+        // The keys a CREATE states each OAuth2 value under, which are values of the modelled
+        // `ConnectionPropertyKey` enum rather than members of the OAuth2 structures: the
+        // configuration publishes a descriptor per key a create of an OAuth2 connection may
+        // send, beside the structural descriptor of the same value, so a client collecting
+        // the create's properties finds every one of them here.
+        allowing(
+            defaulting(
+                optional_input(
+                    "UseAWSManagedClientApplication",
+                    "Whether the client application registered with the provider on this \
+                     service's side is the one the connection is authorized through.",
+                ),
+                "true",
+            ),
+            &BOOLEAN_VALUES,
+        ),
+        read_only_property(
+            "AWS_MANAGED_CLIENT_APPLICATION_CLIENT_ID",
+            "The client id of the client application registered with the provider on this \
+             service's side.",
+        ),
+        optional_secret(
+            "USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET",
+            "The client secret of the client application, when the caller manages it.",
+        ),
+        optional_input(
+            "OAuthScopes",
+            SCOPE_DESCRIPTION,
+        ),
+        optional_input(
+            "Prompt",
+            "What the provider's authorization server prompts the user for when the user is \
+             sent to it.",
+        ),
+        optional_secret(
+            "ACCESS_TOKEN",
+            "The access token the connection reaches the source with, where the caller \
+             obtained one itself.",
+        ),
+        required_for_grants(
+            optional_secret(
+                "REFRESH_TOKEN",
+                "The refresh token a new access token is obtained with.",
+            ),
+            &["REFRESH_TOKEN"],
+        ),
+        required_for_grants(
+            optional_secret(
+                "JWT_TOKEN",
+                "The signed assertion an access token is obtained with for the JWT_BEARER \
+                 grant.",
+            ),
+            &["JWT_BEARER"],
+        ),
     ])
 }
+
+/// What the scopes of an OAuth2 connection ARE, as the catalog publishes the descriptor: the
+/// access the token is asked for, named the way the PROVIDER names it. The same account
+/// wherever the configuration reports the scopes — as the member of the OAuth2 structure and
+/// as the key a create states them under — because both name one value.
+const SCOPE_DESCRIPTION: &str =
+    "The scopes the access token is requested with, as the provider names them.";
 
 /// The basic-authentication configuration of a family that authenticates that way: the user
 /// name and the password a connection of it is created with, keyed by the values of the
@@ -1180,15 +1412,35 @@ pub const PASSWORD_PROPERTY: &str = "PASSWORD";
 /// carried.
 const PROPERTY_LOCATION_HEADER: &str = "HEADER";
 
-/// The custom-authentication configuration of a family that authenticates that way: the
-/// credential map the connector itself defines the keys of
-/// (`AuthenticationConfigurationInput$CustomAuthenticationCredentials`), so the one
-/// property reported is that map.
-fn custom_authentication_properties() -> HashMap<String, Property> {
-    property_map(vec![secret_property(
-        "CustomAuthenticationCredentials",
-        "The credentials the connector itself defines the keys of.",
-    )])
+/// The custom-authentication configuration of a connector that authenticates that way: the
+/// credentials the CONNECTOR ITSELF defines the keys of
+/// (`AuthenticationConfigurationInput$CustomAuthenticationCredentials`), so the properties
+/// reported are those keys — one descriptor per credential that connector's own catalog
+/// records, keyed as a create states it.
+///
+/// A connector whose own credential keys the catalog records nothing of reports the
+/// credential MAP itself instead, because the one thing known about such a connector is that
+/// its credentials are keyed by keys it defines. That is also what a type an account
+/// REGISTERED reports when its registration declared no authentication parameters.
+fn custom_authentication_properties(
+    profile: Option<&ConnectorProfile>,
+) -> HashMap<String, Property> {
+    let credentials: Vec<Property> = profile
+        .map(|profile| {
+            profile
+                .credentials
+                .iter()
+                .map(PropertySpec::property)
+                .collect()
+        })
+        .unwrap_or_default();
+    if credentials.is_empty() {
+        return property_map(vec![secret_property(
+            "CustomAuthenticationCredentials",
+            "The credentials the connector itself defines the keys of.",
+        )]);
+    }
+    property_map(credentials)
 }
 
 /// A property the caller must supply.
@@ -1447,6 +1699,15 @@ fn name_words(name: &str) -> Vec<String> {
 
 /// One word of a name, as a label renders it ([`display_label`]).
 fn label_of(word: &str) -> String {
+    // A word the surface writes as an ABBREVIATION is rendered as that abbreviation, however
+    // the name spells it: `AuthorizationCodeUrl` and `AUTHORIZATION_CODE_URL` name the same
+    // property, so they cannot be labelled differently.
+    if let Some(abbreviation) = ABBREVIATIONS
+        .iter()
+        .find(|abbreviation| word.eq_ignore_ascii_case(abbreviation))
+    {
+        return (*abbreviation).to_string();
+    }
     // A word carrying a lower-case letter is already written as a word.
     if word.chars().any(char::is_lowercase) || word.chars().count() <= MAX_ABBREVIATION {
         return word.to_string();
@@ -1457,6 +1718,11 @@ fn label_of(word: &str) -> String {
         None => String::new(),
     }
 }
+
+/// The abbreviations this surface's property names are written with, which a label renders in
+/// the capitals the abbreviation is written in whether the name spells it in capitals
+/// (`SECRET_ARN`) or camel-cases it (`SecretArn`).
+const ABBREVIATIONS: &[&str] = &["URL", "URI", "ARN", "ID", "SSL", "API", "AWS", "IAM", "VPC"];
 
 /// The longest word a label keeps the capitals of ([`display_label`]): the width of the
 /// abbreviations this surface's names are written with — `URL`, `ARN`, `SSL`, `ID`.

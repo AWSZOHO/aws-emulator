@@ -33,11 +33,11 @@
 //! part of the request. Whichever kind answers, this read reports what was registered or
 //! what the service ships and writes nothing.
 //!
-//! Members this handler reports nothing for: the three per-compute-environment property maps
+//! Members this handler reports nothing for: a per-compute-environment property map
 //! (`AthenaConnectionProperties`, `PythonConnectionProperties`, `SparkConnectionProperties`)
-//! hold the properties that differ per environment, where a shipped connector's catalogue
-//! entry and a registration alike state one set of properties common to them all and report
-//! each environment's own options in `ComputeEnvironmentConfigurations`.
+//! holds the create properties the environment addresses by keys of its OWN, so a type whose
+//! properties every environment addresses by the key the create states them under reports
+//! none of the three.
 //!
 //! What the answer carries BESIDE the modelled members is the rest of the document both
 //! connection-type reads answer: the type's publication — the display name the catalogue
@@ -259,12 +259,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             authentication_configuration: details.authentication_configuration,
             compute_environment_configurations: Some(details.compute_environment_configurations),
             physical_connection_requirements: Some(details.physical_connection_requirements),
-            // See the module docs: the per-compute-environment property maps carry what a
-            // connection type holds beyond these descriptors, and the REST configuration is
-            // the one a registration stated.
-            athena_connection_properties: None,
-            python_connection_properties: None,
-            spark_connection_properties: None,
+            // The create properties a compute environment addresses by keys of its OWN, where
+            // the connector's catalog records any for that environment: these are the
+            // properties "specific to" the environment, and a type whose properties every
+            // environment addresses by the key the create states them under carries none.
+            athena_connection_properties: details.athena_connection_properties,
+            python_connection_properties: details.python_connection_properties,
+            spark_connection_properties: details.spark_connection_properties,
             rest_configuration: details.rest_configuration,
             connector_authentication_configuration: details.connector_authentication_configuration,
             display_name: details.display_name,

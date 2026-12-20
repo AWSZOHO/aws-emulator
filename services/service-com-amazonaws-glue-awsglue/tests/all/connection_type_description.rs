@@ -35,6 +35,7 @@ use service_com_amazonaws_glue_awsglue::ops::types::{
     CONNECTION_TYPE_VALUES, DATA_OPERATION_VALUES, O_AUTH2_GRANT_TYPE_VALUES,
     PROPERTY_TYPE_VALUES,
 };
+use service_com_amazonaws_glue_awsglue::state::connector_profile;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{call, emulator, error_code, error_message, ok};
@@ -100,7 +101,18 @@ async fn describe(router: &MultiServiceRouter, connection_type: &str) -> (u16, V
 /// Assert that every property of `member` is well formed: keyed by its own name, carrying
 /// at least one of the modelled property types, and — where it narrows itself to some data
 /// operations — naming only modelled operations.
-fn assert_properties(case: &str, member: &str, body: &Value, keyed_by_enum: bool) {
+///
+/// `published_keys` is the keys the type's own connector publishes beside the modelled
+/// `ConnectionPropertyKey` values: a catalog `PropertiesMap` is keyed by `PropertyName`, so a
+/// connector addressing a tenant of its own product publishes its own key for it, while every
+/// other key of a create is one the modelled enum declares.
+fn assert_properties(
+    case: &str,
+    member: &str,
+    body: &Value,
+    keyed_by_enum: bool,
+    published_keys: &BTreeSet<String>,
+) {
     let Some(properties) = body.get(member).and_then(Value::as_object) else {
         return;
     };
@@ -112,9 +124,10 @@ fn assert_properties(case: &str, member: &str, body: &Value, keyed_by_enum: bool
         );
         if keyed_by_enum {
             assert!(
-                CONNECTION_PROPERTY_KEY_VALUES.contains(&key.as_str()),
-                "case {case}: {member} must key properties by a modelled ConnectionPropertyKey, \
-                 got {key:?}"
+                CONNECTION_PROPERTY_KEY_VALUES.contains(&key.as_str())
+                    || published_keys.contains(key),
+                "case {case}: {member} must key properties by a modelled ConnectionPropertyKey \
+                 or by a key the connector itself publishes, got {key:?}"
             );
         }
         let description = property["Description"].as_str().unwrap_or("");
@@ -165,6 +178,17 @@ fn assert_description(connection_type: &str, body: &Value) {
         "case {case}: the description must name the type it was asked about, got {body}"
     );
     let description = body["Description"].as_str().unwrap_or("");
+    // The keys this type's OWN connector publishes, which a catalog map may be keyed by
+    // beside the modelled `ConnectionPropertyKey` values.
+    let published_keys: BTreeSet<String> = connector_profile(connection_type)
+        .map(|profile| {
+            profile
+                .connection_properties
+                .iter()
+                .map(|spec| spec.name.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
     assert!(
         !description.is_empty(),
         "case {case}: the description must say what the connection connects to, got {body}"
@@ -204,9 +228,15 @@ fn assert_description(connection_type: &str, body: &Value) {
         );
     }
 
-    assert_properties(case, "ConnectionProperties", body, true);
-    assert_properties(case, "ConnectionOptions", body, false);
-    assert_properties(case, "PhysicalConnectionRequirements", body, false);
+    assert_properties(case, "ConnectionProperties", body, true, &published_keys);
+    assert_properties(case, "ConnectionOptions", body, false, &published_keys);
+    assert_properties(
+        case,
+        "PhysicalConnectionRequirements",
+        body,
+        false,
+        &published_keys,
+    );
 
     // Every connection may state where in a VPC it sits, so every type reports that
     // placement's descriptors — the members of the modelled `PhysicalConnectionRequirements`
@@ -256,6 +286,7 @@ fn assert_description(connection_type: &str, body: &Value) {
             "ConnectionOptions",
             configuration,
             false,
+            &published_keys,
         );
     }
 
@@ -302,7 +333,7 @@ fn assert_description(connection_type: &str, body: &Value) {
             "case {case}: {member} must be reported exactly when {kind} is supported, got \
              {authentication}"
         );
-        assert_properties(case, member, authentication, false);
+        assert_properties(case, member, authentication, false, &published_keys);
     }
 
     // Credentials that may live in Secrets Manager instead of on the connection are both a
@@ -457,7 +488,10 @@ const FAMILY_ROWS: &[FamilyRow] = &[
     },
     FamilyRow {
         connection_type: "SALESFORCE",
-        required_properties: &["ENDPOINT"],
+        // The family's own key for the base address of the source, and the key this
+        // CONNECTOR publishes for the instance it reads — the one part of the row that
+        // follows the connector rather than the way its source is reached.
+        required_properties: &["ENDPOINT", "INSTANCE_URL"],
         authentication_types: &["OAUTH2"],
         data_operations: &["READ"],
         // The catalog publishes the Spark connector Glue ships for this source, and no other
@@ -499,7 +533,8 @@ const FAMILY_ROWS: &[FamilyRow] = &[
 /// The rows name types the issue did not cite (`POSTGRESQL`, `HUBSPOT`, `SFTP`,
 /// `VIEW_VALIDATION_ATHENA`, …) beside one per remaining family, and two rows of the same
 /// family (`MYSQL`/`POSTGRESQL`, `SALESFORCE`/`HUBSPOT`) so the suite shows the
-/// configuration follows the way the source is reached and not the individual type.
+/// configuration follows the way the source is reached, over the keys each connector's own
+/// catalog publishes for it.
 #[tokio::test]
 async fn each_connection_type_is_described_with_the_way_it_reaches_its_source() {
     let router = emulator();

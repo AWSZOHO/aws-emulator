@@ -294,34 +294,48 @@ async fn a_credential_one_grant_calls_for_names_the_grants_it_is_required_for() 
         }
 
         // A property every create of the type states carries no condition at all.
-        for key in ["OAuth2GrantType", "TokenUrl"] {
-            let descriptor = &oauth2[key];
-            assert!(
-                descriptor.get("ConditionallyRequired").is_none(),
-                "case {case:?}: {key} is required of every create, so it states no condition, \
-                 got {descriptor}"
-            );
-            assert_eq!(
-                descriptor.get("Required").and_then(Value::as_bool),
-                Some(true),
-                "case {case:?}: {key} is required of every create, got {descriptor}"
-            );
-        }
-
-        // The code the caller carries back is a value the caller supplies, and the URL it is
-        // issued at and the scopes asked for are the service's own.
-        assert_eq!(
-            string_list(&oauth2["AuthorizationCode"], "PropertyTypes"),
-            vec!["USER_INPUT".to_string()],
-            "case {case:?}: the authorization code is a value the caller states, got {oauth2}"
+        let grant = &oauth2["OAuth2GrantType"];
+        assert!(
+            grant.get("ConditionallyRequired").is_none(),
+            "case {case:?}: the grant is required of every create, so it states no condition, \
+             got {grant}"
         );
-        for key in ["AuthorizationCodeUrl", "Scope"] {
+        assert_eq!(
+            grant.get("Required").and_then(Value::as_bool),
+            Some(true),
+            "case {case:?}: the grant is required of every create, got {grant}"
+        );
+        // The address of the provider's token endpoint is one the SERVICE publishes for the
+        // connector, so a create states none of its own and the descriptor states no
+        // condition either.
+        let token_url = &oauth2["TokenUrl"];
+        assert!(
+            token_url.get("ConditionallyRequired").is_none(),
+            "case {case:?}: the token URL is published by the service, so it states no \
+             condition, got {token_url}"
+        );
+        assert_eq!(
+            token_url.get("Required").and_then(Value::as_bool),
+            Some(false),
+            "case {case:?}: the token URL is published by the service rather than supplied by \
+             the caller, got {token_url}"
+        );
+
+        // The code the caller carries back is a value the caller supplies, as is the address
+        // it is issued at, which the create picks out of the addresses the connector
+        // publishes; the scopes asked for are the service's own.
+        for key in ["AuthorizationCode", "AuthorizationCodeUrl"] {
             assert_eq!(
                 string_list(&oauth2[key], "PropertyTypes"),
-                vec![READ_ONLY.to_string()],
-                "case {case:?}: {key} is supplied by the service, got {oauth2}"
+                vec!["USER_INPUT".to_string()],
+                "case {case:?}: {key} is a value the caller states, got {oauth2}"
             );
         }
+        assert_eq!(
+            string_list(&oauth2["Scope"], "PropertyTypes"),
+            vec![READ_ONLY.to_string()],
+            "case {case:?}: the scopes asked for are supplied by the service, got {oauth2}"
+        );
         assert_eq!(
             oauth2["AuthorizationCode"]
                 .get("Description")
@@ -342,10 +356,10 @@ struct Expected {
 
 /// The whole OAuth2 descriptor set of a shipped OAuth2 connector, written out per key so a
 /// descriptor typed the wrong way is caught here and not only inferred from the answer's own
-/// `PropertyTypes`: the grant and the provider's token endpoint are the caller's, the
-/// authorization-code leg's code and the client application the caller manages are the
-/// caller's too, and the address the user is sent to, the scopes asked for and the client
-/// application this service registered are the service's own.
+/// `PropertyTypes`: the grant, the address the user is sent to, the authorization-code leg's
+/// code and the client application the caller manages are the caller's, and the provider's
+/// token endpoint, the scopes asked for and the client application this service registered
+/// are the service's own.
 const EXPECTED_OAUTH2: &[Expected] = &[
     Expected {
         key: "OAuth2GrantType",
@@ -354,13 +368,13 @@ const EXPECTED_OAUTH2: &[Expected] = &[
     },
     Expected {
         key: "TokenUrl",
-        property_type: "USER_INPUT",
-        phase: CONNECTION_CREATION,
+        property_type: READ_ONLY,
+        phase: AUTHENTICATION,
     },
     Expected {
         key: "AuthorizationCodeUrl",
-        property_type: READ_ONLY,
-        phase: AUTHENTICATION,
+        property_type: "USER_INPUT",
+        phase: CONNECTION_CREATION,
     },
     Expected {
         key: "AuthorizationCode",
@@ -391,6 +405,37 @@ const EXPECTED_OAUTH2: &[Expected] = &[
         key: "AWSManagedClientApplicationReference",
         property_type: READ_ONLY,
         phase: AUTHENTICATION,
+    },
+    // The keys a CREATE states each of the same values under.
+    Expected {
+        key: "UseAWSManagedClientApplication",
+        property_type: "USER_INPUT",
+        phase: CONNECTION_CREATION,
+    },
+    Expected {
+        key: "AWS_MANAGED_CLIENT_APPLICATION_CLIENT_ID",
+        property_type: READ_ONLY,
+        phase: AUTHENTICATION,
+    },
+    Expected {
+        key: "USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET",
+        property_type: "SECRET",
+        phase: CONNECTION_CREATION,
+    },
+    Expected {
+        key: "ACCESS_TOKEN",
+        property_type: "SECRET",
+        phase: CONNECTION_CREATION,
+    },
+    Expected {
+        key: "REFRESH_TOKEN",
+        property_type: "SECRET",
+        phase: CONNECTION_CREATION,
+    },
+    Expected {
+        key: "JWT_TOKEN",
+        property_type: "SECRET",
+        phase: CONNECTION_CREATION,
     },
 ];
 

@@ -337,11 +337,12 @@ async fn briefs_of(router: &MultiServiceRouter) -> std::collections::BTreeMap<St
     }
 }
 
-/// The flags a read publishes are the catalog's three for a connector the service SHIPS, whose
-/// read and brief therefore carry the same capability document; a connector an account
-/// REGISTERED carries one flag more, the one its own REST configuration states.
+/// The flags a READ of one connection type publishes are the catalog's three and, beside them,
+/// whether the connector retrieves the resources of its source — a flag a read publishes for
+/// every kind of type and a LISTING's brief publishes for none, so a brief carries the
+/// catalog's three alone.
 #[tokio::test]
-async fn the_resource_retrieval_flag_is_published_for_a_registered_connector_alone() {
+async fn the_resource_retrieval_flag_is_published_by_a_read_and_by_no_brief() {
     let router = emulator();
     given_registration(&router).await;
     let briefs = briefs_of(&router).await;
@@ -352,7 +353,6 @@ async fn the_resource_retrieval_flag_is_published_for_a_registered_connector_alo
         ("a relational engine reached over JDBC", "POSTGRESQL"),
         ("a VPC path", "NETWORK"),
     ] {
-        let registered = connection_type == REGISTERED_TYPE;
         let read = describe(&router, connection_type).await;
         let capabilities = &read["Capabilities"];
         let published: BTreeSet<&str> = capabilities
@@ -367,11 +367,17 @@ async fn the_resource_retrieval_flag_is_published_for_a_registered_connector_alo
             .unwrap_or_default();
         let expected: BTreeSet<&str> = CATALOG_CAPABILITY_FLAGS
             .into_iter()
-            .chain(registered.then_some(REGISTERED_ONLY_FLAG))
+            .chain([REGISTERED_ONLY_FLAG])
             .collect();
         assert_eq!(
             published, expected,
             "case {case:?}: expected the flags {expected:?}, got {capabilities}"
+        );
+        assert_eq!(
+            capabilities.get(REGISTERED_ONLY_FLAG).and_then(Value::as_bool),
+            Some(false),
+            "case {case:?}: this service routes to no connector's resources, so no type is \
+             published as retrieving any, got {capabilities}"
         );
 
         let brief = briefs.get(connection_type).unwrap_or_else(|| {
@@ -385,11 +391,12 @@ async fn the_resource_retrieval_flag_is_published_for_a_registered_connector_alo
             listed.get(REGISTERED_ONLY_FLAG).is_none(),
             "case {case:?}: expected no {REGISTERED_ONLY_FLAG} in a brief, got {listed}"
         );
-        if !registered {
+        for flag in CATALOG_CAPABILITY_FLAGS {
             assert_eq!(
-                listed, capabilities,
-                "case {case:?}: expected the brief to carry the capability document the read \
-                 carries, got {listed}"
+                listed.get(flag),
+                capabilities.get(flag),
+                "case {case:?}: expected the brief to publish the catalog flag {flag} the read \
+                 publishes, got {listed}"
             );
         }
     }

@@ -278,15 +278,16 @@ async fn types_reached_the_same_way_differ_where_their_catalog_entries_differ() 
 
 /// A type whose catalog entry records OAuth2 is described with the OAuth2 property
 /// descriptors a create of it sets: the grant it is obtained by, the provider's token URL,
-/// the authorization-code leg (the URL the service supplies, the code and the redirect URI
-/// the caller carries back, the scope asked for) and the client application, each naming
-/// itself and stating whether a create must carry it.
+/// the authorization-code leg (the URL the user is sent to, the code and the redirect URI
+/// the caller carries back, the scope asked for), the client application, and the keys a
+/// create states each of those values under, each naming itself and stating whether a create
+/// must carry it.
 #[tokio::test]
 async fn an_oauth2_connection_type_is_described_with_the_oauth2_property_descriptors() {
     let router = emulator();
 
-    // The members of the create's own OAuth2 shapes, plus the two the service supplies for
-    // the authorization-code leg.
+    // The members of the create's own OAuth2 shapes, the two the service supplies for the
+    // authorization-code leg, and the keys a create states an OAuth2 value under.
     let expected: BTreeSet<String> = [
         "OAuth2GrantType",
         "TokenUrl",
@@ -297,6 +298,14 @@ async fn an_oauth2_connection_type_is_described_with_the_oauth2_property_descrip
         "UserManagedClientApplicationClientId",
         "UserManagedClientApplicationClientSecret",
         "AWSManagedClientApplicationReference",
+        "UseAWSManagedClientApplication",
+        "AWS_MANAGED_CLIENT_APPLICATION_CLIENT_ID",
+        "USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET",
+        "OAuthScopes",
+        "Prompt",
+        "ACCESS_TOKEN",
+        "REFRESH_TOKEN",
+        "JWT_TOKEN",
     ]
     .iter()
     .map(|key| (*key).to_string())
@@ -320,12 +329,19 @@ async fn an_oauth2_connection_type_is_described_with_the_oauth2_property_descrip
             "case {case}: a create must state the grant the token is obtained by, got \
              {properties}"
         );
-        // The URL the user is sent to is the SERVICE's to supply, not the caller's: it is
-        // reported as read-only, so a client does not try to set it.
+        // The address of the provider's TOKEN endpoint is the service's to publish: a create
+        // picks one of the published addresses rather than writing one of its own.
+        assert_eq!(
+            string_list(&properties["TokenUrl"], "PropertyTypes"),
+            vec!["READ_ONLY".to_string()],
+            "case {case}: the token URL is published by the service, got {properties}"
+        );
+        // The URL the USER is sent to is stated by the create of the grant whose leg sends
+        // them there, out of the addresses the connector publishes.
         assert_eq!(
             string_list(&properties["AuthorizationCodeUrl"], "PropertyTypes"),
-            vec!["READ_ONLY".to_string()],
-            "case {case}: the authorization-code URL is supplied by the service, got \
+            vec!["USER_INPUT".to_string()],
+            "case {case}: the authorization-code URL is stated by the caller, got \
              {properties}"
         );
         // The authorization code belongs to one grant, so it is conditional rather than

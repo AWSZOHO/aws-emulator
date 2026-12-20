@@ -86,19 +86,22 @@ struct Row {
 }
 
 /// The capability flags the catalog publishes for a connector the service SHIPS, and the only
-/// ones either read of one carries.
+/// ones a LISTING's brief of one carries.
 ///
 /// Source: the `Capabilities` members the recorded catalog carries
 /// (`smithy_query shape=Capabilities` declares the three supported-* lists; the flags are
 /// recorded behaviour), which this crate declares in its overlay model
-/// (`smithy-model/local-additions.json`). These three are what a LISTING's brief carries too;
-/// the resource-retrieval flag belongs to a connector an account registered, whose own
-/// registration states how its entities are retrieved.
+/// (`smithy-model/local-additions.json`). A READ of one connection type carries one flag more,
+/// whether the connector retrieves the resources of its source.
 const PUBLISHED_CAPABILITY_FLAGS: [&str; 3] = [
     "SupportsCatalogFederation",
     "SupportsCustomHttpProxy",
     "SupportsServiceManagedAuthorization",
 ];
+
+/// The capability flag a READ of one connection type publishes beside those three, and no
+/// brief does.
+const READ_ONLY_CAPABILITY_FLAG: &str = "SupportsResourceRetrieval";
 
 /// The asset every type the catalog publishes no logo of its own for resolves to.
 const DEFAULT_LOGO_ASSET: &str = "DEFAULTLOGO.svg";
@@ -475,7 +478,11 @@ async fn the_capability_flags_follow_the_types_own_capabilities() {
             .unwrap_or_default();
         assert_eq!(
             reported,
-            PUBLISHED_CAPABILITY_FLAGS.iter().copied().collect(),
+            PUBLISHED_CAPABILITY_FLAGS
+                .iter()
+                .copied()
+                .chain([READ_ONLY_CAPABILITY_FLAG])
+                .collect(),
             "case {case}: the capabilities must carry exactly the published flags, got \
              {capabilities}"
         );
@@ -781,7 +788,7 @@ async fn a_registered_connection_type_is_described_with_its_own_declaration() {
         PUBLISHED_CAPABILITY_FLAGS
             .iter()
             .copied()
-            .chain(["SupportsResourceRetrieval"])
+            .chain([READ_ONLY_CAPABILITY_FLAG])
             .collect(),
         "case {case}: a registered type publishes the catalog's own capability flags and the \
          one its registration states, got {read}"

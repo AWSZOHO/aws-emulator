@@ -167,6 +167,13 @@ impl RegisteredConnectionTypeEntry {
         ConnectionTypeDetails {
             connection_type: summary.connection_type,
             description: summary.description,
+            // A registration declares one set of properties common to every environment its
+            // connector is usable from, and names no key of its own for any of them, so no
+            // environment addresses a property of a registered type differently from the
+            // create.
+            athena_connection_properties: None,
+            python_connection_properties: None,
+            spark_connection_properties: None,
             capabilities: registered_connector_capabilities(capabilities),
             connection_properties: at_connection_creation(self.connection_property_descriptors()),
             connection_options,
@@ -244,7 +251,7 @@ impl RegisteredConnectionTypeEntry {
             .iter()
             .map(String::as_str)
             .collect();
-        let mut descriptors = authentication_configuration(&types, CUSTOM_CONNECTION_FAMILY)?;
+        let mut descriptors = authentication_configuration(&types, CUSTOM_CONNECTION_FAMILY, None)?;
         if let Some(basic) = configuration.basic_authentication_properties.as_ref() {
             descriptors.basic_authentication_properties =
                 Some(at_credential_phase(basic_descriptors(basic)));

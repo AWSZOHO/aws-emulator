@@ -33,6 +33,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_glue_awsglue::state::connector_profile;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{emulator, ok, string_list};
@@ -44,6 +45,10 @@ const CONNECTOR_VENDOR_SELF: &str = "AWS";
 /// of the type's documentation is published by the brief alone, which is the surface the
 /// catalog publishes it on.
 const READ_PUBLISHES: &[&str] = &["Vendor", "Categories", "Capabilities", "Description"];
+
+/// The capability member a READ of one connection type publishes and a listing's brief
+/// publishes for none, so it is left out when the two capability documents are compared.
+const READ_ONLY_CAPABILITY: &str = "SupportsResourceRetrieval";
 
 /// One row of the first table: two connection types the service reaches the SAME way, and the
 /// publication members their catalog rows differ in.
@@ -361,9 +366,27 @@ fn descriptor_keys(read: &Value, member: &str) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// Two types the service reaches the SAME way are published with their OWN values: their reads
-/// answer the same property and option descriptors, and the publication members their catalog
-/// rows differ in come back different.
+/// The keys `connection_type`'s OWN connector publishes in `member`, which a read of that type
+/// answers beside the keys the way its source is reached states.
+fn own_published_keys(connection_type: &str, member: &str) -> BTreeSet<String> {
+    let Some(profile) = connector_profile(connection_type) else {
+        return BTreeSet::new();
+    };
+    let published = match member {
+        "ConnectionProperties" => profile.connection_properties,
+        "ConnectionOptions" => profile.connection_options,
+        _ => &[],
+    };
+    published
+        .iter()
+        .map(|spec| spec.name.to_string())
+        .collect()
+}
+
+/// Two types the service reaches the SAME way answer the same descriptors for the keys that WAY
+/// states, each over the keys its own connector publishes: the keys left when each type's own
+/// published keys are taken away are the same keys, every key a connector publishes is answered
+/// for that type, and the publication members their catalog rows differ in come back different.
 #[tokio::test]
 async fn types_reached_the_same_way_publish_their_own_catalog_values() {
     let router = emulator();
@@ -374,11 +397,29 @@ async fn types_reached_the_same_way_publish_their_own_catalog_values() {
         let left = describe(&router, pair.left).await;
         let right = describe(&router, pair.right).await;
         for member in ["ConnectionProperties", "ConnectionOptions"] {
+            for (connection_type, read) in [(pair.left, &left), (pair.right, &right)] {
+                let answered = descriptor_keys(read, member);
+                for key in own_published_keys(connection_type, member) {
+                    assert!(
+                        answered.contains(&key),
+                        "case {case:?}: {connection_type} publishes {key} in {member}, so a read \
+                         of it must answer that descriptor, got {read}"
+                    );
+                }
+            }
+            let shared = |connection_type: &str, read: &Value| {
+                let own = own_published_keys(connection_type, member);
+                descriptor_keys(read, member)
+                    .difference(&own)
+                    .cloned()
+                    .collect::<BTreeSet<String>>()
+            };
             assert_eq!(
-                descriptor_keys(&left, member),
-                descriptor_keys(&right, member),
+                shared(pair.left, &left),
+                shared(pair.right, &right),
                 "case {case:?}: {} and {} are reached the same way, so a create of either is \
-                 configured with the same {member}, got {left} and {right}",
+                 configured with the same {member} beside each connector's own keys, got {left} \
+                 and {right}",
                 pair.left,
                 pair.right
             );
@@ -401,7 +442,8 @@ async fn types_reached_the_same_way_publish_their_own_catalog_values() {
             );
             // And the read of each type publishes what its own brief does, for the members both
             // surfaces carry: the documentation address is published by the LISTING's brief
-            // alone, so it is compared there and not here.
+            // alone, and the resource-retrieval flag by the READ alone, so neither is compared
+            // here.
             if !READ_PUBLISHES.contains(member) {
                 continue;
             }
@@ -409,9 +451,13 @@ async fn types_reached_the_same_way_publish_their_own_catalog_values() {
                 (pair.left, left_brief, &left),
                 (pair.right, right_brief, &right),
             ] {
+                let mut published = read.get(member).cloned();
+                if let Some(members) = published.as_mut().and_then(Value::as_object_mut) {
+                    members.remove(READ_ONLY_CAPABILITY);
+                }
                 assert_eq!(
                     brief.get(member),
-                    read.get(member),
+                    published.as_ref(),
                     "case {case:?}: the listing and the read must publish one {member} for \
                      {connection_type}, got {brief} and {read}"
                 );

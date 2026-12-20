@@ -63,28 +63,25 @@ async fn describe(router: &MultiServiceRouter, connection_type: &str) -> Value {
     .await
 }
 
-/// The capability member the catalog publishes for no connector the service ships: whether a
-/// connector retrieves the resources of its source is what a REGISTRATION's own REST
-/// configuration states, so neither read of a shipped connector reports it.
-const REGISTERED_ONLY_CAPABILITY: &str = "SupportsResourceRetrieval";
+/// The capability member a READ of one connection type publishes and a listing's brief
+/// publishes for none: whether the connector retrieves the resources of its source.
+const READ_ONLY_CAPABILITY: &str = "SupportsResourceRetrieval";
 
 /// The capabilities a BRIEF of `read`'s type must report: the document a read of it reports,
-/// less the one flag only a read of a REGISTERED connector carries — the catalog publishes one
-/// capability document per type, so a brief and a read of the same type cannot disagree about
-/// any member either of them carries.
-fn brief_capabilities(read: &Value, registered: bool) -> Value {
+/// less the one flag a brief never carries — the catalog publishes one capability document per
+/// type, so a brief and a read of the same type cannot disagree about any member either of them
+/// carries.
+fn brief_capabilities(read: &Value) -> Value {
     let mut capabilities = read
         .get("Capabilities")
         .cloned()
         .unwrap_or_else(|| panic!("a read must report capabilities, got {read}"));
     let removed = capabilities
         .as_object_mut()
-        .and_then(|members| members.remove(REGISTERED_ONLY_CAPABILITY));
-    assert_eq!(
+        .and_then(|members| members.remove(READ_ONLY_CAPABILITY));
+    assert!(
         removed.is_some(),
-        registered,
-        "{REGISTERED_ONLY_CAPABILITY} is reported for a registered connector and for no \
-         other, got {read}"
+        "{READ_ONLY_CAPABILITY} is reported by a read of one type, got {read}"
     );
     capabilities
 }
@@ -312,7 +309,7 @@ async fn each_brief_reports_what_a_read_of_that_type_reports() {
         );
         assert_eq!(
             brief.get("Capabilities"),
-            Some(&brief_capabilities(&read, false)),
+            Some(&brief_capabilities(&read)),
             "case {case}: the brief must report the capabilities a read of it reports, got \
              {brief} and {read}"
         );
@@ -439,7 +436,7 @@ async fn a_registered_connection_type_is_listed_beside_the_connectors_the_servic
         let read = describe(&router, row.connection_type).await;
         assert_eq!(
             brief.get("Capabilities"),
-            Some(&brief_capabilities(&read, true)),
+            Some(&brief_capabilities(&read)),
             "case {case}: a registered type's brief must agree with a read of it, got {brief} \
              and {read}"
         );
