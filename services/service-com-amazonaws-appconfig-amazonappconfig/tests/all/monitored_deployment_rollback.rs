@@ -421,7 +421,10 @@ pub(crate) async fn host(
 /// once, and ONE minute of final bake time — the window AppConfig watches the environment's
 /// monitors over, and the shortest the model's `MinutesBetween0And24Hours` (`range 0..1440`)
 /// allows a caller to ask for.
-const BAKE_IN_MINUTES: i32 = 1;
+///
+/// `pub(crate)` with the fixture itself: a sibling suite starting a deployment through
+/// [`given_strategy`] drives the same declared window.
+pub(crate) const BAKE_IN_MINUTES: i32 = 1;
 
 /// `CreateDeploymentStrategy` with that strategy, answering the minted id.
 pub(crate) async fn given_strategy(router: &MultiServiceRouter, name: &str) -> String {

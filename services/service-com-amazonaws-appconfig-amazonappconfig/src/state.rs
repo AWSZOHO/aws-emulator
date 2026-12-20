@@ -1018,29 +1018,22 @@ pub fn rollout_window(minutes: i32) -> Duration {
 /// How long AppConfig monitors a deployment after its rollout, for a strategy that
 /// declares `minutes` of final bake time.
 ///
-/// The bake is a STAGE of the deployment the service performs after its rollout — the
-/// recorded service answers a deployment whose strategy declares a final bake time in
-/// `BAKING` and then settles it within seconds of the rollout, not after the declared
-/// minutes — so it is an owed transition like every other stage here and takes one stage
-/// span ([`STAGE_DURATION`]) rather than a wall-clock wait of the value the caller named.
-/// The declared value is a property of the strategy and of the deployment, reported back
-/// exactly as it was declared; it is the SPAN that is the emulator's, the same way the
-/// unpaced rollout's is.
-///
-/// The span is never zero, so the stage is observable: a caller reading the deployment
-/// after its rollout sees `BAKING`, a `StopDeployment` arriving then is a stop of a
-/// deployment AppConfig is still working on, and the monitors the environment declares are
-/// still watched over a window that reaches past the deployment's first monitoring instant
-/// ([`alarm_monitors`]).
+/// A DOCUMENTED wait, so it keeps its documented value: `FinalBakeTimeInMinutes` is "the
+/// amount of time that AppConfig monitors for Amazon CloudWatch alarms before considering
+/// the deployment to be complete and no longer eligible for automatic rollback"
+/// (`smithy_query(query="shape",shape="DeploymentStrategy")`) — the window the caller asked
+/// AppConfig to watch the environment's monitors over, and the one the deployment's own
+/// record reports back. Compressing it would answer a caller watching a bake with a
+/// deployment that was already complete: the whole point of the window is that the
+/// deployment is NON-TERMINAL while it runs — still eligible for the automatic rollback a
+/// monitored alarm triggers ([`alarm_monitors`]), and still stoppable
+/// ([`Deployment::stop`]) — and it is that for exactly as long as the minutes the strategy
+/// declares, which is the same reading [`rollout_window`] gives the other declared span.
 ///
 /// Zero minutes monitors NOTHING, so such a deployment has no bake stage at all: it never
 /// reports `BAKING` and logs no bake event.
 pub fn bake_duration(minutes: i32) -> Duration {
-    if minutes > 0 {
-        STAGE_DURATION
-    } else {
-        Duration::ZERO
-    }
+    Duration::from_secs(60 * u64::try_from(minutes).unwrap_or_default())
 }
 
 /// The percentage of targets a finished rollout has reached, and the ceiling every growth

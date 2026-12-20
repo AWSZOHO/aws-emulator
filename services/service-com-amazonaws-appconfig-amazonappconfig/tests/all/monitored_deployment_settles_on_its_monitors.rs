@@ -8,11 +8,11 @@
 //! * `FinalBakeTimeInMinutes` is "the amount of time that AppConfig monitors for Amazon
 //!   CloudWatch alarms before considering the deployment to be complete and no longer eligible
 //!   for automatic rollback" (`smithy_query(query="shape",shape="DeploymentStrategy")`): the
-//!   bake is a STAGE the service performs after the rollout, so a deployment whose strategy
-//!   declares one is answered `BAKING` and then settles on its own — `COMPLETE` while its
-//!   monitors report the deployment well, `ROLLED_BACK` when one of them does not — rather
-//!   than parking there. The minutes the caller declared stay a property of the strategy and
-//!   of the deployment, reported back exactly as declared.
+//!   bake is a WINDOW the service monitors the deployment over, so a deployment whose strategy
+//!   declares one is answered `BAKING` and then settles on its own — `COMPLETE` once those
+//!   minutes have elapsed with its monitors reporting the deployment well, `ROLLED_BACK` as
+//!   soon as one of them does not — rather than parking there. The minutes the caller declared
+//!   are the length of that window, and are reported back exactly as declared.
 //! * "Events can be triggered by a user, AppConfig, an Amazon CloudWatch alarm, or an internal
 //!   error" (`smithy_query(query="shape",shape="DeploymentEvent")`): a rollback is ONE act of
 //!   the service, so the entry that records its COMPLETION carries the same `TriggeredBy` as
@@ -27,17 +27,24 @@
 //! 0..1440`) allows to its published maximum.
 //!
 //! Every wait here is on the CONDITION a transition makes true, re-read until it holds: no
-//! assertion is about how long anything took.
+//! assertion is about how long anything took. The declared window itself is not waited out —
+//! a row whose deployment has to get PAST it drives the clock that completion is owed by
+//! (`appconfig_workflow::bring_the_schedule_forward`), because the bake keeps the minutes the
+//! caller declared (`state::bake_duration`).
 
 use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::appconfig_workflow::{create_application, create_profile, json_call};
+use service_com_amazonaws_appconfig_amazonappconfig::state;
+
+use crate::appconfig_workflow::{
+    bring_the_schedule_forward, create_application, create_profile, json_call,
+};
 use crate::deployment_wire_fidelity::member;
 use crate::monitored_deployment_rollback::{
     cloudwatch_ok, emulator, environment_with_monitors, event_of, event_types, given_alarm,
-    given_role, given_strategy, host, settled_with, start, APPCONFIG_PRINCIPAL, OTHER_PRINCIPAL,
-    STATE_ALARM, STATE_OK,
+    given_role, given_strategy, host, settled_with, start, APPCONFIG_PRINCIPAL, BAKE_IN_MINUTES,
+    OTHER_PRINCIPAL, STATE_ALARM, STATE_OK,
 };
 
 /// CloudWatch's `StateValue` for an alarm with no data to judge on, from that service's own
@@ -168,7 +175,7 @@ async fn given_muted_alarm(router: &MultiServiceRouter, name: &str, state_value:
 /// entries of the rollback carry the cause that asked for it.
 #[tokio::test]
 async fn a_monitored_deployment_settles_and_both_rollback_entries_name_its_cause() {
-    let (router, _engine) = emulator();
+    let (router, engine) = emulator();
     let assumable = given_role(&router, "settles-monitor", APPCONFIG_PRINCIPAL).await;
     let unassumable = given_role(&router, "settles-not-monitor", OTHER_PRINCIPAL).await;
     let application = create_application(&router, "settling-deployments").await;
@@ -208,8 +215,20 @@ async fn a_monitored_deployment_settles_and_both_rollback_entries_name_its_cause
         )
         .await;
 
-        // Nothing drives the clock here: the bake is a stage the service performs, so the
-        // deployment settles on its own and this waits for that condition.
+        // A row nothing condemns has to get PAST the window the caller declared, and that
+        // window keeps its declared minutes, so the row drives the clock the completion is
+        // owed by rather than waiting those minutes out. A row its monitors condemn is owed
+        // its rollback INSIDE the window, so it waits for that condition instead.
+        if row.rolled_back_by.is_none() {
+            bring_the_schedule_forward(
+                &engine,
+                case,
+                &application,
+                &environment,
+                number,
+                state::bake_duration(BAKE_IN_MINUTES),
+            );
+        }
         let settled = settled_with(&router, case, &application, &environment, number, &held).await;
         let state = member(&settled, "State")
             .as_str()
@@ -267,7 +286,7 @@ const DECLARED_BAKE_MINUTES: [i32; 3] = [1, 30, 1440];
 /// minutes back exactly as declared.
 #[tokio::test]
 async fn a_declared_bake_is_a_stage_the_deployment_settles_out_of() {
-    let (router, _engine) = emulator();
+    let (router, engine) = emulator();
     let assumable = given_role(&router, "baking-monitor", APPCONFIG_PRINCIPAL).await;
     let application = create_application(&router, "baking-deployments").await;
     let profile = create_profile(&router, &application, "baking").await;
@@ -289,6 +308,16 @@ async fn a_declared_bake_is_a_stage_the_deployment_settles_out_of() {
             &router, &case, &application, &environment, &profile, &strategy, &version,
         )
         .await;
+        // The window this row declared is driven rather than waited out, whichever number of
+        // minutes it names: the end of it is a transition the clock owes the deployment.
+        bring_the_schedule_forward(
+            &engine,
+            &case,
+            &application,
+            &environment,
+            number,
+            state::bake_duration(bake),
+        );
         let settled =
             settled_with(&router, &case, &application, &environment, number, &held).await;
         let log = event_types(&case, &settled);
