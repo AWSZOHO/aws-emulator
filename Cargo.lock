@@ -13579,6 +13579,7 @@ dependencies = [
  "service-com-amazonaws-location-locationservice",
  "service-com-amazonaws-memorydb-amazonmemorydb",
  "service-com-amazonaws-neptunegraph-amazonneptunegraph",
+ "service-com-amazonaws-networkmanager-networkmanager",
  "service-com-amazonaws-networksecuritymanager-piccolocustomerapiservice",
  "service-com-amazonaws-omics-omics",
  "service-com-amazonaws-organizations-awsorganizationsv20161128",
