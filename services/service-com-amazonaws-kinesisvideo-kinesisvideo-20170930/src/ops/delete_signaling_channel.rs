@@ -191,8 +191,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the sibling delete on the stream surface does it.
         let channel_name = channel.channel_name.clone();
         let stored_version = channel.version.clone();
-        let media_storage_enabled =
-            channel.media_storage_status == crate::state::MEDIA_STORAGE_ENABLED;
+        // Asked of the record itself ([`crate::state::SignalingChannel::stores_media`]), so
+        // the channel's half of the media-storage interlock below and the stream's half
+        // (`is_mapped_stream`, which `DeleteStream` applies) read the one mapping the one
+        // way.
+        let media_storage_enabled = channel.stores_media();
         let deletion_under_way = channel.status == crate::state::STATUS_DELETING;
 
         // The state gate, ahead of every other: the ONE state that blocks marking a

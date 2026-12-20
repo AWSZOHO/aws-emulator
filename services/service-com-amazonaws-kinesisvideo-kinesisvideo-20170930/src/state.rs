@@ -20,6 +20,11 @@ pub mod data_plane_serving;
 /// The opaque `NextToken` codec every paginated listing of this service mints and reads
 /// its page tokens through — see the module's own header.
 pub mod page_token;
+/// Coverage for the ONE statement of what "this channel's media storage is ENABLED" means
+/// ([`SignalingChannel::stores_media`]), over the records a client cannot drive the store
+/// into — see the module's own header.
+#[cfg(test)]
+mod media_storage_predicate;
 /// Coverage for the ONE statement of the record re-mint rule
 /// ([`ComAmazonawsKinesisvideoKinesisvideo20170930State::remint_stream_version`] and its
 /// channel twin), driven through a writer of each index — see the module's own header.
@@ -1040,6 +1045,18 @@ impl SignalingChannel {
         } else {
             None
         }
+    }
+
+    /// Whether this channel's media storage is ENABLED, i.e. whether the channel↔stream
+    /// mapping holds this channel — what the WebRTC ingestion gate and the delete
+    /// interlock each ask of the record.
+    ///
+    /// Asked of [`Self::mapped_stream_arn`], which is where what "mapped" means is stated,
+    /// so the channel's side of the mapping and the stream's
+    /// ([`RegionStore::is_mapped_stream`]) answer from one statement of it: a configuration
+    /// that names no stream stores no media, whatever its status field says.
+    pub fn stores_media(&self) -> bool {
+        self.mapped_stream_arn().is_some()
     }
 
     /// This record's media-storage half, as `DescribeMediaStorageConfiguration`

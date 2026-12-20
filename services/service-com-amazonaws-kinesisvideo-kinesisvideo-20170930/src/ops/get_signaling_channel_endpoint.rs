@@ -215,8 +215,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         ),
                     )
                 })?;
+            // Both predicates are asked OF the record, so "this channel's media storage is
+            // ENABLED" and "this channel is available to act on" are each read the one way
+            // the crate states them.
             (
-                channel.media_storage_status == crate::state::MEDIA_STORAGE_ENABLED,
+                channel.stores_media(),
                 channel.channel_type.clone(),
                 channel.is_active(),
             )
