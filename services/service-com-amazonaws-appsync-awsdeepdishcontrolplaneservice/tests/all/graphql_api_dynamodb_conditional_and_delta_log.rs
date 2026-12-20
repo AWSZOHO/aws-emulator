@@ -18,7 +18,11 @@
 //! 3. every accepted write of a versioned data source appends ONE record to the delta sync table
 //!    it configures, keyed by the partition the write names and carrying the index attributes
 //!    only where the write asks for them
-//!    (`src/service/graphql_api/dynamodb/delta_sync.rs`).
+//!    (`src/service/graphql_api/dynamodb/delta_sync.rs`);
+//! 4. a delta sync is answered out of that log only while the log still reaches back to the
+//!    moment it resumes from ("the number of minutes that a Delta Sync log entry is stored in the
+//!    Delta Sync table", `DeltaSyncConfig$deltaSyncTableTTL`), and out of the BASE TABLE as it
+//!    stands otherwise.
 //!
 //! Every assertion reads what the TABLES hold through DynamoDB's own API, so a write that did not
 //! reach them cannot pass.
@@ -65,6 +69,11 @@ const RETENTION_MINUTES: i64 = 60;
 
 /// The partition the write that names one logs its changes under.
 const CUSTOM_PARTITION: &str = "ops";
+
+/// How a moment is counted where a case states one: the units `lastSync` and the stamp of a
+/// change are both carried in, and the seconds one minute of a retention window is.
+const A_SECOND_IN_MILLIS: i64 = 1_000;
+const SECONDS_PER_MINUTE: i64 = 60;
 
 /// How long a case waits for a state the clock owes, and how often it looks again. Generous:
 /// what is under test is what the endpoint answers, never how fast the host gets there.
@@ -249,11 +258,15 @@ async fn a_failed_condition_reads_as_success_only_when_the_stored_row_is_the_one
     );
 }
 
-/// RULE: a delta sync that states the moment the caller last synced at reads the CHANGES out of
-/// the log, narrowed to the partition it names.
+/// RULE: a delta sync whose cursor the log still reaches back to reads the CHANGES out of that
+/// log, narrowed to the partition it names.
 #[tokio::test]
 async fn a_delta_sync_reads_the_changes_out_of_the_log() {
     let suite = setup("synced").await;
+    // The moment the caller last synced at: read BEFORE the changes below are made, so the sync
+    // asks for exactly them — and well inside the window the log keeps a record for, so the log
+    // is what can answer it ([`RETENTION_MINUTES`]).
+    let last_sync = epoch_millis() - A_SECOND_IN_MILLIS;
     // Two changes under two partitions: one logged under the partition the write names, one
     // under the base table's own.
     for (field, ticket) in [
@@ -275,9 +288,9 @@ async fn a_delta_sync_reads_the_changes_out_of_the_log() {
     let document = "query Q($lastSync: Float) { syncTickets(lastSync: $lastSync) \
          { items { ticketId ds_pk } startedAt } }";
     let (status, body) = post_graphql(
-        "a sync of the changes since the epoch",
+        "a sync of the changes since a moment the log still covers",
         &suite.api,
-        &json!({"query": document, "variables": {"lastSync": 1}}),
+        &json!({"query": document, "variables": {"lastSync": last_sync}}),
         &[("x-api-key", suite.api.api_key.as_str())],
     )
     .await;
@@ -314,6 +327,134 @@ async fn a_delta_sync_reads_the_changes_out_of_the_log() {
         page["startedAt"].as_f64().unwrap_or_default() > 0.0,
         "expected the moment the sync started, got {body}"
     );
+}
+
+/// RULE: a delta sync resuming from a moment the log no longer reaches back to is answered the
+/// BASE TABLE as it now stands, rather than the records of a log that cannot hold the changes
+/// since that moment.
+///
+/// The rows span what the rule generalises over: how a row came to stand in the base table (a
+/// write of this data source, and one made straight to the table by something else), a row the
+/// data source REMOVED, and both sides of the window the log keeps — a cursor inside it, which is
+/// answered the log, and one before it, which is answered the table.
+#[tokio::test]
+async fn a_sync_resuming_from_before_the_logs_retention_scans_the_base_table() {
+    let suite = setup("stale-cursor").await;
+    // The moment a cursor the log still covers states, read BEFORE every change below so that
+    // each of them was made after it. Not a wait: one reading of the clock.
+    let within = epoch_millis() - A_SECOND_IN_MILLIS;
+    // One row this data source wrote and kept, and one it wrote and then removed — with no
+    // retention in the base table, so the removal leaves the base row gone and only its log
+    // record behind. Both are logged under the partition the sync names, so the log can answer
+    // for them at all ([`SYNC_TICKETS`]).
+    for ticket in ["t-kept", "t-erased"] {
+        let filed = mutated(
+            &suite,
+            ticket,
+            "fileTicketPartitioned",
+            json!({"ticketId": ticket, "org": CUSTOM_PARTITION, "title": "first"}),
+        )
+        .await;
+        assert!(
+            errors(&filed).is_empty(),
+            "seeding {ticket:?}: the write carries no errors, got {filed}"
+        );
+    }
+    let dropped = mutated(
+        &suite,
+        "t-erased",
+        "dropTicket",
+        json!({"ticketId": "t-erased", "org": CUSTOM_PARTITION, "expectedVersion": 1}),
+    )
+    .await;
+    assert!(
+        errors(&dropped).is_empty(),
+        "seeding the removal: the delete carries no errors, got {dropped}"
+    );
+    assert_eq!(
+        stored(&suite.router, TICKETS_TABLE, ticket_key("t-erased")).await,
+        Value::Null,
+        "seeding the removal: the base table must hold no row for the removed ticket"
+    );
+    // And one row written STRAIGHT to the base table, which no log record stands for: a client
+    // reading the log never sees it, while the table does hold it.
+    dynamodb(
+        &suite.router,
+        "PutItem",
+        json!({
+            "TableName": TICKETS_TABLE,
+            "Item": {
+                TICKET_PARTITION_KEY: {"S": "t-direct"},
+                TICKET_SORT_KEY: {"S": CUSTOM_PARTITION},
+                "title": {"S": "straight to the table"},
+            },
+        }),
+    )
+    .await;
+
+    let document = "query Q($lastSync: Float) { syncTickets(lastSync: $lastSync) \
+         { items { ticketId ds_pk _deleted } startedAt } }";
+    // One case: the moment the sync resumes from, and the tickets the page must carry. The
+    // second is one second past the window the log keeps a record for, so it is a cursor the log
+    // cannot answer for however recently the changes themselves were made.
+    let before =
+        epoch_millis() - (RETENTION_MINUTES * SECONDS_PER_MINUTE + 1) * A_SECOND_IN_MILLIS;
+    let rows: &[(&str, i64, &[&str])] = &[
+        // A cursor the log still reaches back to is answered the log itself: the change to the
+        // removed row is a record there, and the row nothing of this data source wrote is not.
+        (
+            "a cursor the log still covers",
+            within,
+            &["t-erased", "t-kept"],
+        ),
+        // A cursor older than the window the log keeps a record for is answered the table: the
+        // row written straight to it among them, and the removed row gone.
+        (
+            "a cursor older than the log's retention",
+            before,
+            &["t-direct", "t-kept"],
+        ),
+        (
+            "a cursor at the very start of the epoch",
+            1,
+            &["t-direct", "t-kept"],
+        ),
+    ];
+    for (case, last_sync, want) in rows {
+        let (status, body) = post_graphql(
+            case,
+            &suite.api,
+            &json!({"query": document, "variables": {"lastSync": last_sync}}),
+            &[("x-api-key", suite.api.api_key.as_str())],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a GraphQL request is answered 200, got {status} and {body}"
+        );
+        assert!(
+            errors(&body).is_empty(),
+            "case {case:?}: a sync carries no errors, got {body}"
+        );
+        let page = &body["data"]["syncTickets"];
+        let mut read: Vec<String> = page["items"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|item| item["ticketId"].as_str().unwrap_or_default().to_string())
+            .collect();
+        read.sort();
+        let want: Vec<String> = want.iter().map(|ticket| (*ticket).to_string()).collect();
+        assert_eq!(
+            read, want,
+            "case {case:?}: expected the ids {want:?}, got {read:?} in {body}"
+        );
+        assert!(
+            page["startedAt"].as_f64().unwrap_or_default() > 0.0,
+            "case {case:?}: expected the moment the sync started, got {body}"
+        );
+    }
 }
 
 /// RULE: the row a versioned delete leaves in the base table is kept for the window the data
@@ -651,6 +792,19 @@ fn stamped_at(record: &Value) -> (String, String) {
 fn encoded(text: &str) -> String {
     use base64::Engine as _;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text)
+}
+
+/// The moment NOW in epoch milliseconds, the unit a sync's own cursor is carried in: a case
+/// states a cursor relative to it rather than as a stored value, so nothing here is pinned to one
+/// run's clock.
+fn epoch_millis() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or_default()
 }
 
 /// The key the base table addresses one ticket by.

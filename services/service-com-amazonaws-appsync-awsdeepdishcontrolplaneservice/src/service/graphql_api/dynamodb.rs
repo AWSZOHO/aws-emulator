@@ -173,6 +173,14 @@ pub async fn answered(
     if call == Call::Sync && !source.versioned {
         return Err(Refused::request(unsupported_operation(operation)));
     }
+    // And a data source that KEEPS versions does not serve every call either: the detection is
+    // defined over one item's own version, so a call writing MANY items at once has no version
+    // to be held to and is refused BEFORE anything is read, written or weighed — a client
+    // relying on versioning to stop such a call would otherwise have its writes bypass the
+    // detection entirely ([`Call::versioned_serves`]).
+    if source.versioned && !call.versioned_serves() {
+        return Err(Refused::request(unsupported_versioned_operation(operation)));
+    }
     let region = source
         .table_region
         .map(str::trim)
@@ -188,6 +196,14 @@ pub async fn answered(
         .transpose()?
         .flatten();
     let requested = resumed.as_ref().unwrap_or(requested);
+    // A delta SYNC resuming from a moment OLDER than the log's own retention window cannot be
+    // answered out of that log: no record of a change made before the window the log keeps is
+    // there to read, so what answers such a sync is the BASE TABLE as it now stands
+    // ([`delta_sync::whole_table_sync`]).
+    let rescanned = (call == Call::Sync)
+        .then(|| delta_sync::whole_table_sync(source, table, requested))
+        .flatten();
+    let requested = rescanned.as_ref().unwrap_or(requested);
     let body = call.wire_request(table, requested)?;
     // Everything the calls of this step are made against, stated once: a read AppSync itself
     // makes about the table is a call of this data source like the one the request object asks
@@ -549,6 +565,22 @@ impl Call {
     /// them, which is also the only cursor a request of this data source carries.
     fn selects(self) -> bool {
         matches!(self, Self::Query | Self::Scan | Self::Sync)
+    }
+
+    /// Whether a data source configured for VERSIONED items serves this call.
+    ///
+    /// AppSync's conflict detection keeps an item's version ON THAT ITEM and compares the
+    /// version a write states against the stored one ([`versioned`]), which is a comparison
+    /// about ONE item: a call that writes MANY items at once states no version for any of them
+    /// and could not be held to one, so such a call is not served by a versioned data source at
+    /// all. Every read, every selection, every single-item write and the transactional READ —
+    /// which writes nothing — are, and so is the delta sync those versions are what makes
+    /// possible.
+    fn versioned_serves(self) -> bool {
+        !matches!(
+            self,
+            Self::BatchPutItem | Self::BatchDeleteItem | Self::TransactWriteItems
+        )
     }
 
     /// Whether this call addresses MANY items across the tables its own request names, rather
@@ -2039,10 +2071,40 @@ fn requires_an_update(operation: &str) -> String {
     format!("{operation} requires an update expression to be provided.")
 }
 
-/// How a TRANSACTION whose request states no action at all is refused.
+/// How a TRANSACTION whose request STATES its `transactItems` member and carries no action in it
+/// is refused: the member is there and holds nothing, so what the call is missing is an action of
+/// its own rather than the member.
 fn requires_transact_items(operation: &str, entry: &str) -> String {
     format!("{operation} requires at least one {entry} to be provided.")
 }
+
+/// How a TRANSACTION whose request object states NO `transactItems` member at all is refused: the
+/// member itself was left out, which is a different fault of the request object from a member
+/// stating no action ([`requires_transact_items`]) — the same distinction a BATCH's own tables are
+/// held to ([`requires_tables`] and [`requires_at_least_one_table`]).
+fn requires_a_transact_items_member(operation: &str) -> String {
+    format!(
+        "{operation} requires a {} to be provided.",
+        transact::TRANSACT_ITEMS_MEMBER
+    )
+}
+
+/// How a request object naming an operation a VERSIONED data source does not serve is refused: the
+/// sentence every operation outside a data source's own set is refused with
+/// ([`unsupported_operation`]), followed by the set that data source DOES serve — which is what
+/// tells an author that the call is unserved because of the versioning this data source was
+/// configured with rather than because no table serves it.
+fn unsupported_versioned_operation(named: &str) -> String {
+    format!(
+        "{} Datasource Versioning only supports the following operations ({VERSIONED_OPERATIONS})",
+        unsupported_operation(named)
+    )
+}
+
+/// The calls a data source configured for VERSIONED items serves, as the refusal above lists
+/// them ([`Call::versioned_serves`]).
+const VERSIONED_OPERATIONS: &str =
+    "TransactGetItems,PutItem,BatchGetItem,Scan,Query,GetItem,DeleteItem,UpdateItem,Sync";
 
 /// How a value that has to be an ATTRIBUTE VALUE but is a plain one is refused: the field it
 /// was stated at, and the JSON type that was carried there instead.

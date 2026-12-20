@@ -282,7 +282,9 @@ fn written_value(value: &Json) -> String {
 /// and those are exactly the records of the log: reading them there answers one record per
 /// change — the removals among them — instead of re-reading every row the base table still
 /// holds. A sync stating no such moment is the first sync of a client that holds nothing, which
-/// is answered the base table itself, and so is one of a data source keeping no log.
+/// is answered the base table itself, and so is one of a data source keeping no log — and so is a
+/// sync resuming from a moment the log no longer reaches back to ([`whole_table_sync`], which
+/// leaves such a request stating no moment at all).
 ///
 /// Two members of the request say HOW the log is read: "the index used for the Sync operation"
 /// (`deltaIndexName`), which is read instead of the table's own keys, and "the partition key of
@@ -331,8 +333,44 @@ pub(super) fn synced(
     }
 }
 
-/// Narrow the records read to the ones logged under `partition`: a record's own partition names
-/// the base table, the day the change was made in and — for a change a write sharded its log by —
+/// The request object a delta SYNC is read as when the moment it resumes from predates the log's
+/// own RETENTION, or `None` for a sync the log still covers — which is every sync of a data source
+/// keeping no log of its own, and every sync stating no moment at all.
+///
+/// "The number of minutes that a Delta Sync log entry is stored in the Delta Sync table"
+/// (`DeltaSyncConfig$deltaSyncTableTTL`) is how far back the log reaches: a client resuming from
+/// before that window asks for changes the log keeps no record of, so the changes since its moment
+/// cannot be told from the log at all — reading it would answer a removal whose record is still
+/// there while missing every row changed before the window, including one written to the base
+/// table by something other than this data source. What answers such a sync is the BASE TABLE as
+/// it now stands, which is exactly the sync a client holding nothing is answered, so the request is
+/// read as the one stating no moment: the member is dropped, and with it the selection on the
+/// moment of each row's last change, while everything else the caller asked for — its filter, its
+/// limit, where its previous page left off — travels unchanged.
+pub(super) fn whole_table_sync(
+    source: &Configured<'_>,
+    base: &str,
+    requested: &Json,
+) -> Option<Json> {
+    logged_to(source, base)?;
+    let since = changed_since(requested).ok().flatten()?;
+    if since >= retained_from(versioned::now_millis(), source.delta_sync_table_ttl) {
+        return None;
+    }
+    let mut whole = requested.clone();
+    whole.as_object_mut()?.remove(LAST_SYNC_MEMBER);
+    Some(whole)
+}
+
+/// The earliest moment the log still holds a record of, in epoch milliseconds: `minutes` — the
+/// window one record is kept for — before `now`.
+fn retained_from(now: i64, minutes: i64) -> i64 {
+    now.saturating_sub(
+        minutes.saturating_mul(versioned::SECONDS_PER_MINUTE * versioned::MILLIS_PER_SECOND),
+    )
+}
+
+/// Narrow the records read to the ones logged under `partition`: a record's own partition names/// the base table, the day the change was made in and — for a change a write sharded its log by —
 /// the value it was sharded by ([`logged_partition`]), which is what "the partition key of the
 /// Base table" names, so the records of that partition are the ones whose own partition NAMES it.
 ///
@@ -450,6 +488,75 @@ mod tests {
                 logged, *want,
                 "case {case:?}: expected the log to go to {want:?}, got {logged:?}"
             );
+        }
+    }
+
+    /// RULE: a sync is read out of the log only while the log still reaches back to the moment it
+    /// resumes from; a sync resuming from before that window is read as one stating no moment at
+    /// all, which is the BASE TABLE itself.
+    ///
+    /// The rows span both sides of the window and its very bound, a window of no minutes, a sync
+    /// stating no moment, and a data source that keeps no log to fall back from.
+    #[test]
+    fn a_cursor_the_log_no_longer_reaches_back_to_is_read_as_the_whole_table() {
+        let source = |delta: Option<&'static str>, ttl: i64| Configured {
+            name: "Tickets",
+            table_name: Some("tickets"),
+            table_region: None,
+            use_caller_credentials: false,
+            service_role_arn: None,
+            versioned: true,
+            base_table_ttl: 0,
+            delta_sync_table: delta,
+            delta_sync_table_ttl: ttl,
+        };
+        let now = versioned::now_millis();
+        let window = |minutes: i64| retained_from(now, minutes);
+        // One row: the log the data source configures, the window it keeps a record for, the
+        // moment the sync resumes from, and whether that sync is read as the whole table.
+        let rows: &[(&str, Option<&'static str>, i64, Json, bool)] = &[
+            ("a cursor well inside the window", Some("log"), 60, json!(now), false),
+            (
+                "a cursor at the very bound of the window",
+                Some("log"),
+                60,
+                json!(window(60)),
+                false,
+            ),
+            (
+                "a cursor one millisecond before the bound",
+                Some("log"),
+                60,
+                json!(window(60) - 1),
+                true,
+            ),
+            ("a cursor at the start of the epoch", Some("log"), 60, json!(1), true),
+            ("a log kept for no minutes at all", Some("log"), 0, json!(now - 1), true),
+            ("a sync stating no moment", Some("log"), 60, Json::Null, false),
+            ("a data source keeping no log", None, 60, json!(1), false),
+            ("a log that is the base table", Some("tickets"), 60, json!(1), false),
+        ];
+        for (case, delta, ttl, last_sync, want) in rows {
+            let requested = json!({
+                "operation": "Sync",
+                LAST_SYNC_MEMBER: last_sync.clone(),
+                "limit": 10,
+            });
+            let read = whole_table_sync(&source(*delta, *ttl), "tickets", &requested);
+            assert_eq!(
+                read.is_some(),
+                *want,
+                "case {case:?}: expected the whole table {want:?}, got {read:?}"
+            );
+            // What such a sync is read as keeps everything else the caller asked for and states
+            // no moment at all, so the page is selected on nothing but the caller's own terms.
+            if let Some(read) = read {
+                assert_eq!(
+                    read,
+                    json!({"operation": "Sync", "limit": 10}),
+                    "case {case:?}: expected the request without its moment, got {read}"
+                );
+            }
         }
     }
 

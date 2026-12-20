@@ -20,8 +20,8 @@
 //! A transaction DynamoDB cancelled is reported as that service's own
 //! `TransactionCanceledException`, whose sentence lists one reason code per entry in the same
 //! order; the reasons themselves are carried on to the resolver's response half beside the
-//! keys, each with the item that caused it where the action asked for that item
-//! ([`reasons`]). An action stating a condition asks for it by default, which is what lets a
+//! keys, each with the item that caused it where the called service answered one
+//! ([`reasons`]). An action stating a condition asks for that item by default, which is what lets a
 //! response half report the row that already stood where a write was refused.
 //!
 //! Nothing is read or written here: this module turns one request object into one call and one
@@ -65,7 +65,12 @@ pub(super) fn write_request(requested: &Json) -> Result<Json, Refused> {
         match performed {
             // A put carries the item it writes, which is the key the entry addresses and the
             // values it states beside it — the same one item an unbatched `PutItem` describes.
+            //
+            // The key is read FIRST so that an entry addressing no item is refused as the
+            // ENTRY OF A TRANSACTION it is ([`addressed_key`]), in the wording every other
+            // entry addressing none is refused with, rather than in the unbatched call's own.
             Action::Put => {
+                addressed_key(entry, performed.label())?;
                 action.insert(ITEM_INPUT.to_string(), written_item(entry, performed.label())?);
             }
             Action::Update => {
@@ -179,9 +184,11 @@ pub(super) fn cancelled(call: Call, document: &Json) -> Option<Json> {
 ///
 /// * `type` — the `Code` the entry was cancelled under;
 /// * `message` — the sentence stating it;
-/// * `item` — the item the entry's condition was weighed against, where its action asked for
-///   that item ("use `ReturnValuesOnConditionCheckFailure` to get the item attributes if the
-///   condition fails"), and `null` where it did not.
+/// * `item` — the item the entry's condition was weighed against, carried ONLY where the called
+///   service answered one ("use `ReturnValuesOnConditionCheckFailure` to get the item attributes
+///   if the condition fails"). A reason the service answered no item for carries no such member
+///   at all — a read's entries and a validation failure never have one — so a response half
+///   enumerating or comparing the reason object sees exactly the members the reason has.
 ///
 /// An entry nothing was wrong with is answered no sentence of its own and the code that says
 /// exactly that — "if no error occurred for the associated item an error with a Null code and
@@ -211,10 +218,10 @@ fn reasons(document: &Json) -> Option<Json> {
                 CANCELLATION_MESSAGE_MEMBER.to_string(),
                 stated(CANCELLATION_MESSAGE_OUTPUT),
             );
-            carried.insert(
-                CANCELLATION_ITEM_MEMBER.to_string(),
-                plain_member(reason, ITEM_OUTPUT),
-            );
+            let weighed = plain_member(reason, ITEM_OUTPUT);
+            if !weighed.is_null() {
+                carried.insert(CANCELLATION_ITEM_MEMBER.to_string(), weighed);
+            }
             Json::Object(carried)
         })
         .collect();
@@ -282,9 +289,17 @@ fn entries(requested: &Json, call: Call) -> Result<Vec<Json>, Refused> {
             too_many_elements(TRANSACT_ITEMS_INPUT, MAX_TRANSACT_ACTIONS),
         ),
         Some(Json::Array(stated)) if !stated.is_empty() => Ok(stated.clone()),
-        Some(Json::Array(_)) | None | Some(Json::Null) => Err(Refused::request(
-            requires_transact_items(call.named_as(), entry_kind(call)),
-        )),
+        // A request object that STATED the member and carried no action in it built an EMPTY
+        // transaction; one that states the member nowhere LEFT IT OUT. Two different faults of
+        // the request object, so each is refused as the one it is — the same distinction a
+        // batch's own tables are held to ([`requires_tables`], [`requires_at_least_one_table`]).
+        Some(Json::Array(_)) => Err(Refused::request(requires_transact_items(
+            call.named_as(),
+            entry_kind(call),
+        ))),
+        None | Some(Json::Null) => Err(Refused::request(requires_a_transact_items_member(
+            call.named_as(),
+        ))),
         Some(_) => Err(Refused::request(value_not_found(&[TRANSACT_ITEMS_MEMBER]))),
     }
 }
@@ -657,6 +672,21 @@ mod tests {
                 json!({"transactItems": []}),
                 "TransactWriteItems requires at least one transact write item to be provided.",
             ),
+            (
+                "a transaction stating no transactItems member at all",
+                json!({"operation": "TransactWriteItems"}),
+                "TransactWriteItems requires a transactItems to be provided.",
+            ),
+            (
+                "a transaction whose transactItems carries nothing",
+                json!({"transactItems": Json::Null}),
+                "TransactWriteItems requires a transactItems to be provided.",
+            ),
+            (
+                "a put addressing no item",
+                json!({"transactItems": [{"table": "items", "operation": "PutItem"}]}),
+                "TransactPutItem requires a key to be provided",
+            ),
         ];
         for (case, requested, expected) in rows {
             let refused = write_request(requested);
@@ -671,7 +701,8 @@ mod tests {
             );
         }
         // A cancellation carries one reason per entry, with the row the condition was weighed
-        // against where the action asked for it — and no keys at all, because a cancelled
+        // against where the called service answered one — and nothing at all where it did not,
+        // no `item` member among the reason's own — and no keys, because a cancelled
         // transaction wrote nothing.
         let document = json!({
             "__type": "TransactionCanceledException",
@@ -691,7 +722,7 @@ mod tests {
             json!({
                 "keys": Json::Null,
                 "cancellationReasons": [
-                    {"type": "None", "message": "None", "item": Json::Null},
+                    {"type": "None", "message": "None"},
                     {
                         "type": "ConditionalCheckFailed",
                         "message": "The conditional request failed",
@@ -705,6 +736,36 @@ mod tests {
         assert!(
             cancelled(Call::TransactWriteItems, &json!({"message": "no"})).is_none(),
             "case \"a refusal that named no reason\": expected nothing carried"
+        );
+        // A cancelled READ carries the same reasons and no items at all: no entry of a read is
+        // weighed against an item, so no reason of one carries that member.
+        let read = cancelled(
+            Call::TransactGetItems,
+            &json!({
+                "__type": "TransactionCanceledException",
+                "CancellationReasons": [
+                    {"Code": "None"},
+                    {
+                        "Code": "ValidationError",
+                        "Message": "The provided key element does not match the schema",
+                    },
+                ],
+            }),
+        )
+        .expect("a cancellation carries its reasons");
+        assert_eq!(
+            read,
+            json!({
+                "items": Json::Null,
+                "cancellationReasons": [
+                    {"type": "None", "message": "None"},
+                    {
+                        "type": "ValidationError",
+                        "message": "The provided key element does not match the schema",
+                    },
+                ],
+            }),
+            "case \"a cancelled read\": got {read}"
         );
     }
 }

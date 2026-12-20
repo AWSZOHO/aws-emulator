@@ -15,11 +15,15 @@
 //! > entry's key — and a write answers the `keys` its entries addressed; a transaction DynamoDB
 //! > CANCELLED is reported as that service's own `TransactionCanceledException`, whose
 //! > sentence lists one reason code per entry in that order and whose reasons carry, per entry,
-//! > the code it was cancelled under and the item it was weighed against, with nothing written.
+//! > the code it was cancelled under and — only where the service answered one — the item it was
+//! > weighed against, with nothing written.
 //! > An entry missing what its action takes is
-//! > refused BEFORE the call in AppSync's own wording for that fault, classified as a failure
-//! > of the mapping template where the request object was rendered by one and as a failure of
-//! > the resolver's own code otherwise.
+//! > refused BEFORE the call in AppSync's own wording for that fault — which states the member
+//! > that was LEFT OUT apart from the one that is there and holds nothing — classified as a
+//! > failure of the mapping template where the request object was rendered by one and as a
+//! > failure of the resolver's own code otherwise. A data source configured for VERSIONED items
+//! > serves only the calls that detection is defined over, and refuses the rest naming the set
+//! > it serves.
 //!
 //! The rows span what the rule generalises over: the action an entry performs (`PutItem`,
 //! `UpdateItem`, `DeleteItem`, `ConditionCheck` and the read's own `Get`), how many tables one
@@ -45,8 +49,12 @@ use crate::graphql_api_mapping_template_resolvers::{install_schema, try_post_ans
 /// the configured one.
 const LEDGER: &str = "appsync-transact-ledger";
 
-/// The name of the `AMAZON_DYNAMODB` data source every resolver of this suite is bound to.
+/// The name of the `AMAZON_DYNAMODB` data source every resolver of this suite is bound to, and
+/// the name of the one configured for VERSIONED items over the same table — "set to TRUE to use
+/// Conflict Detection and Resolution with this data source" — which serves a different set of
+/// calls.
 const DATA_SOURCE: &str = "Items";
+const VERSIONED_SOURCE: &str = "VersionedItems";
 
 /// The `runtime` the code-defined resolvers are stored under. Source: `AppSyncRuntime`'s own
 /// values (`smithy_query(query="shape",shape="AppSyncRuntime,RuntimeName")`).
@@ -67,6 +75,8 @@ const SCHEMA: &str = "type Query {\n  \
                       type Mutation {\n  \
                       settle(request: String!): String\n  \
                       settleTemplate(request: String!): String\n  \
+                      versioned(request: String!): String\n  \
+                      versionedDetecting(request: String!): String\n  \
                       store(id: String!, qty: Int!, other: String!): String\n}\n";
 
 /// The response half every resolver of this suite carries: a call the data source refused is
@@ -206,10 +216,14 @@ async fn a_transactional_resolver_applies_every_entry_or_cancels_the_whole_trans
          call's own envelope, got {:?}",
         cancelled.1
     );
+    // Each reason carries the code the entry was cancelled under and the sentence stating it,
+    // and the row it was weighed against ONLY where the service answered one: the entry nothing
+    // was wrong with carries those two members and no `item` member at all, so a response half
+    // enumerating or comparing the reason object sees exactly what the reason has.
     assert_eq!(
         cancelled.2["cancellationReasons"],
         json!([
-            {"type": "None", "message": "None", "item": Value::Null},
+            {"type": "None", "message": "None"},
             {
                 "type": "ConditionalCheckFailed",
                 "message": "The conditional request failed",
@@ -217,7 +231,8 @@ async fn a_transactional_resolver_applies_every_entry_or_cancels_the_whole_trans
             },
         ]),
         "case \"a write transaction whose condition check was not met\": expected one reason \
-         per entry, carrying the row the condition was weighed against, got {:?}",
+         per entry, carrying the row the condition was weighed against only where there is \
+         one, got {:?}",
         cancelled.2
     );
     assert_eq!(
@@ -334,6 +349,32 @@ async fn an_entry_missing_what_its_action_takes_is_refused_before_the_transactio
                       provided.",
         },
         Row {
+            case: "a transaction stating no transactItems field at all",
+            request: json!({"operation": "TransactWriteItems"}),
+            message: "TransactWriteItems requires a transactItems to be provided.",
+        },
+        Row {
+            case: "a transaction whose transactItems field carries nothing",
+            request: json!({"operation": "TransactWriteItems", "transactItems": Value::Null}),
+            message: "TransactWriteItems requires a transactItems to be provided.",
+        },
+        Row {
+            case: "a put addressing no item",
+            request: json!({"operation": "TransactWriteItems", "transactItems": [
+                {"table": TABLE, "operation": "PutItem"},
+            ]}),
+            message: "TransactPutItem requires a key to be provided",
+        },
+        Row {
+            case: "a later put addressing no item",
+            request: json!({"operation": "TransactWriteItems", "transactItems": [
+                sound(),
+                {"table": TABLE, "operation": "PutItem",
+                 "attributeValues": {"qty": {"N": 1}}},
+            ]}),
+            message: "TransactPutItem requires a key to be provided",
+        },
+        Row {
             case: "a put naming no table",
             request: json!({"operation": "TransactWriteItems", "transactItems": [
                 {"operation": "PutItem", "key": {KEY_ATTRIBUTE: {"S": "nowhere"}}},
@@ -391,6 +432,11 @@ async fn an_entry_missing_what_its_action_takes_is_refused_before_the_transactio
             case: "a read stating no entry at all",
             request: json!({"operation": "TransactGetItems", "transactItems": []}),
             message: "TransactGetItems requires at least one transact get item to be provided.",
+        },
+        Row {
+            case: "a read stating no transactItems field at all",
+            request: json!({"operation": "TransactGetItems"}),
+            message: "TransactGetItems requires a transactItems to be provided.",
         },
     ];
     for row in &rows {
@@ -468,6 +514,189 @@ async fn an_entry_missing_what_its_action_takes_is_refused_before_the_transactio
         None,
         "a transaction past that bound must write nothing at all"
     );
+}
+
+/// RULE: a data source configured for VERSIONED items serves only the calls AppSync's conflict
+/// detection is defined over — every read, every selection and every write of ONE item — and
+/// refuses the calls that write MANY items at once, naming the set it does serve, with nothing
+/// written.
+///
+/// The rows span what the rule generalises over: the call made (the write transaction of the
+/// recorded case, both write batches, and the read transaction, the single-item write and the
+/// selection that stay served), whether the resolver asks for the version comparison itself, and
+/// — through the same request objects made against an UNVERSIONED data source over the same
+/// table — that it is the versioning that decides, not the operation.
+#[tokio::test]
+async fn a_versioned_data_source_serves_only_the_calls_its_versioning_is_defined_over() {
+    let router = emulator();
+    let table_arn = create_table(&router).await;
+    create_ledger(&router).await;
+    let role = create_role(&router, "appsync-versioned-transact-role", &every_table(&table_arn))
+        .await;
+    let api = create_api(&router, &role).await;
+
+    /// One row: the call a field is handed — built over the key it addresses, so the same row
+    /// runs against a key of its own per field — and the operation the refusal names, `None`
+    /// for a call a versioned data source does serve.
+    struct Row {
+        case: &'static str,
+        id: &'static str,
+        build: fn(&str) -> Value,
+        refused_as: Option<&'static str>,
+        writes_the_key: bool,
+    }
+    let rows = vec![
+        Row {
+            case: "a write transaction",
+            id: "V-transact",
+            build: |id| {
+                json!({
+                    "operation": "TransactWriteItems",
+                    "transactItems": [{
+                        "table": TABLE,
+                        "operation": "PutItem",
+                        "key": {KEY_ATTRIBUTE: {"S": id}},
+                        "attributeValues": {"qty": {"N": 1}},
+                    }],
+                })
+            },
+            refused_as: Some("TransactWriteItems"),
+            writes_the_key: true,
+        },
+        Row {
+            case: "a put batch",
+            id: "V-batch-put",
+            build: |id| {
+                json!({
+                    "operation": "BatchPutItem",
+                    "tables": {TABLE: [{KEY_ATTRIBUTE: {"S": id}, "qty": {"N": 1}}]},
+                })
+            },
+            refused_as: Some("BatchPutItem"),
+            writes_the_key: true,
+        },
+        Row {
+            case: "a delete batch",
+            id: "V-batch-delete",
+            build: |id| {
+                json!({
+                    "operation": "BatchDeleteItem",
+                    "tables": {TABLE: [{KEY_ATTRIBUTE: {"S": id}}]},
+                })
+            },
+            refused_as: Some("BatchDeleteItem"),
+            writes_the_key: false,
+        },
+        Row {
+            case: "a single-item write",
+            id: "V-one",
+            build: |id| {
+                json!({
+                    "operation": "PutItem",
+                    "key": {KEY_ATTRIBUTE: {"S": id}},
+                    "attributeValues": {"qty": {"N": 1}},
+                })
+            },
+            refused_as: None,
+            writes_the_key: true,
+        },
+        Row {
+            case: "a read transaction",
+            id: "V-read",
+            build: |id| {
+                json!({
+                    "operation": "TransactGetItems",
+                    "transactItems": [{"table": TABLE, "key": {KEY_ATTRIBUTE: {"S": id}}}],
+                })
+            },
+            refused_as: None,
+            writes_the_key: false,
+        },
+        Row {
+            case: "a selection",
+            id: "V-scan",
+            build: |_| json!({"operation": "Scan", "limit": 1}),
+            refused_as: None,
+            writes_the_key: false,
+        },
+    ];
+    // What such a refusal states beside the operation it names: the set a versioned data source
+    // DOES serve, which is one fixed sentence.
+    let serves = "Datasource Versioning only supports the following operations \
+                  (TransactGetItems,PutItem,BatchGetItem,Scan,Query,GetItem,DeleteItem,\
+                  UpdateItem,Sync)";
+    for row in &rows {
+        // Both halves of the rule's own condition: a resolver that asks for the version
+        // comparison and one that does not, through the SAME versioned data source.
+        for field in ["versioned", "versionedDetecting"] {
+            let case = format!("{} through {field}", row.case);
+            let id = format!("{}-{field}", row.id);
+            let body = json!({
+                "query": format!(
+                    "mutation V($request: String!) {{ {field}(request: $request) }}"
+                ),
+                "variables": {"request": (row.build)(&id).to_string()},
+            });
+            match row.refused_as {
+                Some(operation) => {
+                    let expected = format!("Unsupported operation '{operation}'. {serves}");
+                    let (kind, message, _) = refused(&case, &api, &body, field).await;
+                    assert_eq!(
+                        (kind.as_str(), message.as_str()),
+                        ("Code", expected.as_str()),
+                        "case {case:?}: expected (\"Code\", {expected:?}), got ({kind:?}, \
+                         {message:?})"
+                    );
+                    assert_eq!(
+                        held(&router, TABLE, &id).await,
+                        None,
+                        "case {case:?}: a call a versioned data source does not serve writes \
+                         nothing at all"
+                    );
+                }
+                None => {
+                    let answered = answered(&case, &api, &body, field).await;
+                    assert!(
+                        !answered.is_null(),
+                        "case {case:?}: a call a versioned data source serves must answer a \
+                         result, got {answered}"
+                    );
+                    assert_eq!(
+                        held(&router, TABLE, &id).await.is_some(),
+                        row.writes_the_key,
+                        "case {case:?}: expected the key to be written {}, got otherwise",
+                        row.writes_the_key
+                    );
+                }
+            }
+        }
+    }
+    // And the very request objects refused above are SERVED by a data source over the same
+    // table that keeps no versions: what refused them is the versioning, not the operation.
+    for row in rows.iter().filter(|row| row.refused_as.is_some()) {
+        let case = format!("{} through an unversioned data source", row.case);
+        let id = format!("{}-plain", row.id);
+        let answered = answered(
+            &case,
+            &api,
+            &json!({
+                "query": "mutation Settle($request: String!) { settle(request: $request) }",
+                "variables": {"request": (row.build)(&id).to_string()},
+            }),
+            "settle",
+        )
+        .await;
+        assert!(
+            !answered.is_null(),
+            "case {case:?}: expected the call to be made, got {answered}"
+        );
+        assert_eq!(
+            held(&router, TABLE, &id).await.is_some(),
+            row.writes_the_key,
+            "case {case:?}: expected the key to be written {}, got otherwise",
+            row.writes_the_key
+        );
+    }
 }
 
 /// The `data` one field of a served request answered, parsed back out of the JSON text the
@@ -603,19 +832,31 @@ async fn create_api(router: &MultiServiceRouter, role_arn: &str) -> String {
     let api_id = api["apiId"].as_str().unwrap_or_default().to_string();
     let graphql = published_authority(api, "GRAPHQL");
     install_schema(router, &api_id, SCHEMA).await;
-    let (status, source) = appsync(
-        router,
-        "POST",
-        &format!("/v1/apis/{api_id}/datasources"),
-        Some(json!({
-            "name": DATA_SOURCE,
-            "type": "AMAZON_DYNAMODB",
-            "serviceRoleArn": role_arn,
-            "dynamodbConfig": {"tableName": TABLE, "awsRegion": REGION},
-        })),
-    )
-    .await;
-    assert_eq!(status, 200, "CreateDataSource must answer 200, got {source}");
+    // Two data sources over the SAME table, differing only in whether they keep versions: what
+    // one of them serves and the other refuses is therefore the versioning rather than the
+    // table, the role or the operation.
+    for (name, versioned) in [(DATA_SOURCE, false), (VERSIONED_SOURCE, true)] {
+        let mut config = json!({"tableName": TABLE, "awsRegion": REGION});
+        if versioned {
+            config["versioned"] = json!(true);
+        }
+        let (status, source) = appsync(
+            router,
+            "POST",
+            &format!("/v1/apis/{api_id}/datasources"),
+            Some(json!({
+                "name": name,
+                "type": "AMAZON_DYNAMODB",
+                "serviceRoleArn": role_arn,
+                "dynamodbConfig": config,
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "CreateDataSource({name}) must answer 200, got {source}"
+        );
+    }
     // The field that BUILDS its entries the way AppSync documents a transactional resolver:
     // the plain values of each entry are marshalled by the helpers the runtime publishes.
     let store = format!(
@@ -632,22 +873,45 @@ async fn create_api(router: &MultiServiceRouter, role_arn: &str) -> String {
     );
     let pass_through =
         format!("import {{ util }} from '@aws-appsync/utils';\n{PASS_THROUGH_REQUEST}\n{RESPONSE_FUNCTION}");
-    for (type_name, field, code) in [
-        ("Query", "read", pass_through.clone()),
-        ("Mutation", "settle", pass_through),
-        ("Mutation", "store", store),
+    for (type_name, field, code, source, detects_conflicts) in [
+        ("Query", "read", pass_through.clone(), DATA_SOURCE, false),
+        ("Mutation", "settle", pass_through.clone(), DATA_SOURCE, false),
+        ("Mutation", "store", store, DATA_SOURCE, false),
+        (
+            "Mutation",
+            "versioned",
+            pass_through.clone(),
+            VERSIONED_SOURCE,
+            false,
+        ),
+        (
+            "Mutation",
+            "versionedDetecting",
+            pass_through,
+            VERSIONED_SOURCE,
+            true,
+        ),
     ] {
+        let mut definition = json!({
+            "fieldName": field,
+            "kind": "UNIT",
+            "dataSourceName": source,
+            "code": code,
+            "runtime": {"name": RUNTIME.0, "runtimeVersion": RUNTIME.1},
+        });
+        // The resolver that asks for the version comparison names it itself: what a versioned
+        // data source serves is asserted both with such a configuration and without one.
+        if detects_conflicts {
+            definition["syncConfig"] = json!({
+                "conflictDetection": "VERSION",
+                "conflictHandler": "OPTIMISTIC_CONCURRENCY",
+            });
+        }
         let (status, resolver) = appsync(
             router,
             "POST",
             &format!("/v1/apis/{api_id}/types/{type_name}/resolvers"),
-            Some(json!({
-                "fieldName": field,
-                "kind": "UNIT",
-                "dataSourceName": DATA_SOURCE,
-                "code": code,
-                "runtime": {"name": RUNTIME.0, "runtimeVersion": RUNTIME.1},
-            })),
+            Some(definition),
         )
         .await;
         assert_eq!(
