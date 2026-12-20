@@ -368,7 +368,15 @@ fn patched(
         updated.name = name;
     }
     if let Some(authorizer_type) = input.authorizer_type.clone() {
-        updated.authorizer_type = authorizer_type;
+        // The type a patch STATES is the one the merged record carries, and it is weighed
+        // against the parent api's protocol below — including a value the modelled enum does
+        // not list, which asks for an authorizer type that does not exist and is refused
+        // there rather than dropped. A value that resolves to no type at all states none, so
+        // the stored type stays exactly as it was, which is the reading this patch gives
+        // every member it does not carry (`crate::state::authorizer_type`).
+        if !crate::state::states_no_authorizer_type(&authorizer_type) {
+            updated.authorizer_type = authorizer_type;
+        }
     }
     if let Some(authorizer_uri) = input.authorizer_uri.clone() {
         updated.authorizer_uri = crate::state::cleared_by_empty(authorizer_uri);

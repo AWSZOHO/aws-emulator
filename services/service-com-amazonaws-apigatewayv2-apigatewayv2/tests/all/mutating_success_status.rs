@@ -373,7 +373,10 @@ fn rows(f: &Fixture) -> Vec<Row> {
             case: "UpdateRouteResponse, a patch of a child of a route (modelled 200)",
             method: "PATCH",
             uri: format!("/v2/apis/{socket_api}/routes/{socket_route}/routeresponses/{route_response}"),
-            body: Some(json!({ "responseModels": { "$default": "Empty" } })),
+            body: Some(json!({
+                "modelSelectionExpression": "$request.body.action",
+                "responseModels": { "$default": "Empty" }
+            })),
             status: 201,
             empty: false,
         },

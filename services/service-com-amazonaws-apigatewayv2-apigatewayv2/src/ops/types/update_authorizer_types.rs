@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-apigatewayv2-apigatewayv2.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.apigatewayv2#UpdateAuthorizerRequest")]
+/// `AuthorizerType` is judged by the handler rather than by the boundary validator
+/// (`skip_validation`), for the reason the create's own member carries it
+/// (`crate::ops::types::CreateAuthorizerInput`): every sentence API Gateway refuses an
+/// authorizer type with is worded from the PARENT API's `ProtocolType`, which only a handler
+/// reads (`crate::state::authorizer_type`). The member carries no value set at the boundary,
+/// so the value the request stated reaches that handler — a value the modelled enum does not
+/// list asks for an authorizer type that does not exist and is refused, rather than read as a
+/// patch that named no type.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.apigatewayv2#UpdateAuthorizerRequest",
+    skip_validation = ["AuthorizerType"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateAuthorizerInput {
     pub api_id: String,

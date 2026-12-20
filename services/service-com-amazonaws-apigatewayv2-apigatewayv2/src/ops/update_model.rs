@@ -255,24 +255,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(&message));
         }
 
-        // A model is referred to by NAME from a route's `RequestModels`/`ResponseModels`
-        // and from a mapping template, so a patch cannot move a model onto a name a SIBLING
-        // model of the same api already holds. The model being patched is excluded, so
-        // re-sending its own name conflicts with nothing; the refusal is the sentence the
-        // create answers with (`crate::state::duplicate_identity`).
-        if api
-            .models
-            .iter()
-            .any(|(id, model)| id != &input.model_id && model.name == updated.name)
-        {
-            return Err(UpdateModelErrorModeled::ConflictException(ConflictException {
-                message: Some(
-                    crate::state::duplicate_identity::MODEL_NAME_ALREADY_EXISTS_MESSAGE
-                        .to_string(),
-                ),
-            })
-            .into());
-        }
+        // A model's NAME is not an identity the patch is held to: API Gateway applies the
+        // name a patch asks for even when a SIBLING model of the same api already holds it,
+        // so a caller swapping two models' names, or re-applying a template that reorders
+        // them, is served rather than refused. The uniqueness conflict belongs to the create
+        // alone (`crate::state::duplicate_identity`), which is where this api's models are
+        // minted; a model is referred to by name from a route's
+        // `RequestModels`/`ResponseModels`, and a reference that resolves to two models
+        // resolves to the first of them, exactly as it does on the recorded service.
 
         // Project the record and then STORE it, so what the caller is told is the record
         // the store now holds — byte for byte what a later GetModel will report. The model

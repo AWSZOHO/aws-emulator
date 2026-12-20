@@ -129,6 +129,9 @@ async fn create_route_response(
         &format!("/v2/apis/{api_id}/routes/{route_id}/routeresponses"),
         Some(json!({
             "routeResponseKey": ROUTE_RESPONSE_KEY,
+            // A route response naming models carries the expression that selects one of them
+            // (`crate::route_response_model_selection` owns that rule).
+            "modelSelectionExpression": "$request.body.action",
             "responseModels": response_models
         })),
     )

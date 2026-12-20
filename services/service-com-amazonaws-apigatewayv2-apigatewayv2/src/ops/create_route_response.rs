@@ -230,6 +230,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(message));
         }
 
+        // A route response's `ResponseModels` bind a model per content type, and what picks
+        // one of those bindings is the response's `ModelSelectionExpression`, so a record
+        // naming models with no expression to select one by is refused before anything is
+        // written (`crate::state::route_response_models`). A map the request sent empty names
+        // no model, so it binds nothing and is accepted.
+        if let Err(message) = crate::state::validate_route_response_models(
+            input
+                .response_models
+                .as_ref()
+                .is_some_and(|models| !models.is_empty()),
+            input
+                .model_selection_expression
+                .as_ref()
+                .is_some_and(|expression| !expression.is_empty()),
+        ) {
+            return Err(bad_request(message));
+        }
+
         // The route response key is what a route response is SELECTED by ("the result
         // is compared against one or more selection keys to find a matching key",
         // `SelectionKey`), so one route cannot carry two responses under one key. The

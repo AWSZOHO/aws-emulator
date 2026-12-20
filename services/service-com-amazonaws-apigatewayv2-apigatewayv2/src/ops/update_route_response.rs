@@ -262,6 +262,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(message));
         }
 
+        // And the MERGED record's response models are held to the rule the create holds them
+        // to: a response model binding is picked by the response's own
+        // `ModelSelectionExpression`, so a record naming models with no expression to select
+        // one by is refused and nothing is written
+        // (`crate::state::route_response_models`) — whether this patch supplied the models or
+        // cleared the expression the stored ones were selected by.
+        if let Err(message) = crate::state::validate_route_response_models(
+            !updated.response_models.is_empty(),
+            updated
+                .model_selection_expression
+                .as_ref()
+                .is_some_and(|expression| !expression.is_empty()),
+        ) {
+            return Err(bad_request(message));
+        }
+
         // The route response key is what a route response is SELECTED by, so one route
         // cannot carry two responses under one key: an update cannot move a response onto
         // a key a SIBLING response of the same route already holds. The response being

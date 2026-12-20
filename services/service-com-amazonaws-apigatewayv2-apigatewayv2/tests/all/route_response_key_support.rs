@@ -223,7 +223,10 @@ fn collection_rows() -> Vec<CollectionRow> {
         },
         CollectionRow {
             case: "one member holding entries, the other holding none",
-            create: json!({ "responseModels": { "$default": "Empty" } }),
+            create: json!({
+                "modelSelectionExpression": "$request.body.action",
+                "responseModels": { "$default": "Empty" }
+            }),
             patch: None,
             reported: || vec![("responseModels", json!({ "$default": "Empty" }))],
             absent: &["responseParameters"],
@@ -231,6 +234,7 @@ fn collection_rows() -> Vec<CollectionRow> {
         CollectionRow {
             case: "one member holding several entries, the other holding none",
             create: json!({
+                "modelSelectionExpression": "$request.body.action",
                 "responseModels": { "$default": "Empty", "application/json": "Reply" }
             }),
             patch: None,
@@ -244,7 +248,10 @@ fn collection_rows() -> Vec<CollectionRow> {
         },
         CollectionRow {
             case: "a member whose entries a patch cleared",
-            create: json!({ "responseModels": { "$default": "Empty" } }),
+            create: json!({
+                "modelSelectionExpression": "$request.body.action",
+                "responseModels": { "$default": "Empty" }
+            }),
             patch: Some(json!({ "responseModels": {} })),
             reported: Vec::new,
             absent: &["responseModels", "responseParameters"],

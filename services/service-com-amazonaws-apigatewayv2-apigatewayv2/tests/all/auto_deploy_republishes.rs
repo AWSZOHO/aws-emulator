@@ -187,7 +187,10 @@ fn rows() -> Vec<Row> {
                     "/v2/apis/{}/routes/{}/routeresponses/{}",
                     prepared.api_id, prepared.route_id, prepared.route_response_id
                 ),
-                body: Some(json!({ "responseModels": { "$default": "Empty" } })),
+                body: Some(json!({
+                    "modelSelectionExpression": "$request.body.action",
+                    "responseModels": { "$default": "Empty" }
+                })),
             },
             status: 201,
             expect: Expect::Released,

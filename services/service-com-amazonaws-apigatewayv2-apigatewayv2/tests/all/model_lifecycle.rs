@@ -18,14 +18,16 @@
 //!   no reader for, so such a schema is stored verbatim.
 //! * **A `Name` that is not alphanumeric is refused 400** ("The name of the model. Must
 //!   be alphanumeric", `CreateModel$Name`), and a name another model of the same api
-//!   already carries is refused 409 `ConflictException`.
+//!   already carries is refused 409 `ConflictException` by the CREATE — the uniqueness
+//!   conflict belongs to the create alone, and a patch applies the name it asks for
+//!   (`tests/all/model_rename.rs`).
 //! * **An api holds at most `MAX_MODELS_PER_API` models**, after which a create is
 //!   refused 429 `TooManyRequestsException`; the bound is per api.
 //! * **`UpdateModel` is a PATCH of the stored record**: a member the request carries
 //!   replaces the stored one, a member it omits leaves the stored value exactly as it was,
 //!   the `ModelId` is never patched, and the record it leaves behind is what every later
 //!   `GetModel`/`GetModels` reports. The patch is weighed on the record it would LEAVE
-//!   BEHIND, held to the same name, schema and uniqueness rules as the create, and an
+//!   BEHIND, held to the same name and schema rules as the create, and an
 //!   accepted patch is answered `201` — the status API Gateway answers every PATCH that
 //!   rewrites an api or one of its children with, not the `200` the model's `@http` trait
 //!   declares.
@@ -889,7 +891,7 @@ async fn an_update_that_would_store_an_invalid_model_is_refused_and_writes_nothi
         }),
     )
     .await;
-    // A sibling, so a patch can collide with a name the api already holds.
+    // A sibling, so the patches below are weighed on an api that holds more than one model.
     create_model(
         &emulator,
         "the sibling",
@@ -940,12 +942,6 @@ async fn an_update_that_would_store_an_invalid_model_is_refused_and_writes_nothi
             400,
             "BadRequestException",
         ),
-        (
-            "a name the sibling already holds",
-            json!({ "name": "Sibling" }),
-            409,
-            "ConflictException",
-        ),
     ];
 
     for (case, patch, expected_status, code) in refusals {
@@ -973,7 +969,7 @@ async fn an_update_that_would_store_an_invalid_model_is_refused_and_writes_nothi
         );
     }
 
-    // Re-sending the model's OWN name conflicts with nothing.
+    // Re-sending the model's OWN name asks for the name it already holds.
     let (status, patched) = call(
         &emulator,
         "PATCH",

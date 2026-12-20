@@ -16,7 +16,11 @@
 //!   `AuthorizerUri` of the Lambda it invokes and (off WebSocket) an
 //!   `AuthorizerPayloadFormatVersion` of "1.0 and 2.0"; a patch that would leave the
 //!   authorizer in a configuration none of those admit is refused 400
-//!   `BadRequestException` and changes nothing a later reader sees.
+//!   `BadRequestException` and changes nothing a later reader sees. The TYPE a patch states
+//!   is judged the same way the create's is — a value the enum does not list names an
+//!   authorizer type no api runs and is refused, naming the type the api's protocol is the
+//!   home of — and the missing-`AuthorizerUri` refusal carries the one fixed sentence every
+//!   writer of an authorizer words it with.
 //! * **An authorizer is addressed by the api that owns it AND its own id**: an api no
 //!   record holds, an id no authorizer of that api carries, and an id belonging to
 //!   ANOTHER api are each 404 `NotFoundException`, and nothing is written.
@@ -535,12 +539,14 @@ fn refusal_rows() -> Vec<Refusal> {
     ]
 }
 
-/// RULE: an `AuthorizerType` the enum does not list states no type, so the patch is served as
-/// one that named none — the stored type is left exactly as it was and a later reader sees the
-/// record it saw before (`tests/all/unlisted_enum_values.rs` states that whole rule, over
-/// every enumerated member of this service).
+/// RULE: the `AuthorizerType` a patch STATES is judged against the parent api's protocol, the
+/// way the create's is: a value the enum does not list names an authorizer type no api runs
+/// and is refused 400 `BadRequestException`, naming the type the api's own protocol is the
+/// home of, while a value that resolves to no type at all (the empty string, or a listed word
+/// in the wrong case) states none, so the stored type is left exactly as it was. Either way a
+/// later reader sees a record the api could serve.
 #[tokio::test]
-async fn a_patch_naming_an_authorizer_type_outside_the_enum_states_no_type() {
+async fn a_patch_naming_an_authorizer_type_outside_the_enum_is_refused() {
     let case = "an authorizer type outside the modelled enum";
     let emulator = emulator();
     let api_id = create_api(&emulator, case, "HTTP").await;
@@ -559,25 +565,52 @@ async fn a_patch_naming_an_authorizer_type_outside_the_enum_states_no_type() {
     .await;
     let authorizer_id = as_str(&created, "authorizerId");
 
-    // The rows differ in the FORM of the unlisted value: a word of another vocabulary, a
-    // listed word in the wrong case, and the empty string.
-    for (label, unlisted) in [
-        ("a word of another vocabulary", "TOKEN"),
-        ("a listed word in the wrong case", "request"),
-        ("the empty string", ""),
+    // The rows differ in the FORM of the value and so in what it states: a word of another
+    // vocabulary and one of a neighbouring service's authorizer vocabulary name no type at
+    // all, while a listed word in the wrong case and the empty string resolve to no type and
+    // state none.
+    // The sentence API Gateway refuses a type an HTTP api does not admit with, as the
+    // recorded service words it: fixed text naming the type this protocol is the home of.
+    let refused_message =
+        "Invalid authorizer type. Only JWT authorizer type is supported on HTTP protocol Apis.";
+    for (label, stated, refused) in [
+        ("a word of another vocabulary", "TOKEN", true),
+        ("a value of the REST vocabulary", "COGNITO_USER_POOLS", true),
+        ("a value carrying punctuation", "JWT!", true),
+        ("a listed word in the wrong case", "request", false),
+        ("the empty string", "", false),
     ] {
-        let (status, patched) = patch(
+        let (status, answered) = patch(
             &emulator,
             &api_id,
             &authorizer_id,
-            &json!({ "authorizerType": unlisted }),
+            &json!({ "authorizerType": stated }),
         )
         .await;
-        assert_eq!(
-            status, 200,
-            "case {label:?}: expected 200 from UpdateAuthorizer for {unlisted:?}, got {status} \
-             {patched}"
-        );
+        if refused {
+            assert_eq!(
+                status, 400,
+                "case {label:?}: expected 400 from UpdateAuthorizer for {stated:?}, got \
+                 {status} {answered}"
+            );
+            assert_eq!(
+                error_code(&answered),
+                "BadRequestException",
+                "case {label:?}: expected the modelled BadRequestException, got {answered}"
+            );
+            assert_eq!(
+                as_str(&answered, "message"),
+                refused_message,
+                "case {label:?}: expected the sentence naming the type this protocol admits, \
+                 got {answered}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {label:?}: expected 200 from UpdateAuthorizer for {stated:?}, got \
+                 {status} {answered}"
+            );
+        }
         let (status, fetched) = get_authorizer(&emulator, &api_id, &authorizer_id).await;
         assert_eq!(
             status, 200,
@@ -586,6 +619,117 @@ async fn a_patch_naming_an_authorizer_type_outside_the_enum_states_no_type() {
         assert_eq!(
             fetched, created,
             "case {label:?}: expected the stored authorizer to be left exactly as it was"
+        );
+    }
+}
+
+/// RULE: a `REQUEST` authorizer invokes the Lambda its `AuthorizerUri` names, so a write that
+/// would leave one without that member is refused 400 `BadRequestException` with the sentence
+/// `AuthorizerUri is a required field in an Authorizer` — fixed text, naming neither the
+/// authorizer type, nor the authorizer, nor the api, whichever writer reached the refusal and
+/// however the record got there.
+#[tokio::test]
+async fn an_authorizer_that_needs_a_lambda_uri_and_carries_none_is_refused_in_one_sentence() {
+    let emulator = emulator();
+    let expected = "AuthorizerUri is a required field in an Authorizer";
+
+    // (1) The CREATE of a REQUEST authorizer carrying no URI, on an api of either protocol:
+    // the member's absence is the whole refusal.
+    for protocol in ["HTTP", "WEBSOCKET"] {
+        let api_id = create_api(&emulator, protocol, protocol).await;
+        let mut request = json!({
+            "name": "no-uri",
+            "authorizerType": "REQUEST",
+            "identitySource": ["$request.header.Authorization"]
+        });
+        if protocol == "HTTP" {
+            request["authorizerPayloadFormatVersion"] = json!("2.0");
+        }
+        let (status, refused) = call(
+            &emulator,
+            "POST",
+            &format!("/v2/apis/{api_id}/authorizers"),
+            Some(request),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {protocol:?}: expected 400 from CreateAuthorizer, got {status} {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "BadRequestException",
+            "case {protocol:?}: expected the modelled BadRequestException, got {refused}"
+        );
+        assert_eq!(
+            as_str(&refused, "message"),
+            expected,
+            "case {protocol:?}: expected the fixed AuthorizerUri sentence, got {refused}"
+        );
+    }
+
+    // (2) The PATCH, over the ways a record ends up needing the member and not having it:
+    // the stored URI carried away empty, and a switch to the type that needs one on an
+    // authorizer that has none.
+    let api_id = create_api(&emulator, "the patched api", "HTTP").await;
+    let request_authorizer = create_authorizer(
+        &emulator,
+        "a REQUEST authorizer",
+        &api_id,
+        &json!({
+            "name": "request-auth",
+            "authorizerType": "REQUEST",
+            "authorizerUri": lambda_uri("request-auth"),
+            "authorizerPayloadFormatVersion": "2.0",
+            "identitySource": ["$request.header.Authorization"]
+        }),
+    )
+    .await;
+    let jwt_authorizer = create_authorizer(
+        &emulator,
+        "a JWT authorizer",
+        &api_id,
+        &json!({
+            "name": "jwt-auth",
+            "authorizerType": "JWT",
+            "identitySource": ["$request.header.Authorization"],
+            "jwtConfiguration": { "issuer": "https://issuer.test/oauth2", "audience": ["api"] }
+        }),
+    )
+    .await;
+
+    for (case, created, body) in [
+        (
+            "the stored URI carried away empty",
+            &request_authorizer,
+            json!({ "authorizerUri": "" }),
+        ),
+        (
+            "a switch to the type that needs a URI",
+            &jwt_authorizer,
+            json!({ "authorizerType": "REQUEST", "authorizerPayloadFormatVersion": "2.0" }),
+        ),
+    ] {
+        let authorizer_id = as_str(created, "authorizerId");
+        let (status, refused) = patch(&emulator, &api_id, &authorizer_id, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400 from UpdateAuthorizer, got {status} {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "BadRequestException",
+            "case {case:?}: expected the modelled BadRequestException, got {refused}"
+        );
+        assert_eq!(
+            as_str(&refused, "message"),
+            expected,
+            "case {case:?}: expected the fixed AuthorizerUri sentence, got {refused}"
+        );
+        let (_, fetched) = get_authorizer(&emulator, &api_id, &authorizer_id).await;
+        assert_eq!(
+            &fetched, created,
+            "case {case:?}: a refused patch must leave the stored authorizer as it was"
         );
     }
 }

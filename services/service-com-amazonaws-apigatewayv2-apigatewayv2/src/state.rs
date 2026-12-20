@@ -70,6 +70,7 @@ pub mod route_authorization;
 pub mod route_key;
 pub mod route_request_parameters;
 pub mod route_response_key;
+pub mod route_response_models;
 pub mod route_response_parameters;
 pub mod route_throttle;
 pub mod routing_rule_action;
@@ -91,7 +92,7 @@ pub use wire_status::{
 /// Which `AuthorizerType` an api of each `ProtocolType` admits, how the value a request
 /// states is read, and the sentence each refusal carries — see [`authorizer_type`].
 pub use authorizer_type::{
-    authorizer_types_admitted_by, unsupported_authorizer_type_message,
+    authorizer_types_admitted_by, states_no_authorizer_type, unsupported_authorizer_type_message,
     validate_authorizer_type_for_protocol, AUTHORIZER_TYPE_MISSING_MESSAGE,
 };
 
@@ -2125,6 +2126,17 @@ impl Authorizer {
     }
 }
 
+/// The sentence a writer of an authorizer that needs an `AuthorizerUri` and carries none is
+/// refused with: the message for the operation's `BadRequestException`, 400.
+///
+/// The whole sentence is FIXED text. It states the requirement in the member's own terms and
+/// interpolates nothing from the request: not the authorizer type that needs the member, and
+/// not the authorizer or the api the request addressed. Shared by every writer of an
+/// authorizer, so the create, the patch and the import cannot word one requirement three
+/// ways.
+pub const AUTHORIZER_URI_REQUIRED_MESSAGE: &str =
+    "AuthorizerUri is a required field in an Authorizer";
+
 /// `Ok(())`, or the reason this configuration is not one its own `AuthorizerType`
 /// admits — the message for the caller's `BadRequestException`.
 ///
@@ -2196,9 +2208,7 @@ pub fn validate_authorizer_config(
     }
     if authorizer_type == AUTHORIZER_TYPE_REQUEST {
         if authorizer_uri.is_none_or(str::is_empty) {
-            return Err(format!(
-                "AuthorizerUri is required for an authorizer of type {AUTHORIZER_TYPE_REQUEST}"
-            ));
+            return Err(AUTHORIZER_URI_REQUIRED_MESSAGE.to_string());
         }
         if !is_websocket && payload_format_version.is_none_or(str::is_empty) {
             return Err(format!(
@@ -2232,6 +2242,12 @@ pub use route_authorization::{
 pub use route_response_key::{
     unsupported_route_response_key_message, validate_route_response_key,
     SUPPORTED_ROUTE_RESPONSE_KEY,
+};
+
+/// What a route response naming RESPONSE MODELS has to carry beside them, and the sentence
+/// one that does not is refused with — see [`route_response_models`].
+pub use route_response_models::{
+    validate_route_response_models, MODEL_SELECTION_EXPRESSION_REQUIRED_MESSAGE,
 };
 
 /// Which apis may carry the parameter mappings a route response declares, and the sentence

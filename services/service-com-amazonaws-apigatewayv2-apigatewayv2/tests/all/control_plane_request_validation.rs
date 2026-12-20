@@ -7,9 +7,11 @@
 //! than over the one value a recording happened to carry, so each table's rows differ along
 //! what its rule generalises over:
 //!
-//! * **a CORS configuration's `AllowOrigins` entry is an ORIGIN** — the wildcard, or the
-//!   `scheme://host[:port]` serialization RFC 6454 §6.1 gives one — and a value of any other
-//!   form is refused `400 BadRequestException` with `Invalid format for origin <origin>`;
+//! * **a CORS configuration's `AllowOrigins` entry is an ORIGIN** — the wildcard, or a value
+//!   carrying the scheme and host an origin names an endpoint by — and a value stating
+//!   neither is refused `400 BadRequestException` with `Invalid format for origin <origin>`,
+//!   while what a caller writes after the authority (a port, a path, a query, a fragment) is
+//!   stored verbatim;
 //! * **its `AllowMethods` entry is an HTTP method the gateway serves**, or the wildcard, and
 //!   any other value is refused with `Method <method> is not supported`;
 //! * **its `MaxAge` is bounded by NEITHER end of the range its shape declares**: whatever
@@ -80,14 +82,16 @@ async fn http_api(emulator: &MultiServiceRouter, name: &str) -> String {
 }
 
 #[tokio::test]
-async fn an_allowed_origin_is_the_wildcard_or_an_origin_serialization() {
+async fn an_allowed_origin_is_the_wildcard_or_a_scheme_and_host() {
     let emulator = emulator();
 
     // (case, the origin, accepted?) — the rows span the wildcard, every part of an origin
-    // serialization (scheme, host, port), a host carrying the wildcard character, an IPv6
-    // literal, and the ways a value stops being an origin: no scheme, no host, a path, a
-    // query, a fragment, a non-numeric port, inner whitespace. The recorded create that
-    // filed the issue carried `not-a-url`, which is ONE row.
+    // (scheme, host, port), what a caller may write after the authority (a path, a query, a
+    // fragment), a host carrying the wildcard character, an IPv6 literal, and the ways a
+    // value states no endpoint: no scheme, no host, a port that is no number, inner
+    // whitespace. The recorded create that filed the first issue carried `not-a-url`, and the
+    // recorded update that filed this one carried an origin with an explicit port AND a path;
+    // each is ONE row.
     let rows: &[(&str, &str, bool)] = &[
         ("the wildcard", "*", true),
         ("an https origin", "https://example.com", true),
@@ -105,9 +109,14 @@ async fn an_allowed_origin_is_the_wildcard_or_an_origin_serialization() {
             "https://example.com/",
             true,
         ),
-        ("an origin carrying a path", "https://example.com/callback", false),
-        ("an origin carrying a query", "https://example.com?v=1", false),
-        ("an origin carrying a fragment", "https://example.com#top", false),
+        ("an origin carrying a path", "https://example.com/callback", true),
+        (
+            "an origin carrying a port and a path",
+            "http://localhost:8080/app/ui",
+            true,
+        ),
+        ("an origin carrying a query", "https://example.com?v=1", true),
+        ("an origin carrying a fragment", "https://example.com#top", true),
         ("a port that is not a number", "https://example.com:port", false),
         ("whitespace inside the host", "https://exa mple.com", false),
         ("the empty value", "", false),

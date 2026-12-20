@@ -15,6 +15,10 @@
 //!   the wildcard**, so such a document is refused with `BadRequestException` (400) and
 //!   nothing is written. The rule belongs to the configuration, so every writer of one
 //!   applies it: `CreateApi` and `UpdateApi` are both driven here.
+//! * **An `AllowOrigins` entry carries the scheme and host an origin names an endpoint by**,
+//!   and whatever follows the authority is stored verbatim, so a front end on an explicit
+//!   port or under a path prefix is allowed as written; a value stating no endpoint is
+//!   refused 400 and the stored allowlist is left alone.
 //! * **Quick create's members patch the resources quick create minted**: "The value
 //!   provided updates the integration URI and integration type" (`UpdateApi$Target`).
 //!
@@ -795,4 +799,120 @@ async fn a_required_member_carried_empty_is_refused_rather_than_cleared() {
         after, before,
         "a refused UpdateApi must leave the api as it was; expected {before}, got {after}"
     );
+}
+
+/// RULE: a `Cors$AllowOrigins` entry has to carry the scheme and host an origin names an
+/// endpoint by; whatever the caller writes after the authority is part of the value it asked
+/// to allow, so the patch stores it VERBATIM and every later reader reports it. A value
+/// stating no endpoint is refused 400 `BadRequestException` naming it, and the api keeps the
+/// allowlist it had.
+///
+/// The rows span what the rule generalises over: the parts an origin carries after the host
+/// (nothing, a port, a path, a port AND a path, a query, a fragment), the wildcard, how many
+/// entries the list holds, and the two ways a value states no endpoint (no scheme at all, no
+/// host). The recorded patch that filed the issue carried an origin with an explicit port and
+/// a path, and the recorded refusal beside it carried one with no scheme; each is ONE row.
+#[tokio::test]
+async fn an_allowed_origin_is_stored_as_written_after_the_host() {
+    let emulator = emulator();
+
+    // The allowlist every row starts from, so a refused patch is seen to leave the api's
+    // previous origin in place rather than clearing it.
+    let seeded = json!(["https://app.example.com"]);
+    let rows: &[(&str, Value, bool)] = &[
+        ("an origin with nothing after the host", json!(["https://app.example.com"]), true),
+        ("an origin with an explicit port", json!(["https://app.example.com:8443"]), true),
+        ("an origin with a path", json!(["https://app.example.com/ui"]), true),
+        (
+            "an origin with an explicit port and a path",
+            json!(["https://app.example.com:8443/ui"]),
+            true,
+        ),
+        (
+            "a deeper path on a loopback front end",
+            json!(["http://localhost:3000/app/admin"]),
+            true,
+        ),
+        ("an origin with a query", json!(["https://app.example.com/ui?v=1"]), true),
+        ("an origin with a fragment", json!(["https://app.example.com/ui#top"]), true),
+        ("the wildcard", json!(["*"]), true),
+        (
+            "several entries, each written differently",
+            json!([
+                "https://app.example.com",
+                "https://admin.example.com:8443/ui",
+                "http://localhost:3000/app"
+            ]),
+            true,
+        ),
+        ("an origin with no scheme", json!(["app.example.com:8443/ui"]), false),
+        ("a scheme with no host", json!(["https://"]), false),
+    ];
+
+    for (index, (case, origins, accepted)) in rows.iter().enumerate() {
+        let mut request = http_api(&format!("cors-origin-patch-{index}"));
+        request["corsConfiguration"] = json!({ "allowOrigins": seeded.clone() });
+        let api_id = create_api(&emulator, case, &request).await;
+
+        let (status, answered) = update_api(
+            &emulator,
+            &api_id,
+            &json!({ "corsConfiguration": { "allowOrigins": origins } }),
+        )
+        .await;
+        if *accepted {
+            assert_eq!(
+                status, 201,
+                "case {case:?}: expected 201 from UpdateApi, got {status} {answered}"
+            );
+            assert_eq!(
+                answered
+                    .get("corsConfiguration")
+                    .and_then(|cors| cors.get("allowOrigins")),
+                Some(origins),
+                "case {case:?}: expected the patch to answer the origins it was given, got \
+                 {answered}"
+            );
+            // The round trip: the stored allowlist is the one the patch asked for, not the
+            // one the api carried before it.
+            let (status, fetched) = get_api(&emulator, &api_id).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200 from GetApi, got {status} {fetched}"
+            );
+            assert_eq!(
+                fetched
+                    .get("corsConfiguration")
+                    .and_then(|cors| cors.get("allowOrigins")),
+                Some(origins),
+                "case {case:?}: expected GetApi to report the origins the patch stored, got \
+                 {fetched}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400 from UpdateApi, got {status} {answered}"
+        );
+        assert_eq!(
+            error_code(&answered),
+            "BadRequestException",
+            "case {case:?}: expected BadRequestException, got {answered}"
+        );
+        let offending = origins[0].as_str().expect("the row's origin is a string");
+        assert_eq!(
+            as_str(&answered, "message"),
+            format!("Invalid format for origin {offending}"),
+            "case {case:?}: expected the malformed-origin sentence naming the value sent, got \
+             {answered}"
+        );
+        let (_, fetched) = get_api(&emulator, &api_id).await;
+        assert_eq!(
+            fetched
+                .get("corsConfiguration")
+                .and_then(|cors| cors.get("allowOrigins")),
+            Some(&seeded),
+            "case {case:?}: a refused patch must leave the stored allowlist alone, got {fetched}"
+        );
+    }
 }

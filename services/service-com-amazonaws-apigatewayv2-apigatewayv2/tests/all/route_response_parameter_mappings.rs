@@ -211,6 +211,7 @@ async fn a_parameter_map_sent_empty_declares_nothing_and_is_accepted() {
         Some(json!({
             "routeResponseKey": SUPPORTED_ROUTE_RESPONSE_KEY,
             "responseParameters": {},
+            "modelSelectionExpression": "$request.body.action",
             "responseModels": { "$default": "Empty" }
         })),
     )

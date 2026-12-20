@@ -67,9 +67,9 @@ pub fn validate_cors_protocol(protocol_type: &str, configured: bool) -> Result<(
 ///
 /// Three rules, each about a document the api could never apply:
 ///
-/// * every `AllowOrigins` entry is an ORIGIN — the wildcard, or the `scheme://host[:port]`
-///   serialization RFC 6454 gives one ([`super::cors_origin`]). A value of another form
-///   matches no request's `Origin` and goes into no `Access-Control-Allow-Origin`;
+/// * every `AllowOrigins` entry is an ORIGIN — the wildcard, or a value carrying the scheme
+///   and host an origin names an endpoint by ([`super::cors_origin`]). A value stating
+///   neither matches no request's `Origin` and goes into no `Access-Control-Allow-Origin`;
 /// * every `AllowMethods` entry is an HTTP method the gateway serves, or the wildcard
 ///   ([`validate_cors_methods`]): a preflight's `Access-Control-Allow-Methods` lists the
 ///   methods a route may be called with, and a value that is no method names none of them;

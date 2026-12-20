@@ -124,6 +124,24 @@ pub fn validate_authorizer_type_for_protocol(
     Ok(())
 }
 
+/// Whether `authorizer_type`, as a request STATED it, resolves to no authorizer type at all —
+/// so the request states none, exactly as one that left the member out does.
+///
+/// The module header's second reading, as a question a writer can ask: a value with no
+/// non-whitespace character in it states nothing, and a value that matches a type's name only
+/// up to case resolves to no type the model declares. A value that NAMES no type in any case
+/// is not one of these: it asks for an authorizer type that does not exist, which is refused
+/// by [`validate_authorizer_type_for_protocol`] rather than read as silence.
+///
+/// What the two readings mean for a request is the operation's own: `AuthorizerType` is
+/// `@required` on the create, so a create stating none is refused, while the patch leaves the
+/// stored type exactly as it was — the reading a patch gives every member it does not carry.
+pub fn states_no_authorizer_type(authorizer_type: &str) -> bool {
+    authorizer_type.trim().is_empty()
+        || (names_an_authorizer_type(authorizer_type)
+            && !wire::AUTHORIZER_TYPE_VALUES.contains(&authorizer_type))
+}
+
 /// The sentence a type the api does not admit is refused with, for an api of
 /// `protocol_type`.
 pub fn unsupported_authorizer_type_message(protocol_type: &str) -> String {

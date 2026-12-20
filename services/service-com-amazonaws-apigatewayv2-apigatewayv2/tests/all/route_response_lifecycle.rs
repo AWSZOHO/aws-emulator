@@ -17,7 +17,10 @@
 //!   a create against an api of another protocol type is refused 400 and stores nothing.
 //!
 //! The rows vary what the rules generalise over: which optional members the request
-//! carries, and how many response models it names (none, one, several). A route response's
+//! carries, and how many response models it names (none, one, several). Response models are
+//! named beside the `ModelSelectionExpression` that selects one of them, which is what the
+//! service requires of a record naming any (`tests/all/route_response_model_selection.rs`
+//! owns that rule). A route response's
 //! `ResponseParameters` are parameter mappings, which an api of this protocol performs none
 //! of, so a request declaring any is refused — that rule and its rows are
 //! `tests/all/route_response_parameter_mappings.rs`, and the rows here declare none. The recorded WebSocket case that filed the issue — a `$default` route response
@@ -80,15 +83,17 @@ fn rows() -> Vec<Row> {
             case: "one response model",
             request: json!({
                 "routeResponseKey": "$default",
+                "modelSelectionExpression": "$request.body.action",
                 "responseModels": { "$default": "Empty" }
             }),
             expected: || {
                 vec![
                     ("routeResponseKey", json!("$default")),
+                    ("modelSelectionExpression", json!("$request.body.action")),
                     ("responseModels", json!({ "$default": "Empty" })),
                 ]
             },
-            expect_empty: &["modelSelectionExpression", "responseParameters"],
+            expect_empty: &["responseParameters"],
         },
         Row {
             case: "several response models beside every other member",
