@@ -74,6 +74,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+// The member-by-member comparison the modelled configuration shapes are compared with:
+// the generated type modules derive no `PartialEq`, and whether a member actually
+// changed is what decides whether this resource's clock moves.
+use crate::state::SameValue;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -212,8 +217,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
         // `ExecutionConfiguration` is required on this request, so the update REPLACES
         // the stored one whole rather than merging into it.
+        let changed = record
+            .execution_configuration
+            .as_ref()
+            .is_none_or(|stored| !stored.same_value(&input.execution_configuration));
         record.execution_configuration = Some(input.execution_configuration);
-        record.last_modified_time = ::std::time::SystemTime::now();
+        // The resource's own clock moves only when the resource did: a request that
+        // re-sends the configuration already stored is accepted and leaves the record,
+        // timestamp included, as it was.
+        if changed {
+            record.last_modified_time = ::std::time::SystemTime::now();
+        }
         // An operator's record that this call changed state: the operation, the resources
         // it touched (the ids this service minted, never a value the request supplied)
         // and its outcome. No credential is logged.
@@ -227,7 +241,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             operation = Self::NAME,
             data_integration_id = %integration_id,
             data_integration_association_id = %association_id,
-            outcome = "execution-configuration-replaced",
+            outcome = if changed {
+                "execution-configuration-replaced"
+            } else {
+                "unchanged"
+            },
             "applied an UpdateDataIntegrationAssociation"
         );
 

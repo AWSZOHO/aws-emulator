@@ -158,10 +158,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
+        // Only the member the request carried is applied, and the resource's own clock
+        // moves only when the resource did: a request that re-sends the description
+        // already stored, or carries no updatable member at all, is accepted and leaves
+        // the record, timestamp included, as it was.
+        let mut changed = false;
+        let applied_description = input.description.is_some();
         if let Some(description) = input.description {
+            changed = record.description.as_deref() != Some(description.as_str());
             record.description = Some(description);
-            record.last_modified_time = ::std::time::SystemTime::now();
+            if changed {
+                record.last_modified_time = ::std::time::SystemTime::now();
+            }
         }
+        let event_integration_arn = record.arn.clone();
+        // An operator's record that this call changed state: the operation, the resource
+        // it touched (the ARN this service minted, never a value the request supplied),
+        // whether the member was applied and whether anything moved. No credential is
+        // logged.
+        ::tracing::info!(
+            operation = Self::NAME,
+            event_integration_arn = %event_integration_arn,
+            applied_description,
+            outcome = if changed { "updated" } else { "unchanged" },
+            "applied an UpdateEventIntegration"
+        );
 
         Ok(UpdateEventIntegrationOutput {})
     }

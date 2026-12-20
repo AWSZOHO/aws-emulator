@@ -18,8 +18,8 @@ use crate::ops::types::{
     ApplicationAssociationSummary, ApplicationConfig, ApplicationSourceConfig, ApplicationSummary,
     AuthConfig, ContactHandling, DataIntegrationAssociationSummary, DataIntegrationSummary,
     EventFilter, EventIntegration, EventIntegrationAssociation, ExecutionConfiguration,
-    ExternalUrlConfig, FileConfiguration, IframeConfig, Publication, ScheduleConfiguration,
-    Subscription,
+    ExternalUrlConfig, FileConfiguration, IframeConfig, OnDemandConfiguration, Publication,
+    ScheduleConfiguration, Subscription,
 };
 
 /// The region an emulated request is treated as having been made in when its
@@ -381,6 +381,32 @@ impl SameValue for AuthConfig {
         self.auth_type == other.auth_type
             && self.credential_provider_identifier == other.credential_provider_identifier
             && self.audience_override == other.audience_override
+    }
+}
+
+impl SameValue for ExecutionConfiguration {
+    fn same_value(&self, other: &Self) -> bool {
+        self.execution_mode == other.execution_mode
+            && self
+                .on_demand_configuration
+                .same_value(&other.on_demand_configuration)
+            && self
+                .schedule_configuration
+                .same_value(&other.schedule_configuration)
+    }
+}
+
+impl SameValue for OnDemandConfiguration {
+    fn same_value(&self, other: &Self) -> bool {
+        self.start_time == other.start_time && self.end_time == other.end_time
+    }
+}
+
+impl SameValue for ScheduleConfiguration {
+    fn same_value(&self, other: &Self) -> bool {
+        self.first_execution_from == other.first_execution_from
+            && self.object == other.object
+            && self.schedule_expression == other.schedule_expression
     }
 }
 
