@@ -452,7 +452,7 @@ use crate::ops::types::{
     CreateGlossaryTermInput,
     CreateIntegrationResourcePropertyInput, CreateIntegrationTablePropertiesInput, CreateJobInput,
     CreateIcebergTableInput, IcebergSchema, JobBookmarkEntry, TableOptimizer,
-    TableOptimizerConfiguration,
+    TableOptimizerConfiguration, TableOptimizerRun,
     CreateMLTransformInput, CrawlerNodeDetails, CsvClassifier,
     CreateSecurityConfigurationInput, CreateSessionInput, CreateTriggerInput, CreateWorkflowInput,
     CustomEntityType,

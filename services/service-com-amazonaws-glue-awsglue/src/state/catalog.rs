@@ -1239,11 +1239,14 @@ pub const DEFAULT_ORPHAN_FILE_RETENTION_PERIOD_IN_DAYS: i32 = 3;
 pub const DEFAULT_ORPHAN_FILE_DELETION_RUN_RATE_IN_HOURS: i32 = 24;
 
 /// One stored table optimizer: the configuration a create or update wrote for one
-/// `TableOptimizerType` of one table.
+/// `TableOptimizerType` of one table, and the runs it has performed.
 ///
-/// `lastRun` is absent on every stored optimizer: a run is work an optimizer performs over
-/// the table's data files, and nothing in this emulator performs it, so there is no run to
-/// report ([`TableOptimizerEntry::to_table_optimizer`]).
+/// That run history is EMPTY on every stored optimizer: a run is work an optimizer performs
+/// over the table's data files — compacting them, expiring snapshots, deleting orphan files —
+/// and nothing in this emulator performs it, so no run is ever recorded. Both reads of a run
+/// answer from it, so neither reports what the other does not: an optimizer's `lastRun` is the
+/// newest run recorded ([`TableOptimizerEntry::to_table_optimizer`]) and the history a listing
+/// of its runs reports is [`TableOptimizerEntry::runs`] itself.
 #[derive(Debug, Clone)]
 pub struct TableOptimizerEntry {
     /// The optimizer's type, which is also this entry's key in [`TableEntry::optimizers`].
@@ -1261,6 +1264,15 @@ pub struct TableOptimizerEntry {
     /// by the write, so a client can tell an optimizer configured on its own table from one
     /// configured for the catalog it lives in.
     pub configuration_source: String,
+    /// "The history of previous optimizer runs for a specific table"
+    /// (`ListTableOptimizerRuns`), oldest first: one entry per run this optimizer has
+    /// performed.
+    ///
+    /// Nothing here performs an optimizer run, so nothing appends to it and it stays as the
+    /// create left it — empty. It is held on the ENTRY, beside the configuration those runs
+    /// would be performed under, so dropping the optimizer or its table drops its history
+    /// with it.
+    pub runs: Vec<TableOptimizerRun>,
 }
 
 impl TableOptimizerEntry {
@@ -1274,6 +1286,9 @@ impl TableOptimizerEntry {
             r#type: r#type.to_string(),
             configuration: optimizer_configuration_in_force(configuration),
             configuration_source: CONFIGURATION_SOURCE_TABLE.to_string(),
+            // A freshly registered optimizer has performed nothing yet, so its history is
+            // empty — and stays empty, because nothing here performs the work a run does.
+            runs: Vec::new(),
         }
     }
 
@@ -1293,9 +1308,10 @@ impl TableOptimizerEntry {
         TableOptimizer {
             r#type: Some(self.r#type.clone()),
             configuration: Some(self.configuration.clone()),
-            // No run: nothing here compacts data files, expires snapshots or deletes
-            // orphan files, so reporting a run would report work nothing did.
-            last_run: None,
+            // The last run of an optimizer is the newest run it recorded, so a read reports
+            // one exactly while its history holds one — which is never, since nothing here
+            // compacts data files, expires snapshots or deletes orphan files.
+            last_run: self.runs.last().cloned(),
             configuration_source: Some(self.configuration_source.clone()),
         }
     }

@@ -1037,8 +1037,8 @@ pub fn malformed_identity_center_instance_arn(instance_arn: &str) -> String {
     )
 }
 
-/// A table-optimizer READ (`GetTableOptimizer`) for a type the addressed table has no
-/// optimizer of.
+/// A table-optimizer READ (`GetTableOptimizer`, and the listing of that optimizer's runs)
+/// for a type the addressed table has no optimizer of.
 ///
 /// RECORDED template: the sentence names the optimizer type and then the table the
 /// request addressed, which together are the whole address of an optimizer, and it is
@@ -1354,7 +1354,9 @@ pub fn expression_not_matchable(pattern: &str) -> String {
 pub const PAGE_SIZE_NOT_POSITIVE: &str = "MaxItems has to be a positive number";
 
 /// A Data Catalog getter handed a `NextToken` the catalog did not issue for that listing
-/// ([`super::pagination`]): `GetTables`.
+/// ([`super::pagination`]): `GetTables`, and the listing of a table optimizer's runs, which
+/// resolves its resource through the same catalog (`crate::ops::list_table_optimizer_runs`,
+/// where the wording is not recorded).
 ///
 /// RECORDED constant: entirely fixed text, with nothing of the value echoed — the token is
 /// the caller's and a refusal that quoted it back would be the only place a forged cursor

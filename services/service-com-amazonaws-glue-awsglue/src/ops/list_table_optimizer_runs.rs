@@ -1,15 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTableOptimizerRuns
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTableOptimizerRuns`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTableOptimizerRuns::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! Reports the run history of ONE optimizer — the optimizer of the `TableOptimizerType` the
+//! request names on the table it addresses — together with the catalog, database and table
+//! that optimizer belongs to.
+//!
+//! A run is a run OF an optimizer, so the whole address is resolved first, exactly as the
+//! read of the optimizer itself resolves it ([`crate::ops::get_table_optimizer`]): a database
+//! or table the catalog does not hold is the catalog's own read miss
+//! (`EntityNotFoundException`), a stored table whose type cannot be optimized is the request
+//! validation `InvalidInputException`, and a type that table holds no optimizer of is this
+//! operation's modelled `EntityNotFoundException` — there is no history of runs of an
+//! optimizer that does not exist. For an optimizer that does, the history reported is the one
+//! the optimizer recorded ([`crate::state::TableOptimizerEntry::runs`]), which is empty on
+//! every stored optimizer because nothing here performs the work a run does — the same reason
+//! a read of the optimizer reports no `lastRun`. Pages are cut from that history and a
+//! `NextToken` is honoured only where this store issued it for this listing
+//! ([`crate::state::pagination`]).
+//!
+//! The table an optimizer belongs to is governed by LAKE FORMATION, and the runs of that
+//! optimizer are work performed over that table's own data files — so they are reported only
+//! to a principal Lake Formation lets describe the table, and a principal holding no permission
+//! on it is refused with `AccessDeniedException` ([`crate::state::lake_formation`], the same
+//! decision the table's own read makes in [`crate::ops::get_table`]).
 //!
 //! ## Shape of an operation
 //!
@@ -170,18 +186,217 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTableOptimizerRuns` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTableOptimizerRunsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListTableOptimizerRunsErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue Data Catalog store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+
+        let catalog_id = crate::state::resolve_catalog_id(Some(&input.catalog_id));
+        let region = crate::state::request_region(ctx.parts());
+        // Whether the caller may read this catalog at all is decided BEFORE the entity
+        // lookup, as it is for every read of this family (see `crate::state::catalog_refusal`).
+        let catalog_refusal =
+            crate::state::catalog_refusal(&state.lock(), &catalog_id, &region, Self::NAME);
+        match catalog_refusal {
+            None => {}
+            Some(crate::state::CatalogRefusal::Invalid(message)) => {
+                return Err(invalid_input(message))
+            }
+            Some(crate::state::CatalogRefusal::NotFound(message)) => {
+                return Err(entity_not_found(message))
+            }
+            Some(crate::state::CatalogRefusal::NotAuthorized(message)) => {
+                return Err(access_denied(message))
+            }
+        }
+
+        // Reporting only: the stored history is projected out and nothing is written — an
+        // optimizer's runs are not advanced, started or recorded by a client reading them.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTableOptimizerRuns"))
+        // Resolved under the store's guard, which is RELEASED before Lake Formation is asked
+        // about the table below: Lake Formation resolves the resources its grants name in this
+        // same Data Catalog. `token_key` is the positions this store issued, taken off it here
+        // for the same reason ([`crate::state::PageTokens`], whose clone shares them).
+        let (table_catalog_id, database_name, table_name, optimizable, optimizer, token_key) = {
+            let store = state.lock();
+            // The optimizer whose runs are asked for is resolved through the Data Catalog, so a
+            // database or a table that resolves to nothing is the catalog's own read miss,
+            // reported as this surface reports it
+            // (`crate::state::messages::table_optimizer_entity_not_found`).
+            let Some(database) = store.database(&region, &catalog_id, &input.database_name) else {
+                return Err(entity_not_found(
+                    crate::state::messages::table_optimizer_entity_not_found(),
+                ));
+            };
+            let Some(table) = database
+                .tables
+                .get(&crate::state::fold_name(&input.table_name))
+            else {
+                return Err(entity_not_found(
+                    crate::state::messages::table_optimizer_entity_not_found(),
+                ));
+            };
+            (
+                table.catalog_id.clone(),
+                table.database_name.clone(),
+                table.name.clone(),
+                table.is_iceberg_table(),
+                table.optimizers.get(&input.r#type).cloned(),
+                store.page_tokens.clone(),
+            )
+        };
+
+        // A Data Catalog TABLE is governed by Lake Formation: its metadata is answered only to
+        // a principal that holds a Lake Formation permission on that table, or over the whole
+        // data lake as an administrator (see `crate::state::lake_formation`, and the same
+        // decision in `crate::ops::get_table`). An optimizer is a resource OF such a table and
+        // its runs are work performed over that table's own data files, so what it did is
+        // reported to a principal that may describe the table and to no other — which is also
+        // why a principal holding no grant is told it was denied rather than whether an
+        // optimizer of that type is registered. Asked with no store guard held.
+        let permissions = crate::state::lake_formation::catalog_permissions(
+            &*self.engine,
+            ctx,
+            &region,
+            &catalog_id,
+        )
+        .await;
+        if permissions
+            .as_ref()
+            .is_some_and(|held| !held.may_describe_table(&database_name, &table_name))
+        {
+            return Err(access_denied(
+                crate::state::messages::insufficient_lake_formation_describe_table(&table_name),
+            ));
+        }
+
+        // Whether the table can carry an optimizer at all is a question about the REQUEST,
+        // decided before any optimizer of it is looked up, exactly as the read, the update and
+        // the delete decide it: an optimizer works on the data files of an open-table-format
+        // table, so a table of any other type is one no optimizer of any type — and so no run
+        // of one — could ever belong to.
+        if !optimizable {
+            return Err(invalid_input(
+                crate::state::messages::unsupported_table_type(),
+            ));
+        }
+        let Some(optimizer) = optimizer else {
+            return Err(entity_not_found(
+                crate::state::messages::table_optimizer_not_found(&table_name, &input.r#type),
+            ));
+        };
+        // "A continuation token, if this is a continuation call": the token is opaque and
+        // bound to THIS listing of THIS optimizer, so a value this store did not issue for it
+        // names no position and is refused rather than resolved against a position of some
+        // other enumeration. The position it names is the run the page stopped AT, so the next
+        // page resumes after it.
+        let token_scope = crate::state::listing_scope(
+            Self::NAME,
+            &[
+                &region,
+                &table_catalog_id,
+                &crate::state::fold_name(&database_name),
+                &crate::state::fold_name(&table_name),
+                &optimizer.r#type,
+            ],
+        );
+        let start = match input.next_token.as_deref() {
+            Some(token) => {
+                let Some(cursor) = crate::state::decode_page_token(&token_key, &token_scope, token)
+                else {
+                    // Worded as the Data Catalog's own getter words that refusal
+                    // (`crate::state::messages::INVALID_TOKEN_VALUE`), the surface this listing
+                    // resolves its resource through and already surfaces the read miss of:
+                    // nothing of the value is echoed back, so a forged cursor is not reflected.
+                    return Err(invalid_input(
+                        crate::state::messages::INVALID_TOKEN_VALUE.to_string(),
+                    ));
+                };
+                cursor
+                    .parse::<usize>()
+                    .map_or(0, |stopped_at| stopped_at.saturating_add(1))
+            }
+            None => 0,
+        };
+
+        // "The maximum number of optimizer runs to return on each call", whose modelled
+        // default is 0: a request asking for no particular number is served the whole history
+        // rather than an empty page.
+        let page_size = usize::try_from(input.max_results)
+            .ok()
+            .filter(|requested| *requested > 0)
+            .unwrap_or(optimizer.runs.len());
+        // The history the optimizer recorded, which is empty on every stored optimizer:
+        // nothing here compacts data files, expires snapshots or deletes orphan files, so
+        // there is no run to report — the same reason a read of the optimizer reports no
+        // `lastRun`. Taken with `skip`/`take` rather than by slicing, so a cursor can never
+        // index outside the history.
+        let page: Vec<TableOptimizerRun> = optimizer
+            .runs
+            .iter()
+            .skip(start)
+            .take(page_size)
+            .cloned()
+            .collect();
+        let end = start.saturating_add(page.len());
+        // "Returned if the current segment of the list is not the last": the token names the
+        // run this page stopped at, and there is one only while runs are left after it.
+        let next_token = if end < optimizer.runs.len() {
+            Some(crate::state::encode_page_token(
+                &token_key,
+                &token_scope,
+                &end.saturating_sub(1).to_string(),
+            ))
+        } else {
+            None
+        };
+
+        // The history is attributed to the resource it belongs to, each member taken from the
+        // STORED table rather than echoed from the request, so a request that spelled the
+        // table in another case is answered with the stored name — as the read of the
+        // optimizer itself answers.
+        Ok(ListTableOptimizerRunsOutput {
+            catalog_id: Some(table_catalog_id),
+            database_name: Some(database_name),
+            table_name: Some(table_name),
+            next_token,
+            // An optimizer that has run nothing has an empty history, which is the empty LIST
+            // rather than an absent member: the listing answered, and what it answered is that
+            // there are no runs.
+            table_optimizer_runs: Some(page),
+        })
     }
+}
+
+/// This operation's modelled refusal of a REQUEST this listing cannot read: a table whose type
+/// carries no optimizer, and a `NextToken` naming no position of this enumeration.
+fn invalid_input(message: String) -> ListTableOptimizerRunsError {
+    ListTableOptimizerRunsErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
+}
+
+/// This operation's modelled refusal for a part of the optimizer's address that resolves to
+/// nothing: the catalog, the database, the table, or a type the table holds no optimizer of.
+fn entity_not_found(message: String) -> ListTableOptimizerRunsError {
+    ListTableOptimizerRunsErrorModeled::EntityNotFoundException(EntityNotFoundException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
+}
+
+/// This operation's modelled refusal of a caller that may not read what it asked about: a
+/// catalog of another account, and a table Lake Formation grants it no permission on.
+fn access_denied(message: String) -> ListTableOptimizerRunsError {
+    ListTableOptimizerRunsErrorModeled::AccessDeniedException(AccessDeniedException {
+        message: Some(message),
+    })
+    .into()
 }
