@@ -27,8 +27,8 @@ use smithy_server_runtime::MultiServiceRouter;
 pub(crate) use crate::harness::{
     call, call_in, create_stack, ec2_tag_value, enroll_as_a_marketplace_seller, get_template,
     is_service_assigned_id, list_imports_ok, member, router, router_with_engine, store,
-    wait_for_the_transition, xml_blocks, xml_text, xml_texts, xml_unescape, REGION,
-    SERVICE_ID_HEX_DIGITS,
+    wait_for_the_transition, xml_blocks, xml_text, xml_texts, xml_unescape, AMBIENT_ACCESS_KEY_ID,
+    REGION, SERVICE_ID_HEX_DIGITS,
 };
 
 /// The emulator's canonical account id, as every ARN it emits carries.
@@ -352,6 +352,23 @@ pub(crate) async fn ec2(
     action: &str,
     params: &[(&str, &str)],
 ) -> (u16, String) {
+    ec2_as(router, AMBIENT_ACCESS_KEY_ID, action, params).await
+}
+
+/// [`ec2`] presented as signed by `access_key_id`, which is what says WHO the request speaks
+/// for: Amazon EC2 resolves the calling principal from the credential scope, exactly as it does
+/// for a client's own SDK, and decides the read against that principal's identity-based
+/// policies.
+///
+/// The ONE place a suite of this crate signs an EC2 call as a particular principal — a session
+/// of an assumed lookup role among them — so [`ec2`] and a case about the CALLER share one
+/// envelope rather than two.
+pub(crate) async fn ec2_as(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
+    action: &str,
+    params: &[(&str, &str)],
+) -> (u16, String) {
     let mut body = format!("Action={action}&Version=2016-11-15");
     for (name, value) in params {
         body.push('&');
@@ -367,7 +384,7 @@ pub(crate) async fn ec2(
         .header(
             "authorization",
             format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/ec2/aws4_request, \
+                "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/ec2/aws4_request, \
                  SignedHeaders=host, Signature=0123456789abcdef"
             ),
         )
