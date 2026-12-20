@@ -40,7 +40,11 @@
 //! of the sub-channels it has in the order they were created, and each membership records
 //! the one it was placed in ([`ChannelRecord::assign_sub_channel`]), so a sub-channel's
 //! membership count is COUNTED from the memberships rather than kept beside them and no
-//! second number can disagree with the set.
+//! second number can disagree with the set. Its MESSAGES belong to its sub-channels too:
+//! every message records the sub-channel it was sent to
+//! ([`ChannelMessageRecord::sub_channel_id`]), which is `None` for the messages of a channel
+//! that has no sub-channels, so the channel itself holds the messages of no sub-channel and
+//! has no last-message instant of its own ([`ChannelRecord::last_message_millis`]).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -1600,6 +1604,17 @@ pub struct ChannelMessageRecord {
     pub flow_processing: Option<FlowProcessing>,
     pub message_attributes: Option<HashMap<String, MessageAttributeValue>>,
     pub target: Option<Vec<Target>>,
+    /// The SUB-CHANNEL this message belongs to, and `None` for a message that belongs to the
+    /// channel ITSELF — every message of a channel created without an
+    /// `ElasticChannelConfiguration`.
+    ///
+    /// An elastic channel keeps its messages in its sub-channels rather than on the channel,
+    /// so the send that appended this message recorded the sub-channel it was addressed to
+    /// ([`ChannelRecord::message_sub_channel`]) and every reader of a channel's messages
+    /// reports only the ones of the sub-channel ITS request addresses: the channel-level
+    /// messages of a channel that has no sub-channels, or the messages of one sub-channel of
+    /// an elastic channel.
+    pub sub_channel_id: Option<String>,
 }
 
 impl ChannelRecord {
@@ -1652,9 +1667,15 @@ impl ChannelRecord {
     /// exactly as one that never held a message does. Only a PERSISTENT message is ever
     /// appended (a NON_PERSISTENT one is delivered and not kept), so the newest message
     /// held is the newest persistent one.
+    ///
+    /// Counted over the messages of the CHANNEL itself. An elastic channel's messages belong
+    /// to its SUB-CHANNELS ([`ChannelMessageRecord::sub_channel_id`]), so such a channel has
+    /// no last-message instant of its own at all — the very fact the expiry rule rests on
+    /// ([`expiration_settings_refusal`]) — however many messages its sub-channels hold.
     pub fn last_message_millis(&self) -> Option<i64> {
         self.messages
             .iter()
+            .filter(|message| message.sub_channel_id.is_none())
             .map(|message| message.created_millis)
             .max()
     }
@@ -1668,7 +1689,7 @@ impl ChannelRecord {
     /// PERSISTENT message is ever kept in the channel (a NON_PERSISTENT one is delivered
     /// and not appended), so every message in that view is one the modelled member counts.
     pub fn last_visible_message_millis(&self, caller: &str) -> Option<i64> {
-        self.visible_messages(caller)
+        self.visible_messages(self.member_sub_channel(caller), caller)
             .map(|message| message.created_millis)
             .max()
     }
@@ -1702,17 +1723,62 @@ impl ChannelRecord {
     /// request, least of all on the value supplied.
     ///
     /// One function, so every operation that accepts the member decides elasticity from the
-    /// same place and refuses for the same reason.
+    /// same place and refuses for the same reason. What an operation over a channel's MESSAGES
+    /// addresses when it names no sub-channel is a further question, because an elastic
+    /// channel's messages belong to its sub-channels
+    /// ([`Self::message_sub_channel`] answers it on top of this admission).
     pub fn sub_channel_admission(
         &self,
         sub_channel_id: Option<&str>,
     ) -> Result<(), SubChannelRefusal> {
         match (sub_channel_id, self.is_elastic()) {
-            // The request addresses the channel itself, which every channel is.
+            // The request names no sub-channel, so it addresses the channel the ARN names.
             (None, _) => Ok(()),
             (Some(_), false) => Err(SubChannelRefusal::NonElasticChannel),
             (Some(_), true) => Err(SubChannelRefusal::SubChannelsUnserved),
         }
+    }
+
+    /// The SUB-CHANNEL `member_arn`'s own membership of this channel was placed in, and
+    /// `None` when it was placed in none: every membership of a channel that has no
+    /// sub-channels, a MODERATOR's membership of an elastic channel — which the service does
+    /// not place, because the model states a moderator's sub-channel is the one the request
+    /// names ([`Self::assign_sub_channel`]) — and an identity that holds no membership of
+    /// this channel at all.
+    pub fn member_sub_channel(&self, member_arn: &str) -> Option<&str> {
+        self.membership(member_arn)
+            .and_then(|membership| membership.sub_channel_id.as_deref())
+    }
+
+    /// The SUB-CHANNEL a MESSAGE operation by `caller` that names `sub_channel_id` addresses
+    /// on this channel, and why it addresses none when it addresses none.
+    ///
+    /// A channel created with an `ElasticChannelConfiguration` keeps its messages in its
+    /// SUB-CHANNELS rather than on the channel itself — the same fact that leaves such a
+    /// channel no last-message instant to be expired on
+    /// ([`ELASTIC_LAST_MESSAGE_EXPIRATION_MESSAGE`]) — so every message operation on one
+    /// addresses a single sub-channel of it: the one the request NAMES, or, when it names
+    /// none, the one the CALLER's own membership was placed in, which is the placement the
+    /// service made for that member and reports on every read of the membership
+    /// ([`Self::member_sub_channel`]). A channel with no such configuration has no
+    /// sub-channels, so its messages belong to the channel itself and the scope is `None`.
+    ///
+    /// One function, so every operation over a channel's messages — the send that appends
+    /// one, the readers that report them and the writes that edit, redact or delete one —
+    /// decides from the same place which messages its request is about.
+    pub fn message_sub_channel(
+        &self,
+        sub_channel_id: Option<&str>,
+        caller: &str,
+    ) -> Result<Option<String>, MessageScopeRefusal> {
+        self.sub_channel_admission(sub_channel_id)
+            .map_err(MessageScopeRefusal::from)?;
+        if !self.is_elastic() {
+            return Ok(None);
+        }
+        self.member_sub_channel(caller)
+            .map(|placed_in| Some(placed_in.to_string()))
+            .ok_or(MessageScopeRefusal::SubChannelRequired)
     }
 
     /// How many of this channel's memberships were placed in `sub_channel_id`.
@@ -1866,9 +1932,25 @@ impl ChannelRecord {
             .and_then(|membership| membership.sub_channel_id.clone()))
     }
 
-    /// The message with `message_id`, if this channel holds it.
+    /// The message with `message_id`, if this channel holds it, whichever of its sub-channels
+    /// holds it.
     pub fn message(&self, message_id: &str) -> Option<&ChannelMessageRecord> {
         self.messages.iter().find(|m| m.message_id == message_id)
+    }
+
+    /// The message with `message_id`, if the SUB-CHANNEL `sub_channel_id` addresses holds it
+    /// ([`Self::message_sub_channel`] resolves what a request addresses).
+    ///
+    /// A message of another sub-channel is `None` exactly as a message the channel does not
+    /// hold is, so an operation addressed to one sub-channel can neither report nor write a
+    /// message of another.
+    pub fn message_in(
+        &self,
+        sub_channel_id: Option<&str>,
+        message_id: &str,
+    ) -> Option<&ChannelMessageRecord> {
+        self.message(message_id)
+            .filter(|message| message.sub_channel_id.as_deref() == sub_channel_id)
     }
 
     /// The message with `message_id`, if this channel holds one `caller` may SEE.
@@ -1880,10 +1962,11 @@ impl ChannelRecord {
     /// its to view.
     pub fn visible_message(
         &self,
+        sub_channel_id: Option<&str>,
         message_id: &str,
         caller: &str,
     ) -> Option<&ChannelMessageRecord> {
-        self.message(message_id)
+        self.message_in(sub_channel_id, message_id)
             .filter(|message| message.visible_to(caller))
     }
 
@@ -1893,10 +1976,12 @@ impl ChannelRecord {
     /// no listing can report a message its single-message reader would withhold.
     pub fn visible_messages<'a>(
         &'a self,
+        sub_channel_id: Option<&'a str>,
         caller: &'a str,
     ) -> impl Iterator<Item = &'a ChannelMessageRecord> {
         self.messages
             .iter()
+            .filter(move |message| message.sub_channel_id.as_deref() == sub_channel_id)
             .filter(move |message| message.visible_to(caller))
     }
 
@@ -1904,6 +1989,18 @@ impl ChannelRecord {
     pub fn message_mut(&mut self, message_id: &str) -> Option<&mut ChannelMessageRecord> {
         self.messages
             .iter_mut()
+            .find(|m| m.message_id == message_id)
+    }
+
+    /// [`Self::message_in`] for a caller that goes on to WRITE the message it resolves.
+    pub fn message_mut_in(
+        &mut self,
+        sub_channel_id: Option<&str>,
+        message_id: &str,
+    ) -> Option<&mut ChannelMessageRecord> {
+        self.messages
+            .iter_mut()
+            .filter(|m| m.sub_channel_id.as_deref() == sub_channel_id)
             .find(|m| m.message_id == message_id)
     }
 
@@ -1927,6 +2024,14 @@ impl ChannelRecord {
         self.message_idempotency
             .retain(|_, remembered| remembered.result != message_id);
         true
+    }
+
+    /// [`Self::remove_message`] for a request addressed to ONE sub-channel
+    /// ([`Self::message_sub_channel`] resolves which): a message of any other sub-channel is
+    /// not this request's to remove, so the channel is left exactly as it was and the answer
+    /// is the one a message the channel does not hold earns.
+    pub fn remove_message_in(&mut self, sub_channel_id: Option<&str>, message_id: &str) -> bool {
+        self.message_in(sub_channel_id, message_id).is_some() && self.remove_message(message_id)
     }
 
     /// The membership of `member_arn`, if this channel holds one.
@@ -2251,9 +2356,9 @@ impl ChannelMessageRecord {
             persistence: Some(self.persistence.clone()),
             status: Some(self.status_structure()),
             message_attributes: self.visible_attributes(),
-            // No message a sub-channel holds is stored here, and a request addressing one
-            // never reaches this projection ([`ChannelRecord::sub_channel_admission`]).
-            sub_channel_id: None,
+            // The sub-channel this message belongs to, and absent for a message of a channel
+            // that has none ([`Self::sub_channel_id`]).
+            sub_channel_id: self.sub_channel_id.clone(),
             content_type: self.content_type.clone(),
             target: self.target.clone(),
         }
@@ -2598,6 +2703,25 @@ pub const CHANNEL_FLOW_NOT_ASSOCIATED_MESSAGE: &str =
 pub const NON_ELASTIC_SUB_CHANNEL_MESSAGE: &str =
     "Non elastic channel must not specify SubChannelId.";
 
+/// The `Message` a MESSAGE operation on an ELASTIC channel is refused with when the request
+/// addresses no sub-channel of it, beside the modelled `BadRequestException` (HTTP 400,
+/// `Code` `BadRequest`) that every operation over a channel's messages declares.
+///
+/// An elastic channel keeps its messages in its SUB-CHANNELS
+/// ([`ChannelRecord::message_sub_channel`]), so a message operation on one has to address a
+/// single sub-channel: a request that names none and is made by a caller the channel placed
+/// in none — a moderator of the channel, whose sub-channel the model says the request names,
+/// or an identity that holds no membership of it — addresses no sub-channel at all, and the
+/// member it left out is what it has to supply. The sentence is the exact counterpart of
+/// [`NON_ELASTIC_SUB_CHANNEL_MESSAGE`], the sentence the service answers for the opposite
+/// defect in the same member, and is likewise FIXED text: it names neither the channel nor
+/// the caller, so a client that matches on it matches every such refusal. Unlike that
+/// counterpart it is NOT taken from an AWS wire recording — none of this behaviour's
+/// recordings carries this refusal — so a recording of it is what should correct the wording
+/// here.
+pub const ELASTIC_SUB_CHANNEL_REQUIRED_MESSAGE: &str =
+    "Elastic channel must specify SubChannelId.";
+
 /// [`NON_ELASTIC_SUB_CHANNEL_MESSAGE`]'s counterpart where Amazon Chime SDK Messaging words
 /// the same verdict about the CHANNEL rather than about the member supplied.
 ///
@@ -2796,6 +2920,53 @@ pub enum SubChannelRefusal {
     /// The channel IS elastic, so the request addresses ONE of its sub-channels — which
     /// nothing here serves ([`sub_channels_unserved`]).
     SubChannelsUnserved,
+}
+
+/// Why a MESSAGE operation addresses no sub-channel of the channel it names —
+/// [`ChannelRecord::message_sub_channel`]'s verdict.
+///
+/// The two refusals a `SubChannelId` the channel cannot take owes, plus the one an ELASTIC
+/// channel owes a request that addresses no sub-channel of it at all: a message of such a
+/// channel belongs to one of its sub-channels, so there is no channel-level message state
+/// for the request to act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageScopeRefusal {
+    /// The channel carries no `ElasticChannelConfiguration` and the request named a
+    /// `SubChannelId` — [`SubChannelRefusal::NonElasticChannel`].
+    NonElasticChannel,
+    /// The request named a `SubChannelId` of an elastic channel, which nothing here serves —
+    /// [`SubChannelRefusal::SubChannelsUnserved`].
+    SubChannelsUnserved,
+    /// The channel IS elastic and the request names no `SubChannelId`, while the caller's own
+    /// membership was placed in no sub-channel: the modelled `BadRequestException` with
+    /// [`ELASTIC_SUB_CHANNEL_REQUIRED_MESSAGE`].
+    SubChannelRequired,
+}
+
+impl From<SubChannelRefusal> for MessageScopeRefusal {
+    fn from(refusal: SubChannelRefusal) -> Self {
+        match refusal {
+            SubChannelRefusal::NonElasticChannel => Self::NonElasticChannel,
+            SubChannelRefusal::SubChannelsUnserved => Self::SubChannelsUnserved,
+        }
+    }
+}
+
+impl MessageScopeRefusal {
+    /// The sentence the modelled `BadRequestException` carries for this refusal, and `None`
+    /// for the request this emulator does not serve at all, which owes the 501 instead
+    /// ([`sub_channels_unserved`]).
+    ///
+    /// One function, so every operation over a channel's messages words each of these
+    /// refusals the one way this service words it.
+    #[must_use]
+    pub fn bad_request_message(self) -> Option<&'static str> {
+        match self {
+            Self::NonElasticChannel => Some(NON_ELASTIC_SUB_CHANNEL_MESSAGE),
+            Self::SubChannelRequired => Some(ELASTIC_SUB_CHANNEL_REQUIRED_MESSAGE),
+            Self::SubChannelsUnserved => None,
+        }
+    }
 }
 
 /// Why one member could not be added to a channel —

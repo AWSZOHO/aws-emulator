@@ -158,6 +158,9 @@ mod tests {
             flow_processing: None,
             message_attributes: None,
             target: None,
+            // The channel these tests build is not elastic, so its messages belong to the
+            // channel itself rather than to a sub-channel of it.
+            sub_channel_id: None,
         }
     }
 

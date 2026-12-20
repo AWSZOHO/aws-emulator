@@ -11,6 +11,12 @@
 //! `Persistence` is what the model says controls whether a message is persisted, so
 //! nothing reports it afterwards.
 //!
+//! A message of an ELASTIC channel belongs to one of its SUB-CHANNELS rather than to the
+//! channel itself, so the send records the sub-channel it was addressed to and answers with
+//! it ([`crate::state::ChannelRecord::message_sub_channel`]): the channel itself gains no
+//! message and no last-message instant, which is the very fact an elastic channel's expiry
+//! rule rests on.
+//!
 //! Sending is a member's action, and a member the channel banned cannot send.
 //!
 //! `Target` addresses the message at MEMBERS of THIS channel — the model states a target
@@ -375,11 +381,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel = store
             .resolve_channel_mut(&input.channel_arn)
             .map_err(forbidden)?;
-        // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
-        // elastic one has; a message accepted for one would be routed nowhere.
-        if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
-            return Err(sub_channel_refused(refusal, Self::NAME));
-        }
+        // The SUB-CHANNEL this send addresses: an elastic channel keeps its messages in its
+        // sub-channels, so the message goes to the one the request names or — naming none —
+        // to the one the SENDER's own membership was placed in, and a channel with no
+        // sub-channels takes the message on the channel itself
+        // ([`crate::state::ChannelRecord::message_sub_channel`]).
+        let sub_channel_id = channel
+            .message_sub_channel(input.sub_channel_id.as_deref(), &input.chime_bearer)
+            .map_err(|refusal| message_scope_refused(refusal, Self::NAME))?;
 
         // Sending is a MEMBER's action on both a public and a private channel — the rule
         // the model states on `CreateChannelMembership` — and a moderator of the channel
@@ -428,7 +437,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 channel_arn: Some(input.channel_arn.clone()),
                 message_id: Some(existing.message_id.clone()),
                 status: Some(existing.status_structure()),
-                sub_channel_id: None,
+                // The sub-channel the FIRST send placed the message in, which is the one this
+                // replay is answered for.
+                sub_channel_id: existing.sub_channel_id.clone(),
             });
         }
 
@@ -449,6 +460,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             flow_processing,
             message_attributes: input.message_attributes,
             target: input.target,
+            // The sub-channel the message belongs to, and `None` on a channel that has none.
+            sub_channel_id: sub_channel_id.clone(),
         };
         let message_id = message.message_id.clone();
         let status = message.status_structure_at(now);
@@ -467,25 +480,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             channel_arn: Some(input.channel_arn),
             message_id: Some(message_id),
             status: Some(status),
-            sub_channel_id: None,
+            sub_channel_id,
         })
     }
 }
 
-/// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
-/// sentence a NON-elastic channel owes, or the 501 an elastic channel's unserved
-/// sub-channels owe ([`crate::state::ChannelRecord::sub_channel_admission`]).
-fn sub_channel_refused(
-    refusal: crate::state::SubChannelRefusal,
+/// Refuse a send that addresses no sub-channel of the resolved channel: the modelled 400
+/// with the sentence that refusal owes, or the 501 an elastic channel's unserved sub-channels
+/// owe ([`crate::state::ChannelRecord::message_sub_channel`]).
+fn message_scope_refused(
+    refusal: crate::state::MessageScopeRefusal,
     operation: &str,
 ) -> SendChannelMessageError {
-    match refusal {
-        crate::state::SubChannelRefusal::NonElasticChannel => {
-            bad_request(crate::state::NON_ELASTIC_SUB_CHANNEL_MESSAGE.to_string())
-        }
-        crate::state::SubChannelRefusal::SubChannelsUnserved => {
-            crate::state::sub_channels_unserved(operation)
-        }
+    match refusal.bad_request_message() {
+        Some(message) => bad_request(message.to_string()),
+        None => crate::state::sub_channels_unserved(operation),
     }
 }
 

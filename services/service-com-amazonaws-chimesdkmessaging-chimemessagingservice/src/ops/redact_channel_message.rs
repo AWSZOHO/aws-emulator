@@ -196,12 +196,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel = store
             .resolve_channel_mut(&input.channel_arn)
             .map_err(forbidden)?;
-        // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
-        // elastic one has. The request is malformed for this channel whoever sent it, so
-        // the verdict is reached before the caller's role on the message is weighed.
-        if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
-            return Err(sub_channel_refused(refusal, Self::NAME));
-        }
+        // The SUB-CHANNEL this redaction is over: an elastic channel keeps its messages in
+        // its sub-channels, so the message is looked for in the one the request names or —
+        // naming none — the one the CALLER's own membership was placed in, while a channel
+        // with no sub-channels holds its messages itself
+        // ([`crate::state::ChannelRecord::message_sub_channel`]). The request naming a
+        // sub-channel the channel cannot take is malformed for this channel whoever sent it,
+        // so that verdict is reached before the caller's role on the message is weighed.
+        let sub_channel_id = channel
+            .message_sub_channel(input.sub_channel_id.as_deref(), &input.chime_bearer)
+            .map_err(|refusal| message_scope_refused(refusal, Self::NAME))?;
         let channel_arn = channel.arn.clone();
         // Redacting a message is a write to the CHANNEL's messages, so the caller has to
         // still belong to the channel at all: an identity BANNED from it is out of it
@@ -216,9 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let caller_moderates = channel.moderates(&input.chime_bearer);
         let caller = input.chime_bearer.clone();
         let message = channel
-            .messages
-            .iter_mut()
-            .find(|m| m.message_id == input.message_id)
+            .message_mut_in(sub_channel_id.as_deref(), &input.message_id)
             // Redacting is an ACTION on the message, and the model states on `Target` that
             // only a caller who can see a targeted message takes actions on it: a message
             // addressed at targets the caller is neither among nor the sender of is withheld
@@ -245,30 +247,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(RedactChannelMessageOutput {
             channel_arn: Some(channel_arn),
             message_id: Some(input.message_id),
-            // Sub-channels are not served, so no sub-channel is echoed back.
-            sub_channel_id: None,
+            // The sub-channel the redacted message belongs to, and absent for a message of a
+            // channel that has none.
+            sub_channel_id,
         })
     }
 }
 
-/// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
-/// sentence a NON-elastic channel owes, or the 501 an elastic channel's unserved
-/// sub-channels owe ([`crate::state::ChannelRecord::sub_channel_admission`]).
-fn sub_channel_refused(
-    refusal: crate::state::SubChannelRefusal,
+/// Refuse a redaction that addresses no sub-channel of the resolved channel: the modelled 400
+/// with the sentence that refusal owes, or the 501 an elastic channel's unserved sub-channels
+/// owe ([`crate::state::ChannelRecord::message_sub_channel`]).
+fn message_scope_refused(
+    refusal: crate::state::MessageScopeRefusal,
     operation: &str,
 ) -> RedactChannelMessageError {
-    match refusal {
-        crate::state::SubChannelRefusal::NonElasticChannel => {
-            RedactChannelMessageErrorModeled::BadRequestException(BadRequestException {
-                code: Some("BadRequest".to_string()),
-                message: Some(crate::state::NON_ELASTIC_SUB_CHANNEL_MESSAGE.to_string()),
-            })
-            .into()
-        }
-        crate::state::SubChannelRefusal::SubChannelsUnserved => {
-            crate::state::sub_channels_unserved(operation)
-        }
+    match refusal.bad_request_message() {
+        Some(message) => RedactChannelMessageErrorModeled::BadRequestException(BadRequestException {
+            code: Some("BadRequest".to_string()),
+            message: Some(message.to_string()),
+        })
+        .into(),
+        None => crate::state::sub_channels_unserved(operation),
     }
 }
 

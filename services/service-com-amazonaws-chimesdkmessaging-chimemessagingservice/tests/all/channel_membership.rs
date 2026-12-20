@@ -457,7 +457,7 @@ impl Emulator {
         .await
     }
 
-    async fn list_messages(&self, bearer: &str, channel: &str) -> Reply {
+    pub(crate) async fn list_messages(&self, bearer: &str, channel: &str) -> Reply {
         self.call(
             bearer,
             "GET",

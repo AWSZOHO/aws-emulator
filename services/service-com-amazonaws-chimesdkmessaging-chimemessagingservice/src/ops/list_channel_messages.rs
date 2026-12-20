@@ -258,11 +258,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &admin_directory.lock(),
             )
             .map_err(forbidden)?;
-        // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
-        // elastic one has.
-        if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
-            return Err(sub_channel_refused(refusal, Self::NAME));
-        }
+        // The SUB-CHANNEL this listing reports the messages of: an elastic channel keeps its
+        // messages in its sub-channels, so the listing is over the one the request names or
+        // — naming none — the one the CALLER's own membership was placed in, while a channel
+        // with no sub-channels is listed over its own messages
+        // ([`crate::state::ChannelRecord::message_sub_channel`]).
+        let sub_channel_id = channel
+            .message_sub_channel(input.sub_channel_id.as_deref(), &input.chime_bearer)
+            .map_err(|refusal| message_scope_refused(refusal, Self::NAME))?;
 
         // The stored order IS ascending `CreatedTimestamp`, because messages are
         // appended as they are accepted; DESCENDING is that view reversed. The
@@ -272,7 +275,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // states on `Target`, applied from the one place every reader of a channel's
         // messages narrows it ([`crate::state::ChannelRecord::visible_messages`]).
         let mut view: Vec<&crate::state::ChannelMessageRecord> = channel
-            .visible_messages(&input.chime_bearer)
+            .visible_messages(sub_channel_id.as_deref(), &input.chime_bearer)
             .filter(|m| not_before.is_none_or(|bound| m.created_millis >= bound))
             .filter(|m| not_after.is_none_or(|bound| m.created_millis <= bound))
             .collect();
@@ -299,8 +302,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             channel_arn: Some(channel.arn.clone()),
             next_token: page.next_token,
             channel_messages: Some(page.items.iter().map(|m| m.to_summary(&names)).collect()),
-            // Sub-channels are not served, so no sub-channel is echoed back.
-            sub_channel_id: None,
+            // The sub-channel the listing was over, and absent for a channel that has none.
+            sub_channel_id,
         })
     }
 }
@@ -308,20 +311,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `MaxResults`'s modelled upper bound for this operation (`range 1..50`).
 const MAX_RESULTS_MAX: i32 = 50;
 
-/// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
-/// sentence a NON-elastic channel owes, or the 501 an elastic channel's unserved
-/// sub-channels owe ([`crate::state::ChannelRecord::sub_channel_admission`]).
-fn sub_channel_refused(
-    refusal: crate::state::SubChannelRefusal,
+/// Refuse a listing that addresses no sub-channel of the resolved channel: the modelled 400
+/// with the sentence that refusal owes, or the 501 an elastic channel's unserved sub-channels
+/// owe ([`crate::state::ChannelRecord::message_sub_channel`]).
+fn message_scope_refused(
+    refusal: crate::state::MessageScopeRefusal,
     operation: &str,
 ) -> ListChannelMessagesError {
-    match refusal {
-        crate::state::SubChannelRefusal::NonElasticChannel => {
-            bad_request(crate::state::NON_ELASTIC_SUB_CHANNEL_MESSAGE.to_string())
-        }
-        crate::state::SubChannelRefusal::SubChannelsUnserved => {
-            crate::state::sub_channels_unserved(operation)
-        }
+    match refusal.bad_request_message() {
+        Some(message) => bad_request(message.to_string()),
+        None => crate::state::sub_channels_unserved(operation),
     }
 }
 

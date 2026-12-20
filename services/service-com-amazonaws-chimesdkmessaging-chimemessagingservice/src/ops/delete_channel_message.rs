@@ -216,12 +216,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel = store
             .resolve_channel_mut(&input.channel_arn)
             .map_err(forbidden)?;
-        // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
-        // elastic one has. The request is malformed for this channel whoever sent it, so
-        // the verdict is reached before the caller's role on the channel is weighed.
-        if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
-            return Err(sub_channel_refused(refusal, Self::NAME));
-        }
+        // The SUB-CHANNEL this deletion is over: an elastic channel keeps its messages in its
+        // sub-channels, so the message is looked for in the one the request names or — naming
+        // none — the one the CALLER's own membership was placed in, while a channel with no
+        // sub-channels holds its messages itself
+        // ([`crate::state::ChannelRecord::message_sub_channel`]). The request naming a
+        // sub-channel the channel cannot take is malformed for this channel whoever sent it,
+        // so that verdict is reached before the caller's role on the channel is weighed.
+        let sub_channel_id = channel
+            .message_sub_channel(input.sub_channel_id.as_deref(), &input.chime_bearer)
+            .map_err(|refusal| message_scope_refused(refusal, Self::NAME))?;
 
         // Only an administrator of the channel's app instance deletes a message: the
         // caller's role on the CHANNEL — sender, member or moderator — does not carry the
@@ -235,8 +239,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Deletion makes the message inaccessible immediately, so the record and the
         // idempotency entry that named it both go — the one rule for taking a message out
-        // of a channel ([`crate::state::ChannelRecord::remove_message`]).
-        if !channel.remove_message(&input.message_id) {
+        // of a channel ([`crate::state::ChannelRecord::remove_message_in`], which takes the
+        // message only out of the sub-channel this request addresses).
+        if !channel.remove_message_in(sub_channel_id.as_deref(), &input.message_id) {
             // This operation models no `NotFoundException` for a message, so a message
             // the channel does not hold is refused at the message level with the
             // modelled `ForbiddenException`, as the other message operations do.
@@ -247,24 +252,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
-/// sentence a NON-elastic channel owes, or the 501 an elastic channel's unserved
-/// sub-channels owe ([`crate::state::ChannelRecord::sub_channel_admission`]).
-fn sub_channel_refused(
-    refusal: crate::state::SubChannelRefusal,
+/// Refuse a deletion that addresses no sub-channel of the resolved channel: the modelled 400
+/// with the sentence that refusal owes, or the 501 an elastic channel's unserved sub-channels
+/// owe ([`crate::state::ChannelRecord::message_sub_channel`]).
+fn message_scope_refused(
+    refusal: crate::state::MessageScopeRefusal,
     operation: &str,
 ) -> DeleteChannelMessageError {
-    match refusal {
-        crate::state::SubChannelRefusal::NonElasticChannel => {
-            DeleteChannelMessageErrorModeled::BadRequestException(BadRequestException {
-                code: Some("BadRequest".to_string()),
-                message: Some(crate::state::NON_ELASTIC_SUB_CHANNEL_MESSAGE.to_string()),
-            })
-            .into()
-        }
-        crate::state::SubChannelRefusal::SubChannelsUnserved => {
-            crate::state::sub_channels_unserved(operation)
-        }
+    match refusal.bad_request_message() {
+        Some(message) => DeleteChannelMessageErrorModeled::BadRequestException(BadRequestException {
+            code: Some("BadRequest".to_string()),
+            message: Some(message.to_string()),
+        })
+        .into(),
+        None => crate::state::sub_channels_unserved(operation),
     }
 }
 

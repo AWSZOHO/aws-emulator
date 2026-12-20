@@ -1949,7 +1949,12 @@ async fn a_sub_channel_id_on_an_elastic_channel_is_not_the_non_elastic_refusal()
         "seeding the member must answer 201, got {} {:?}",
         added.status, added.body
     );
-    let message_id = seed_message(&emulator, CREATOR, &channel, "elastic-seed").await;
+    // The message this case addresses is seeded by the plain MEMBER the channel just placed
+    // in a sub-channel: an elastic channel keeps its messages in its sub-channels, so a send
+    // to one goes to the sub-channel its sender belongs to, and the creator — which
+    // MODERATES the channel and is therefore placed in no sub-channel of it — has none to
+    // send to without naming one.
+    let message_id = seed_message(&emulator, MEMBER, &channel, "elastic-seed").await;
 
     for (operation, method, uri, body) in
         sub_channel_requests(&channel, &message_id, MEMBER, "subone", "elastic")

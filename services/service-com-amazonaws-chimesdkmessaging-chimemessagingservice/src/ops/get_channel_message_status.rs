@@ -209,18 +209,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &admin_directory.lock(),
             )
             .map_err(forbidden)?;
-        // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
-        // elastic one has.
-        if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
-            return Err(sub_channel_refused(refusal, Self::NAME));
-        }
-        let message = channel.message(&input.message_id).ok_or_else(|| {
-            // This operation models no `NotFoundException`, so a message the channel does
-            // not hold — one never persisted, or one this emulator's retention cap dropped
-            // — is refused at the message level with the modelled `ForbiddenException`, the
-            // way the other message operations refuse it.
-            forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE)
-        })?;
+        // The SUB-CHANNEL this read is over: an elastic channel keeps its messages in its
+        // sub-channels, so the message is looked for in the one the request names or — naming
+        // none — the one the CALLER's own membership was placed in, while a channel with no
+        // sub-channels holds its messages itself
+        // ([`crate::state::ChannelRecord::message_sub_channel`]).
+        let sub_channel_id = channel
+            .message_sub_channel(input.sub_channel_id.as_deref(), &input.chime_bearer)
+            .map_err(|refusal| message_scope_refused(refusal, Self::NAME))?;
+        let message = channel
+            .message_in(sub_channel_id.as_deref(), &input.message_id)
+            .ok_or_else(|| {
+                // This operation models no `NotFoundException`, so a message the channel does
+                // not hold — one never persisted, one this emulator's retention cap dropped,
+                // or one of ANOTHER sub-channel than the one this request addresses — is
+                // refused at the message level with the modelled `ForbiddenException`, the
+                // way the other message operations refuse it.
+                forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE)
+            })?;
         // "Only the message sender can invoke this API" — the model's own documentation for
         // this operation; moderating the channel does not carry the capability.
         if message.sender_arn != input.chime_bearer {
@@ -233,24 +239,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
-/// sentence a NON-elastic channel owes, or the 501 an elastic channel's unserved
-/// sub-channels owe ([`crate::state::ChannelRecord::sub_channel_admission`]).
-fn sub_channel_refused(
-    refusal: crate::state::SubChannelRefusal,
+/// Refuse a read that addresses no sub-channel of the resolved channel: the modelled 400
+/// with the sentence that refusal owes, or the 501 an elastic channel's unserved sub-channels
+/// owe ([`crate::state::ChannelRecord::message_sub_channel`]).
+fn message_scope_refused(
+    refusal: crate::state::MessageScopeRefusal,
     operation: &str,
 ) -> GetChannelMessageStatusError {
-    match refusal {
-        crate::state::SubChannelRefusal::NonElasticChannel => {
+    match refusal.bad_request_message() {
+        Some(message) => {
             GetChannelMessageStatusErrorModeled::BadRequestException(BadRequestException {
                 code: Some("BadRequest".to_string()),
-                message: Some(crate::state::NON_ELASTIC_SUB_CHANNEL_MESSAGE.to_string()),
+                message: Some(message.to_string()),
             })
             .into()
         }
-        crate::state::SubChannelRefusal::SubChannelsUnserved => {
-            crate::state::sub_channels_unserved(operation)
-        }
+        None => crate::state::sub_channels_unserved(operation),
     }
 }
 
