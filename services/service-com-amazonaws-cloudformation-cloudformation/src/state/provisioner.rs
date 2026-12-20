@@ -1822,6 +1822,13 @@ pub(super) enum Provisioner {
     /// the `spendingLimitArn` the type publishes — the handle every spending-limit API takes
     /// — so it is read off that create's own answer and is the identity a `Ref` resolves to.
     BraketSpendingLimit,
+    /// `AWS::ServerlessRepo::Application`: the application the AWS Serverless Application
+    /// Repository publishes, which `CreateApplication` publishes under the name the
+    /// declaration states, `UpdateApplication` changes and `DeleteApplication` removes. That
+    /// service mints NOTHING: an application is addressed by its `ApplicationId`, the ARN built
+    /// around the published name, so the identity is the one the naming rules compute and the
+    /// create's own answer is read back for it ([`serverlessrepo_applications`]).
+    ServerlessRepoApplication,
     /// `AWS::AgentRegistry::Registry`: the catalog of the Amazon Web Services Agent Registry
     /// control plane that "organizes registry records and defines their discovery
     /// authorization", which `CreateRegistry` makes and `DeleteRegistry` removes. That service
@@ -3305,6 +3312,13 @@ use sagemaker_resources::*;
 mod directconnect_resources;
 use directconnect_resources::*;
 use braket_spending_limits::*;
+/// The AWS Serverless Application Repository arm: the application an
+/// `AWS::ServerlessRepo::Application` declares, published in the service that owns it so a
+/// client's own `GetApplication` and `ListApplications` resolve the identity the stack
+/// publishes. Visible to the rest of this service's state because the catalogue of declarable
+/// types, the return-value table and the replacement catalogue each key an entry for this type.
+pub(in crate::state) mod serverlessrepo_applications;
+use serverlessrepo_applications::*;
 use aps_resources::*;
 use polly_lexicons::*;
 use aiops_investigation_groups::*;

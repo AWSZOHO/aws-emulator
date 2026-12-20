@@ -805,6 +805,17 @@ impl Provisioner {
             Self::BraketSpendingLimit => update_braket_spending_limit(ctx, region, resource, declared)
                 .await
                 .map(Some),
+            // `UpdateApplication` takes the author, the description, the home page, the labels
+            // and the readme of an application that exists, so a changed declaration of one of
+            // them reaches the published application rather than replacing it
+            // ([`serverlessrepo_applications`]). Boxed, as the arms that reach a service
+            // through another of this emulator's own are.
+            Self::ServerlessRepoApplication => {
+                Box::pin(update_serverlessrepo_application(
+                    ctx, region, resource, declared,
+                ))
+                .await
+            }
             // A workspace's alias, its alert manager definition, its two logging configurations
             // and its workspace configuration are each written by a call of that service's own,
             // so a changed declaration of one reaches the workspace rather than replacing it; a

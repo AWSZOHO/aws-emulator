@@ -1574,6 +1574,10 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::Serverless::SimpleTable",
     "AWS::Serverless::StateMachine",
     "AWS::Serverless::WebSocketApi",
+    // AWS Serverless Application Repository. The application a template publishes is created
+    // in that service by its own `CreateApplication`
+    // (`super::provisioner::serverlessrepo_applications`).
+    crate::state::provisioner::serverlessrepo_applications::SERVERLESSREPO_APPLICATION,
     // AWS Service Catalog. The portfolio, the product and the membership of the one in the
     // other are each created in that service (`super::provisioner::service_catalog`), the five
     // CONSTRAINT types beside them in `super::provisioner::service_catalog_constraints`, and

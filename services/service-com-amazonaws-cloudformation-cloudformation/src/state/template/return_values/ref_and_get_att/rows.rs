@@ -25,6 +25,9 @@ use crate::state::provisioner::cleanrooms_tables as content;
 // their own beside this one ([`super::omics_resources`]), whose own name would otherwise be read
 // as the module rather than as the constants' home.
 use crate::state::provisioner::omics_resources as omics;
+// The AWS Serverless Application Repository type's own name and the one spelling of the ARN an
+// application is published under, which live beside the arms that provision it.
+use crate::state::provisioner::serverlessrepo_applications as sar;
 
 /// What `Ref` returns for a resource of this type, and what `Fn::GetAtt` reads off it.
 ///
@@ -2689,6 +2692,12 @@ pub(crate) fn return_values(
             attributes.insert("Arn".to_string(), arn.clone());
             (arn, attributes)
         }
+        // The AWS Serverless Application Repository: the application an
+        // `AWS::ServerlessRepo::Application` publishes. "Ref returns the application ARN" (the
+        // type's primary identifier), built around the published name because that service
+        // derives it from the name and mints nothing ([`sar::application_arn`]); the type
+        // publishes no `Fn::GetAtt` attribute at all.
+        sar::SERVERLESSREPO_APPLICATION => (sar::application_arn(region, name), attributes),
         // Amazon Braket's own control plane: the spending limit an
         // `AWS::Braket::SpendingLimit` declares. "Ref returns the spending limit ARN" (the
         // type's primary identifier); Fn::GetAtt reads `SpendingLimitArn` and `CreatedAt`.

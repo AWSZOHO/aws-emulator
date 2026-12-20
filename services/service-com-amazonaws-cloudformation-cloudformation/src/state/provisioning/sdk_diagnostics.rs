@@ -882,6 +882,26 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "SecretsManager",
         SdkDiagnostic::Envelope,
     ),
+    // The AWS Serverless Application Repository's SDK names it
+    // `ServerlessApplicationRepository` — that model's own `sdkId`
+    // (`smithy_query(query="service_info")` on that service's model), which is neither its
+    // signing name (`serverlessrepo`) nor the middle segment of the type name of its resource
+    // (`ServerlessRepo`). The shape is the one naming the refused OPERATION and that service's
+    // error code, as the recorded `ResourceStatusReason` of an
+    // `AWS::ServerlessRepo::Application` whose declared `Name` is outside the character class an
+    // application name is keyed by carries it (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `cloudformation__serverlessrepo.deploy-cfn-\
+    // serverlessrepo-application-invalid-name-rejected`, whose reason reads `Resource handler
+    // returned message: "<the service's sentence> (Service: ServerlessApplicationRepository;
+    // Operation: CreateApplication; Status Code: 400; Error Code: BadRequestException; Request
+    // ID: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`). The one resource type this
+    // emulator provisions over this signing name is that service's
+    // ([`crate::state::provisioner::serverlessrepo_applications`]).
+    (
+        crate::state::provisioner::serverlessrepo_applications::SERVERLESSREPO_SIGNING_NAME,
+        "ServerlessApplicationRepository",
+        SdkDiagnostic::Operation,
+    ),
     // AWS Cloud Map's SDK names it by that model's own `sdkId` (`ServiceDiscovery`,
     // `smithy_query(query="service_info")` on that service's model), which is also the
     // `cloudFormationName` the type names of its resources carry. The shape is the

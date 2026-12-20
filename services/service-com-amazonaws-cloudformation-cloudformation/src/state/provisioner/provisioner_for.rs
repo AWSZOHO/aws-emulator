@@ -349,6 +349,9 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
             Some(Provisioner::BedrockAgentCoreWorkloadIdentity)
         }
         BRAKET_SPENDING_LIMIT => Some(Provisioner::BraketSpendingLimit),
+        serverlessrepo_applications::SERVERLESSREPO_APPLICATION => {
+            Some(Provisioner::ServerlessRepoApplication)
+        }
         agent_registry_resources::AGENT_REGISTRY_REGISTRY => {
             Some(Provisioner::AgentRegistryRegistry)
         }

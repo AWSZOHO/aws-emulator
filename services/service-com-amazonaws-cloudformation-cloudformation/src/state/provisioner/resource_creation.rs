@@ -1384,6 +1384,14 @@ impl Provisioner {
             Self::BraketSpendingLimit => {
                 create_braket_spending_limit(ctx, region, resource, propagated).await
             }
+            // `AWS::ServerlessRepo::Application` publishes no `Tags` property and
+            // `CreateApplication` takes no tag set, so nothing is propagated to a published
+            // application. Boxed, as the arms that reach a service through another of this
+            // emulator's own are, so this arm's future does not widen the one every create is
+            // polled through.
+            Self::ServerlessRepoApplication => {
+                Box::pin(create_serverlessrepo_application(ctx, region, resource)).await
+            }
             // Both Agent Registry types publish `Tags` as the MAP their creates' own `tags`
             // member takes, so a registry and a record a stack creates each carry the tags
             // CloudFormation gives it beside the ones its declaration asks for. Boxed, as the

@@ -67,6 +67,14 @@ pub fn replacement_deletes_first(resource_type: &str) -> bool {
 /// stating one of them differently asks for a different resource.
 pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
     match resource_type {
+        // An AWS Serverless Application Repository APPLICATION keeps the license it was
+        // published with: `UpdateApplication`'s input carries the author, the description, the
+        // home page, the labels and the readme and NOTHING else, so a declaration restating the
+        // licence document or the SPDX identifier it matches asks for an application this stack
+        // can only make by publishing it again.
+        crate::state::provisioner::serverlessrepo_applications::SERVERLESSREPO_APPLICATION => {
+            &["LicenseUrl", "SpdxLicenseId"]
+        }
         // An Amazon Connect Cases TEMPLATE keeps the DOMAIN it lives in: every call of that
         // service on a template binds the domain as its URI label beside the template's own
         // id, so a declaration naming another domain asks for a DIFFERENT template.

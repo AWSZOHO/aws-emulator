@@ -1097,6 +1097,16 @@ impl Provisioner {
             Self::BraketSpendingLimit => {
                 describe_braket_spending_limit(ctx, region, physical_resource_id).await
             }
+            // That service's own read of ONE application, by the `ApplicationId` it was
+            // published under.
+            Self::ServerlessRepoApplication => {
+                Box::pin(describe_serverlessrepo_application(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // The Agent Registry control plane's own reads of the two resources a stack declares
             // in it: the registry by the id its ARN carries, and the record by that id beside
             // its own.

@@ -1131,6 +1131,16 @@ impl Provisioner {
             Self::BraketSpendingLimit => {
                 delete_braket_spending_limit(ctx, region, physical_resource_id).await
             }
+            // The delete addresses the application by the `ApplicationId` it was published
+            // under, which is this resource's physical id.
+            Self::ServerlessRepoApplication => {
+                Box::pin(delete_serverlessrepo_application(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Each Agent Registry delete addresses the resource by the identifiers the ARN that
             // is this resource's physical id carries: the registry's own id, and — for a record
             // — that registry's id beside the record's.

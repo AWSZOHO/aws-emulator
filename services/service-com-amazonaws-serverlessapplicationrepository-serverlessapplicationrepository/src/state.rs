@@ -1124,6 +1124,25 @@ pub const MAX_LABELS: usize = 10;
 // pattern that appears in the member's prose is NOT a refusal here.
 // ---------------------------------------------------------------------------
 
+/// The refusal AWS words for a member whose value is outside the character class the
+/// member documents: `<Member> must follow pattern: <pattern>`.
+///
+/// Recorded wording: the `ResourceStatusReason` AWS CloudFormation reports for an
+/// `AWS::ServerlessRepo::Application` whose declared `Name` is outside that class carries
+/// this service's sentence as `Name must follow pattern: [a-zA-Z0-9\-]+` (in the behavioral
+/// corpus `simparity-behavioral-aws-v1`, check `cloudformation__serverlessrepo.deploy-cfn-\
+/// serverlessrepo-application-invalid-name-rejected`), followed by the diagnostic that
+/// service's SDK appends.
+///
+/// Entirely FIXED text — the member's name and the pattern its documentation states — with
+/// nothing of the request in it: the condition is about the value's SHAPE, and the value a
+/// caller sent is what the caller already has. Stated once, because every member of this
+/// service whose documented pattern is enforced is refused by the same rule
+/// ([`validate_name`], [`validate_labels`]).
+pub fn pattern_refusal(member: &str, pattern: &str) -> String {
+    format!("{member} must follow pattern: {pattern}")
+}
+
 /// `Name`: "Minimum length=1. Maximum length=140 Pattern: \"[a-zA-Z0-9\\-]+\""
 /// (`smithy_query(query="doc", shape="CreateApplicationRequest", member="Name")`).
 ///
@@ -1132,7 +1151,7 @@ pub const MAX_LABELS: usize = 10;
 pub fn validate_name(name: &str) -> Result<(), String> {
     bounded_length("Name", name, 1, 140)?;
     if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Err(format!("Name must satisfy pattern [a-zA-Z0-9\\-]+: {name}"));
+        return Err(pattern_refusal("Name", "[a-zA-Z0-9\\-]+"));
     }
     Ok(())
 }
@@ -1168,9 +1187,7 @@ pub fn validate_labels(labels: &[String]) -> Result<(), String> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '_' | ':' | '/' | '@'))
         {
-            return Err(format!(
-                "Labels must satisfy pattern ^[a-zA-Z0-9+\\-_:\\/@]+$: {label}"
-            ));
+            return Err(pattern_refusal("Labels", "^[a-zA-Z0-9+\\-_:\\/@]+$"));
         }
     }
     Ok(())
@@ -2367,4 +2384,74 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsServerlessapplicationrepositoryServerlessapplicationrepositoryState>)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A member whose value is outside the character class its documentation states is refused
+    /// in AWS's own words: `<Member> must follow pattern: <pattern>` — fixed text naming the
+    /// member and the pattern, with NOTHING of the request in it, so two callers who sent two
+    /// different bad values read the same sentence ([`pattern_refusal`]).
+    ///
+    /// The table spans the two members whose documented pattern this service enforces and, for
+    /// each, several values outside its class: the recorded one, a value carrying a character
+    /// the other member's class admits, and the shortest offending value there is.
+    #[test]
+    fn a_value_outside_a_members_pattern_is_refused_in_aws_wording() {
+        let name_sentence = "Name must follow pattern: [a-zA-Z0-9\\-]+";
+        let label_sentence = "Labels must follow pattern: ^[a-zA-Z0-9+\\-_:\\/@]+$";
+        // (case, the refusal the validator answered, the sentence it must be)
+        let rows: Vec<(&str, String, &str)> = vec![
+            (
+                "a name carrying a space",
+                validate_name("sar invalid name").expect_err("a space is outside the class"),
+                name_sentence,
+            ),
+            (
+                "a name carrying an underscore, which only the label class admits",
+                validate_name("sar_app").expect_err("an underscore is outside the class"),
+                name_sentence,
+            ),
+            (
+                "the shortest offending name there is",
+                validate_name(".").expect_err("a dot is outside the class"),
+                name_sentence,
+            ),
+            (
+                "a label carrying a space",
+                validate_labels(&["a label".to_string()])
+                    .expect_err("a space is outside the class"),
+                label_sentence,
+            ),
+            (
+                "a label carrying a dot",
+                validate_labels(&["label.one".to_string()])
+                    .expect_err("a dot is outside the class"),
+                label_sentence,
+            ),
+        ];
+        for (case, refusal, expected) in rows {
+            assert_eq!(
+                refusal, expected,
+                "case {case:?}: expected {expected:?}, got {refusal:?}"
+            );
+        }
+        // A value INSIDE each class is not refused at all, so the sentence above is the answer
+        // to a pattern violation rather than to every value.
+        for (case, accepted) in [
+            ("a hyphenated name", validate_name("sar-app-1")),
+            (
+                "labels carrying the punctuation their class admits",
+                validate_labels(&["serverless".to_string(), "team:emulator/one+two@x".to_string()]),
+            ),
+        ] {
+            assert!(
+                accepted.is_ok(),
+                "case {case:?}: expected a value inside the class to be accepted, got \
+                 {accepted:?}"
+            );
+        }
+    }
 }
