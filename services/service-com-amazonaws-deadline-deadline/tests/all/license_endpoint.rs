@@ -75,12 +75,74 @@ const CREATE_IN_PROGRESS: &str = "CREATE_IN_PROGRESS";
 const READY: &str = "READY";
 const DELETE_IN_PROGRESS: &str = "DELETE_IN_PROGRESS";
 
-/// The DNS name every license endpoint of this emulator is reported at: the HOST this
-/// emulator answers on, which for an in-process harness served on no endpoint of its own is
-/// the zone RFC 6761 reserves for the loopback interface — the interface the core binds its
-/// listeners on.
-pub(crate) const ANNOUNCED_HOST: &str =
-    ::service_common::data_plane_addressing::LOOPBACK_ZONE;
+/// The Region every call of this suite is signed for (the credential scope
+/// `crate::farm_queue_job::Emulator` writes), which is the Region label of the VPC-endpoint
+/// DNS name a read reports.
+const REGION: &str = "us-east-1";
+
+/// The label AWS publishes every VPC endpoint's DNS name under, between the Region and the
+/// zone of that Region's partition.
+const VPCE_LABEL: &str = "vpce";
+
+/// How many hexadecimal digits AWS writes a `vpce-`/`vpce-svc-` id's suffix in (the long id
+/// form, as EC2's own `^vpce-[0-9a-f]{17}$` ids are written).
+const ID_DIGITS: usize = 17;
+
+/// Assert that `dns_name` is the DNS name of the interface VPC endpoint a license endpoint
+/// is served through, in the Region the call was signed for:
+/// `vpce-<hex>-<label>.vpce-svc-<hex>.<region>.vpce.<zone>`, with `amazonaws.com` the zone
+/// the commercial partition publishes its endpoints in.
+///
+/// The two ids and the label are values the emulator derives from its own state, so what is
+/// asserted is their FORM; `pub(crate)` because every reader of a license endpoint reports
+/// the same name.
+pub(crate) fn assert_vpc_endpoint_dns_name(case: &str, dns_name: &str) {
+    let labels: Vec<&str> = dns_name.split('.').collect();
+    let [first, service_id, region, vpce, zone @ ..] = labels.as_slice() else {
+        panic!("case {case:?}: expected a VPC endpoint DNS name, got {dns_name:?}");
+    };
+    let hexadecimal = |value: &str| {
+        value.chars().count() == ID_DIGITS
+            && value
+                .chars()
+                .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character))
+    };
+    let Some((endpoint_digits, endpoint_label)) = first
+        .strip_prefix("vpce-")
+        .and_then(|rest| rest.rsplit_once('-'))
+    else {
+        panic!(
+            "case {case:?}: expected an endpoint id and label in {first:?} of {dns_name:?}"
+        );
+    };
+    assert!(
+        hexadecimal(endpoint_digits),
+        "case {case:?}: expected {ID_DIGITS} hexadecimal digits of endpoint id, got \
+         {endpoint_digits:?} in {dns_name:?}"
+    );
+    assert!(
+        !endpoint_label.is_empty()
+            && endpoint_label
+                .chars()
+                .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit()),
+        "case {case:?}: expected a lowercase endpoint label, got {endpoint_label:?} in \
+         {dns_name:?}"
+    );
+    let service_digits = service_id.strip_prefix("vpce-svc-").unwrap_or_else(|| {
+        panic!("case {case:?}: expected a vpce-svc- endpoint service id in {dns_name:?}")
+    });
+    assert!(
+        hexadecimal(service_digits),
+        "case {case:?}: expected {ID_DIGITS} hexadecimal digits of endpoint service id, got \
+         {service_digits:?} in {dns_name:?}"
+    );
+    assert_eq!(
+        (*region, *vpce, zone.join(".").as_str()),
+        (REGION, VPCE_LABEL, "amazonaws.com"),
+        "case {case:?}: expected the Region, the {VPCE_LABEL:?} label and the partition's own \
+         zone, got {dns_name:?}"
+    );
+}
 
 /// The status message AWS states for a license endpoint it has no condition to report
 /// about: one fixed sentence, with no variable part.
@@ -291,13 +353,10 @@ async fn a_created_license_endpoint_reports_what_it_was_created_with() {
             NO_STATUS_MESSAGE,
             "case {case:?}: expected {NO_STATUS_MESSAGE:?} beside the status, got {read}"
         );
-        // The endpoint reports the host this emulator answers on, which is where a licence
-        // client that resolves the name it was handed arrives.
+        // The endpoint reports the DNS name of the interface VPC endpoint it is served
+        // through, in the Region the call was signed for.
         let dns_name = string_at(&read, "dnsName");
-        assert_eq!(
-            dns_name, ANNOUNCED_HOST,
-            "case {case:?}: expected the host this emulator answers on, got {dns_name:?}"
-        );
+        assert_vpc_endpoint_dns_name(case, &dns_name);
 
         // A read does not change what the next reader sees.
         let (_, again) = emulator.get(&endpoint_path(&license_endpoint_id)).await;
@@ -332,11 +391,7 @@ async fn a_created_license_endpoint_reports_what_it_was_created_with() {
             "case {case:?}: expected {NO_STATUS_MESSAGE:?} beside the READY status, got {ready}"
         );
         let dns_name = string_at(&ready, "dnsName");
-        assert_eq!(
-            dns_name, ANNOUNCED_HOST,
-            "case {case:?}: expected the ready endpoint to report the host this emulator \
-             answers on, got {dns_name:?}"
-        );
+        assert_vpc_endpoint_dns_name(case, &dns_name);
     }
 
     // The listing reports every endpoint of the account, oldest first, with the same status
@@ -814,15 +869,7 @@ async fn every_answer_about_an_endpoint_reports_its_arn_dns_name_and_status_mess
              {NO_STATUS_MESSAGE:?}, got {read}"
         );
         let dns_name = string_at(&read, "dnsName");
-        assert_eq!(
-            dns_name, ANNOUNCED_HOST,
-            "case {case:?}: expected the host this emulator answers on, got {dns_name:?}"
-        );
-        assert!(
-            !dns_name.ends_with(".amazonaws.com"),
-            "case {case:?}: expected a name this emulator answers on rather than one AWS \
-             publishes its own endpoints at, got {dns_name:?}"
-        );
+        assert_vpc_endpoint_dns_name(case, &dns_name);
 
         // Every summary the listing reports states what that endpoint's own read states.
         let (status, listed) = list_endpoints(&emulator, "").await;

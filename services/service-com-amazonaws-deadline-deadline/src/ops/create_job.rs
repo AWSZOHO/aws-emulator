@@ -444,6 +444,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let job_id = store.mint_id("job");
+        // The two instants this create owes the job: its creation converging, and the
+        // reconciliation against the fleets its queue schedules onto, counted from the first
+        // of them rather than from here (`crate::state::job_creation_due_instants`) so the
+        // status creation settles the job to stays observable for a full span.
+        let (create_complete_due_at, reconcile_due_at) =
+            crate::state::job_creation_due_instants(::std::time::Instant::now());
         // The job's work is its own template's when the request carried one, and otherwise
         // the source job's, copied under ids of its own: that job's template was read when
         // IT was created, so no document is parsed twice.
@@ -495,15 +501,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated_by: None,
             started_at: None,
             ended_at: None,
-            create_complete_due_at: Some(
-                ::std::time::Instant::now() + crate::state::JOB_CREATE_COMPLETE_AFTER,
-            ),
+            create_complete_due_at: Some(create_complete_due_at),
             // The service places the created job against the fleets its queue schedules
-            // onto after answering, so that reconciliation is owed by the clock too (see
+            // onto once it has assembled it, so that reconciliation is owed by the clock
+            // too, one span after the create converges (see
             // `crate::state::JOB_RECONCILE_AFTER`).
-            reconcile_due_at: Some(
-                ::std::time::Instant::now() + crate::state::JOB_RECONCILE_AFTER,
-            ),
+            reconcile_due_at: Some(reconcile_due_at),
             // Nothing has asked this job's tasks for another run status yet, so no update
             // move is owed (see `crate::state::JOB_UPDATE_SUCCEEDED_AFTER`) and no
             // principal has asked for one.

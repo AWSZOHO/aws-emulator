@@ -195,27 +195,114 @@ impl LicenseEndpoint {
     }
 }
 
-/// The DNS name a read reports for the VPC endpoint a license endpoint is served through,
-/// for an emulator served at `served_base`.
+/// The label every VPC-endpoint DNS name AWS publishes carries, between the Region and the
+/// partition's own zone: `<endpoint>.<service>.<region>.vpce.<partition suffix>`.
 ///
-/// `GetLicenseEndpointResponse$dnsName` is "the DNS name" an application's own licence client
-/// RESOLVES and then dials to reach the licences the endpoint meters, so it has to name the
-/// host this emulator is reached at and nothing else: a name in a zone AWS publishes its own
-/// endpoints in resolves nowhere near this process or, worse, at genuine infrastructure, and a
-/// client handed one leaves the emulated environment carrying the credentials it holds.
+/// Fixed text of the name, as AWS writes it for an interface VPC endpoint; the labels around
+/// it are the values below.
+const VPC_ENDPOINT_DNS_LABEL: &str = "vpce";
+
+/// The prefix of an interface VPC endpoint's own id (`^vpce-[0-9a-f]+$`).
+const VPC_ENDPOINT_ID_PREFIX: &str = "vpce-";
+
+/// The prefix of the id of the endpoint SERVICE an interface VPC endpoint reaches
+/// (`^vpce-svc-[0-9a-f]+$`).
+const VPC_ENDPOINT_SERVICE_ID_PREFIX: &str = "vpce-svc-";
+
+/// How many characters of a derived digest an id of either family carries after its prefix,
+/// so the whole id is the 17 hexadecimal digits AWS writes one in: the leading `0` of an
+/// issued id plus this many.
+const DERIVED_ID_DIGITS: usize = 16;
+
+/// How many characters the per-endpoint label of a VPC-endpoint DNS name carries, the
+/// `-<label>` AWS appends to the endpoint's id in the name's first segment.
+const DNS_LABEL_CHARS: usize = 8;
+
+/// The DNS name a read reports for the license endpoint `license_endpoint_id`, as a call
+/// signed for `region` reports it.
 ///
-/// It is the workspace's one reading of that question
-/// ([`addressing::announced_dns_host`]) — the host of the endpoint this process answers on,
-/// with no port, because the member carries a NAME a client dials on the licence protocol's
-/// own port rather than an authority carrying one, and the loopback interface the core binds
-/// its listeners on for an emulator served on no endpoint at all.
+/// `GetLicenseEndpointResponse$dnsName` is "the DNS name" of a license endpoint, and a
+/// license endpoint IS an interface VPC endpoint: the service stands one up in the VPC and
+/// subnets the create named, so the name a read reports is a VPC-endpoint DNS name and
+/// carries that form's fixed labels — the endpoint's own `vpce-` id with the per-endpoint
+/// label appended, the `vpce-svc-` id of the endpoint service it reaches, the Region, the
+/// `vpce` label, and the zone that Region's partition publishes its endpoints in
+/// ([`addressing::partition_endpoint_dns_suffix`], the same reading every other
+/// partition-aware name in this workspace takes).
 ///
-/// Nothing of the REQUEST moves it: where this emulator answers is a property of the PROCESS
-/// and not of the host a request happened to carry, so every read of every endpoint reports
-/// one name.
+/// Every variable part is derived from state this emulator holds and from the Region the
+/// request was signed for, never taken from a request body and never random: the endpoint id
+/// and the label are derived from the license endpoint's OWN id, so two reads of one endpoint
+/// report one name and no two endpoints share one, and the endpoint-service id is derived
+/// from the Region alone, because every license endpoint of a Region reaches the one licence
+/// endpoint service published there. The derivation is the workspace's one stable mixing
+/// ([`::service_common::stable_hex_id`]), so the same endpoint names the same host in every
+/// build.
+///
+/// Nothing dials this name: the emulator serves no licence protocol, the member is metadata a
+/// client parses — to configure a licence client, or to assert the endpoint landed in the
+/// right Region — and a VPC-endpoint name resolves only inside the VPC that holds the
+/// endpoint, so it addresses no reachable infrastructure. A client that has to reach THIS
+/// process reaches it at the emulator's own endpoint, which is what every operation of this
+/// service answers on.
 #[must_use]
-pub fn announced_dns_name(served_base: &str) -> String {
-    addressing::announced_dns_host(served_base)
+pub fn license_endpoint_dns_name(license_endpoint_id: &str, region: &str) -> String {
+    format!(
+        "{}-{}.{}.{region}.{VPC_ENDPOINT_DNS_LABEL}.{}",
+        vpc_endpoint_id(license_endpoint_id),
+        vpc_endpoint_dns_label(license_endpoint_id),
+        license_endpoint_service_id(region),
+        addressing::partition_endpoint_dns_suffix(region),
+    )
+}
+
+/// The id of the interface VPC endpoint the license endpoint `license_endpoint_id` is served
+/// through: AWS's `vpce-` id form, 17 hexadecimal digits under a leading `0`, derived from
+/// the license endpoint's own id.
+fn vpc_endpoint_id(license_endpoint_id: &str) -> String {
+    format!(
+        "{VPC_ENDPOINT_ID_PREFIX}0{}",
+        derived_digits(
+            &["license-endpoint-vpc-endpoint", license_endpoint_id],
+            DERIVED_ID_DIGITS,
+        )
+    )
+}
+
+/// The per-endpoint label AWS appends to the endpoint's id in the first segment of a
+/// VPC-endpoint DNS name, derived from the same license endpoint id: [`DNS_LABEL_CHARS`]
+/// characters of the digits-and-lowercase alphabet a DNS label is written in.
+fn vpc_endpoint_dns_label(license_endpoint_id: &str) -> String {
+    derived_digits(
+        &["license-endpoint-dns-label", license_endpoint_id],
+        DNS_LABEL_CHARS,
+    )
+}
+
+/// The id of the endpoint SERVICE a Region's license endpoints reach: AWS's `vpce-svc-` id
+/// form, 17 hexadecimal digits under a leading `0`.
+///
+/// Derived from the Region alone, because the licence plane is ONE endpoint service per
+/// Region: two license endpoints of a Region name the same service, and two Regions name
+/// different ones.
+fn license_endpoint_service_id(region: &str) -> String {
+    format!(
+        "{VPC_ENDPOINT_SERVICE_ID_PREFIX}0{}",
+        derived_digits(&["license-endpoint-service", region], DERIVED_ID_DIGITS)
+    )
+}
+
+/// `characters` hexadecimal digits derived from `parts`, through the workspace's one stable
+/// mixing ([`::service_common::stable_hex_id`]).
+///
+/// The ONE derivation every label of a license endpoint's DNS name is taken from, so each one
+/// is a function of what it names and of nothing else, and each carries exactly the number of
+/// digits AWS writes that label in however wide the mixing itself is.
+fn derived_digits(parts: &[&str], characters: usize) -> String {
+    ::service_common::stable_hex_id(parts)
+        .chars()
+        .take(characters)
+        .collect()
 }
 
 impl ComAmazonawsDeadlineDeadlineState {
@@ -404,95 +491,199 @@ mod tests {
         }
     }
 
-    /// RULE: the DNS name a read reports is the HOST this emulator answers on, with no port
-    /// and no labels of its own — never a host AWS publishes its own endpoints at, and never
-    /// an address naming no one interface.
-    ///
-    /// The rows span what the rule generalises over: every form the endpoint this process is
-    /// served at takes — a loopback literal with a port, a name with another port, a name with
-    /// no port at all, a routable address, a wildcard address (which names no one interface),
-    /// a bracketed IPv6 literal (which no hostname member can carry), the base of an emulator
-    /// served on no port, and a base in a zone AWS serves.
-    #[test]
-    fn the_dns_name_is_the_host_this_emulator_answers_on() {
-        let loopback = addressing::LOOPBACK_ZONE;
-        // (case, the base this emulator is served at, the name it publishes)
-        let rows: &[(&str, &str, &str)] = &[
-            ("a loopback literal", "https://127.0.0.1:9297", "127.0.0.1"),
-            ("a name with a port", "https://localhost:39355", "localhost"),
-            (
-                "a name an operator serves it under",
-                "https://emulator.test:39355",
-                "emulator.test",
-            ),
-            (
-                "a name with no port",
-                "https://emulator-host",
-                "emulator-host",
-            ),
-            (
-                "a routable address",
-                "https://198.51.100.7:8443",
-                "198.51.100.7",
-            ),
-            ("a wildcard address", "https://0.0.0.0:9297", loopback),
-            ("a bracketed IPv6 literal", "https://[::1]:8443", loopback),
-            (
-                "an emulator served on no port",
-                ::smithy_server_runtime::UNSERVED_URL_BASE,
-                loopback,
-            ),
-            (
-                "a base in a zone AWS serves",
-                "https://deadline.us-west-2.amazonaws.com",
-                loopback,
-            ),
-        ];
-        for (case, base, want) in rows {
-            let name = announced_dns_name(base);
-            assert_eq!(
-                name, *want,
-                "case {case:?}: expected {want:?}, got {name:?}"
-            );
-            assert!(
-                addressing::is_announceable_host(&name),
-                "case {case:?}: expected an address a client can resolve and dial, got {name:?}"
-            );
-            assert!(
-                !addressing::addresses_an_aws_endpoint(&name),
-                "case {case:?}: expected a name no AWS endpoint is published at, got {name:?}"
-            );
-        }
+    /// How many hexadecimal digits an issued `vpce-`/`vpce-svc-` id carries after its prefix:
+    /// the 17 of AWS's long id form, which [`DERIVED_ID_DIGITS`] plus the leading `0` make up.
+    const ISSUED_ID_DIGITS: usize = DERIVED_ID_DIGITS + 1;
+
+    /// A VPC-endpoint DNS name read back into the labels it is built from, so a row asserts on
+    /// each part rather than on one long string.
+    struct VpcEndpointDnsName {
+        /// The endpoint's own `vpce-` id, the first label up to the per-endpoint label.
+        endpoint_id: String,
+        /// The per-endpoint label AWS appends to that id.
+        label: String,
+        /// The `vpce-svc-` id of the endpoint service the endpoint reaches.
+        service_id: String,
+        /// The Region label.
+        region: String,
+        /// The `vpce` label AWS publishes every VPC endpoint under.
+        vpce_label: String,
+        /// Everything after it: the zone of the Region's partition.
+        zone: String,
     }
 
-    /// RULE: an address this emulator may announce is a hostname or address literal naming
-    /// neither an endpoint of AWS's own nor every interface at once.
+    /// `name` split into its labels, `None` for a name that is not of the VPC-endpoint form at
+    /// all (too few labels, or a first label carrying no per-endpoint label).
+    fn parse_dns_name(name: &str) -> Option<VpcEndpointDnsName> {
+        let labels: Vec<&str> = name.split('.').collect();
+        let [first, service_id, region, vpce_label, zone @ ..] = labels.as_slice() else {
+            return None;
+        };
+        let (endpoint_id, label) = first.rsplit_once('-')?;
+        Some(VpcEndpointDnsName {
+            endpoint_id: endpoint_id.to_string(),
+            label: label.to_string(),
+            service_id: (*service_id).to_string(),
+            region: (*region).to_string(),
+            vpce_label: (*vpce_label).to_string(),
+            zone: zone.join("."),
+        })
+    }
+
+    /// Whether `value` is `digits` lowercase hexadecimal digits, which is how AWS writes the
+    /// suffix of a `vpce-` or `vpce-svc-` id.
+    fn is_lowercase_hex(value: &str, digits: usize) -> bool {
+        value.chars().count() == digits
+            && value
+                .chars()
+                .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character))
+    }
+
+    /// RULE: the DNS name a read reports for a license endpoint is the name of the interface
+    /// VPC endpoint it is served through — the endpoint's own `vpce-` id with its
+    /// per-endpoint label, the `vpce-svc-` id of the endpoint service it reaches, the Region
+    /// the call was signed for, the `vpce` label and the zone that Region's partition
+    /// publishes its endpoints in — with every variable part derived from the endpoint's own
+    /// id and that Region.
+    ///
+    /// The rows span what the rule generalises over: the endpoint (two of one Region, so the
+    /// name is a function of the endpoint and not of the Region alone) and the Region's
+    /// partition (the commercial one, a second commercial Region, China, GovCloud and an
+    /// isolated partition). The expected zones are written out here independently of the code
+    /// that derives them, from the partition table the workspace reads
+    /// (`service_common::data_plane_addressing::NON_COMMERCIAL_PARTITION_DNS_SUFFIXES`, whose
+    /// default is the commercial `amazonaws.com`), and the isolated row is one no recording
+    /// of this service cites.
     #[test]
-    fn only_an_address_a_client_can_dial_is_announced() {
-        // (case, the value, whether it may be announced)
-        let rows: &[(&str, &str, bool)] = &[
-            ("a loopback literal", "127.0.0.1", true),
-            ("the loopback zone", "localhost", true),
-            ("a routable address", "198.51.100.7", true),
-            ("a name an operator serves it under", "emulator.test", true),
-            ("the IPv4 wildcard bind", "0.0.0.0", false),
-            ("the IPv6 wildcard bind", "::", false),
-            ("a bracketed IPv6 literal", "[::1]", false),
-            ("a host carrying a port", "127.0.0.1:9297", false),
+    fn the_dns_name_is_the_vpc_endpoint_name_of_its_own_region() {
+        let first = "le-0123456789abcdef0123456789abcdef";
+        let second = "le-fedcba9876543210fedcba9876543210";
+        // (case, the license endpoint id, the Region the call was signed for, the zone)
+        let rows: &[(&str, &str, &str, &str)] = &[
+            ("the commercial partition", first, "us-east-1", "amazonaws.com"),
             (
-                "an endpoint of AWS's own",
-                "deadline.us-west-2.amazonaws.com",
-                false,
+                "another endpoint of the same Region",
+                second,
+                "us-east-1",
+                "amazonaws.com",
             ),
-            ("nothing at all", "", false),
+            (
+                "another Region of the same partition",
+                first,
+                "eu-west-3",
+                "amazonaws.com",
+            ),
+            ("the China partition", first, "cn-north-1", "amazonaws.com.cn"),
+            ("GovCloud", first, "us-gov-west-1", "amazonaws.com"),
+            ("an isolated partition", first, "us-iso-east-1", "c2s.ic.gov"),
         ];
-        for (case, value, want) in rows {
-            let announceable = addressing::is_announceable_host(value);
-            assert_eq!(
-                announceable, *want,
-                "case {case:?}: expected {want:?} for {value:?}, got {announceable:?}"
+
+        let mut names: Vec<(&str, String)> = Vec::new();
+        for (case, license_endpoint_id, region, zone) in rows {
+            let name = license_endpoint_dns_name(license_endpoint_id, region);
+            let parsed = parse_dns_name(&name).unwrap_or_else(|| {
+                panic!("case {case:?}: expected a VPC endpoint DNS name, got {name:?}")
+            });
+            let endpoint_digits = parsed
+                .endpoint_id
+                .strip_prefix(VPC_ENDPOINT_ID_PREFIX)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected an id under {VPC_ENDPOINT_ID_PREFIX:?}, got {:?} \
+                         in {name:?}",
+                        parsed.endpoint_id
+                    )
+                });
+            assert!(
+                is_lowercase_hex(endpoint_digits, ISSUED_ID_DIGITS),
+                "case {case:?}: expected {ISSUED_ID_DIGITS} hexadecimal digits of endpoint id, \
+                 got {endpoint_digits:?} in {name:?}"
             );
+            assert!(
+                parsed.label.chars().count() == DNS_LABEL_CHARS
+                    && parsed
+                        .label
+                        .chars()
+                        .all(|character| character.is_ascii_lowercase()
+                            || character.is_ascii_digit()),
+                "case {case:?}: expected a {DNS_LABEL_CHARS}-character endpoint label, got {:?} \
+                 in {name:?}",
+                parsed.label
+            );
+            let service_digits = parsed
+                .service_id
+                .strip_prefix(VPC_ENDPOINT_SERVICE_ID_PREFIX)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected a service id under \
+                         {VPC_ENDPOINT_SERVICE_ID_PREFIX:?}, got {:?} in {name:?}",
+                        parsed.service_id
+                    )
+                });
+            assert!(
+                is_lowercase_hex(service_digits, ISSUED_ID_DIGITS),
+                "case {case:?}: expected {ISSUED_ID_DIGITS} hexadecimal digits of endpoint \
+                 service id, got {service_digits:?} in {name:?}"
+            );
+            assert_eq!(
+                parsed.region, *region,
+                "case {case:?}: expected the Region label {region:?}, got {:?} in {name:?}",
+                parsed.region
+            );
+            assert_eq!(
+                parsed.vpce_label, VPC_ENDPOINT_DNS_LABEL,
+                "case {case:?}: expected the {VPC_ENDPOINT_DNS_LABEL:?} label, got {:?} in \
+                 {name:?}",
+                parsed.vpce_label
+            );
+            assert_eq!(
+                parsed.zone, *zone,
+                "case {case:?}: expected the zone {zone:?}, got {:?} in {name:?}",
+                parsed.zone
+            );
+
+            // The name is a function of the endpoint and the Region and of nothing else, so a
+            // second read of the same endpoint reports the very same name.
+            let again = license_endpoint_dns_name(license_endpoint_id, region);
+            assert_eq!(
+                again, name,
+                "case {case:?}: expected one name for one endpoint, got {name:?} then {again:?}"
+            );
+            names.push((case, name));
         }
+
+        // No two of the rows name the same host: a second endpoint of one Region and the same
+        // endpoint in another Region are each a name of their own.
+        for (index, (case, name)) in names.iter().enumerate() {
+            for (other_case, other) in names.iter().skip(index + 1) {
+                assert_ne!(
+                    name, other,
+                    "case {case:?}: expected a name {other_case:?} does not also carry, got \
+                     {name:?}"
+                );
+            }
+        }
+
+        // The endpoint SERVICE is the one the Region publishes, so two endpoints of a Region
+        // reach the same service id and an endpoint of another Region does not.
+        let service_of = |license_endpoint_id: &str, region: &str| {
+            parse_dns_name(&license_endpoint_dns_name(license_endpoint_id, region))
+                .map(|parsed| parsed.service_id)
+        };
+        assert_eq!(
+            service_of(first, "us-east-1"),
+            service_of(second, "us-east-1"),
+            "expected two endpoints of one Region to reach one endpoint service, got {:?} and \
+             {:?}",
+            service_of(first, "us-east-1"),
+            service_of(second, "us-east-1")
+        );
+        assert_ne!(
+            service_of(first, "us-east-1"),
+            service_of(first, "eu-west-3"),
+            "expected each Region to publish its own endpoint service, got {:?} in both",
+            service_of(first, "us-east-1")
+        );
     }
 
     /// A delete takes hold of the endpoint once: the status moves, a removal comes due, and

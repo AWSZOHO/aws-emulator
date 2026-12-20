@@ -279,6 +279,10 @@ pub const JOB_LIFECYCLE_CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 /// 250–750 ms band: a caller that reads the job straight back still observes
 /// `CREATE_IN_PROGRESS`, and nothing ever sleeps for it — the due instant is stored and
 /// compared on read.
+///
+/// It is the FIRST of the two stages a created job passes through, and the stage after it is
+/// counted from this one rather than from the call ([`job_creation_due_instants`]), so
+/// shortening or lengthening this span cannot narrow the phase the next stage ends.
 pub const JOB_CREATE_COMPLETE_AFTER: Duration = Duration::from_millis(500);
 
 /// What a job whose creation has converged says about its own lifecycle.
@@ -346,21 +350,44 @@ pub const TASK_RUN_STATUS_NOT_COMPATIBLE: &str = "NOT_COMPATIBLE";
 /// (`smithy_query(query="service_info")` publishes the namespace `deadline`).
 pub const SERVICE_PRINCIPAL: &str = "deadline.amazonaws.com";
 
-/// How long after `CreateJob` the service's reconciliation of the job against the fleets
-/// its queue schedules onto comes due.
+/// How long after a created job's creation CONVERGES the service's reconciliation of the
+/// job against the fleets its queue schedules onto comes due.
 ///
 /// A created job is not where it ends up: the service places it against the queue's fleets
-/// after answering, so that move is owed by the clock rather than by any later call. AWS
-/// documents no duration for it, so this is the emulator's chosen span — the one span every
-/// clock-owed move of this service takes, counted from the call that starts it
-/// ([`JOB_UPDATE_SUCCEEDED_AFTER`], [`QUEUE_FLEET_ASSOCIATION_STOPPED_AFTER`]). It sits past
-/// the shorter span the create itself converges over ([`JOB_CREATE_COMPLETE_AFTER`]), so a
-/// created job is still OBSERVABLE at the lifecycle status its creation settled it to — the
-/// status callers poll a fresh job for — before this move takes it past that status, and a
-/// client polling every couple of seconds sees where the job settled within seconds of the
-/// create rather than minutes. Nothing ever sleeps for it: the due instant is stored and
+/// after answering, so that move is owed by the clock rather than by any later call. It is
+/// the SECOND stage of a created job and counted from the first one's due instant
+/// ([`job_creation_due_instants`]) rather than from `CreateJob`, because the service places
+/// a job it has finished assembling: the status creation settles the job to therefore lasts
+/// this whole span however long the assembly itself took.
+///
+/// AWS documents no duration for it, so the span is the emulator's own, and it is chosen
+/// WIDER than the interval an ordinary client polls a fresh job at — a waiter, a submission
+/// script or a pipeline step asks again every few seconds — because
+/// [`JOB_LIFECYCLE_CREATE_COMPLETE`] is a status a job REMAINS in until a later event takes
+/// it out: a caller that submits a job and polls for its creation to converge has to be able
+/// to OBSERVE that status before this move takes the job past it. It is still only seconds,
+/// so a client waiting to learn that no fleet can run the job sees that within seconds of
+/// the create rather than minutes. Nothing ever sleeps for it: the due instant is stored and
 /// compared on read.
-pub const JOB_RECONCILE_AFTER: Duration = Duration::from_secs(3);
+pub const JOB_RECONCILE_AFTER: Duration = Duration::from_secs(5);
+
+/// The two instants a job created at `created_at` owes its clock-owed creation moves at: the
+/// `CREATE_IN_PROGRESS -> CREATE_COMPLETE` move, and the reconciliation against its queue's
+/// fleets that may take it past that status.
+///
+/// The ONE derivation of both, so the stages are always a full [`JOB_RECONCILE_AFTER`] apart:
+/// a later stage's due instant is counted from the earlier stage's, never from the call that
+/// started the sequence, which is what leaves each status in the sequence observable to a
+/// client polling the job at an ordinary cadence. Stamped once by `CreateJob` and compared on
+/// read ([`Job::settle`]); nothing ever sleeps for either.
+#[must_use]
+pub fn job_creation_due_instants(created_at: Instant) -> (Instant, Instant) {
+    let create_complete_due_at = created_at + JOB_CREATE_COMPLETE_AFTER;
+    (
+        create_complete_due_at,
+        create_complete_due_at + JOB_RECONCILE_AFTER,
+    )
+}
 
 /// `QueueFleetAssociationStatus` a freshly created queue-fleet association carries.
 ///
@@ -1472,6 +1499,12 @@ impl Job {
     ///
     /// A read calls this before answering: each move was owed at this instant whether or
     /// not anybody called, so applying it on read is reporting, not mutating.
+    ///
+    /// The moves are applied in the order the job owes them, and a job's creation stages are
+    /// stamped a full span apart ([`job_creation_due_instants`]), so a client reading the job
+    /// at an ordinary cadence is answered with each status in turn; a reader that comes back
+    /// only after both stages are due is answered where the job stands NOW, which is where it
+    /// stood at that instant whether or not anybody called.
     ///
     /// `queue_schedules_jobs` is [`Queue::schedules_jobs`] for the queue holding this job:
     /// the reconciliation places the job against the fleets its queue schedules onto, and

@@ -148,14 +148,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The Region this request was signed for, which is the Region the endpoint's own ARN
-        // names (`crate::state::request_region`, the reading every Region-stamped answer of
+        // names and the Region label of the VPC-endpoint DNS name it is reported at
+        // (`crate::state::request_region`, the reading every Region-stamped answer of
         // this service makes). Read before the store's guard is taken, because it is a
         // question about the request rather than about the store.
         let region = crate::state::request_region(ctx.parts());
-        // The host this emulator answers on, which is the DNS name the VPC endpoint is
-        // reported at: a name a licence client resolves and dials has to lead back to this
-        // process rather than to a host of AWS's own.
-        let dns_name = crate::state::announced_dns_name(ctx.endpoint().as_str());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetLicenseEndpointErrorModeled::InternalServerErrorException(
                 crate::state::state_unavailable(),
@@ -184,10 +181,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: endpoint.status.clone(),
             status_message: endpoint.status_message(),
             vpc_id: Some(endpoint.vpc_id.clone()),
-            // The host this emulator serves the endpoint's licences at
-            // (`crate::state::announced_dns_name`), so a client that resolves the name it is
-            // handed stays inside the emulated environment.
-            dns_name: Some(dns_name),
+            // The VPC-endpoint DNS name this endpoint is served through, minted from the
+            // endpoint's own id and this request's Region
+            // (`crate::state::license_endpoint_dns_name`).
+            dns_name: Some(crate::state::license_endpoint_dns_name(
+                &endpoint.license_endpoint_id,
+                &region,
+            )),
             subnet_ids: Some(endpoint.subnet_ids.clone()),
             security_group_ids: Some(endpoint.security_group_ids.clone()),
             // The endpoint's own ARN, which the recorded 200 names beside its id

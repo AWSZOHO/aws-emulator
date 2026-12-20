@@ -39,8 +39,9 @@ use crate::fleet::{create_fleet, get_fleet_path};
 const PAST_CREATE_SPAN: Duration = Duration::from_millis(900);
 
 /// Long enough for the reconciliation the clock owes a created job
-/// (`crate::state::JOB_RECONCILE_AFTER`) to be due as well.
-const PAST_RECONCILE_SPAN: Duration = Duration::from_millis(15_400);
+/// (`crate::state::JOB_RECONCILE_AFTER`, counted from the create move's own due instant) to
+/// be due as well.
+const PAST_RECONCILE_SPAN: Duration = Duration::from_millis(6_000);
 
 fn create_job_path(farm_id: &str, queue_id: &str) -> String {
     format!("/2023-10-12/farms/{farm_id}/queues/{queue_id}/jobs")
