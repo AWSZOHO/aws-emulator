@@ -247,10 +247,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(unknown) = requested.iter().find(|subnet_id| {
             !of_attachment().any(|association| association.subnet_id == **subnet_id)
         }) {
-            return Err(state::invalid_parameter_value(format!(
-                "The subnet '{unknown}' is not associated with the transit gateway multicast \
-                 domain '{domain_id}' through the attachment '{attachment_id}'"
-            )));
+            return Err(state::subnet_not_associated_with_multicast_domain(
+                unknown,
+                domain_id,
+                attachment_id,
+            ));
         }
 
         // "Accepts a request to associate subnets with a transit gateway multicast domain":

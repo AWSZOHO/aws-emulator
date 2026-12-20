@@ -148,15 +148,15 @@ impl ComAmazonawsEc2Amazonec2State {
         // The caller-chosen bytes a domain holds are its tags and the ids of the associations
         // written with it, charged here like every other writer's — on top of the fixed
         // overhead the record itself costs — so no path can store them uncharged and a domain
-        // with no tag and no association is not free against the byte budget either.
+        // with no tag and no association is not free against the byte budget either. Each
+        // association is weighed by the ONE weighing of a stored association
+        // (`MulticastDomainAssociationRecord::stored_bytes`), the same one the associate
+        // charges by and the clock-owed removal gives back, so the budget cannot drift from
+        // what is held.
         let association_bytes: usize = record
             .associations
             .iter()
-            .map(|association| {
-                association.transit_gateway_attachment_id.len()
-                    + association.resource_id.len()
-                    + association.subnet_id.len()
-            })
+            .map(MulticastDomainAssociationRecord::stored_bytes)
             .sum();
         self.add_stored_bytes(
             STORED_RECORD_OVERHEAD_BYTES

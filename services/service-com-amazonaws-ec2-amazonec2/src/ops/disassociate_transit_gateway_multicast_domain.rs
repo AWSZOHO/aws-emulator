@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateTransitGatewayMulticastDomain
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateTransitGatewayMulticastDomain`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateTransitGatewayMulticastDomain::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: takes the subnets the request names off the stored multicast domain it
+//! names, through the stored transit gateway attachment those subnets are associated with,
+//! and answers with those associations in the transient state a disassociation starts in —
+//! the clock, not a second call, then owes each the terminal state that takes its record
+//! away. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -138,18 +134,222 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateTransitGatewayMulticastDomain` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateTransitGatewayMulticastDomainErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateTransitGatewayMulticastDomain"))
+        // `ctx` carries request metadata only; this operation reads none of it — the domain,
+        // the attachment and every subnet are each named by id. The store is reached through
+        // the engine held on `self`.
+        let _ = ctx;
+        use ::std::collections::BTreeSet;
+
+        use crate::state;
+
+        // "The IDs of the subnets" (`SubnetIds`): the answer carries one subnet association per
+        // id, so a request that names no subnet asks for nothing this operation could do. The
+        // member is `@required`, so the boundary validator already refuses a request that
+        // leaves it out; this is the backstop that keeps an empty list from reading as a
+        // success whatever reaches the handler, worded as EC2 words a parameter the request
+        // left out.
+        if input.subnet_ids.is_empty() {
+            return Err(state::missing_parameter(
+                "The request must contain the parameter SubnetIds",
+            ));
+        }
+        // The model publishes no bound on that list and every id named is resolved against the
+        // store, so the number of ids one request may name is capped here — the same ceiling
+        // the rest of this crate puts on a caller-chosen id list, and the one the associate of
+        // this surface puts on the same member — before any work proportional to it is done.
+        if input.subnet_ids.len() > state::MAX_RESOURCE_IDS {
+            return Err(state::invalid_parameter_value(format!(
+                "SubnetIds carries {supplied} ids, above the maximum of {maximum}",
+                supplied = input.subnet_ids.len(),
+                maximum = state::MAX_RESOURCE_IDS,
+            )));
+        }
+
+        // The ids' own form next, in the order the operation's members name the two resources:
+        // an id that is not an id of its kind at all is refused as malformed, so "not an id of
+        // this kind" never reads as "no such resource" and is never answered by the DryRun arm
+        // below either.
+        state::require_well_formed_id(
+            state::TRANSIT_GATEWAY_MULTICAST_DOMAIN_ID_PREFIX,
+            &input.transit_gateway_multicast_domain_id,
+            state::INVALID_TRANSIT_GATEWAY_MULTICAST_DOMAIN_ID_MALFORMED,
+        )?;
+        state::require_well_formed_transit_gateway_attachment_id(
+            &input.transit_gateway_attachment_id,
+        )?;
+        // Every value named for a subnet is read against the subnet id form as well, before
+        // anything is looked up: `InvalidSubnetID.Malformed` is the refusal EC2's error
+        // catalogue documents for a subnet id of the wrong form, so "not a subnet id at all"
+        // never reads as "no such association" here either. The list has already been capped
+        // above, so this scan is bounded.
+        if let Some(subnet_id) = input.subnet_ids.iter().find(|subnet_id| {
+            !state::prefixed_id_is_well_formed(state::SUBNET_ID_PREFIX, subnet_id)
+        }) {
+            return Err(state::invalid_subnet_id_malformed(subnet_id));
+        }
+
+        // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
+        // MAKING THE REQUEST, and provides an error response. If you have the required
+        // permissions, the error response is DryRunOperation. Otherwise, it is
+        // UnauthorizedOperation" (`DryRun`): the flag asks about PERMISSION, not about the
+        // named resources, so it is answered once the request's own form has been checked and
+        // before anything is resolved; every caller of this emulator is permitted.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let state_handle = state::require_service_state(&*self.engine)?;
+        let mut store = state_handle.lock();
+        // An association whose own move has fallen due is already in the state that move names,
+        // and one whose disassociation has completed is already gone, so what this call is
+        // asked against is the state the store is ACTUALLY in.
+        store.materialize_due_transitions();
+
+        // The DOMAIN first: "Disassociates the specified subnets FROM the transit gateway
+        // multicast domain" — the domain is the resource this call acts on and the operation's
+        // members name it first, so a request naming more than one unknown resource is told
+        // about the domain. Resolved through the crate's one reader of a
+        // `TransitGatewayMulticastDomainId`, so an unknown id — or one whose deletion has
+        // already been asked for — is refused here exactly as the associate refuses it.
+        store
+            .require_transit_gateway_multicast_domain(&input.transit_gateway_multicast_domain_id)?;
+
+        // The attachment the subnets are associated through, against the one id space every
+        // transit gateway attachment is minted into: an id naming no attachment of the account
+        // is refused with the attachment's own NotFound code rather than taking nothing down.
+        if !store
+            .transit_gateway_attachments
+            .contains_key(&input.transit_gateway_attachment_id)
+        {
+            return Err(state::invalid_transit_gateway_attachment_id_not_found(
+                &input.transit_gateway_attachment_id,
+            ));
+        }
+
+        // A subnet named twice asks for ONE disassociation, so the list is reduced to the
+        // subnets it names, in the order it names them; the ordered SET beside it is what makes
+        // the selection below one lookup per stored association rather than a walk of
+        // everything the request named, and a repeated id cannot multiply the work either.
+        let mut requested: Vec<&str> = Vec::with_capacity(input.subnet_ids.len());
+        let mut named: BTreeSet<&str> = BTreeSet::new();
+        for subnet_id in &input.subnet_ids {
+            if named.insert(subnet_id.as_str()) {
+                requested.push(subnet_id.as_str());
+            }
+        }
+
+        let domain_id = input.transit_gateway_multicast_domain_id.as_str();
+        let attachment_id = input.transit_gateway_attachment_id.as_str();
+        let domain = store
+            .transit_gateway_multicast_domains
+            .get_mut(domain_id)
+            // Resolved a moment ago under this same lock, including the reading of a domain on
+            // its way out, so this is the mutable handle on the record that resolution found.
+            .filter(|domain| !state::transit_gateway_multicast_domain_is_deleting(domain))
+            .ok_or_else(|| {
+                state::invalid_transit_gateway_multicast_domain_id_not_found(domain_id)
+            })?;
+
+        // The associations of this domain that belong to the named attachment. An attachment
+        // with none is an attachment this domain knows nothing about — one id space serves
+        // every attachment, so the id may well name a real attachment, and it still names no
+        // association here, which is what the acceptance of this surface tells a caller too.
+        let of_attachment = || {
+            domain
+                .associations
+                .iter()
+                .filter(|association| association.transit_gateway_attachment_id == attachment_id)
+        };
+        if of_attachment().next().is_none() {
+            return Err(state::invalid_transit_gateway_attachment_id_not_found(
+                attachment_id,
+            ));
+        }
+
+        // Every subnet named must be one this domain holds an association for THROUGH that
+        // attachment: a subnet it holds none for is refused on the value the request named it
+        // with — the crate's one wording for that refusal — and NOTHING is written, so a
+        // request mixing an associated subnet with one that is not takes neither down.
+        if let Some(unknown) = requested
+            .iter()
+            .find(|subnet_id| !of_attachment().any(|held| held.subnet_id == **subnet_id))
+        {
+            return Err(state::subnet_not_associated_with_multicast_domain(
+                unknown,
+                domain_id,
+                attachment_id,
+            ));
+        }
+        // An association already on its way out is not taken down twice: the clock owes it its
+        // terminal state, so a second disassociation of it is refused for the state it is in
+        // and nothing is written — which neither restarts that clock nor answers a caller a
+        // disassociation it did not perform.
+        if let Some(settling) = of_attachment().find(|association| {
+            named.contains(association.subnet_id.as_str())
+                && association.state == state::MULTICAST_ASSOCIATION_STATE_DISASSOCIATING
+        }) {
+            return Err(state::incorrect_state_of(
+                state::RESOURCE_TYPE_SUBNET,
+                &settling.subnet_id,
+                &settling.state,
+            ));
+        }
+
+        // What an association reports about the resource it associates is read off the STORED
+        // records, never off the request, which names neither that resource nor its owner
+        // (`TransitGatewayMulticastDomainAssociations$ResourceId` / `$ResourceType` /
+        // `$ResourceOwnerId`); every association of one attachment is of the one resource that
+        // attachment attaches, so the first of them carries it.
+        let (resource_id, resource_type, resource_owner_id) = of_attachment()
+            .next()
+            .map(|association| {
+                (
+                    association.resource_id.clone(),
+                    association.resource_type.clone(),
+                    association.resource_owner_id.clone(),
+                )
+            })
+            .ok_or_else(|| {
+                state::internal_error(format!(
+                    "the associations of the attachment '{attachment_id}' resolved a moment ago \
+                     are not in the store any more"
+                ))
+            })?;
+
+        // Each association named moves to the non-terminal `disassociating` now, with the clock
+        // owing it `disassociated` — reaching which is what takes the record away, so the
+        // subnet can be associated again and the domain deleted. The span is never zero, so a
+        // caller acting straight after this call still sees the transient state and the state
+        // errors that go with it.
+        let mut taken_down: Vec<SubnetAssociation> = Vec::with_capacity(requested.len());
+        for subnet_id in &requested {
+            for association in &mut domain.associations {
+                if association.transit_gateway_attachment_id != attachment_id
+                    || association.subnet_id != *subnet_id
+                {
+                    continue;
+                }
+                association.state = state::MULTICAST_ASSOCIATION_STATE_DISASSOCIATING.to_string();
+                association.pending = Some(state::PendingStateMove::starting_now(
+                    state::MULTICAST_ASSOCIATION_STATE_DISASSOCIATED,
+                ));
+                taken_down.push(association.subnet_view());
+            }
+        }
+
+        // "Information about the association" (`Associations`): the associations this call just
+        // took down, one entry per subnet it named, under the domain, the attachment and the
+        // resource that attachment attaches — all of it read back off the records the store now
+        // holds.
+        Ok(DisassociateTransitGatewayMulticastDomainOutput {
+            associations: Some(TransitGatewayMulticastDomainAssociations {
+                transit_gateway_multicast_domain_id: Some(domain_id.to_string()),
+                transit_gateway_attachment_id: Some(attachment_id.to_string()),
+                resource_id: Some(resource_id),
+                resource_type: Some(resource_type),
+                resource_owner_id: Some(resource_owner_id),
+                subnets: Some(taken_down),
+            }),
+        })
     }
 }

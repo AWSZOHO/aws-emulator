@@ -2008,7 +2008,12 @@ impl ComAmazonawsEc2Amazonec2State {
                 record.pending = None;
             }
         }
-        for domain in self.transit_gateway_multicast_domains.values_mut() {
+        // What the clock-owed end of a multicast domain's subnet association gives back: the
+        // bytes its record was charged, and the (domain, attachment, subnet) it was held
+        // under, so the group registrations made through it go with it below.
+        let mut given_back = 0usize;
+        let mut disassociated: Vec<(String, String, String)> = Vec::new();
+        for (domain_id, domain) in &mut self.transit_gateway_multicast_domains {
             // The domain's OWN move first: one a create answered `pending` is `available`
             // once its due instant has passed, whether or not anybody called.
             if let Some(state) = domain
@@ -2031,6 +2036,38 @@ impl ComAmazonawsEc2Amazonec2State {
                     association.pending = None;
                 }
             }
+            // The way OUT ends the record rather than moving it: an association
+            // `DisassociateTransitGatewayMulticastDomain` left `disassociating` has REACHED
+            // `disassociated` once that move falls due, and a disassociated association is one
+            // the account no longer holds — so the record goes, giving its bytes back, whether
+            // or not anybody calls again. That is what frees the subnet to be associated again
+            // and the domain to be deleted, the same contract the policy table and route table
+            // associations below are ended on.
+            domain.associations.retain(|association| {
+                if association.state != MULTICAST_ASSOCIATION_STATE_DISASSOCIATED {
+                    return true;
+                }
+                given_back += association.stored_bytes();
+                disassociated.push((
+                    domain_id.clone(),
+                    association.transit_gateway_attachment_id.clone(),
+                    association.subnet_id.clone(),
+                ));
+                false
+            });
+        }
+        self.release_stored_bytes(given_back);
+        // A group registration is reached THROUGH a subnet association — a register is
+        // admissible only through one that is `associated`
+        // ([`Self::resolve_multicast_group_registrations`]) — so an interface in a subnet the
+        // domain no longer reaches is registered with nothing: the entries made through each
+        // association the clock just ended go with it, giving their own bytes back.
+        for (domain_id, attachment_id, subnet_id) in disassociated {
+            self.drop_multicast_group_registrations_of_subnet(
+                &domain_id,
+                &attachment_id,
+                &subnet_id,
+            );
         }
         for record in self.transit_gateway_route_table_announcements.values_mut() {
             if let Some(state) = record

@@ -1770,6 +1770,21 @@ impl MulticastDomainAssociationRecord {
             state: Some(self.state.clone()),
         }
     }
+
+    /// What holding this association costs against the store's one byte budget: the fixed
+    /// per-record overhead every stored record costs plus the caller-supplied ids it keeps.
+    ///
+    /// The ONE weighing of a stored association, on the contract of
+    /// [`TransitGatewayMulticastGroupRecord::stored_bytes`]: the writer that associates a
+    /// subnet, the writer that stores a domain with associations and the clock-owed removal
+    /// that gives the bytes back all weigh one record with this, so the budget cannot drift
+    /// from what is actually held.
+    pub fn stored_bytes(&self) -> usize {
+        STORED_RECORD_OVERHEAD_BYTES
+            + self.transit_gateway_attachment_id.len()
+            + self.resource_id.len()
+            + self.subnet_id.len()
+    }
 }
 
 /// An association waiting for the domain owner to accept it: the
@@ -1781,6 +1796,16 @@ pub const MULTICAST_ASSOCIATION_STATE_ASSOCIATING: &str = "associating";
 
 /// An association in force: that enum's `associated` member.
 pub const MULTICAST_ASSOCIATION_STATE_ASSOCIATED: &str = "associated";
+
+/// An association being taken down: that enum's `disassociating` member, the TRANSIENT state
+/// `DisassociateTransitGatewayMulticastDomain` answers with.
+pub const MULTICAST_ASSOCIATION_STATE_DISASSOCIATING: &str = "disassociating";
+
+/// An association that has been taken down: that enum's `disassociated` member, the terminal
+/// state the clock owes a [`MULTICAST_ASSOCIATION_STATE_DISASSOCIATING`] association — and
+/// reaching it is what takes the record out of the domain, since an association the account no
+/// longer holds is one its reports stop carrying.
+pub const MULTICAST_ASSOCIATION_STATE_DISASSOCIATED: &str = "disassociated";
 
 /// One transit gateway multicast domain and the resources associated with it.
 ///
@@ -1926,6 +1951,24 @@ pub fn invalid_transit_gateway_multicast_domain_id_not_found<E>(domain_id: &str)
         400,
         format!("Transit Gateway Multicast Domain {domain_id} was deleted or does not exist."),
     )
+}
+
+/// Refuse a request that named a subnet the multicast domain `domain_id` holds no association
+/// for through the attachment `attachment_id`: HTTP 400 [`INVALID_PARAMETER_VALUE`], the
+/// template this service refuses a member's VALUE with.
+///
+/// The ONE wording for that refusal, so every operation acting on an association a caller
+/// names by its subnet — accepting one, taking one down — refuses a subnet it holds no
+/// association for identically, built from the values the REQUEST named.
+pub fn subnet_not_associated_with_multicast_domain<E>(
+    subnet_id: &str,
+    domain_id: &str,
+    attachment_id: &str,
+) -> Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "The subnet '{subnet_id}' is not associated with the transit gateway multicast domain \
+         '{domain_id}' through the attachment '{attachment_id}'"
+    ))
 }
 
 impl ComAmazonawsEc2Amazonec2State {

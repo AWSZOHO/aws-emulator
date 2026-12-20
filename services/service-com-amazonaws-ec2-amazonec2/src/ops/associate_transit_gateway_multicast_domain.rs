@@ -322,20 +322,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
-        // Nothing reclaims a stored association, so the bytes these would hold are charged
-        // against the store's one byte budget before any of them is written: the fixed
-        // per-record overhead every stored record costs plus the ids each association keeps,
-        // which is exactly what this crate's writer of a multicast domain charges for the
-        // associations stored with it. A request the budget has no room for stores NONE of
-        // them rather than part of what it asked for.
+        // Nothing reclaims a stored association until the clock ends it, so the bytes these
+        // would hold are charged against the store's one byte budget before any of them is
+        // written, through the ONE weighing of a stored association
+        // (`state::MulticastDomainAssociationRecord::stored_bytes`) — the fixed per-record
+        // overhead every stored record costs plus the ids each association keeps, which is
+        // exactly what this crate's writer of a multicast domain charges for the associations
+        // stored with it and what the clock-owed removal gives back. A request the budget has
+        // no room for stores NONE of them rather than part of what it asked for.
         let charge: usize = records
             .iter()
-            .map(|record| {
-                state::STORED_RECORD_OVERHEAD_BYTES
-                    + record.transit_gateway_attachment_id.len()
-                    + record.resource_id.len()
-                    + record.subnet_id.len()
-            })
+            .map(state::MulticastDomainAssociationRecord::stored_bytes)
             .sum();
         if store.would_exceed_stored_bytes(charge) {
             return Err(state::resource_limit_exceeded(format!(

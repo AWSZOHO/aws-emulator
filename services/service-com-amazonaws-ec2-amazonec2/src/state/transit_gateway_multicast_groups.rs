@@ -384,4 +384,44 @@ impl ComAmazonawsEc2Amazonec2State {
         self.release_stored_bytes(given_back);
         taken
     }
+
+    /// Take off every group registration the multicast domain `domain_id` holds through the
+    /// subnet `subnet_id` of the attachment `attachment_id`, and give their bytes back.
+    ///
+    /// What a REGISTRATION depends on, applied in the one direction a dependency can be ended
+    /// here: an interface is registered with a group of the domain only THROUGH the subnet
+    /// association that reaches it ([`Self::resolve_multicast_group_registrations`] admits one
+    /// only through an association in force), so once the clock has ended that association the
+    /// entries made through it are registrations of nothing and go with it — the arrangement
+    /// [`Self::deregister_multicast_group_registrations`] has for an entry left on neither side
+    /// of its group. A domain that holds no registration through that subnet loses nothing.
+    pub fn drop_multicast_group_registrations_of_subnet(
+        &mut self,
+        domain_id: &str,
+        attachment_id: &str,
+        subnet_id: &str,
+    ) {
+        let Some(held) = self
+            .transit_gateway_multicast_group_registrations
+            .get_mut(domain_id)
+        else {
+            return;
+        };
+        let mut given_back = 0;
+        held.retain(|_, registration| {
+            let through = registration.subnet_id == subnet_id
+                && registration.transit_gateway_attachment_id == attachment_id;
+            if through {
+                given_back += registration.stored_bytes();
+            }
+            !through
+        });
+        // A domain nothing is registered in any more holds no registration map either, so a
+        // domain's entry in that store means the same thing however its registrations went.
+        if held.is_empty() {
+            self.transit_gateway_multicast_group_registrations
+                .remove(domain_id);
+        }
+        self.release_stored_bytes(given_back);
+    }
 }
