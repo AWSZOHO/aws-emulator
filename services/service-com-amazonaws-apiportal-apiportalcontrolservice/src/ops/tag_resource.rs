@@ -166,11 +166,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The ARN names which resource carries the tags; the tags are written to the
         // record itself, so every read of that resource reports them.
-        let merged = if let Some(product) = store.product_by_arn_mut(&input.resource_arn) {
-            crate::state::merge_tags(&mut product.tags, input.tags)
-        } else if let Some(page) = store.product_page_by_arn_mut(&input.resource_arn) {
-            crate::state::merge_tags(&mut page.tags, input.tags)
-        } else {
+        let Some(tags) = store.tags_for_resource_mut(&input.resource_arn) else {
             return Err(TagResourceErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: crate::state::resource_not_found_message(&input.resource_arn),
@@ -179,7 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        if let Err(message) = merged {
+        if let Err(message) = crate::state::merge_tags(tags, input.tags) {
             return Err(
                 TagResourceErrorModeled::LimitExceededException(LimitExceededException { message })
                     .into(),

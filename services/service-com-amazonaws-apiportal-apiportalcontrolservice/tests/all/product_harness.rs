@@ -197,6 +197,23 @@ impl Emulator {
         .await
     }
 
+    /// `UntagResource`: `DELETE /tags/{resourceArn}?tagKeys=…`. `tagKeys` is an
+    /// `@httpQuery` list (`smithy_query(query="operation", operation="UntagResource")`),
+    /// so each key travels as its own repeated `tagKeys=` parameter.
+    pub async fn untag_resource(&self, resource_arn: &str, tag_keys: &[&str]) -> Answer {
+        let query = tag_keys
+            .iter()
+            .map(|key| format!("tagKeys={}", encode(key)))
+            .collect::<Vec<String>>()
+            .join("&");
+        self.call(
+            "DELETE",
+            &format!("/tags/{}?{query}", encode(resource_arn)),
+            &Value::Null,
+        )
+        .await
+    }
+
     /// `PutProductSharingPolicy` with the request body `request`.
     pub async fn put_product_sharing_policy(&self, product_id: &str, request: &Value) -> Answer {
         self.call(
@@ -224,6 +241,16 @@ impl Emulator {
     pub async fn get_product_sharing_policy(&self, product_id: &str) -> Answer {
         self.call(
             "GET",
+            &format!("/products/{}/sharingpolicy", encode(product_id)),
+            &Value::Null,
+        )
+        .await
+    }
+
+    /// `DeleteProductSharingPolicy`.
+    pub async fn delete_product_sharing_policy(&self, product_id: &str) -> Answer {
+        self.call(
+            "DELETE",
             &format!("/products/{}/sharingpolicy", encode(product_id)),
             &Value::Null,
         )

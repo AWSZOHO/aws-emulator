@@ -349,6 +349,184 @@ async fn a_malformed_document_is_refused_and_the_stored_policy_is_kept() {
     }
 }
 
+/// Ids `ProductId`'s pattern and length admit, none of them a product the store holds:
+/// both published length bounds, digits only, one shaped like a minted id, and
+/// `released`, the id the store held and gave back.
+///
+/// The bounds are `ProductId`'s own, 10..30 with pattern `^[a-z0-9]+$`
+/// (`smithy_query(query="shape", shape="ProductId")`), so every row reaches the handler
+/// rather than the boundary validator.
+fn unknown_product_ids(released: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("the shortest id the bound admits", "aaaaaaaaaa".to_string()),
+        ("the longest id the bound admits", "z".repeat(30)),
+        ("an id of digits only", "0123456789".to_string()),
+        ("an id shaped like a minted one", "p0000ffffe".to_string()),
+        ("an id the store held and released", released.to_string()),
+    ]
+}
+
+/// Deleting the policy leaves the product unshared: the read that reported the document
+/// refuses the sub-resource again, the product the policy hung under is untouched, and a
+/// later put shares the product afresh with a policy carrying nothing of the removed one.
+#[tokio::test]
+async fn a_deleted_policy_leaves_the_product_unshared_and_the_product_intact() {
+    let emulator = Emulator::new();
+
+    // The rows span what a stored policy can be: every document form the language
+    // admits, and — every other row — a policy carrying tags of its own, so the delete
+    // is proved to take the whole sub-resource rather than only its document.
+    for (index, (case, document)) in accepted_documents().into_iter().enumerate() {
+        let created = emulator
+            .create_product(&json!({"displayName": case, "tags": {"team": "payments"}}))
+            .await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: CreateProduct must answer 201, got {} with {:?}",
+            created.status, created.body
+        );
+        let product_id = created.string("productId").to_string();
+
+        let mut request = json!({"policyDocument": document});
+        let policy_tags = index % 2 == 0;
+        if policy_tags {
+            request["tags"] = json!({"tier": "gold"});
+        }
+        assert_eq!(
+            emulator
+                .put_product_sharing_policy(&product_id, &request)
+                .await
+                .status,
+            200,
+            "case {case:?}: the fixture policy must be stored"
+        );
+        assert_eq!(
+            reported_document(&emulator.get_product_sharing_policy(&product_id).await),
+            document,
+            "case {case:?}: the fixture policy must be readable before the delete"
+        );
+
+        let deleted = emulator.delete_product_sharing_policy(&product_id).await;
+        assert_eq!(
+            deleted.status, 204,
+            "case {case:?}: DeleteProductSharingPolicy must answer 204, got {} with {:?}",
+            deleted.status, deleted.body
+        );
+        assert_refused(
+            case,
+            "GetProductSharingPolicy after the delete",
+            &emulator.get_product_sharing_policy(&product_id).await,
+            404,
+            SHARING_POLICY_NOT_FOUND,
+        );
+
+        // The operation is `@idempotent`: a product that carries no policy is already
+        // unshared, so removing one again answers the same and still reports none.
+        let again = emulator.delete_product_sharing_policy(&product_id).await;
+        assert_eq!(
+            again.status, 204,
+            "case {case:?}: repeating the delete must answer 204, got {} with {:?}",
+            again.status, again.body
+        );
+        assert_refused(
+            case,
+            "GetProductSharingPolicy after the repeated delete",
+            &emulator.get_product_sharing_policy(&product_id).await,
+            404,
+            SHARING_POLICY_NOT_FOUND,
+        );
+
+        // Only the sub-resource went: the product is still there and still carries its
+        // own tags, which are not the policy's.
+        let product = emulator.get_product(&product_id).await;
+        assert_eq!(
+            (product.status, &product.body["tags"]),
+            (200, &json!({"team": "payments"})),
+            "case {case:?}: the product itself must be untouched, got {} with {:?}",
+            product.status,
+            product.body
+        );
+
+        // A put after the delete shares the product afresh: the policy it stores carries
+        // the document this put supplied and none of the removed policy's tags.
+        assert_eq!(
+            emulator
+                .put_sharing_policy_document(&product_id, &document)
+                .await
+                .status,
+            200,
+            "case {case:?}: a put after the delete must answer 200"
+        );
+        let reshared = emulator.get_product_sharing_policy(&product_id).await;
+        assert_eq!(
+            reported_document(&reshared),
+            document,
+            "case {case:?}: the re-shared policy must report the document just put, got {:?}",
+            reshared.body
+        );
+        assert_eq!(
+            reshared.body["tags"],
+            Value::Null,
+            "case {case:?}: the removed policy's tags must not come back, got {:?}",
+            reshared.body
+        );
+    }
+}
+
+/// A delete addressing a product the service does not hold names the PRODUCT as missing,
+/// and writes nothing: the sub-resource it would have removed is under a product that is
+/// not there.
+#[tokio::test]
+async fn deleting_a_policy_of_a_product_the_store_does_not_hold_names_the_product() {
+    let emulator = Emulator::new();
+    let document = json!({
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"AWS": READER_ACCOUNT},
+            "Action": "apiportal:GetProduct",
+        }],
+    })
+    .to_string();
+
+    // One product the store does hold and shares, so the refusals below are the only
+    // thing that differs from a call that succeeds.
+    let shared = emulator.product_with_name("Shared").await;
+    assert_eq!(
+        emulator
+            .put_sharing_policy_document(&shared, &document)
+            .await
+            .status,
+        200,
+        "the fixture policy must be stored"
+    );
+
+    let released = emulator.product_with_name("Released").await;
+    assert_eq!(
+        emulator.delete_product(&released).await.status,
+        204,
+        "the fixture product must delete"
+    );
+
+    for (case, product_id) in unknown_product_ids(&released) {
+        assert_refused(
+            case,
+            "DeleteProductSharingPolicy",
+            &emulator.delete_product_sharing_policy(&product_id).await,
+            404,
+            PRODUCT_NOT_FOUND,
+        );
+    }
+
+    // None of those refusals touched the policy the store does hold.
+    let read = emulator.get_product_sharing_policy(&shared).await;
+    assert_eq!(
+        reported_document(&read),
+        document,
+        "the stored policy must survive every refused delete, got {:?}",
+        read.body
+    );
+}
+
 /// A product the service does not hold, and a product carrying no policy, are two
 /// different missing resources — and a product that is deleted takes its policy with it.
 #[tokio::test]
@@ -390,17 +568,8 @@ async fn a_missing_product_and_a_missing_policy_are_told_apart() {
         "the fixture product must delete"
     );
 
-    // Ids `ProductId`'s pattern and length admit, none of them a product the store holds:
-    // both published length bounds, digits only, one shaped like a minted id, and the one
-    // the store held and released.
-    let unknown_ids = [
-        ("the shortest id the bound admits", "aaaaaaaaaa".to_string()),
-        ("the longest id the bound admits", "z".repeat(30)),
-        ("an id of digits only", "0123456789".to_string()),
-        ("an id shaped like a minted one", "p0000ffffe".to_string()),
-        ("an id the store held and released", deleted.clone()),
-    ];
-    for (case, product_id) in unknown_ids {
+    // Ids `ProductId`'s pattern and length admit, none of them a product the store holds.
+    for (case, product_id) in unknown_product_ids(&deleted) {
         assert_refused(
             case,
             "PutProductSharingPolicy",

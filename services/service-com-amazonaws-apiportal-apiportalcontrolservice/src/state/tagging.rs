@@ -31,37 +31,90 @@ pub fn tags_or_none(tags: &BTreeMap<String, String>) -> Option<HashMap<String, S
     )
 }
 
+/// Which record of this store an ARN-addressed tagging request names.
+///
+/// The ONE reading of a tagging request's `resourceArn`: the reader and the two writers
+/// resolve an ARN through this, so they cannot disagree about which record a tag belongs
+/// to. Each variant names a record that keeps a tag set of its own — the one the
+/// resource's own read reports it from. An ARN of any other API Portal resource names no
+/// record this store holds, because every operation that would mint one is still
+/// scaffolded.
+enum TaggedResource<'a> {
+    /// A product, by `productId`.
+    Product(&'a str),
+    /// One page of a product, by `(productId, productPageId)`.
+    ProductPage(&'a str, &'a str),
+    /// The sharing policy a product carries, by the `productId` that owns it: the policy
+    /// is a tag-carrying sub-resource in its own right — `PutProductSharingPolicy`
+    /// supplies its tags and `GetProductSharingPolicy` reports them — addressed by the
+    /// ARN of the sub-resource it is.
+    SharingPolicy(&'a str),
+}
+
+/// The record `resource_arn` names, or `None` for an ARN of no resource kind this
+/// service holds. The ARN forms are read the one way this service reads each of them.
+fn tagged_resource(resource_arn: &str) -> Option<TaggedResource<'_>> {
+    if let Some(product_id) = super::parse_product_arn(resource_arn) {
+        return Some(TaggedResource::Product(product_id));
+    }
+    if let Some((product_id, page_id)) = super::parse_product_page_arn(resource_arn) {
+        return Some(TaggedResource::ProductPage(product_id, page_id));
+    }
+    super::parse_sharing_policy_arn(resource_arn).map(TaggedResource::SharingPolicy)
+}
+
 impl ComAmazonawsApiportalApiportalcontrolserviceState {
     /// The tag set persisted on the resource `resource_arn` names, or `None` when this
     /// store holds no resource under that ARN.
     ///
-    /// The READ counterpart of [`Self::product_by_arn_mut`] and
-    /// [`Self::product_page_by_arn_mut`], resolving the same ARNs the tag writes
-    /// resolve: a product and one of its pages are the resources this store holds, and
-    /// each keeps its tags on its own record — the record `GetProduct` and
-    /// `GetProductPage` report them from — so one resource's tags have exactly one
-    /// home. Every other API Portal resource is minted by an operation that is still
-    /// scaffolded, so there is no record of one to carry tags and such an ARN resolves
-    /// to nothing.
+    /// The READ counterpart of [`Self::tags_for_resource_mut`], resolving the ARN
+    /// through the same [`TaggedResource`] reading: each resource keeps its tags on its
+    /// own record — the record that resource's own read reports them from — so one
+    /// resource's tags have exactly one home.
     pub fn tags_for_resource(&self, resource_arn: &str) -> Option<&BTreeMap<String, String>> {
-        if let Some(product) = self.product_by_arn(resource_arn) {
-            return Some(&product.tags);
+        match tagged_resource(resource_arn)? {
+            TaggedResource::Product(product_id) => Some(&self.products.get(product_id)?.tags),
+            TaggedResource::ProductPage(product_id, page_id) => {
+                Some(&self.products.get(product_id)?.pages.get(page_id)?.tags)
+            }
+            TaggedResource::SharingPolicy(product_id) => Some(
+                &self
+                    .products
+                    .get(product_id)?
+                    .sharing_policy
+                    .as_ref()?
+                    .tags,
+            ),
         }
-        self.product_page_by_arn(resource_arn)
-            .map(|page| &page.tags)
     }
 
-    /// The product a `ProductArn` names, for a reader of that product's own record —
-    /// through the same reading of a product ARN [`Self::product_by_arn_mut`] writes
-    /// through.
-    fn product_by_arn(&self, arn: &str) -> Option<&super::Product> {
-        self.products.get(super::parse_product_arn(arn)?)
-    }
-
-    /// The product page a `ProductPageArn` names, resolved the same way:
-    /// [`super::parse_product_page_arn`], as [`Self::product_page_by_arn_mut`] does.
-    fn product_page_by_arn(&self, arn: &str) -> Option<&super::ProductPage> {
-        let (product_id, page_id) = super::parse_product_page_arn(arn)?;
-        self.products.get(product_id)?.pages.get(page_id)
+    /// The same tag set, for a `TagResource` or `UntagResource` write: the tags are
+    /// written onto the resource's own record, so every read of that resource reports
+    /// them.
+    pub fn tags_for_resource_mut(
+        &mut self,
+        resource_arn: &str,
+    ) -> Option<&mut BTreeMap<String, String>> {
+        match tagged_resource(resource_arn)? {
+            TaggedResource::Product(product_id) => {
+                Some(&mut self.products.get_mut(product_id)?.tags)
+            }
+            TaggedResource::ProductPage(product_id, page_id) => Some(
+                &mut self
+                    .products
+                    .get_mut(product_id)?
+                    .pages
+                    .get_mut(page_id)?
+                    .tags,
+            ),
+            TaggedResource::SharingPolicy(product_id) => Some(
+                &mut self
+                    .products
+                    .get_mut(product_id)?
+                    .sharing_policy
+                    .as_mut()?
+                    .tags,
+            ),
+        }
     }
 }

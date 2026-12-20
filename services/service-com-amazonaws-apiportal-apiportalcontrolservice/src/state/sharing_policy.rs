@@ -28,6 +28,24 @@ pub const SHARING_POLICY_NOT_FOUND_MESSAGE: &str = "Sharing policy does not exis
 /// submitted as, with no part of the document echoed into it.
 pub const INVALID_POLICY_DOCUMENT_MESSAGE: &str = "Sharing policy is invalid";
 
+/// The segment that names a product's sharing policy inside an API Portal ARN's
+/// resource portion, the same one the operation URIs address it by
+/// (`/products/{productId}/sharingpolicy`).
+const SHARING_POLICY_SEGMENT: &str = "sharingpolicy";
+
+/// The `productId` whose sharing policy `arn` names, or `None` when `arn` is not an API
+/// Portal ARN of this account naming a sharing policy.
+///
+/// The policy is a sub-resource of its product, so its ARN is the product's with the
+/// sub-resource appended — the form the ARN-addressed tagging surface resolves it by,
+/// read here the one way the other resource ARNs of this service are read
+/// ([`super::parse_product_arn`], [`super::parse_product_page_arn`]).
+pub fn parse_sharing_policy_arn(arn: &str) -> Option<&str> {
+    let resource = super::parse_apiportal_resource(arn)?;
+    let (product_id, rest) = resource.strip_prefix("products/")?.split_once('/')?;
+    (!product_id.is_empty() && rest == SHARING_POLICY_SEGMENT).then_some(product_id)
+}
+
 /// Refuse a `policyDocument` that is not a resource-based policy, naming what it failed
 /// to be; `Ok(())` for one the IAM policy language admits.
 ///

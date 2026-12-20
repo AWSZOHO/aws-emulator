@@ -104,6 +104,9 @@ pub fn resource_not_found_message(arn: &str) -> String {
     if parse_product_api_page_arn(arn).is_some() {
         return PRODUCT_API_PAGE_NOT_FOUND_MESSAGE.to_string();
     }
+    if parse_sharing_policy_arn(arn).is_some() {
+        return SHARING_POLICY_NOT_FOUND_MESSAGE.to_string();
+    }
     match parse_product_arn(arn) {
         Some(_) => PRODUCT_NOT_FOUND_MESSAGE.to_string(),
         None => RESOURCE_NOT_FOUND_MESSAGE.to_string(),
@@ -227,19 +230,6 @@ impl ComAmazonawsApiportalApiportalcontrolserviceState {
             contents,
             ..display_order
         }
-    }
-
-    /// The product a `ProductArn` names, or `None` when this store holds no such
-    /// product — what a tag write against a product ARN resolves through.
-    pub fn product_by_arn_mut(&mut self, arn: &str) -> Option<&mut Product> {
-        self.products.get_mut(parse_product_arn(arn)?)
-    }
-
-    /// The product page a `ProductPageArn` names, or `None` when this store holds no
-    /// such page.
-    pub fn product_page_by_arn_mut(&mut self, arn: &str) -> Option<&mut ProductPage> {
-        let (product_id, page_id) = parse_product_page_arn(arn)?;
-        self.products.get_mut(product_id)?.pages.get_mut(page_id)
     }
 
     /// Materialise every transition the clock has already made due at `now_millis`.
