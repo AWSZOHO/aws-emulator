@@ -24973,6 +24973,7 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "percent-encoding",
  "pkcs1",
  "pkcs8 0.10.2",
  "rcgen",
