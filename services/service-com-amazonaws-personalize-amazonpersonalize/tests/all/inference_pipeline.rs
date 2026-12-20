@@ -2649,6 +2649,341 @@ async fn list_recipes_resumes_only_from_a_token_it_issued() {
 }
 
 // ---------------------------------------------------------------------------
+// The catalog's MEMBERSHIP, its per-recipe dates and its published descriptions
+// ---------------------------------------------------------------------------
+//
+// A recipe is published BY the service, so everything a read reports of one is a property
+// of the published catalog rather than of this run or this read. Three rules follow, and
+// each is a table below:
+//
+//  * the listing reports every recipe the service publishes — so each of them is also one
+//    a describe resolves and a create may name;
+//  * `creationDateTime` is the instant THAT recipe's entry was added to the catalog, so
+//    two recipes added in different releases report different instants, while
+//    `lastUpdatedDateTime` is the catalog's own last revision: one instant shared by every
+//    entry, later than each entry's own creation;
+//  * `description` is the text the catalog publishes for that recipe, so no two recipes
+//    report the same one.
+
+/// The recipes Amazon Personalize publishes, each with the `recipeType` and the `domain`
+/// its catalog entry carries. Hand-written: the model enumerates no recipe at all —
+/// `recipeArn` is a plain `Arn` and a summary carries only name/ARN/status/domain and the
+/// two dates (source: `smithy_query(query="shape", shape="RecipeSummary")`) — so the
+/// catalog's membership can only be the set the service publishes under
+/// `arn:aws:personalize:::recipe/`.
+///
+/// The rows span the catalog rather than restating one case: every recipe type, the
+/// user-segmentation and semantic-similarity recipes no campaign serves, and each domain's
+/// use cases — so entries no report cited (aws-sims, aws-trending-now,
+/// aws-vod-top-picks, …) are asserted beside the ones that were.
+const PUBLISHED_RECIPES: &[(&str, &str, Option<&str>)] = &[
+    ("aws-user-personalization", "USER_PERSONALIZATION", None),
+    ("aws-user-personalization-v2", "USER_PERSONALIZATION", None),
+    ("aws-popularity-count", "USER_PERSONALIZATION", None),
+    ("aws-trending-now", "USER_PERSONALIZATION", None),
+    ("aws-similar-items", "RELATED_ITEMS", None),
+    ("aws-sims", "RELATED_ITEMS", None),
+    ("aws-semantic-similarity", "RELATED_ITEMS", None),
+    ("aws-personalized-ranking", "PERSONALIZED_RANKING", None),
+    ("aws-personalized-ranking-v2", "PERSONALIZED_RANKING", None),
+    ("aws-next-best-action", "PERSONALIZED_ACTIONS", None),
+    ("aws-item-affinity", "USER_SEGMENTATION", None),
+    ("aws-item-attribute-affinity", "USER_SEGMENTATION", None),
+    ("aws-user-segmentation", "USER_SEGMENTATION", None),
+    (
+        "aws-ecomm-customers-who-viewed-x-also-viewed",
+        "RELATED_ITEMS",
+        Some("ECOMMERCE"),
+    ),
+    (
+        "aws-ecomm-frequently-bought-together",
+        "RELATED_ITEMS",
+        Some("ECOMMERCE"),
+    ),
+    (
+        "aws-ecomm-popular-items-by-views",
+        "USER_PERSONALIZATION",
+        Some("ECOMMERCE"),
+    ),
+    (
+        "aws-ecomm-popular-items-by-purchases",
+        "USER_PERSONALIZATION",
+        Some("ECOMMERCE"),
+    ),
+    (
+        "aws-ecomm-recommended-for-you",
+        "USER_PERSONALIZATION",
+        Some("ECOMMERCE"),
+    ),
+    (
+        "aws-vod-because-you-watched-x",
+        "RELATED_ITEMS",
+        Some("VIDEO_ON_DEMAND"),
+    ),
+    (
+        "aws-vod-more-like-x",
+        "RELATED_ITEMS",
+        Some("VIDEO_ON_DEMAND"),
+    ),
+    (
+        "aws-vod-most-popular",
+        "USER_PERSONALIZATION",
+        Some("VIDEO_ON_DEMAND"),
+    ),
+    (
+        "aws-vod-top-picks",
+        "USER_PERSONALIZATION",
+        Some("VIDEO_ON_DEMAND"),
+    ),
+    (
+        "aws-vod-trending-now",
+        "USER_PERSONALIZATION",
+        Some("VIDEO_ON_DEMAND"),
+    ),
+];
+
+/// Recipes the catalog gained in DIFFERENT releases, so no two of them may report the same
+/// `creationDateTime`: a recipe the catalog has carried since the service launched, the
+/// recipe that became the current User-Personalization one, a user-segmentation recipe, a
+/// next-generation one, and the newest entry.
+const RECIPES_OF_DIFFERENT_RELEASES: &[&str] = &[
+    "aws-sims",
+    "aws-user-personalization",
+    "aws-item-affinity",
+    "aws-next-best-action",
+    "aws-semantic-similarity",
+];
+
+/// Recipes the catalog has carried since the SAME release, which therefore report one
+/// `creationDateTime`: two of the recipes Amazon Personalize launched with.
+const RECIPES_OF_ONE_RELEASE: &[&str] = &["aws-sims", "aws-personalized-ranking"];
+
+/// The description the published catalog carries for the current User-Personalization
+/// recipe, byte for byte. It is fixed text of the catalog entry — nothing in it is taken
+/// from the request or from state — and it is what `Recipe$description`, "The description
+/// of the recipe" (`smithy_query(query="shape", shape="Recipe")`), reports for that recipe.
+const USER_PERSONALIZATION_DESCRIPTION: &str =
+    "Predicts items a user will interact with and performs exploration on cold items. Based \
+     on Hierarchical Recurrent Neural Networks which model the temporal order of user-item \
+     interactions.";
+
+/// The summary of the recipe named `name`, out of a whole listing.
+fn summary_named<'a>(listed: &'a [Value], name: &str) -> &'a Value {
+    listed
+        .iter()
+        .find(|summary| summary["name"].as_str() == Some(name))
+        .unwrap_or_else(|| {
+            panic!(
+                "case {name:?}: expected the listing to publish it, got {:?}",
+                listed
+                    .iter()
+                    .filter_map(|summary| summary["name"].as_str())
+                    .collect::<Vec<_>>()
+            )
+        })
+}
+
+#[tokio::test]
+async fn list_recipes_publishes_every_recipe_of_the_published_catalog() {
+    let emulator = Pipeline::new();
+    let listed = list_recipes_all(&emulator, None, None).await;
+
+    for (name, recipe_type, domain) in PUBLISHED_RECIPES {
+        let summary = summary_named(&listed, name);
+        let arn = format!("arn:aws:personalize:::recipe/{name}");
+        assert_eq!(
+            (
+                summary["recipeArn"].as_str(),
+                summary["status"].as_str(),
+                summary["domain"].as_str(),
+            ),
+            (Some(arn.as_str()), Some("ACTIVE"), *domain),
+            "case {name:?}: expected the published recipe's ARN, status and domain, got {summary}"
+        );
+
+        // The same recipe is one a describe resolves, which is where its type is reported.
+        let described = emulator
+            .control_ok("DescribeRecipe", &json!({"recipeArn": arn}), name)
+            .await;
+        assert_eq!(
+            described["recipe"]["recipeType"].as_str(),
+            Some(*recipe_type),
+            "case {name:?}: expected its published recipe type, got {described}"
+        );
+    }
+
+    // The catalog is exactly that set: a listing reports no recipe beyond it either.
+    let published: BTreeSet<&str> = PUBLISHED_RECIPES.iter().map(|(name, ..)| *name).collect();
+    let reported: BTreeSet<&str> = listed
+        .iter()
+        .filter_map(|summary| summary["name"].as_str())
+        .collect();
+    assert_eq!(
+        reported, published,
+        "expected the listing to report exactly the published catalog"
+    );
+}
+
+#[tokio::test]
+async fn a_create_may_name_every_recipe_the_catalog_publishes() {
+    let emulator = Pipeline::new();
+
+    // A `CreateSolution` resolves its `recipeArn` BEFORE the dataset group it trains on,
+    // so naming a dataset group that was never created separates the two refusals: a
+    // published recipe gets past the recipe resolution and is refused for the group, while
+    // one the catalog does not publish is refused for the recipe itself.
+    let group = format!("arn:aws:personalize:{REGION}:{ACCOUNT}:dataset-group/never-created");
+    for (index, (name, ..)) in PUBLISHED_RECIPES.iter().enumerate() {
+        let arn = format!("arn:aws:personalize:::recipe/{name}");
+        let (_, body) = emulator
+            .control(
+                "CreateSolution",
+                &json!({
+                    "name": format!("solution-of-a-published-recipe-{index}"),
+                    "datasetGroupArn": group,
+                    "recipeArn": arn,
+                }),
+            )
+            .await;
+        assert_eq!(
+            (error_code(&body), error_message(&body) == unpublished_recipe_message(&arn)),
+            ("ResourceNotFoundException".to_string(), false),
+            "case {name:?}: expected a published recipe to resolve and the create to be refused \
+             for its dataset group, got {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn recipe_dates_report_each_recipe_s_publication_and_the_catalog_s_last_revision() {
+    let emulator = Pipeline::new();
+    let listed = list_recipes_all(&emulator, None, None).await;
+
+    let date_of = |summary: &Value, member: &str, name: &str| -> f64 {
+        summary[member].as_f64().unwrap_or_else(|| {
+            panic!("case {name:?}: expected {member} to be an epoch-seconds number, got {summary}")
+        })
+    };
+
+    let mut last_updated: Option<f64> = None;
+    for (name, ..) in PUBLISHED_RECIPES {
+        let summary = summary_named(&listed, name);
+        let created = date_of(summary, "creationDateTime", name);
+        let updated = date_of(summary, "lastUpdatedDateTime", name);
+
+        // A catalog date is a published instant, written in whole seconds: neither member
+        // carries a fraction of a second, let alone the host clock's own resolution.
+        for (member, value) in [("creationDateTime", created), ("lastUpdatedDateTime", updated)] {
+            assert_eq!(
+                value.fract(),
+                0.0,
+                "case {name:?}: expected {member} in whole epoch seconds, got {value}"
+            );
+            assert!(
+                value > 0.0,
+                "case {name:?}: expected {member} after the epoch, got {value}"
+            );
+        }
+
+        // The catalog was revised after every one of its entries was added, so a client
+        // cannot read a recipe's creation out of its last-update member.
+        assert!(
+            updated > created,
+            "case {name:?}: expected the catalog's last revision {updated} to be later than the \
+             instant the recipe's own entry was added, {created}"
+        );
+
+        // ONE last-update instant for the whole catalog.
+        match last_updated {
+            None => last_updated = Some(updated),
+            Some(first) => assert_eq!(
+                updated, first,
+                "case {name:?}: expected the catalog's one last-update instant {first}, got \
+                 {updated}"
+            ),
+        }
+    }
+
+    // `creationDateTime` is the ENTRY's own: recipes the catalog gained in different
+    // releases report different instants, and recipes it gained together report one.
+    let creation_of = |name: &str| date_of(summary_named(&listed, name), "creationDateTime", name);
+    for (index, name) in RECIPES_OF_DIFFERENT_RELEASES.iter().enumerate() {
+        for other in &RECIPES_OF_DIFFERENT_RELEASES[index + 1..] {
+            assert!(
+                (creation_of(name) - creation_of(other)).abs() > f64::EPSILON,
+                "case {name:?} against {other:?}: expected recipes the catalog gained in \
+                 different releases to report different creation instants, both report {}",
+                creation_of(name)
+            );
+        }
+    }
+    let [first, second] = [RECIPES_OF_ONE_RELEASE[0], RECIPES_OF_ONE_RELEASE[1]];
+    assert_eq!(
+        creation_of(first),
+        creation_of(second),
+        "case {first:?} against {second:?}: expected recipes of one release to report one \
+         creation instant"
+    );
+
+    // A describe of a recipe reports the same two instants the listing does, and a second
+    // read reports them again: the dates belong to the catalog, not to the read.
+    for name in RECIPES_OF_DIFFERENT_RELEASES {
+        let arn = format!("arn:aws:personalize:::recipe/{name}");
+        let described = emulator
+            .control_ok("DescribeRecipe", &json!({"recipeArn": arn}), name)
+            .await;
+        let summary = summary_named(&listed, name);
+        for member in ["creationDateTime", "lastUpdatedDateTime"] {
+            assert_eq!(
+                described["recipe"][member], summary[member],
+                "case {name:?}: expected the describe's {member} to be the listing's, got \
+                 {described}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn describe_recipe_reports_the_description_the_catalog_publishes() {
+    let emulator = Pipeline::new();
+
+    // The recorded case: the catalog's text for the current User-Personalization recipe,
+    // byte for byte.
+    let arn = "arn:aws:personalize:::recipe/aws-user-personalization";
+    let described = emulator
+        .control_ok("DescribeRecipe", &json!({"recipeArn": arn}), arn)
+        .await;
+    assert_eq!(
+        described["recipe"]["description"].as_str(),
+        Some(USER_PERSONALIZATION_DESCRIPTION),
+        "case {arn:?}: expected the published description, got {described}"
+    );
+
+    // And the rule it is one case of: every published recipe reports ITS OWN description,
+    // so no two recipes of the catalog report the same text.
+    let mut texts: BTreeSet<String> = BTreeSet::new();
+    for (name, ..) in PUBLISHED_RECIPES {
+        let arn = format!("arn:aws:personalize:::recipe/{name}");
+        let described = emulator
+            .control_ok("DescribeRecipe", &json!({"recipeArn": arn}), name)
+            .await;
+        let description = described["recipe"]["description"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {name:?}: expected a description, got {described}"))
+            .to_string();
+        assert!(
+            description.ends_with('.') && description.len() > 1,
+            "case {name:?}: expected the catalog's sentence, got {description:?}"
+        );
+        assert!(
+            texts.insert(description.clone()),
+            "case {name:?}: expected a description of its own, got one another recipe also \
+             reports: {description:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // What a read reports of a resource's own stored properties
 // ---------------------------------------------------------------------------
 

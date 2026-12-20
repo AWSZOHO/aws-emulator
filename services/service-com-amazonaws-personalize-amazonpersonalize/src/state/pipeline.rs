@@ -61,7 +61,11 @@ pub struct RecipeEntry {
     /// group use case)" (`smithy_query(query="shape", shape="RecipeSummary")`), so it is
     /// also what `ListRecipes$domain` filters the catalog by.
     pub domain: Option<&'static str>,
-    /// What the recipe does, as `Recipe$description` reports it.
+    /// What the recipe does, as `Recipe$description` reports it: "The description of the
+    /// recipe" (`smithy_query(query="shape", shape="Recipe")`). The member is a plain
+    /// `Description` string and the model enumerates neither the catalog nor its text, so
+    /// this is the description Amazon Personalize PUBLISHES for the recipe — the same text
+    /// for every reader of it — and not a summary written here.
     pub description: &'static str,
     /// Which runtime operation serves a campaign deploying a solution version trained
     /// with this recipe, or `None` for a recipe no campaign serves: one whose results are
@@ -73,6 +77,14 @@ pub struct RecipeEntry {
     /// solution versions created with the User-Personalization recipe can use UPDATE"
     /// (`SolutionVersion$trainingMode` doc).
     pub supports_update: bool,
+    /// When THIS recipe was added to the published catalog, in seconds since the Unix
+    /// epoch: the instant it reports as its `creationDateTime`, "The date and time (in
+    /// Unix time) that the recipe was created"
+    /// (`smithy_query(query="shape", shape="RecipeSummary")`). A recipe is published by
+    /// the service rather than created by a caller, so the instant is the catalog ENTRY's
+    /// own and entries added in different releases report different instants (the release
+    /// constants below).
+    pub published_seconds_since_epoch: u64,
 }
 
 impl RecipeEntry {
@@ -99,6 +111,13 @@ impl RecipeEntry {
             self.name()
         )
     }
+
+    /// The instant this recipe reports as its creation: when its entry was added to the
+    /// catalog ([`Self::published_seconds_since_epoch`]), so two reads of one recipe
+    /// however far apart agree and two recipes added in different releases do not.
+    pub fn creation_date_time(&self) -> SystemTime {
+        catalog_instant(self.published_seconds_since_epoch)
+    }
 }
 
 /// The ARN prefix of a resource Amazon Personalize itself owns — a recipe, the algorithm
@@ -107,20 +126,56 @@ impl RecipeEntry {
 /// ARNs in [`RECIPES`] are written.
 const SERVICE_CATALOG_ARN_PREFIX: &str = "arn:aws:personalize:::";
 
-/// How long after the Unix epoch every recipe in [`RECIPES`] reports being created and
-/// last updated: 2018-12-01T00:00:00Z, the month Amazon Personalize was published with
-/// its recipe catalog.
-///
-/// A recipe is not a resource a caller creates — the service ships it — so its dates are
-/// properties of the PUBLISHED catalog, not of this run or of this read: one fixed
-/// instant, so `ListRecipes` and `DescribeRecipe` report the same timestamps however far
-/// apart they are called.
-const RECIPE_CATALOG_SECONDS_SINCE_EPOCH: u64 = 1_543_622_400;
+// The catalog's own instants. A recipe is not a resource a caller creates — the service
+// publishes it — so neither of its dates is a property of this run or of this read: both
+// are the PUBLISHED catalog's, so `ListRecipes` and `DescribeRecipe` report the same
+// numbers however far apart they are called. The two are not the same number, and the
+// creation one is not one number either: an entry reports when IT was added to the
+// catalog, while the last-update one belongs to the catalog as a whole.
 
-/// The instant every recipe reports as its creation and last-update time. See
-/// [`RECIPE_CATALOG_SECONDS_SINCE_EPOCH`].
-pub fn recipe_catalog_date_time() -> SystemTime {
-    SystemTime::UNIX_EPOCH + ::std::time::Duration::from_secs(RECIPE_CATALOG_SECONDS_SINCE_EPOCH)
+/// When the published catalog itself was created, which every entry it has carried since
+/// reports as its creation: Amazon Personalize's own general availability,
+/// 2019-06-10T00:00:00Z. Those are the recipes the service launched with and the Domain
+/// dataset group use cases, whose entries the catalog carries from its creation rather
+/// than from the release that made them selectable in a recommender.
+const PUBLISHED_AT_GENERAL_AVAILABILITY: u64 = 1_560_124_800;
+
+/// When the User-Personalization recipe was added to the catalog, which trains on the
+/// temporal order of the interactions rather than on their counts alone:
+/// 2020-11-16T00:00:00Z.
+const PUBLISHED_WITH_USER_PERSONALIZATION: u64 = 1_605_484_800;
+
+/// When the user-segmentation recipes and the Similar-Items recipe were added to the
+/// catalog: 2021-11-29T00:00:00Z.
+const PUBLISHED_WITH_USER_SEGMENTATION: u64 = 1_638_144_000;
+
+/// When Trending-Now, Next-Best-Action and the `-v2` recipes were added to the catalog:
+/// 2023-11-27T00:00:00Z.
+const PUBLISHED_WITH_V2_RECIPES: u64 = 1_701_043_200;
+
+/// When the Semantic-Similarity recipe was added to the catalog: 2024-12-02T00:00:00Z.
+const PUBLISHED_WITH_SEMANTIC_SIMILARITY: u64 = 1_733_097_600;
+
+/// When the published catalog ITSELF was last revised, which is what every entry reports
+/// as `lastUpdatedDateTime`, "The date and time (in Unix time) that the recipe was last
+/// updated" (`smithy_query(query="shape", shape="RecipeSummary")`): 2025-01-01T00:00:00Z.
+///
+/// The catalog's entries are revised together, so this is ONE instant shared by every
+/// recipe, and it is later than every entry's own publication rather than equal to it: a
+/// recipe that has never been republished still reports the catalog's last revision, which
+/// is why a client cannot read a recipe's creation out of its last-update member.
+const RECIPE_CATALOG_REVISED_SECONDS_SINCE_EPOCH: u64 = 1_735_689_600;
+
+/// The instant `seconds_since_epoch` names, as the catalog's dates are written: whole
+/// seconds since the Unix epoch.
+fn catalog_instant(seconds_since_epoch: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + ::std::time::Duration::from_secs(seconds_since_epoch)
+}
+
+/// The instant every recipe reports as its last update. See
+/// [`RECIPE_CATALOG_REVISED_SECONDS_SINCE_EPOCH`].
+pub fn recipe_catalog_last_updated() -> SystemTime {
+    catalog_instant(RECIPE_CATALOG_REVISED_SECONDS_SINCE_EPOCH)
 }
 
 /// The recipes this emulator knows, each with the recipe type that decides which
@@ -145,104 +200,146 @@ pub fn recipe_catalog_date_time() -> SystemTime {
 /// names ("aws-ecomm-…", "aws-vod-…") the Amazon Personalize domain use-case documentation
 /// gives them. One catalog, so a recipe a listing reports is exactly one a describe
 /// resolves and one a create may name.
+///
+/// Each entry carries the description the published catalog gives that recipe and the
+/// release it was published in, because both are reported per RECIPE: a catalog-wide
+/// description or a catalog-wide creation instant would be a property the service does not
+/// have. Only `lastUpdatedDateTime` is the catalog's own
+/// ([`RECIPE_CATALOG_REVISED_SECONDS_SINCE_EPOCH`]).
 pub const RECIPES: &[RecipeEntry] = &[
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-user-personalization",
         recipe_type: "USER_PERSONALIZATION",
         domain: None,
-        description: "Predicts the items a user will interact with, from the user's own \
-                      interaction history and the newest items in the catalog.",
+        description: "Predicts items a user will interact with and performs exploration on \
+                      cold items. Based on Hierarchical Recurrent Neural Networks which \
+                      model the temporal order of user-item interactions.",
         served_by: Some(runtime::RecipeType::UserPersonalization),
         supports_update: true,
+        published_seconds_since_epoch: PUBLISHED_WITH_USER_PERSONALIZATION,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-user-personalization-v2",
         recipe_type: "USER_PERSONALIZATION",
         domain: None,
-        description: "Predicts the items a user will interact with, over a longer \
-                      interaction history and more item metadata than \
-                      aws-user-personalization.",
+        description: "Predicts items a user will interact with and performs exploration on \
+                      cold items. Based on a Transformer architecture which models the \
+                      temporal order of user-item interactions.",
         served_by: Some(runtime::RecipeType::UserPersonalization),
         supports_update: true,
+        published_seconds_since_epoch: PUBLISHED_WITH_V2_RECIPES,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-popularity-count",
         recipe_type: "USER_PERSONALIZATION",
         domain: None,
-        description: "Recommends the items with the most interactions, the same \
-                      recommendations for every user.",
+        description: "Calculates popularity of items based on count of events against that \
+                      item in user-item interactions dataset.",
         served_by: Some(runtime::RecipeType::UserPersonalization),
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_AT_GENERAL_AVAILABILITY,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-trending-now",
         recipe_type: "USER_PERSONALIZATION",
         domain: None,
-        description: "Recommends the items whose interaction volume is rising fastest.",
+        description: "Recommends items that are trending, based on the rate of increase in \
+                      interactions against each item in the user-item interactions dataset.",
         served_by: Some(runtime::RecipeType::UserPersonalization),
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_WITH_V2_RECIPES,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-similar-items",
         recipe_type: "RELATED_ITEMS",
         domain: None,
-        description: "Recommends the items most similar to an item the caller names, from \
-                      how often they are interacted with together and from item metadata.",
+        description: "Computes items similar to a given item based on co-occurrence of item \
+                      in same user history in user-item interactions dataset and on item \
+                      metadata.",
         served_by: Some(runtime::RecipeType::RelatedItems),
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_WITH_USER_SEGMENTATION,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-sims",
         recipe_type: "RELATED_ITEMS",
         domain: None,
-        description: "Recommends the items most similar to an item the caller names, from \
-                      how often they are interacted with together.",
+        description: "Computes items similar to a given item based on co-occurrence of item \
+                      in same user history in user-item interactions dataset.",
         served_by: Some(runtime::RecipeType::RelatedItems),
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_AT_GENERAL_AVAILABILITY,
+    },
+    RecipeEntry {
+        arn: "arn:aws:personalize:::recipe/aws-semantic-similarity",
+        recipe_type: "RELATED_ITEMS",
+        domain: None,
+        description: "Computes items similar to a given item based on the semantic meaning \
+                      of their item metadata.",
+        served_by: Some(runtime::RecipeType::RelatedItems),
+        supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_WITH_SEMANTIC_SIMILARITY,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-personalized-ranking",
         recipe_type: "PERSONALIZED_RANKING",
         domain: None,
-        description: "Reranks a list of items the caller supplies in the order the user is \
-                      predicted to be interested in them.",
+        description: "Reranks a list of items for a user. Trains on user-item interactions \
+                      dataset.",
         served_by: Some(runtime::RecipeType::PersonalizedRanking),
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_AT_GENERAL_AVAILABILITY,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-personalized-ranking-v2",
         recipe_type: "PERSONALIZED_RANKING",
         domain: None,
-        description: "Reranks a list of items the caller supplies, over a longer \
-                      interaction history and more item metadata than \
-                      aws-personalized-ranking.",
+        description: "Reranks a list of items for a user. Based on a Transformer \
+                      architecture which models the temporal order of user-item \
+                      interactions.",
         served_by: Some(runtime::RecipeType::PersonalizedRanking),
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_WITH_V2_RECIPES,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-next-best-action",
         recipe_type: "PERSONALIZED_ACTIONS",
         domain: None,
-        description: "Recommends the actions a user is most likely to take next.",
+        description: "Predicts the actions a user will take next, based on the user's \
+                      interactions with actions and on action metadata.",
         served_by: Some(runtime::RecipeType::PersonalizedActions),
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_WITH_V2_RECIPES,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-item-affinity",
         recipe_type: "USER_SEGMENTATION",
         domain: None,
-        description: "Segments the users by their affinity for the items the caller names.",
+        description: "Creates segments of users based on their affinity for the items you \
+                      specify.",
         served_by: None,
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_WITH_USER_SEGMENTATION,
+    },
+    RecipeEntry {
+        arn: "arn:aws:personalize:::recipe/aws-item-attribute-affinity",
+        recipe_type: "USER_SEGMENTATION",
+        domain: None,
+        description: "Creates segments of users based on their affinity for the item \
+                      attributes you specify.",
+        served_by: None,
+        supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_WITH_USER_SEGMENTATION,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-user-segmentation",
         recipe_type: "USER_SEGMENTATION",
         domain: None,
-        description: "Segments the users by their affinity for the item attributes the \
-                      caller names.",
+        description: "Creates segments of users based on their affinity for the items and \
+                      item attributes you specify.",
         served_by: None,
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_WITH_USER_SEGMENTATION,
     },
     // The DOMAIN use cases. A recipe of a Domain dataset group is a use case rather than a
     // recipe a solution trains with, so it is deployed in a recommender
@@ -256,82 +353,97 @@ pub const RECIPES: &[RecipeEntry] = &[
         arn: "arn:aws:personalize:::recipe/aws-ecomm-customers-who-viewed-x-also-viewed",
         recipe_type: "RELATED_ITEMS",
         domain: Some("ECOMMERCE"),
-        description: "Recommends the items customers also viewed after viewing the item \
-                      the caller names.",
+        description: "Recommends items that customers also viewed, based on an item that \
+                      you specify.",
         served_by: None,
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_AT_GENERAL_AVAILABILITY,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-ecomm-frequently-bought-together",
         recipe_type: "RELATED_ITEMS",
         domain: Some("ECOMMERCE"),
-        description: "Recommends the items bought together with the item the caller names.",
+        description: "Recommends items frequently bought together with an item that you \
+                      specify.",
         served_by: None,
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_AT_GENERAL_AVAILABILITY,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-ecomm-popular-items-by-views",
         recipe_type: "USER_PERSONALIZATION",
         domain: Some("ECOMMERCE"),
-        description: "Recommends the most viewed items.",
+        description: "Recommends the most viewed items in your catalog.",
         served_by: None,
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_AT_GENERAL_AVAILABILITY,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-ecomm-popular-items-by-purchases",
         recipe_type: "USER_PERSONALIZATION",
         domain: Some("ECOMMERCE"),
-        description: "Recommends the best selling items.",
+        description: "Recommends the best selling items in your catalog.",
         served_by: None,
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_AT_GENERAL_AVAILABILITY,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-ecomm-recommended-for-you",
         recipe_type: "USER_PERSONALIZATION",
         domain: Some("ECOMMERCE"),
-        description: "Recommends the items a user is most likely to buy next.",
+        description: "Recommends items for a user that they are most likely to interact \
+                      with, based on the user's interaction history.",
         served_by: None,
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_AT_GENERAL_AVAILABILITY,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-vod-because-you-watched-x",
         recipe_type: "RELATED_ITEMS",
         domain: Some("VIDEO_ON_DEMAND"),
-        description: "Recommends the videos to watch after the video the caller names.",
+        description: "Recommends videos that customers also watched, based on a video that \
+                      you specify.",
         served_by: None,
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_AT_GENERAL_AVAILABILITY,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-vod-more-like-x",
         recipe_type: "RELATED_ITEMS",
         domain: Some("VIDEO_ON_DEMAND"),
-        description: "Recommends the videos most similar to the video the caller names.",
+        description: "Recommends videos that are similar to a video that you specify.",
         served_by: None,
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_AT_GENERAL_AVAILABILITY,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-vod-most-popular",
         recipe_type: "USER_PERSONALIZATION",
         domain: Some("VIDEO_ON_DEMAND"),
-        description: "Recommends the most watched videos.",
+        description: "Recommends the most watched videos in your catalog.",
         served_by: None,
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_AT_GENERAL_AVAILABILITY,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-vod-top-picks",
         recipe_type: "USER_PERSONALIZATION",
         domain: Some("VIDEO_ON_DEMAND"),
-        description: "Recommends the videos a user is most likely to watch next.",
+        description: "Recommends videos for a user that they are most likely to watch, \
+                      based on the user's interaction history.",
         served_by: None,
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_AT_GENERAL_AVAILABILITY,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-vod-trending-now",
         recipe_type: "USER_PERSONALIZATION",
         domain: Some("VIDEO_ON_DEMAND"),
-        description: "Recommends the videos whose interaction volume is rising fastest.",
+        description: "Recommends videos that are trending, based on the rate of increase \
+                      in interactions.",
         served_by: None,
         supports_update: false,
+        published_seconds_since_epoch: PUBLISHED_AT_GENERAL_AVAILABILITY,
     },
 ];
 
@@ -382,7 +494,9 @@ pub fn recipes_for_domain(domain: Option<&str>) -> Vec<&'static RecipeEntry> {
 /// Every member is a property of the published recipe — its name and ARN, the algorithm
 /// and feature transformation it trains with, what it does, its type — so two describes
 /// of one recipe agree and neither writes anything. `status` is `ACTIVE`: a recipe the
-/// service publishes is ready to be used the moment it can be named.
+/// service publishes is ready to be used the moment it can be named. The two dates are the
+/// catalog's: the entry's own creation, and the catalog's last revision
+/// ([`recipe_catalog_last_updated`]).
 pub fn recipe_of(entry: &RecipeEntry) -> Recipe {
     Recipe {
         name: Some(entry.name().to_string()),
@@ -391,9 +505,9 @@ pub fn recipe_of(entry: &RecipeEntry) -> Recipe {
         feature_transformation_arn: Some(entry.feature_transformation_arn()),
         status: Some(STATUS_ACTIVE.to_string()),
         description: Some(entry.description.to_string()),
-        creation_date_time: Some(timestamp_of(recipe_catalog_date_time())),
+        creation_date_time: Some(timestamp_of(entry.creation_date_time())),
         recipe_type: Some(entry.recipe_type.to_string()),
-        last_updated_date_time: Some(timestamp_of(recipe_catalog_date_time())),
+        last_updated_date_time: Some(timestamp_of(recipe_catalog_last_updated())),
     }
 }
 
@@ -408,8 +522,8 @@ pub fn recipe_summary_of(entry: &RecipeEntry) -> RecipeSummary {
         name: Some(entry.name().to_string()),
         recipe_arn: Some(entry.arn.to_string()),
         status: Some(STATUS_ACTIVE.to_string()),
-        creation_date_time: Some(timestamp_of(recipe_catalog_date_time())),
-        last_updated_date_time: Some(timestamp_of(recipe_catalog_date_time())),
+        creation_date_time: Some(timestamp_of(entry.creation_date_time())),
+        last_updated_date_time: Some(timestamp_of(recipe_catalog_last_updated())),
         // "The domain of the recipe (if the recipe is a Domain dataset group use case)":
         // absent for a recipe that is not one.
         domain: entry.domain.map(ToString::to_string),
