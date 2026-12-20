@@ -33,10 +33,10 @@ use crate::image_digest_round_trip::{
 use crate::lineage_read_authorization::element;
 
 /// The canonical account id every emulator ARN carries (`engine::EMULATOR_ACCOUNT_ID`).
-const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
+pub(crate) const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 
 /// The Region every call below is signed for.
-const REGION: &str = "us-east-1";
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The access key id of the account's own published credential: a key neither STS nor IAM
 /// holds a record for, which is the position AWS account root credentials are in.
@@ -83,7 +83,12 @@ impl Emulator {
 
     /// One SageMaker call signed with `access_key_id`, which is what names the identity the
     /// request speaks for.
-    async fn sagemaker_as(&self, access_key_id: &str, target: &str, body: &Value) -> (u16, Value) {
+    pub(crate) async fn sagemaker_as(
+        &self,
+        access_key_id: &str,
+        target: &str,
+        body: &Value,
+    ) -> (u16, Value) {
         let request = http::Request::builder()
             .method("POST")
             .uri("/")
@@ -132,7 +137,7 @@ impl Emulator {
 
     /// One Amazon ECR call, over that service's own `awsJson1_1` target, that must be
     /// served.
-    async fn ecr(&self, case: &str, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn ecr(&self, case: &str, operation: &str, body: &Value) -> Value {
         let (status, answered) = self.ecr_call(operation, body).await;
         assert_eq!(
             status, 200,
@@ -143,7 +148,7 @@ impl Emulator {
     }
 
     /// One Amazon ECR call, with whatever that service answered.
-    async fn ecr_call(&self, operation: &str, body: &Value) -> (u16, Value) {
+    pub(crate) async fn ecr_call(&self, operation: &str, body: &Value) -> (u16, Value) {
         let request = http::Request::builder()
             .method("POST")
             .uri("/")
@@ -239,7 +244,13 @@ impl Emulator {
     ///
     /// The manifest declares no layer and no configuration blob, so the push needs no layer
     /// upload behind it; `content` is what makes two pushes two different images.
-    async fn push_image(&self, case: &str, repository: &str, tag: &str, content: &str) -> String {
+    pub(crate) async fn push_image(
+        &self,
+        case: &str,
+        repository: &str,
+        tag: &str,
+        content: &str,
+    ) -> String {
         let manifest = json!({
             "schemaVersion": 2,
             "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
@@ -285,7 +296,7 @@ impl Emulator {
 /// The ECR registry host of this account, in the Region every call is signed for — the
 /// `<account>.dkr.ecr.<region>.amazonaws.com` form the Amazon ECR User Guide gives for a
 /// registry.
-fn registry() -> String {
+pub(crate) fn registry() -> String {
     format!("{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com")
 }
 

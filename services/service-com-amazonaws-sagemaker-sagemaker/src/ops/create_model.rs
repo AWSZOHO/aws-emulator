@@ -12,7 +12,9 @@
 //! which is what the recorded service does (see [`crate::state::admission`]). The model data
 //! each container names is READ AS that role, so a location Amazon S3 answers no object for,
 //! or one a bucket policy denies the role, is refused the same way (see
-//! [`crate::state::s3_access`]).
+//! [`crate::state::s3_access`]). Each container's image is PULLED as that role, so an image
+//! the Amazon ECR repository holding it answers to nothing for, and one no document in force
+//! lets that role pull, is refused the same way too (see [`crate::state::model_image_pull`]).
 //!
 //! ## Shape of an operation
 //!
@@ -195,9 +197,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .chain(input.containers.iter().flatten())
             .filter_map(|container| container.image.as_deref())
             .collect();
-        if crate::state::first_malformed_container_image(images).is_some() {
+        if crate::state::first_malformed_container_image(images.iter().copied()).is_some() {
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::INVALID_IMAGE_PATH,
+            ));
+        }
+        // What that pull RESOLVES to is settled next, against the registry the path addresses
+        // and as the role the pull is made under: an image the Amazon ECR repository holding it
+        // answers to nothing for, and one no document in force lets that role pull, back no
+        // deployable model, so the create is refused for it rather than accepted into a model
+        // that could only fail at deployment (see `crate::state::model_image_pull`). Only what
+        // that registry and those documents ANSWERED refuses.
+        if let Some(unpullable) = crate::state::first_unpullable_container_image(
+            &*self.engine,
+            ctx,
+            input.execution_role_arn.as_deref(),
+            images.iter().copied(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                unpullable.refusal(),
             ));
         }
         // The model's containers RUN AS `ExecutionRoleArn`, so the role is settled before

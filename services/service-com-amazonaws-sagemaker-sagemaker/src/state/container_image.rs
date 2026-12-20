@@ -34,7 +34,10 @@
 //! refused for a path addressing an Amazon ECR registry this account cannot pull from — and
 //! the digest resolution's ([`super::image_digest`]). The hosting creates ask neither: their
 //! recordings show a resource registered around a path whose repository this account's
-//! registry does not hold.
+//! registry does not hold. What they DO ask, once the form holds, is whether the repository
+//! this registry HOLDS answers to the reference and whether the execution role may pull it
+//! ([`super::model_image_pull`]) — a question about the contents of a repository that is
+//! here, which is why a path naming a repository that is not refuses nothing.
 
 // This slice needs nothing from [`super`]'s records: a container image path is read out of
 // the request alone. The regex engine is the crate's, named in full below.

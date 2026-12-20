@@ -160,13 +160,7 @@ pub fn registry_image_digest<Eng: Send + Sync + 'static>(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     image: &str,
 ) -> Option<String> {
-    // The address Amazon ECR published for a repository names ONE registry, so a reference
-    // carrying it is resolved in that registry's own Region ([`reference_into_this_registry`]).
-    let published = image
-        .split_once('/')
-        .and_then(|(authority, _path)| ecr_store::registry_region_served_at(engine, authority));
-    let addressed = reference_into_this_registry(ctx, image, published.as_deref());
-    let reference = ecr_store::registry_pull::parse_reference(&addressed)?;
+    let reference = reference_in_this_registry(engine, ctx, image)?;
     let registry = ecr_store::service_state(engine)?;
     let held = registry.lock();
     let repository = held
@@ -184,6 +178,31 @@ pub fn registry_image_digest<Eng: Send + Sync + 'static>(
         (None, None) => None,
     };
     digest.filter(|digest| reportable_image_digest(digest))
+}
+
+/// The reference `image` makes into THIS account's Amazon ECR registry, and `None` for a path
+/// that addresses any other registry (another account's, another registry altogether, or a
+/// bare repository name a container runtime resolves against a public one).
+///
+/// The ONE resolution of a container image path against the registry this emulator serves,
+/// shared by every reading that needs it ([`registry_image_digest`], and the pull
+/// [`super::model_image_pull`] settles): a path carrying an address Amazon ECR publishes for
+/// one of its own registries is brought into the AWS-hosted spelling in THAT registry's Region
+/// ([`reference_into_this_registry`]), and the result is read by Amazon ECR's OWN reading of a
+/// pull reference, so a path this service resolves and a path that registry serves are the
+/// same paths.
+pub(super) fn reference_in_this_registry<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    image: &str,
+) -> Option<ecr_store::registry_pull::RegistryReference> {
+    // The address Amazon ECR published for a repository names ONE registry, so a reference
+    // carrying it is resolved in that registry's own Region ([`reference_into_this_registry`]).
+    let published = image
+        .split_once('/')
+        .and_then(|(authority, _path)| ecr_store::registry_region_served_at(engine, authority));
+    let addressed = reference_into_this_registry(ctx, image, published.as_deref());
+    ecr_store::registry_pull::parse_reference(&addressed)
 }
 
 /// The digest of the image `image` names, as every reader of the resource reports it: the

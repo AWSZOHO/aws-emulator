@@ -269,6 +269,16 @@ pub use built_in_algorithm_image::{
 pub mod image_pull;
 pub use image_pull::{first_unpullable_image, image_pull_access_denied, UnpullableImage};
 
+/// The MODEL IMAGE PULL slice: whether the container image a hosting registration is registered
+/// around is really in the Amazon ECR repository its path names, and whether the registration's
+/// execution role may pull it. Re-exported below, so a handler names them as `crate::state::…`
+/// like every other slice.
+pub mod model_image_pull;
+pub use model_image_pull::{
+    first_unpullable_container_image, requested_image_not_found, role_cannot_pull_image,
+    UnpullableContainerImage,
+};
+
 /// The cluster-policy slice of this state: HyperPod clusters and the cluster policies
 /// on them, with their own records, quota, status span and id mint. Reached through the
 /// single [`ComAmazonawsSagemakerSagemakerState::cluster_policies`] field.

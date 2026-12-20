@@ -577,6 +577,100 @@ impl PullPlane {
             .withheld(GET_AUTHORIZATION_TOKEN_ACTION, ANY_RESOURCE, None)
             .or_else(|| decided.withheld(BATCH_GET_IMAGE_ACTION, &repository, shared.as_deref()))
     }
+
+    /// [`resolve_repository_pull`], decided from these stores.
+    pub fn resolve_repository_pull(
+        &self,
+        reference: &RegistryReference,
+        principal: Option<PullPrincipal<'_>>,
+    ) -> Option<RepositoryPull> {
+        let state = self.registry.clone()?;
+        let (digest, shared) = {
+            let store = state.lock();
+            let Ok(repository) = store.repository(&reference.region, &reference.repository_name)
+            else {
+                return Some(RepositoryPull::NoRepository);
+            };
+            let digest = repository
+                .lookup_image(&reference.identifier())
+                .ok()
+                .map(|image| image.digest.clone());
+            (digest, repository.policy_text.clone())
+        };
+        let Some(digest) = digest else {
+            return Some(RepositoryPull::NoImage);
+        };
+        // The repository HOLDS the image; what is left is whether the documents in force on
+        // the principal permit the calls a pull of it makes against that repository.
+        let Some(decided) = PreparedPrincipal::prepare(self, principal) else {
+            return Some(RepositoryPull::Pullable { digest });
+        };
+        let repository = repository_arn(&reference.region, &reference.repository_name);
+        let withheld = REPOSITORY_PULL_ACTIONS.into_iter().find_map(|action| {
+            match decided.withheld(action, &repository, shared.as_deref()) {
+                Some(PullRefusal::NotAuthorized { action, .. }) => Some(action),
+                // [`PreparedPrincipal::withheld`] words every refusal it takes as the
+                // withheld call it is; nothing there answers about a repository's contents.
+                Some(PullRefusal::NotFound { .. }) | None => None,
+            }
+        });
+        Some(match withheld {
+            Some(action) => RepositoryPull::NotAuthorized { action },
+            None => RepositoryPull::Pullable { digest },
+        })
+    }
+}
+
+/// What this registry answers about pulling ONE reference into it, for a caller that asks
+/// BEFORE any pull is made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepositoryPull {
+    /// This registry holds no repository of that name in that Region, so it states nothing
+    /// about the image the reference names.
+    NoRepository,
+    /// The repository is here and answers to nothing the reference names.
+    NoImage,
+    /// The repository holds the image and no policy in force on the principal permits one of
+    /// the repository-scoped calls a pull of it makes: the fully qualified IAM action
+    /// (`ecr:<OperationName>`) that was withheld.
+    NotAuthorized {
+        /// The withheld call.
+        action: String,
+    },
+    /// The repository holds the image and nothing in force withholds the pull, at the
+    /// manifest digest the reference resolved to.
+    Pullable {
+        /// The manifest digest, the image's identity in this registry.
+        digest: String,
+    },
+}
+
+/// What this registry answers about pulling `reference` as `principal`, WITHOUT serving the
+/// pull — and `None` for an engine carrying no store of this service, which states nothing.
+///
+/// A control plane that registers a resource AROUND an image resolves that image before it
+/// stores anything, and the two facts it needs are the two a pull would establish: whether
+/// this registry holds the image the reference names, and whether the documents in force on
+/// the pulling principal permit the repository-scoped calls a pull makes against it
+/// ([`REPOSITORY_PULL_ACTIONS`], decided through the same gate [`serve_pull`] decides a pull
+/// by). The registry-level authorization token is NOT one of them: it addresses the registry
+/// rather than the image ([`withheld_registry_authorization`]), so a caller asking about one
+/// image asks it separately or not at all.
+///
+/// A READ, unlike [`serve_pull`]: no pull through cache rule is consulted and nothing is
+/// imported, so asking cannot change what a later caller sees — which is what a validation
+/// that may yet refuse the request needs.
+///
+/// Nothing is withheld on evidence this registry does not have: a repository it does not hold
+/// is [`RepositoryPull::NoRepository`] rather than a missing image, and a principal whose
+/// documents cannot be read at all ([`PreparedPrincipal::prepare`]) withholds nothing.
+#[must_use]
+pub fn resolve_repository_pull<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    reference: &RegistryReference,
+    principal: Option<PullPrincipal<'_>>,
+) -> Option<RepositoryPull> {
+    PullPlane::of(engine).resolve_repository_pull(reference, principal)
 }
 
 /// Why no policy in force on `principal` permits it the REGISTRY-level authorization token
