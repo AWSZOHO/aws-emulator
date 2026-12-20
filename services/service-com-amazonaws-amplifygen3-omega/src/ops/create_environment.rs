@@ -199,10 +199,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The backend settings for the environment. You can specify this only when the
         // app has a backend."
         if input.backend.is_some() && app.backend.is_none() {
-            return Err(invalid(format!(
-                "Backend settings cannot be applied to an environment of {}, which has no \
-                 backend.",
-                input.app_name
+            return Err(invalid(crate::state::backend_without_app_backend_message(
+                &input.app_name,
             )));
         }
         // The app's environments are bounded: past the ceiling no further environment is
@@ -252,6 +250,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.gradual_rollout_config,
             ),
             web: crate::state::stored_environment_web(input.web.as_ref(), access_log_config),
+            // An AWS WAF log configuration is stated by `UpdateEnvironment`, not by this
+            // call: no member of a create request names one.
+            waf_log_configs: Vec::new(),
             backend: crate::state::stored_environment_backend(
                 app.backend.is_some(),
                 input.backend.as_ref(),

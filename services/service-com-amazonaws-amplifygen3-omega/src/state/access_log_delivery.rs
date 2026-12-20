@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The access-log delivery settings an environment is created with, and the CloudWatch
-//! Logs log group its CloudWatch delivery writes to.
+//! Logs log groups its CloudWatch deliveries write to.
+//!
+//! Every group named here is vended the same way, for the same reason: the reported
+//! delivery settings carry a `LogGroupArn` that no request member names, so the group
+//! belongs to this service and is created when a delivery to it is turned on.
 //!
 //! An environment of a Gen 3 app created delivering its web access logs to CloudWatch
 //! Logs ([`delivers_access_logs_to_cloud_watch_logs`]) delivers them to a group that is
@@ -89,8 +93,31 @@ pub fn delivers_access_logs_to_cloud_watch_logs(environment_type: &str) -> bool 
 /// longest such name is the two `@length(max: 40)` names plus those segments, well
 /// inside the 512 characters CloudWatch Logs holds.
 pub fn access_log_group_name(app_name: &str, environment_name: &str) -> String {
+    vended_log_group_name(app_name, environment_name, "access-logs")
+}
+
+/// The name of the log group the environment `environment_name` of the app `app_name`
+/// delivers its AWS WAF logs to.
+///
+/// Vended for the same reason an access-log group is: `WafCloudWatchLogsDeliveryConfig`
+/// reports a `LogGroupArn` that no request member names
+/// (`smithy_query shape=WafCloudWatchLogsDeliveryConfigRequest,WafCloudWatchLogsDeliveryConfig`),
+/// so the group is this service's and is created when a delivery to it is turned on.
+pub fn waf_log_group_name(app_name: &str, environment_name: &str) -> String {
+    vended_log_group_name(app_name, environment_name, "waf-logs")
+}
+
+/// The name of the log group the environment `environment_name` of the app `app_name`
+/// delivers its backend database logs to — vended as [`waf_log_group_name`] is.
+pub fn database_log_group_name(app_name: &str, environment_name: &str) -> String {
+    vended_log_group_name(app_name, environment_name, "database-logs")
+}
+
+/// The name of the group an environment's `logs` delivery writes to: the layout every
+/// group this service vends is named by, as [`access_log_group_name`] describes.
+fn vended_log_group_name(app_name: &str, environment_name: &str, logs: &str) -> String {
     format!(
-        "/aws/{}/{app_name}/{environment_name}/access-logs",
+        "/aws/{}/{app_name}/{environment_name}/{logs}",
         super::ARN_SERVICE
     )
 }
@@ -155,7 +182,7 @@ pub fn provisioned_access_log_config<Eng: Send + Sync + 'static>(
 ///
 /// The generic body is this one downcast, so the work below is compiled once however
 /// many operations provision a group.
-fn provisioned_log_group_arn<Eng: Send + Sync + 'static>(
+pub fn provisioned_log_group_arn<Eng: Send + Sync + 'static>(
     engine: &Eng,
     region: &str,
     name: &str,

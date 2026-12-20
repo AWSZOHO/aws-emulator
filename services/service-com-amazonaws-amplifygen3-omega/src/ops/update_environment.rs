@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateEnvironment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateEnvironment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateEnvironment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: merges the members this request names into the environment stored under
+//! this app and name, so the next `GetEnvironment` reports what was set rather than what
+//! the environment was created with.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +161,153 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateEnvironment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateEnvironmentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateEnvironment"))
+        let region = crate::state::request_region(ctx.parts());
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        let now = crate::state::now();
+        let mut store = state.lock();
+        let Some(app) = store.app_mut(&input.app_name) else {
+            return Err(not_found(crate::state::app_not_found_message(
+                &input.app_name,
+            )));
+        };
+        let app_has_backend = app.backend.is_some();
+        // A log group this update provisions lands in the app's own Region — the one the
+        // app's ARN names — so an environment and the groups it delivers to cannot land in
+        // two Regions. An ARN this service did not mint names none, and then the Region
+        // this request was signed for is the one it is created in.
+        let app_region = ::service_common::arn::region_of(&app.app_arn, crate::state::ARN_SERVICE)
+            .unwrap_or(&region)
+            .to_string();
+        let Some(environment) = app.environments.get_mut(&input.environment_name) else {
+            return Err(not_found(crate::state::environment_not_found_message(
+                &input.app_name,
+                &input.environment_name,
+            )));
+        };
+
+        // Raising the role's permission mode to the full one takes the role it applies to
+        // in the same request: the mode widens what that role may do, so the request that
+        // widens it states which role is being widened.
+        if input.environment_role_permission_mode.as_deref()
+            == Some(crate::state::FULL_PERMISSION_MODE)
+            && input.environment_role_arn.is_none()
+        {
+            return Err(invalid(
+                crate::state::permission_mode_requires_role_arn_message(
+                    crate::state::FULL_PERMISSION_MODE,
+                ),
+            ));
+        }
+        // "You can specify Auth and Database only when the app has a backend. An app
+        // without a backend can specify this only to turn off backend log delivery." Every
+        // refusal is settled before anything is written, so a refused update changes
+        // nothing.
+        if input.backend.as_ref().is_some_and(|backend| {
+            !app_has_backend && !crate::state::only_turns_off_backend_logs(backend)
+        }) {
+            return Err(invalid(crate::state::backend_without_app_backend_message(
+                &input.app_name,
+            )));
+        }
+
+        // A MERGE: every member the request leaves out keeps the value in force, which is
+        // what makes this a PATCH of the environment rather than a replacement of it.
+        if let Some(environment_role_arn) = input.environment_role_arn {
+            environment.environment_role_arn = environment_role_arn;
+        }
+        if let Some(permission_mode) = input.environment_role_permission_mode {
+            environment.environment_role_permission_mode = Some(permission_mode);
+        }
+        if let Some(source_config) = input.source_config.as_ref() {
+            environment.source_config = crate::state::updated_environment_source(source_config);
+        }
+        if let Some(gradual_rollout_config) = input.gradual_rollout_config {
+            environment.gradual_rollout_config = gradual_rollout_config;
+        }
+        if let Some(web) = input.web.as_ref() {
+            // LOCK ORDER: this service's guard is held and CloudWatch Logs' is taken under
+            // it, the order `crate::state::access_log_delivery` states. The group exists
+            // before the environment names it, so a reported ARN resolves to a group
+            // CloudWatch Logs' own reads report.
+            let log_group_arn = self.vended_log_group(
+                crate::state::enables_access_log_delivery(Some(web)),
+                &app_region,
+                &crate::state::access_log_group_name(&input.app_name, &input.environment_name),
+            );
+            crate::state::merge_environment_web(&mut environment.web, web, log_group_arn);
+        }
+        if let Some(waf_log_configs) = input.waf_log_configs.as_ref() {
+            let log_group_arn = self.vended_log_group(
+                crate::state::enables_waf_log_delivery(Some(waf_log_configs)),
+                &app_region,
+                &crate::state::waf_log_group_name(&input.app_name, &input.environment_name),
+            );
+            environment.waf_log_configs = crate::state::updated_waf_log_configs(
+                waf_log_configs,
+                &environment.waf_log_configs,
+                log_group_arn,
+            );
+        }
+        // An environment of an app with NO backend has no backend settings to report
+        // ("Present only when the app has a backend"), so the one backend change such an
+        // app may make — turning backend log delivery off, which it already is — leaves
+        // nothing stored.
+        if let Some(backend) = input.backend.as_ref().filter(|_| app_has_backend) {
+            let log_group_arn = self.vended_log_group(
+                crate::state::enables_database_log_delivery(Some(backend)),
+                &app_region,
+                &crate::state::database_log_group_name(&input.app_name, &input.environment_name),
+            );
+            crate::state::merge_environment_backend(
+                environment.backend.get_or_insert_with(Default::default),
+                backend,
+                log_group_arn,
+            );
+        }
+        if let Some(network_config) = input.network_config.as_ref() {
+            crate::state::merge_environment_network(
+                &mut environment.network_config,
+                network_config,
+            );
+        }
+        // The environment changed at this instant, so that is what every read of it
+        // reports as its last update from here on.
+        environment.updated_at = now;
+
+        Ok(UpdateEnvironmentOutput {})
     }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment<Eng> {
+    /// The ARN of the CloudWatch Logs group named `name`, provisioned in `region` when a
+    /// delivery this update turns on writes to it (`needed`), and `None` otherwise.
+    fn vended_log_group(&self, needed: bool, region: &str, name: &str) -> Option<String> {
+        needed
+            .then(|| crate::state::provisioned_log_group_arn(&*self.engine, region, name))
+            .flatten()
+    }
+}
+
+/// A 400 `ValidationException` carrying `message` — the MODELED error, so a client
+/// deserializes the shape the model gives it.
+fn invalid(message: String) -> UpdateEnvironmentError {
+    UpdateEnvironmentErrorModeled::ValidationException(ValidationException { message }).into()
+}
+
+/// The 404 for an app, or an environment of that app, this service holds none of.
+fn not_found(message: String) -> UpdateEnvironmentError {
+    UpdateEnvironmentErrorModeled::ResourceNotFoundException(ResourceNotFoundException { message })
+        .into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> UpdateEnvironmentError {
+    UpdateEnvironmentErrorModeled::InternalServerException(InternalServerException {
+        message: crate::state::state_unavailable_message(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

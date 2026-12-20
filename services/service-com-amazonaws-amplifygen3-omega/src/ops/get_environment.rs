@@ -193,10 +193,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .environment_role_permission_mode
                 .clone(),
             source_config: environment.source_config.clone(),
-            // "Omitted when the environment has no WAF log configuration", which is
-            // every environment until one is configured — and what keeps the reported
-            // list inside `WafLogConfigList`'s own `@length(min: 1, max: 1)`.
-            waf_log_configs: None,
+            // "Omitted when the environment has no WAF log configuration", which is every
+            // environment until `UpdateEnvironment` states one — and what keeps the
+            // reported list inside `WafLogConfigList`'s own `@length(min: 1, max: 1)`.
+            waf_log_configs: environment.reported_waf_log_configs(),
             gradual_rollout_config: Some(environment.gradual_rollout_config.clone()),
             web: Some(environment.web.clone()),
             backend: environment.backend.clone(),

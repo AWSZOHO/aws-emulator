@@ -17,6 +17,7 @@
 //! [`access_log_delivery`], which is also where the settings it is created with live.
 
 pub mod access_log_delivery;
+pub mod environment_updates;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
@@ -24,10 +25,16 @@ use std::time::{Duration, SystemTime};
 use ::service_common::page_tokens::{page_cursor, page_token, scope_digest, PageTokenKey};
 
 pub use access_log_delivery::{
-    access_log_group_name, delivers_access_logs_to_cloud_watch_logs,
-    provisioned_access_log_config, ACCESS_LOG_DELIVERY_DISABLED, ACCESS_LOG_RETENTION_IN_DAYS,
+    access_log_group_name, database_log_group_name, delivers_access_logs_to_cloud_watch_logs,
+    provisioned_access_log_config, provisioned_log_group_arn, waf_log_group_name,
+    ACCESS_LOG_DELIVERY_DISABLED, ACCESS_LOG_RETENTION_IN_DAYS,
     CLOUD_WATCH_LOGS_DELIVERY_ENABLED, DEFAULT_ACCESS_LOG_SAMPLING_RATE,
     DISABLED_ACCESS_LOG_SAMPLING_RATE,
+};
+pub use environment_updates::{
+    enables_access_log_delivery, enables_database_log_delivery, enables_waf_log_delivery,
+    merge_environment_backend, merge_environment_network, merge_environment_web,
+    only_turns_off_backend_logs, updated_environment_source, updated_waf_log_configs,
 };
 
 use crate::ops::types::{
@@ -40,7 +47,7 @@ use crate::ops::types::{
     EnvironmentAliasConfig, EnvironmentGitSource, EnvironmentNetworkConfig,
     EnvironmentNetworkConfigRequest, EnvironmentSourceConfig, EnvironmentWebConfig,
     EnvironmentWebConfigRequest, GradualRolloutConfig, PresetConfig, SkewProtectionConfig,
-    WafConfig,
+    WafConfig, WafLogConfig,
 };
 
 /// The ARN namespace and SigV4 signing name of this service (`OPERATIONS.md`, the
@@ -81,6 +88,11 @@ pub const BACKEND_STATUS_READY: &str = "READY";
 /// SCOPED." (`smithy_query shape=EnvironmentPermissionsConfigRequest`,
 /// member `PermissionMode`).
 pub const DEFAULT_PERMISSION_MODE: &str = "SCOPED";
+
+/// `EnvironmentRolePermissionMode`'s value for a role the environment uses in full
+/// (`smithy_query shape=EnvironmentRolePermissionMode`, whose values are `SCOPED` and
+/// `FULL`), the mode an update may state only together with the role it applies to.
+pub const FULL_PERMISSION_MODE: &str = "FULL";
 
 /// The migrations directory an app's backend takes when the request names none or names
 /// the empty string: "The directory that contains the migration files, relative to the
@@ -336,6 +348,10 @@ pub struct Environment {
     /// The environment's web hosting settings, which every environment has: it delivers
     /// its access logs ([`access_log_delivery`]) whatever its create request named.
     pub web: EnvironmentWebConfig,
+    /// The AWS WAF log delivery settings the environment carries. Empty until an update
+    /// states one, which is what makes a read omit `WafLogConfigs` ("Omitted when the
+    /// environment has no WAF log configuration").
+    pub waf_log_configs: Vec<WafLogConfig>,
     /// The environment's backend settings, present only when the app has a backend.
     pub backend: Option<EnvironmentBackend>,
     /// The VPC connectors the environment's build and compute use, each absent while no
@@ -347,6 +363,15 @@ pub struct Environment {
     pub created_at: SystemTime,
     /// When the environment last changed, kept like [`App::updated_at`].
     pub updated_at: SystemTime,
+}
+
+impl Environment {
+    /// The environment's `WafLogConfigs` as a read reports them: absent while no AWS WAF
+    /// log configuration has been stated for it, which is also what keeps the reported
+    /// list inside `WafLogConfigList`'s own `@length(min: 1, max: 1)`.
+    pub fn reported_waf_log_configs(&self) -> Option<Vec<WafLogConfig>> {
+        (!self.waf_log_configs.is_empty()).then(|| self.waf_log_configs.clone())
+    }
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
@@ -875,6 +900,27 @@ pub fn environment_exists_message(app_name: &str, environment_name: &str) -> Str
 /// `member` names as the wire carries it.
 pub fn blank_build_setting_message(member: &str) -> String {
     format!("buildConfig.{member} must not be empty")
+}
+
+/// The `ValidationException` message for backend settings on an environment of an app
+/// that has no backend: "You can specify Auth and Database only when the app has a
+/// backend. An app without a backend can specify this only to turn off backend log
+/// delivery." (`smithy_query query="operation" operation="UpdateEnvironment"`, member
+/// `Backend`), and the same requirement on the create path ("You can specify this only
+/// when the app has a backend.").
+pub fn backend_without_app_backend_message(app_name: &str) -> String {
+    format!(
+        "Backend settings cannot be applied to an environment of {app_name}, which has no backend."
+    )
+}
+
+/// The `ValidationException` message for an update that raises an environment role's
+/// permission mode without naming, in the same request, the role the mode applies to.
+pub fn permission_mode_requires_role_arn_message(permission_mode: &str) -> String {
+    format!(
+        "Setting environmentRolePermissionMode to {permission_mode} requires environmentRoleArn \
+         in the same request. Add the environment's role ARN and try again."
+    )
 }
 
 /// The `ValidationException` message for a name outside the charset

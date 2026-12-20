@@ -319,6 +319,9 @@ fn default_environments<Eng: ::std::marker::Send + ::std::marker::Sync + 'static
                         &entry.environment_type,
                     ),
                 ),
+                // An AWS WAF log configuration is stated by `UpdateEnvironment`, not by
+                // this call.
+                waf_log_configs: Vec::new(),
                 backend: crate::state::stored_environment_backend(
                     input.backend.is_some(),
                     entry.backend.as_ref(),
