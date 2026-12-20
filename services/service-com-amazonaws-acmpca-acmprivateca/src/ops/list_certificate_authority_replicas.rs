@@ -228,44 +228,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cut and resumed in ([`crate::state::replicas_of`]).
         let ordered = crate::state::replicas_of(&state, &arn);
 
-        // `NextToken` names the last replica the previous page emitted, so this page starts
-        // at the first replica whose Region sorts strictly after it — whether or not that
-        // replica is still there. A caller paging while a replica is deleted therefore keeps
-        // the tail instead of losing it.
-        let start = match resume_after.as_deref() {
-            None => 0,
-            Some(cursor) => ordered
-                .iter()
-                .position(|replica| replica.region.as_deref().unwrap_or_default() > cursor)
-                .unwrap_or(ordered.len()),
-        };
-        let page = &ordered[start.min(ordered.len())..];
-
-        // Page size: the caller's `MaxResults`, else the server-side default, both bounded
-        // by the ceiling this listing publishes — the one rule every listing of this
-        // service cuts a page by ([`crate::state::page_size_within`]) — so one request can
-        // never serialise more than that however many replicas the CA has.
-        let limit = crate::state::page_size_within(
+        // One page of them, cut by the one rule every listing of a single private CA's items
+        // follows ([`crate::state::page_after_cursor`]): `NextToken` names the last replica
+        // the previous page emitted, so this page starts at the first replica whose Region
+        // sorts strictly after it — whether or not that replica is still there — carries at
+        // most the page size this listing admits (the caller's `MaxResults`, bounded by the
+        // ceiling the listing publishes), and names a replica to resume after only when it
+        // stopped short, since "when the list is truncated, the response includes this
+        // value." (`ListCertificateAuthorityReplicasResponse$NextToken`).
+        let page = crate::state::page_after_cursor(
+            &ordered,
+            resume_after.as_deref(),
             input.max_results,
             crate::state::MAX_RESULTS_CEILING,
+            |replica| replica.region.as_deref().unwrap_or_default(),
         );
-        let emitted = page.len().min(limit);
 
-        // "When the list is truncated, the response includes this value."
-        // (`ListCertificateAuthorityReplicasResponse$NextToken`): a token is issued only when
-        // this page stopped short of the replicas, and it names the last one it emitted.
-        let next_token = if emitted < page.len() {
-            page[..emitted]
-                .last()
-                .and_then(|replica| replica.region.as_deref())
-                .map(|region| crate::state::encode_page_token(&listing, region))
-        } else {
-            None
-        };
+        let next_token = page
+            .resume_after
+            .and_then(|replica| replica.region.as_deref())
+            .map(|region| crate::state::encode_page_token(&listing, region));
 
         Ok(ListCertificateAuthorityReplicasOutput {
             next_token,
-            replicas: Some(page[..emitted].to_vec()),
+            replicas: Some(page.items.to_vec()),
         })
     }
 }

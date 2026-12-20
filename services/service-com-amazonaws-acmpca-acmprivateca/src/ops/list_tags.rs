@@ -237,38 +237,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
-        // One page of the CA's tags, in key order (see [`ordered_tags`]), resuming after
-        // the key a previous page stopped at.
+        // One page of the CA's tags, in key order (see [`ordered_tags`]), cut by the one rule
+        // every listing of a single private CA's items follows
+        // ([`crate::state::page_after_cursor`]): the page resumes at the first tag whose key
+        // sorts strictly after the one a previous page stopped at — whether or not that tag
+        // is still there — carries at most the page size this listing admits (the caller's
+        // `MaxResults`, bounded by the ceiling the listing publishes; a CA holds at most
+        // `TagList`'s 50 tags, so this listing never reaches that ceiling in practice), and
+        // names a tag to resume after only when it stopped short, since "when the list is
+        // truncated, this value is present" (`ListTagsResponse$NextToken`).
         let ordered = ordered_tags(&record.tags);
-        let remaining = ordered.into_iter().skip_while(|tag| {
-            resume_after
-                .as_deref()
-                .is_some_and(|cursor| tag.key.as_str() <= cursor)
-        });
-        // Page size: the caller's `MaxResults`, else the server-side default, both bounded
-        // by the ceiling this listing publishes — the one rule every listing of this
-        // service cuts a page by ([`crate::state::page_size_within`]) — so one request can
-        // never serialise more than that however many tags the CA holds (at most
-        // `TagList`'s 50, so this listing never reaches the ceiling in practice).
-        let page_size =
-            crate::state::page_size_within(input.max_results, crate::state::MAX_RESULTS_CEILING);
-        let mut page: Vec<Tag> = remaining.take(page_size.saturating_add(1)).collect();
-        // One item beyond the page was taken: its presence is what says the list is
-        // truncated, and the page's own last key is what the next page resumes after.
-        let truncated = page.len() > page_size;
-        page.truncate(page_size);
-        let next_token = if truncated {
-            page.last()
-                .map(|tag| crate::state::encode_page_token(listing, &tag.key))
-        } else {
-            None
-        };
+        let page = crate::state::page_after_cursor(
+            &ordered,
+            resume_after.as_deref(),
+            input.max_results,
+            crate::state::MAX_RESULTS_CEILING,
+            |tag| tag.key.as_str(),
+        );
+        let next_token = page
+            .resume_after
+            .map(|tag| crate::state::encode_page_token(listing, &tag.key));
+        let tags = page.items.to_vec();
 
         Ok(ListTagsOutput {
             // The member is reported whatever the CA holds: a CA with no tags, and a page
             // that resumed past the last one, answer with it empty rather than absent, so
             // the response has one shape for every CA.
-            tags: Some(page),
+            tags: Some(tags),
             next_token,
         })
     }

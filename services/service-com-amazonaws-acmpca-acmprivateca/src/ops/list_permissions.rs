@@ -219,43 +219,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every grant the CA holds, in the one order a page is cut and resumed in.
         let ordered = record.permissions_in_order();
 
-        // `NextToken` names the last grant the previous page emitted, so this page starts
-        // at the first grant that sorts strictly after it — whether or not that grant is
-        // still there. A caller paging while permissions are revoked therefore keeps the
-        // tail instead of losing it.
-        let start = match resume_after.as_ref() {
-            None => 0,
-            Some(cursor) => ordered
-                .iter()
-                .position(|permission| permission.key() > (cursor.0.as_str(), cursor.1.as_str()))
-                .unwrap_or(ordered.len()),
-        };
-        let page = &ordered[start.min(ordered.len())..];
-
-        // Page size: the caller's `MaxResults`, else the server-side default, both bounded
-        // by the ceiling this listing publishes — the one rule every listing of this
-        // service cuts a page by ([`crate::state::page_size_within`]) — so one request can
-        // never serialise more than that however many grants the CA holds.
-        let limit = crate::state::page_size_within(
+        // One page of them, cut by the one rule every listing of a single private CA's
+        // items follows ([`crate::state::page_after_cursor`]): `NextToken` names the last
+        // grant the previous page emitted, so this page starts at the first grant that
+        // sorts strictly after it — whether or not that grant is still there — carries at
+        // most the page size this listing admits (the caller's `MaxResults`, bounded by the
+        // ceiling the listing publishes), and names a grant to resume after only when it
+        // stopped short, since "when the list is truncated, this value is present"
+        // (`ListPermissionsResponse$NextToken`).
+        let page = crate::state::page_after_cursor(
+            &ordered,
+            resume_after
+                .as_ref()
+                .map(|cursor| (cursor.0.as_str(), cursor.1.as_str())),
             input.max_results,
             crate::state::MAX_RESULTS_CEILING,
+            |permission| permission.key(),
         );
-        let emitted = page.len().min(limit);
 
-        let permissions: Vec<Permission> = page[..emitted]
+        let permissions: Vec<Permission> = page
+            .items
             .iter()
             .map(|permission| permission.to_wire(&arn))
             .collect();
-        // "When the list is truncated, this value is present"
-        // (`ListPermissionsResponse$NextToken`): a token is issued only when this page
-        // stopped short of the grants, and it names the last one the page emitted.
-        let next_token = if emitted < page.len() {
-            page[..emitted]
-                .last()
-                .map(|permission| encode_next_token(permission, &arn))
-        } else {
-            None
-        };
+        let next_token = page
+            .resume_after
+            .map(|permission| encode_next_token(permission, &arn));
 
         Ok(ListPermissionsOutput {
             next_token,

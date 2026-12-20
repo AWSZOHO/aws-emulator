@@ -217,44 +217,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // in ([`crate::state::CertificateAuthorityRecord::associations_in_order`]).
         let ordered = record.associations_in_order();
 
-        // `NextToken` names the last association the previous page emitted, so this page
-        // starts at the first association whose resource ARN sorts strictly after it —
-        // whether or not that association is still there. A caller paging while associations
-        // are removed therefore keeps the tail instead of losing it.
-        let start = match resume_after.as_deref() {
-            None => 0,
-            Some(cursor) => ordered
-                .iter()
-                .position(|association| association.associated_resource_arn.as_str() > cursor)
-                .unwrap_or(ordered.len()),
-        };
-        let page = &ordered[start.min(ordered.len())..];
-
-        // Page size: the caller's `MaxResults`, else the server-side default, both bounded
-        // by the ceiling this listing publishes — the one rule every listing of this
-        // service cuts a page by ([`crate::state::page_size_within`]) — so one request can
-        // never serialise more than that however many resources the CA is associated with.
-        let limit = crate::state::page_size_within(
+        // One page of them, cut by the one rule every listing of a single private CA's items
+        // follows ([`crate::state::page_after_cursor`]): `NextToken` names the last
+        // association the previous page emitted, so this page starts at the first
+        // association whose resource ARN sorts strictly after it — whether or not that
+        // association is still there — carries at most the page size this listing admits
+        // (the caller's `MaxResults`, bounded by the ceiling the listing publishes), and
+        // names an association to resume after only when it stopped short, since "when the
+        // list is truncated, this value is present"
+        // (`ListCertificateAuthorityAssociationsResponse$NextToken`).
+        let page = crate::state::page_after_cursor(
+            &ordered,
+            resume_after.as_deref(),
             input.max_results,
             crate::state::MAX_RESULTS_CEILING,
+            |association| association.associated_resource_arn.as_str(),
         );
-        let emitted = page.len().min(limit);
 
-        let associations: ::std::vec::Vec<Association> = page[..emitted]
+        let associations: ::std::vec::Vec<Association> = page
+            .items
             .iter()
             .map(|association| association.to_wire(&arn))
             .collect();
-        // "When the list is truncated, this value is present"
-        // (`ListCertificateAuthorityAssociationsResponse$NextToken`): a token is issued only
-        // when this page stopped short of the associations, and it names the last one the
-        // page emitted.
-        let next_token = if emitted < page.len() {
-            page[..emitted].last().map(|association| {
-                crate::state::encode_page_token(&listing, &association.associated_resource_arn)
-            })
-        } else {
-            None
-        };
+        let next_token = page.resume_after.map(|association| {
+            crate::state::encode_page_token(&listing, &association.associated_resource_arn)
+        });
         // "Service-affiliation details for the CA whose associations are listed. Present only
         // when the CA is service-affiliated."
         // (`ListCertificateAuthorityAssociationsResponse$ServiceAffiliation`.)

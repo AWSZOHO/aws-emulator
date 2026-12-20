@@ -35,6 +35,8 @@ mod managed_enrolment;
 mod managed_issuance;
 mod multi_region;
 mod service_affiliation;
+mod paging;
+pub use paging::*;
 
 pub use audit_reports::*;
 pub use certificate_chain::*;
@@ -563,96 +565,6 @@ pub const MAX_PERMISSIONS_PER_CA: usize = 100;
 /// caller sending a fresh token per request — or one token with a fresh request each time —
 /// cannot grow the map without limit.
 pub const MAX_IDEMPOTENCY_TOKENS: usize = 128;
-
-/// Most items one page of `ListCertificateAuthorities` carries, whatever `MaxResults`
-/// asks for: "Although the maximum value is 1000, the action only returns a maximum of 100
-/// items." (`ListCertificateAuthoritiesRequest$MaxResults` docs). It is also what a request
-/// of THAT listing which names no `MaxResults` gets; a listing publishing no ceiling of its
-/// own uses [`MAX_RESULTS_CEILING`].
-pub const MAX_LIST_PAGE_SIZE: i32 = 100;
-
-/// Most items one page of a listing that publishes no smaller ceiling of its own carries:
-/// the maximum the model allows for every listing's `MaxResults` member (`MaxResults`,
-/// `range 1..1000`). It is also what a request that names no `MaxResults` gets from such a
-/// listing.
-pub const MAX_RESULTS_CEILING: i32 = 1_000;
-
-/// How many items the page of a listing asked for by `max_results` holds, given the
-/// `ceiling` that listing publishes: what the caller asked for, never more than the
-/// ceiling, and the ceiling when the caller asked for nothing.
-///
-/// The modelled `@range(1..1000)` is refused before any handler runs, so a value that
-/// reaches here is at least 1; the clamp keeps the page size inside the listing's own
-/// bound without depending on a validation that happens outside this module. A `ceiling`
-/// is a listing's published maximum, so it is at least one item.
-pub fn page_size_within(max_results: Option<i32>, ceiling: i32) -> usize {
-    let requested = max_results.unwrap_or(ceiling);
-    requested.clamp(1, ceiling) as usize
-}
-
-/// How many items the page of a listing asked for by `max_results` holds for a listing
-/// whose own published ceiling is [`MAX_LIST_PAGE_SIZE`].
-pub fn page_size(max_results: Option<i32>) -> usize {
-    page_size_within(max_results, MAX_LIST_PAGE_SIZE)
-}
-
-/// The listing `ListCertificateAuthorities` pages over, as its cursors name it.
-pub const LISTING_CERTIFICATE_AUTHORITIES: &str = "certificate-authorities";
-
-/// The listing `ListCertificateAuthorityReplicas` pages over, as its cursors name it.
-pub const LISTING_CERTIFICATE_AUTHORITY_REPLICAS: &str = "certificate-authority-replicas";
-
-/// The listing `ListCertificateAuthorityAssociations` pages over, as its cursors name it.
-pub const LISTING_CERTIFICATE_AUTHORITY_ASSOCIATIONS: &str = "certificate-authority-associations";
-
-/// The listing `ListPermissions` pages over, as its cursors name it.
-pub const LISTING_PERMISSIONS: &str = "permissions";
-
-/// The listing a paginated operation that reports the items of ONE private CA pages over:
-/// `listing` narrowed to the CA whose items the page carries.
-///
-/// Such a listing is the pair (operation, CA), not the operation alone, so a cursor it
-/// mints names both. That is what lets [`decode_page_token`] refuse a cursor the same
-/// operation minted over another CA's items, instead of cutting this CA's page at a key
-/// that came from somewhere else.
-pub fn listing_of_certificate_authority(listing: &str, certificate_authority_arn: &str) -> String {
-    format!("{listing}@{certificate_authority_arn}")
-}
-
-/// What Amazon Web Services Private CA answers for a `NextToken` it did not issue for
-/// the listing being paged: its own two-sentence refusal, whose only variable part is
-/// `listing_operation` — the operation that mints the tokens of the listing the caller
-/// asked to resume. The rejected token is never echoed, because a token is opaque and a
-/// caller cannot act on its text.
-pub fn invalid_next_token_message(listing_operation: &str) -> String {
-    format!(
-        "The NextToken you provided is invalid. Use a token returned by \
-         {listing_operation}."
-    )
-}
-
-/// The separator between a cursor's listing and the key it resumes at: an ASCII unit
-/// separator, which no ARN and no listing name contains.
-const PAGE_TOKEN_SEPARATOR: char = '\u{1f}';
-
-/// Encode a pagination cursor: the `listing` it belongs to and the key of the first item
-/// of the NEXT page.
-///
-/// Hex-encoded so the token is opaque to the caller and carries an ARN's `:` and `/`
-/// safely, and stamped with the listing so a token one listing issued cannot resume
-/// another.
-pub fn encode_page_token(listing: &str, key: &str) -> String {
-    ::hex::encode(format!("{listing}{PAGE_TOKEN_SEPARATOR}{key}"))
-}
-
-/// The key a cursor of `listing` resumes at, or `None` when `token` is not one this
-/// service issued for that listing — which the caller answers with
-/// `InvalidNextTokenException` rather than by restarting the listing.
-pub fn decode_page_token(listing: &str, token: &str) -> Option<String> {
-    let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
-    let (stamped, key) = decoded.split_once(PAGE_TOKEN_SEPARATOR)?;
-    (stamped == listing && !key.is_empty()).then(|| key.to_string())
-}
 
 /// One issued end-entity certificate, held under the CA that issued it.
 #[derive(Debug, Clone)]
