@@ -181,7 +181,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Neither the monitor nor the query id gates this read: the operation models
         // no `ResourceNotFoundException` and its `status` is `@required`, so an
         // identifier the store cannot resolve is reported as the terminal status of
-        // work nobody is running rather than as a refusal.
+        // work nobody is running rather than as a refusal. This is one of the four
+        // operations the owner-gate census names as resolving no owner
+        // (`crate::state::query_owner_missing`), the two scope-owned status readers
+        // being the other side of it.
         let status = state.reported_query_status(
             crate::state::QueryKind::MonitorTopContributors,
             &input.monitor_name,

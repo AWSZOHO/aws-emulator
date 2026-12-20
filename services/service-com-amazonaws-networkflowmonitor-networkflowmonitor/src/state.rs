@@ -18,9 +18,10 @@
 //! need a principal: a CREATE that names a scope the store does not hold cannot
 //! report the reference it was handed as an absence of the resource it is minting,
 //! and a reference it cannot resolve it also cannot authorize, so that is the
-//! modelled 403 ([`reference_denied`]). The QUERY interface words the same
-//! unresolvable owner differently, because resolving the owner is the first thing it
-//! does with the caller's input ([`query_owner_missing`]).
+//! modelled 403 ([`reference_denied`]). The operations of the QUERY interface that
+//! resolve their owner word the same unresolvable reference differently, because
+//! resolving that owner is the first thing they do with the caller's input
+//! ([`query_owner_missing`], which names them).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, SystemTime};
@@ -1395,13 +1396,19 @@ impl ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
     /// The `status` a TOP-CONTRIBUTORS `GetQueryStatus*` reports for `query_id`.
     ///
     /// The three top-contributors families model no `ResourceNotFoundException` and
-    /// their output's `status` is `@required`, so an identifier one of these reads
+    /// their output's `status` is `@required`, so a `queryId` one of these reads
     /// cannot resolve leaves it no absence to report and no member it may leave
     /// unset. What AWS answers there is the terminal `SUCCEEDED` — recorded for a
     /// `queryId` no start minted, under a monitor that was never created at that —
     /// which is also what an id naming no work says: nothing is running under it, so
     /// a client polling for a terminal status reaches one instead of spinning. A
     /// query the store DOES hold reports the status it actually reached.
+    ///
+    /// The `owner` is a second part of the key here, not a resolution step: the two
+    /// SCOPE-owned status readers refuse an owner their store does not hold before
+    /// they reach this ([`query_owner_missing`]), while
+    /// `GetQueryStatusMonitorTopContributors` reads straight through it, so a
+    /// monitor that was never created reports `SUCCEEDED` too.
     ///
     /// The performance-monitor family models an absence and reports it
     /// ([`query_not_found`]), so it does not read its status through here.
@@ -1984,14 +1991,27 @@ pub fn reference_denied(resource_type: &str) -> AccessDeniedException {
 /// The modelled 400 for a query-interface call whose OWNER — the monitor or the
 /// scope the query hangs off — this store does not hold.
 ///
-/// Resolving that owner is the first thing every `StartQuery*` / `GetQueryStatus*` /
-/// `GetQueryResults*` / `StopQuery*` of the top-contributors families does, before
-/// any `queryId` is looked at: an identifier that resolves to no owner is therefore a
-/// fault in what the CALLER supplied — not an authorization decision about a
-/// principal, and not the absence of the resource the call addresses — so it is
-/// refused with the `ValidationException` (HTTP 400) every one of those operations
-/// models, including the ones whose model declares no `ResourceNotFoundException` at
-/// all.
+/// Eight of the twelve operations of the top-contributors families resolve that
+/// owner, and each of them does it first, before any `queryId` is looked at: the
+/// three `StartQuery*`, the three `GetQueryResults*` and the two SCOPE-owned
+/// `GetQueryStatus*` (`...WorkloadInsightsTopContributors` and
+/// `...WorkloadInsightsTopContributorsData`). For those, an identifier that resolves
+/// to no owner is a fault in what the CALLER supplied — not an authorization
+/// decision about a principal, and not the absence of the resource the call
+/// addresses — so it is refused with the `ValidationException` (HTTP 400) each of
+/// them models, including the ones whose model declares no
+/// `ResourceNotFoundException` at all.
+///
+/// The other four resolve NO owner and so never answer this, whatever the monitor
+/// name or `scopeId` the request carries: the three top-contributors `StopQuery*`,
+/// whose output shape is EMPTY
+/// ([`ComAmazonawsNetworkflowmonitorNetworkflowmonitorState::stop_query`]), and
+/// `GetQueryStatusMonitorTopContributors`, whose `@required` `status` reports the
+/// terminal status of work nobody is running
+/// ([`ComAmazonawsNetworkflowmonitorNetworkflowmonitorState::reported_query_status`]).
+/// Neither has an absence to report, and both are SERVED by AWS for an owner it does
+/// not hold, so gating them on the owner would be a divergence — this census names
+/// the call sites rather than the families so that nobody reinstates one.
 ///
 /// The sentence's only variable part is the KIND of owner the request named
 /// ([`MONITOR_RESOURCE`] or [`SCOPE_RESOURCE`]), which is why one renderer words both
